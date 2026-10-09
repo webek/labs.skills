@@ -1,0 +1,88 @@
+name: sdlc-checks
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  factory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PR title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: python sdlc/tools/git_lint.py title "$TITLE"
+      - name: Branch name
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: python sdlc/tools/git_lint.py branch "$BRANCH"
+      - name: Commit messages
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=0
+          for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            git log -1 --format=%B "$sha" > /tmp/msg
+            python sdlc/tools/git_lint.py commit /tmp/msg || { echo "in commit $sha"; status=1; }
+          done
+          exit $status
+      - name: Factory tool tests
+        run: python -m unittest discover -s sdlc/tools/tests -v
+      - name: Adapters in sync
+        run: python sdlc/tools/sync_adapters.py --check
+      - name: Project state
+        run: |
+          if [ -f .sdlc/state.json ]; then python sdlc/tools/state.py validate; fi
+      - name: Task board config
+        run: |
+          if [ -f .sdlc/state.json ]; then python sdlc/tools/backlog_setup.py check; fi
+      - name: Traceability
+        run: python sdlc/tools/trace_check.py
+
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdlc/dashboard/web/package-lock.json
+      - name: Server tests
+        run: |
+          python -m pip install -r sdlc/dashboard/requirements-dev.txt
+          python -m pytest sdlc/dashboard/tests -q
+      - name: UI tests and build
+        working-directory: sdlc/dashboard/web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

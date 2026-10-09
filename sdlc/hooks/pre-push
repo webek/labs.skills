@@ -1,0 +1,19 @@
+#!/bin/sh
+# Blocks pushes to main; checks the branch name and adapter sync before pushing.
+# Enable once per clone: git config core.hooksPath sdlc/hooks
+ROOT=$(git rev-parse --show-toplevel)
+PY=$(command -v python3 || command -v python)
+
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      echo "pre-push: pushing to main is reserved for humans (use a PR)." >&2
+      [ "${SDLC_ALLOW_MAIN_PUSH:-0}" = "1" ] || exit 1
+      ;;
+  esac
+done
+
+[ -z "$PY" ] && exit 0
+"$PY" "$ROOT/sdlc/tools/git_lint.py" branch || exit 1
+"$PY" "$ROOT/sdlc/tools/sync_adapters.py" --check || exit 1
+exit 0

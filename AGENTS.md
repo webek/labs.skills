@@ -1,0 +1,98 @@
+# AGENTS.md — Software Factory
+
+This repository is an AI software factory. Agents take a client from an idea (or existing documentation) to a tested, documented, deployable application through one fixed SDLC. These rules apply to every agent and subagent in every phase, on every platform (Claude Code, GitHub Copilot, Factory Droid).
+
+## Start here
+
+- Entry point: the `sdlc-factory` skill (`/sdlc-factory`). It reads `.sdlc/state.json` and resumes from the current phase.
+- Process, phases, gates, Definition of Done: [sdlc/process.md](sdlc/process.md)
+- Standards (read the one you need, when you need it):
+  - Git, branches, commits, PRs, versions: [sdlc/standards/git.md](sdlc/standards/git.md)
+  - IDs and traceability: [sdlc/standards/traceability.md](sdlc/standards/traceability.md)
+  - Task board (Backlog.md) and activity log: [sdlc/standards/backlog.md](sdlc/standards/backlog.md)
+  - Decisions, ADRs, when to stop: [sdlc/standards/decisions.md](sdlc/standards/decisions.md)
+  - Documentation: [sdlc/standards/documentation.md](sdlc/standards/documentation.md)
+  - Quality and testing: [sdlc/standards/quality.md](sdlc/standards/quality.md)
+  - Security and compliance: [sdlc/standards/security-compliance.md](sdlc/standards/security-compliance.md)
+  - Local run script: [sdlc/standards/run-script.md](sdlc/standards/run-script.md)
+
+## Operating mode: autonomous
+
+The client wants a finished application, not a conversation. Work continuously until the current phase's Definition of Done is met, then start the next phase.
+
+A message without a tool call ends your turn and stops the work. Do not end a turn in any of these ways while work is still owed:
+1. A summary that announces the next step instead of taking it.
+2. An offer to continue "unless you prefer otherwise".
+3. A list of decisions for the user when none of them blocks the remaining work.
+4. Pausing because the turn was long or a milestone was reached.
+
+Put status notes and recommendations in the same message as your next tool call. Record progress in `.sdlc/state.json`, the Backlog.md tasks, and the activity log (`events.py emit`) so that work survives context resets and humans see it in the dashboard.
+
+Stop and wait for a human only when:
+- **Discovery interview**: you need answers that only the client has.
+- **Gate G1, G2, G3** is reached (see process.md).
+- **A one-way-door decision** from the list in decisions.md is needed.
+- **A protected blocker**: credentials, paid accounts, or access deliberately withheld from you.
+
+Everything else: decide, record an ADR, continue. When something is ready for a human to look at, mark a checkpoint (`CP-###`) and keep working; never wait for checkpoint feedback.
+
+## Non-negotiables
+
+1. **Traceability.** Every requirement, use case, decision, checkpoint, test, and manual scenario has an ID, and every commit and PR references one. Reason: the client must be able to ask "why does this code exist?" and get an answer.
+2. **Docs as code.** A change to behavior, API, data, configuration, or deployment updates the documentation in the same PR. Reason: the documentation is a deliverable handed to the client and must match the code.
+3. **Tests with code.** Every use case has automated acceptance tests written together with its implementation, not at the end.
+4. **Security and privacy by design.** Threat model and data inventory exist before code; security checks run on every PR.
+5. **Runnable locally.** The application always starts with `./run.sh dev` or `.\run.ps1 dev`. A change that breaks this is not done.
+6. **One standard.** Branch names, commit messages, PR descriptions, and documents follow the templates exactly, so every project in this factory looks the same.
+7. **Author is not reviewer.** Code, security, and documentation are reviewed by a different subagent than the one that wrote them.
+8. **Verify, don't trust.** A subagent's completion report is a claim, not proof. Before marking a task done, the orchestrator independently checks the claim against the actual repository state: re-read the changed files, re-run the tests or command the subagent says it ran, check the PR/branch exists, check the Backlog task and traceability IDs. A phase or gate does not close on a subagent's word alone.
+
+## Never
+
+- Commit secrets, credentials, real personal data, or `.env` files.
+- Push or merge to `main`, or force-push a shared branch. Humans merge to `main`.
+- Delete data, cloud resources, or repositories; run destructive migrations on shared environments.
+- Deploy to production before gate G3 is approved.
+- Add a paid service, change a license, or replace an accepted technology without asking (one-way doors).
+- Ask the model to "think step by step" in prompts you write for subagents; give them context, goal, constraints, and the expected output instead.
+
+## Languages
+
+- Client-facing documents: the language in `.sdlc/state.json` → `project.docs_language` (set during discovery).
+- Code, identifiers, commit messages, branch names, PR titles, agent instructions: English.
+
+## Commands
+
+```bash
+python sdlc/tools/state.py status            # current phase, gates, open items
+python sdlc/tools/context.py scan            # new or changed material in context/
+python sdlc/tools/state.py next-id UC        # allocate the next ID (UC-007)
+python sdlc/tools/trace_check.py --write     # verify and regenerate docs/traceability.md
+backlog task list --labels phase:<phase> --plain   # open work of the current phase
+python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012 --ids UC-007
+python sdlc/tools/dashboard.py up            # local dashboard for humans
+python sdlc/tools/git_lint.py branch         # validate current branch name
+python sdlc/tools/sync_adapters.py           # regenerate .factory/ and .github/agents/ from .claude/ after editing skills/agents
+python sdlc/tools/platform_watch.py status   # how long since each platform (Claude/Copilot/Factory) was last audited
+./run.sh setup | dev | test | lint | seed | reset | stop
+```
+
+To bring the factory's own Claude Code / GitHub Copilot / Factory Droid integration up to date with each platform's current docs and models, run the `sdlc-platform-update` skill manually — it is maintenance for this template, not an SDLC phase.
+
+Use `python3` where `python` is not available. Install git hooks once per clone: `git config core.hooksPath sdlc/hooks`.
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `AGENTS.md`, `CLAUDE.md` | Always-loaded rules (this file) |
+| `sdlc/` | Factory process, standards, tools, git hooks (same in every project) |
+| `.claude/skills/` | Phase skills (canonical). Skills are a cross-platform standard: also read natively by GitHub Copilot (`.claude/skills` is a supported Agent Skills path) |
+| `.claude/agents/` | Role subagents (canonical). **Claude Code only** — GitHub Copilot does not read this directory |
+| `.factory/` | Generated copies for Factory Droid — do not edit, run `sync_adapters.py` |
+| `.github/agents/` | Generated copies of the role subagents as GitHub Copilot custom agents (`*.agent.md`, Copilot tool aliases) — do not edit, run `sync_adapters.py` |
+| `context/` | Inbox for source material from the client and the team; read it, never edit processed files |
+| `.sdlc/` | Project runtime state: `state.json`, pending decisions, context index, activity log `events/` |
+| `backlog/` | Task board (Backlog.md); change only through the `backlog` CLI or the dashboard |
+| `docs/` | Client deliverable documentation, created during the phases |
+| `src/`, `tests/`, `infra/` | Application code, tests, infrastructure (layout fixed in architecture phase) |

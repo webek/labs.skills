@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+sdlc/dashboard/.venv/
+sdlc/dashboard/web/node_modules/
+sdlc/dashboard/web/dist/
+sdlc/dashboard/.build-hash

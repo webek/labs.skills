@@ -1,0 +1,14 @@
+{
+  "claude-code": {
+    "last_checked": "2026-10-07",
+    "note": "Verified subagent frontmatter (model: inherit/opus/sonnet) and settings.json hooks against Claude Code docs"
+  },
+  "factory-droid": {
+    "last_checked": "2026-10-07",
+    "note": "Verified Factory Droid model field (model: inherit) and .factory/droids generation; no changes needed beyond passthrough fix in sync_adapters.py"
+  },
+  "github-copilot": {
+    "last_checked": "2026-10-07",
+    "note": "Verified custom agents live in .github/agents/*.agent.md (not .claude/agents/), tool aliases, and that .claude/skills is a supported Agent Skills path; added .github/agents generation to sync_adapters.py"
+  }
+}

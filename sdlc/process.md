@@ -1,0 +1,73 @@
+# Factory process
+
+One process for every project. Phases run in order; within a phase, independent work runs in parallel subagents. Phase names and IDs below are used in `.sdlc/state.json`, branch names (`phase/<nn>-<name>`), and reports.
+
+## Phases
+
+| # | Phase (`state.phase`) | Skill | Lead subagent | Main outputs | Ends with |
+|---|---|---|---|---|---|
+| 00 | `intake` | `sdlc-factory` | orchestrator (main session) | `.sdlc/state.json`, materials in `context/` | — |
+| 01 | `discovery` | `sdlc-discovery` | business-analyst | project brief, interview log, constraints, budget | interview answered |
+| 02 | `requirements` | `sdlc-requirements` | business-analyst | SRS: `REQ-###`, `NFR-###`, glossary, data inventory | — |
+| 03 | `use-cases` | `sdlc-use-cases` | business-analyst | `UC-###` + Gherkin acceptance criteria | — |
+| 04 | `architecture` | `sdlc-architecture` | solution-architect | arc42, C4, `ADR-####`, tech selection, infra design, threat model, cost estimate | — |
+| 05 | `ux` | `sdlc-ux-mockups` | ux-designer | clickable prototype for every UI use case | **G1** design acceptance |
+| 06 | `implementation` | `sdlc-implementation` | developer (many) + code-reviewer | code, tests, run scripts, `CP-###` checkpoints | — |
+| 07 | `verification` | `sdlc-testing`, `sdlc-security-compliance` | qa-engineer, security-auditor | test report, security and compliance report | — |
+| 08 | `documentation` | `sdlc-documentation` | technical-writer | user guide, technical docs, handover | — |
+| 09 | `acceptance` | `sdlc-manual-testing` | qa-engineer | `MTS-###` manual scenarios, UAT log | **G2** UAT acceptance |
+| 10 | `deployment` | `sdlc-deployment` | devops-engineer | deployment plan, CI/CD, runbook, release `v1.0.0` | **G3** go-live approval |
+
+Cross-cutting skills, usable in any phase: `sdlc-gate-review` (prepares and records a gate), `sdlc-change-request` (any change after G1).
+
+## Context inbox
+
+Humans add material to `context/` (`client/`, `team/`, `reference/`) at any time. On every start and resume the orchestrator runs `sdlc/tools/context.py scan`, processes new and changed files (before G1 into the documents, after G1 through `CR-###`), acknowledges them, and regenerates `docs/00-discovery/sources.md`. Details: `sdlc-factory` skill → "Context inbox".
+
+## Task board and activity log
+
+Work items live in Backlog.md (`backlog/`), set up by `state.py init`. Agents report activity to `.sdlc/events/` with `sdlc/tools/events.py`; the dashboard (`python sdlc/tools/dashboard.py up`) shows both. Rules: `sdlc/standards/backlog.md`.
+
+## Gates (the only planned stops)
+
+| Gate | After phase | Human decides | Package prepared by `sdlc-gate-review` |
+|---|---|---|---|
+| G1 | 05 `ux` | Scope, use cases, architecture, technology, budget, mockups | `docs/gates/G1-report.md` |
+| G2 | 09 `acceptance` | Application works as specified; manual tests passed | `docs/gates/G2-report.md` |
+| G3 | 10 `deployment` (plan ready) | Production deployment may proceed | `docs/gates/G3-report.md` |
+
+Gate outcomes: `approved`, `approved-with-changes` (create `CR-###` items, implement, continue without a new gate unless a CR is a one-way door), `rejected` (return to the named phase).
+
+The discovery interview is not a gate but needs the client's answers. Ask all questions in one batch, grouped and prioritized; continue with documented assumptions (`ASM-###`) for anything not answered.
+
+## Phase protocol (every phase)
+
+1. **Enter**: `python sdlc/tools/state.py set-phase <phase>`; create branch `phase/<nn>-<phase>` from `develop` (documentation phases) or work on per-item branches (implementation).
+2. **Plan**: create one Backlog.md task per deliverable (label `phase:<phase>`, phase milestone, `Covers:` IDs, acceptance criteria), following `sdlc/standards/backlog.md`.
+3. **Execute**: delegate independent items to subagents in parallel; each returns paths of files it changed and IDs it touched.
+4. **Review**: a different subagent reviews each deliverable against the phase DoD.
+5. **Verify**: `python sdlc/tools/trace_check.py --write` passes for the phase.
+6. **Exit**: tick the DoD, `state.py complete-phase <phase>`, open a PR to `develop`, start the next phase.
+
+## Definition of Done per phase
+
+- **discovery**: brief covers problem, goals, users, scope in/out, constraints, budget, deadline, platforms, integrations, compliance scope, docs language; open questions answered or turned into `ASM-###`; `context.py scan --strict` passes.
+- **requirements**: every goal maps to at least one `REQ`; NFRs cover the ISO 25010 categories that apply; every `REQ` is testable (has a measurable criterion); personal data inventory filled.
+- **use-cases**: every `REQ` is covered by at least one `UC`; every `UC` has actor, preconditions, main flow, alternatives, errors, and Gherkin criteria.
+- **architecture**: every significant choice has an ADR; tech selection scored against budget and team skills; C4 context and container diagrams; threat model (STRIDE) with mitigations mapped to `NFR`/`ADR`; target OWASP ASVS level set; infra and monthly cost estimate.
+- **ux**: every UC with a UI has a reachable screen in the clickable prototype; navigation between screens works; states (empty, loading, error) shown.
+- **implementation**: every UC implemented, tested, documented, and marked by a checkpoint; CI green on `develop`; `run` script works on a clean clone.
+- **verification**: all UC acceptance tests and integration tests pass; no open critical/high findings from SAST, SCA, secret scan, DAST; ASVS checklist and GDPR checklist completed.
+- **documentation**: user guide covers every UC; technical docs match code; `trace_check.py --phase documentation` passes.
+- **acceptance**: every UC has at least one `MTS`; UAT results recorded; defects fixed or accepted by the client.
+- **deployment**: environments, pipeline, secrets handling, monitoring, backup, rollback, and runbook documented and tested on staging.
+
+## Checkpoints (non-blocking review points)
+
+A checkpoint marks a slice a human can run and check, without stopping work. Use `sdlc-implementation` → "Mark a checkpoint". Each `CP-###` has: covered UC IDs, git tag `cp/CP-###`, run command, verification steps, expected result. Feedback arrives later as GitHub issue comments; rejected checkpoints become `BUG-###` or `CR-###` items in the task list.
+
+## Continuation rules (for the orchestrator)
+
+- A text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them.
+- If background work (subagent, long command) is still running, wait for its result before marking anything done.
+- After three automatic continuations on the same item without progress, record a blocker in `.sdlc/state.json` and move to the next independent item.

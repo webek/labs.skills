@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Validate commit messages, PR titles, and branch names against sdlc/standards/git.md.
+
+  git_lint.py commit <message-file>   used by the commit-msg hook
+  git_lint.py title "<pr title>"      used by CI for pull requests
+  git_lint.py branch [<name>]         current branch when name is omitted
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert"
+ID = r"(?:REQ|NFR|UC|ADR|RISK|CP|MTS|CR|BUG|ASM|Q|FB|TASK)-\d{3,4}"
+HEADER = re.compile(rf"^(?P<type>{TYPES})(?:\((?P<scope>[a-z0-9][a-z0-9-]*)\))?(?P<bang>!)?: (?P<subject>.+)$")
+NEEDS_ID = {"feat", "fix", "refactor", "perf", "test"}
+ID_RE = re.compile(rf"\b{ID}\b")
+BRANCH_RULES = [
+    re.compile(rf"^(?:feat|fix|refactor|perf|test)/{ID}-[a-z0-9]+(?:-[a-z0-9]+){{0,4}}$"),
+    re.compile(rf"^(?:docs|build|ci|chore|spike)/(?:{ID}-)?[a-z0-9]+(?:-[a-z0-9]+){{0,4}}$"),
+    re.compile(r"^phase/\d{2}-[a-z-]+$"),
+    re.compile(r"^release/v\d+\.\d+\.\d+$"),
+    re.compile(rf"^hotfix/BUG-\d{{3}}-[a-z0-9]+(?:-[a-z0-9]+){{0,4}}$"),
+    re.compile(r"^(?:main|develop)$"),
+]
+SKIP_PREFIXES = ("Merge ", "Revert \"", "fixup! ", "squash! ", "amend! ")
+
+
+def lint_header(header: str, full: str) -> list[str]:
+    if header.startswith(SKIP_PREFIXES):
+        return []
+    m = HEADER.match(header)
+    if not m:
+        return [f"header must be '<type>(<scope>): <subject>' with type in [{TYPES}]: {header!r}"]
+    errors = []
+    if len(header) > 72:
+        errors.append(f"header is {len(header)} chars; max 72")
+    subject = m["subject"]
+    if subject[0].isupper() and not ID_RE.match(subject):
+        errors.append("subject must start with a lowercase letter")
+    if subject.endswith("."):
+        errors.append("subject must not end with a period")
+    if m["type"] in NEEDS_ID and not ID_RE.search(full):
+        errors.append(f"'{m['type']}' must reference an ID (e.g. [UC-012] or 'Refs: UC-012')")
+    return errors
+
+
+def lint_commit(path: str) -> list[str]:
+    lines = [ln for ln in Path(path).read_text(encoding="utf-8").splitlines() if not ln.startswith("#")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if not lines:
+        return ["empty commit message"]
+    errors = lint_header(lines[0], "\n".join(lines))
+    if len(lines) > 1 and lines[1].strip():
+        errors.append("leave a blank line between header and body")
+    long = [i + 1 for i, ln in enumerate(lines[2:], start=2) if len(ln) > 100 and not ln.startswith("http")]
+    if long:
+        errors.append(f"body lines longer than 100 chars: {long}")
+    return errors
+
+
+def lint_branch(name: str | None) -> list[str]:
+    if not name:
+        name = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                              capture_output=True, text=True, check=False).stdout.strip()
+    if name in ("HEAD", ""):
+        return []
+    if any(rule.match(name) for rule in BRANCH_RULES):
+        return []
+    return [f"branch name {name!r} does not match sdlc/standards/git.md "
+            "(e.g. feat/UC-012-password-reset, phase/04-architecture, chore/update-deps)"]
+
+
+def main() -> None:
+    if len(sys.argv) < 2 or sys.argv[1] not in ("commit", "title", "branch"):
+        sys.exit(__doc__)
+    kind, arg = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else None)
+    if kind == "commit":
+        if not arg:
+            sys.exit("usage: git_lint.py commit <message-file>")
+        errors = lint_commit(arg)
+    elif kind == "title":
+        errors = lint_header(arg or "", arg or "")
+    else:
+        errors = lint_branch(arg)
+    if errors:
+        print(f"{kind} check failed (see sdlc/standards/git.md):", file=sys.stderr)
+        for e in errors:
+            print(f"  - {e}", file=sys.stderr)
+        sys.exit(1)
+    print(f"{kind} ok")
+
+
+if __name__ == "__main__":
+    main()
