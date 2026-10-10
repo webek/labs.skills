@@ -3,15 +3,23 @@ name: sdlc-checks
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+    branches: [main, "release/**"]
   push:
-    branches: [develop]
+    branches: [main, "release/**"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: sdlc-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   factory:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BOT_PR: ${{ startsWith(github.head_ref, 'dependabot/') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,8 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: PR title
-        if: github.event_name == 'pull_request'
+      - name: PR title (ticket ID per collaboration profile)
+        if: github.event_name == 'pull_request' && env.BOT_PR != 'true'
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: python sdlc/tools/git_lint.py title "$TITLE"
@@ -30,17 +38,24 @@ jobs:
           BRANCH: ${{ github.head_ref }}
         run: python sdlc/tools/git_lint.py branch "$BRANCH"
       - name: Commit messages
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && env.BOT_PR != 'true'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           status=0
           for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
-            git log -1 --format=%B "$sha" > /tmp/msg
-            python sdlc/tools/git_lint.py commit /tmp/msg || { echo "in commit $sha"; status=1; }
+            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg"
+            python sdlc/tools/git_lint.py commit "$RUNNER_TEMP/msg" || { echo "in commit $sha"; status=1; }
           done
           exit $status
+      - name: Release PR names its main counterpart
+        if: github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/')
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body"
+          python sdlc/tools/git_lint.py release-body "$RUNNER_TEMP/body"
       - name: Factory tool tests
         run: python -m unittest discover -s sdlc/tools/tests -v
       - name: Adapters in sync
@@ -52,10 +67,13 @@ jobs:
         run: |
           if [ -f .sdlc/state.json ]; then python sdlc/tools/backlog_setup.py check; fi
       - name: Traceability
-        run: python sdlc/tools/trace_check.py
+        env:
+          SCOPE: ${{ github.head_ref }} ${{ github.event.pull_request.title }}
+        run: python sdlc/tools/trace_check.py --require "$SCOPE"
 
   dashboard:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -79,10 +97,16 @@ jobs:
 
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: "8.21.2"
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The gitleaks CLI needs no license key (the gitleaks GitHub Action does for organization repositories).
+      - name: Secret scan (full history)
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 .

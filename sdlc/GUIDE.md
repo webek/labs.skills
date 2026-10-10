@@ -1,192 +1,631 @@
-# Instrukcja pracy z fabryką oprogramowania
+# Podręcznik fabryki oprogramowania
 
-Dla ludzi: kierownika projektu, analityka, architekta, programisty. Agenci czytają `AGENTS.md` i skille, nie ten plik.
+Dla ludzi: właściciela projektu, kierownika, analityka, architekta, programisty i release managera. Agenci czytają `AGENTS.md` i skille, nie ten plik. Pełna lista komend z opcjami, reguł guarda i plików jest w [REFERENCE.md](REFERENCE.md).
 
-## 1. Jak to działa w skrócie
+## Spis treści
 
-Jedno repozytorium to jeden projekt klienta. Orkiestrator (skill `sdlc-factory`) prowadzi projekt przez 11 faz i przekazuje pracę subagentom ról (analityk, architekt, UX, programista, reviewer, QA, audytor bezpieczeństwa, technical writer, DevOps). Zatrzymuje się tylko wtedy, gdy potrzebuje człowieka:
+1. [Czym jest fabryka](#1-czym-jest-fabryka)
+2. [Słowniczek](#2-słowniczek)
+3. [Jak to działa](#3-jak-to-działa)
+4. [Dwa tryby: team i solo](#4-dwa-tryby-team-i-solo)
+5. [Wymagania i instalacja](#5-wymagania-i-instalacja)
+6. [Repozytorium szablonu (raz)](#6-repozytorium-szablonu-raz)
+7. [Nowy projekt krok po kroku](#7-nowy-projekt-krok-po-kroku)
+8. [Praca z agentem na co dzień](#8-praca-z-agentem-na-co-dzień)
+9. [Fazy i co robisz w każdej](#9-fazy-i-co-robisz-w-każdej)
+10. [Decyzje, bramki, checkpointy, pytania](#10-decyzje-bramki-checkpointy-pytania)
+11. [Materiały: katalog context/](#11-materiały-katalog-context)
+12. [Zadania: Backlog.md](#12-zadania-backlogmd)
+13. [Git i GitHub dla ludzi](#13-git-i-github-dla-ludzi)
+14. [Wydania i utrzymanie](#14-wydania-i-utrzymanie)
+15. [Panel w przeglądarce](#15-panel-w-przeglądarce)
+16. [Zabezpieczenia](#16-zabezpieczenia)
+17. [Jak sprawdzić, że wszystko działa](#17-jak-sprawdzić-że-wszystko-działa)
+18. [Dokumentacja projektu w docs/](#18-dokumentacja-projektu-w-docs)
+19. [Rozwój samej fabryki](#19-rozwój-samej-fabryki)
+20. [Gdy coś nie działa](#20-gdy-coś-nie-działa)
+21. [FAQ](#21-faq)
 
-| Stop | Kiedy | Co robisz |
+---
+
+## 1. Czym jest fabryka
+
+To szablon repozytorium. Jedno repozytorium utworzone z szablonu to jeden projekt klienta. Wewnątrz agenci AI prowadzą projekt od pomysłu (albo istniejącej specyfikacji) do działającej, przetestowanej, udokumentowanej i wdrożonej aplikacji. Cały czas trzymają się jednego procesu i jednego standardu.
+
+Co dostajesz:
+- **Proces w 11 fazach** z trzema bramkami, w których decyduje człowiek (G1 projekt, G2 testy akceptacyjne, G3 produkcja). Między bramkami agenci pracują sami.
+- **Dokumentację jako produkt**: wymagania, przypadki użycia, architekturę, prototyp, raporty testów i bezpieczeństwa, podręcznik użytkownika, dokument przekazania. Wszystko jest w `docs/`, w języku klienta.
+- **Śledzalność**: każde wymaganie, przypadek użycia, test i decyzja ma ID, a macierz `docs/traceability.md` pokazuje, co czym jest pokryte.
+- **Kod z testami i przeglądem**: każdy przypadek użycia na osobnej gałęzi, z testami akceptacyjnymi, przez PR z recenzją.
+- **Jedną konfigurację dla trzech platform**: Claude Code, GitHub Copilot i Factory Droid (ten sam proces, skille, hooki i zabezpieczenia).
+- **Panel w przeglądarce** z widokiem faz, decyzji, zadań, specyfikacji, makiet i pracy agentów.
+
+## 2. Słowniczek
+
+| Pojęcie | Znaczenie |
+|---|---|
+| **Orkiestrator** | główna sesja agenta uruchomiona skillem `sdlc-factory`; planuje, deleguje pracę, sprawdza wyniki i przesuwa fazy |
+| **Subagent / rola** | wyspecjalizowany agent z jednym zadaniem: `business-analyst`, `solution-architect`, `ux-designer`, `developer`, `code-reviewer`, `qa-engineer`, `security-auditor`, `technical-writer`, `devops-engineer` |
+| **Skill** | instrukcja jednej fazy lub czynności (`.claude/skills/sdlc-*`), np. `sdlc-requirements` |
+| **Faza** | etap procesu (`discovery`, `requirements` … `deployment`) |
+| **Bramka (G1, G2, G3)** | planowane zatrzymanie, w którym człowiek akceptuje, akceptuje ze zmianami albo odrzuca |
+| **Checkpoint (CP-###)** | fragment aplikacji gotowy do obejrzenia; nie zatrzymuje pracy |
+| **Q-###** | decyzja nieodwracalna (koszt, licencja, produkcja, dane), na którą agent czeka |
+| **ASM-###** | założenie, które agent przyjął, bo klient nie odpowiedział |
+| **CR-### / BUG-###** | wniosek o zmianę po G1 / defekt |
+| **Tryb współpracy** | `team` (inna osoba zatwierdza) albo `solo` (zatwierdzasz sam); patrz rozdział 4 |
+| **Tryb pracy** | `auto` (agent pracuje, aż skończy fazę) albo `supervised` (agent może zatrzymać się po każdym kroku) |
+| **Guard** | hook, który przed każdą komendą i edycją pliku blokuje czynności zakazane albo zarezerwowane dla ludzi |
+| **Ruleset** | reguła GitHuba wymuszająca proces na serwerze (np. „do `main` tylko przez PR”) |
+| **Release manager** | osoba, która odbija `release/X.Y` i uruchamia tagowanie wydania (w solo: Ty) |
+
+## 3. Jak to działa
+
+```mermaid
+flowchart LR
+  H["Człowiek<br/>czat, panel, context/"] --> O["Orkiestrator<br/>skill sdlc-factory"]
+  O --> S["Subagenci ról<br/>skille faz"]
+  S --> R["Repozytorium<br/>docs/, src/, tests/, backlog/"]
+  O --> ST[".sdlc/<br/>stan, tryb, zdarzenia, pytania"]
+  S -- "PR (squash)" --> GH["GitHub<br/>rulesety, CI, środowiska"]
+  G["Hooki<br/>guard, Stop, decyzje, zdarzenia"] -.pilnują.-> O
+  G -.pilnują.-> S
+  P["Panel 127.0.0.1"] --> R
+  P --> ST
+```
+
+- **Stan** jest w plikach, nie w pamięci rozmowy. Faza, bramki, liczniki ID i checkpointy są w `.sdlc/state.json`, tryb współpracy w `.sdlc/flow.json`, pytania w `.sdlc/decisions-pending.md`, dziennik w `.sdlc/events/`, a zadania w `backlog/`. Dzięki temu możesz zamknąć sesję i wrócić jutro komendą `continue`.
+- **Orkiestrator** czyta stan, wybiera skill bieżącej fazy, tworzy zadania i deleguje je subagentom. Wynik każdego subagenta sprawdza inny subagent, a orkiestrator weryfikuje go sam (pliki, testy, `trace_check`).
+- **Gałęzie**: orkiestrator pracuje na gałęzi bieżącej fazy (`feature/TASK-###-<faza>`), a na koniec fazy otwiera PR do `main`. Programiści-agenci pracują równolegle, każdy w osobnym worktree, na gałęzi od `main`, i każdy otwiera własny PR.
+- **Hooki** działają w Claude Code, Factory i Copilot:
+  - guard blokuje zakazane komendy;
+  - hook `Stop` nie pozwala agentowi przerwać pracy, gdy faza ma otwarte zadania;
+  - hook wiadomości zapisuje Twoje decyzje (`G1 approved`);
+  - hooki zdarzeń zasilają panel.
+- **GitHub** pilnuje tego samego na serwerze: rulesety, wymagane checki, środowiska z zatwierdzeniem produkcji.
+
+## 4. Dwa tryby: team i solo
+
+Gałęzie, PR-y, squash, checki i ścieżka wydania są w obu trybach takie same (szczegóły: [standards/git.md](standards/git.md)). Różni się tylko to, kto zatwierdza:
+
+| | `team` (firma) | `solo` (Twoje repozytorium) |
 |---|---|---|
-| Wywiad | koniec analizy materiałów | odpowiadasz na pytania (częściowo też można) |
-| **G1** | po specyfikacji, architekturze i prototypie | akceptujesz zakres, technologię, koszt, makiety |
-| Decyzja `Q-###` | sprawa nieodwracalna (koszt, licencja, produkcja, dane) | wybierasz wariant |
-| **G2** | po testach akceptacyjnych (UAT) | potwierdzasz, że aplikacja działa zgodnie ze specyfikacją |
-| **G3** | plan wdrożenia gotowy i sprawdzony na stagingu | zgadzasz się na produkcję |
+| Zatwierdzenie PR do `main` | inna osoba niż autor i ostatni pushujący: 1 (rynek regulowany: 2); plus code owners | nie jest wymagane; zamiast niego wymagany status `sdlc/review` od subagenta-reviewera |
+| Zatwierdzenia PR do `release/*` | 2 | nie są wymagane |
+| Kto scala | auto-merge po zatwierdzeniu i zielonych checkach | auto-merge po zielonych checkach |
+| Kto odbija `release/X.Y` i uruchamia tag `v*` | zespół `release-managers` | Ty |
+| Zgoda na produkcję | `prod-approvers`, nigdy autor zmian | Ty |
+| Numer zgłoszenia w tytule PR | zawsze (także firmowy, np. `ABC-123`) | tylko `feat`, `fix`, `refactor`, `perf`, `test` |
 
-Checkpointy `CP-###` nie zatrzymują pracy. To fragmenty aplikacji gotowe do obejrzenia, a uwagi zgłaszasz w dowolnym momencie.
+Ważne:
+- **Agenci działają na Twoim koncie `gh`.** GitHub nie pozwala kontu zatwierdzić własnego PR, więc w trybie `team` PR-y agentów zatwierdza **ktoś inny** niż Ty. W trybie `solo` zatwierdzeniem jest status `sdlc/review` plus zielone checki.
+- **Tryb wybierasz raz, przy starcie** (agent pyta). Podgląd: `python sdlc/tools/flow.py show`. Zmienia go tylko człowiek: `python sdlc/tools/flow.py set --collaboration team|solo`, potem `github_setup.py apply`. Przejście z `team` na `solo` osłabia kontrolę, więc w firmie wymaga zgody.
 
-## 2. Jednorazowa konfiguracja (repozytorium szablonu fabryki)
+## 5. Wymagania i instalacja
 
-Wymagania na komputerze: Git, Python 3.10+, Docker (lub Podman), [GitHub CLI](https://cli.github.com) `gh` zalogowane (`gh auth login`) oraz co najmniej jedna platforma agentowa: Claude Code, GitHub Copilot (VS Code, tryb agenta) lub Factory (`droid`).
+| Narzędzie | Wersja | Po co | Sprawdzenie |
+|---|---|---|---|
+| Git | 2.40+; na Windows Git for Windows (z Git Bash) | repozytorium; Git Bash uruchamia hooki | `git --version` |
+| Python | 3.10+ (narzędzia), 3.12+ (panel) | narzędzia fabryki, hooki | `python --version` |
+| Node.js + npm | 22+ | Backlog.md, panel | `node --version` |
+| Backlog.md | 1.50.1 (min. 1.50.0) | tablica zadań | `backlog --version` |
+| GitHub CLI `gh` | aktualny, zalogowany | PR-y, recenzje, konfiguracja GitHuba | `gh auth status` |
+| Docker (lub Podman) z Compose | aktualny | infrastruktura aplikacji (`run.sh`) | `docker compose version` |
+| Platforma agentowa | Claude Code, GitHub Copilot (CLI, VS Code agent mode, agent chmurowy) lub Factory `droid` | agenci | — |
+| `uv` | opcjonalnie | szybsza instalacja zależności panelu | `uv --version` |
+
+Instalacja Backlog.md: `npm i -g backlog.md@1.50.1`. Logowanie GitHub CLI: `gh auth login`.
+
+Wszystko naraz sprawdzisz komendą `python sdlc/tools/dashboard.py doctor` (opis w rozdziale 17).
+
+## 6. Repozytorium szablonu (raz)
+
+Robi to osoba, która utrzymuje fabrykę w firmie (albo Ty, jeśli pracujesz solo).
 
 ```bash
 git init -b main
 git add .
-git update-index --chmod=+x sdlc/hooks/commit-msg sdlc/hooks/pre-push   # hooki wykonywalne na Linux/macOS
+git update-index --chmod=+x sdlc/hooks/commit-msg sdlc/hooks/pre-push sdlc/tools/hook.sh
 git commit -m "chore: add software factory"
 gh repo create <org>/software-factory --private --source . --push
 ```
 
-Na GitHubie w ustawieniach repozytorium zaznacz **Template repository**. Każdy projekt klienta powstaje z tego szablonu, więc ulepszenia fabryki wprowadzasz tutaj.
+Na GitHubie w ustawieniach repozytorium zaznacz **Template repository**. Z niego powstają wszystkie projekty, więc ulepszenia fabryki wprowadzasz tutaj (rozdział 19).
 
-## 3. Nowy projekt klienta
+## 7. Nowy projekt krok po kroku
+
+### 7.1. Wspólne kroki
 
 ```bash
 gh repo create <org>/<klient>-<aplikacja> --private --template <org>/software-factory --clone
 cd <klient>-<aplikacja>
-git config core.hooksPath sdlc/hooks          # w każdym klonie, także u każdego członka zespołu
-git switch -c develop && git push -u origin develop
-python sdlc/tools/state.py --help             # test: Python działa
+git config core.hooksPath sdlc/hooks      # w każdym klonie, u każdej osoby
+python sdlc/tools/dashboard.py doctor     # wszystko „ok”, poza ostrzeżeniami o braku stanu projektu
 ```
 
-Ustawienia repozytorium na GitHubie (raz na projekt):
-1. **Branch protection** dla `main` i `develop`: wymagany PR, wymagany zielony check `sdlc-checks`, zakaz force-push.
-2. **Environments**: `staging` oraz `production` z *Required reviewers*, czyli wdrożenie na produkcję wymaga kliknięcia człowieka.
-3. **Labels**: `type:checkpoint`, `type:bug`, `type:change-request`, `type:decision`, których używają szablony zgłoszeń.
+Wrzuć materiały do `context/client/` (choćby jedno zdanie w `context/client/pomysl.md`), uruchom agenta i napisz:
 
-## 4. Katalog `context/` — wszystko, co wiemy o projekcie
+```text
+/sdlc-factory Start. Projekt: <nazwa>, klient: <nazwa>, język dokumentacji: pl, tryb: solo. Materiały w context/.
+```
 
-To skrzynka odbiorcza. Wrzucasz do niej materiały **w dowolnej fazie**, a orkiestrator przy każdym starcie i wznowieniu sprawdza, co nowego, i przenosi to do dokumentacji.
+W Copilot i Factory: `Użyj skilla sdlc-factory. Start. Projekt: …, klient: …, język dokumentacji: pl, tryb: solo. Materiały w context/.`
 
-| Folder | Co wrzucać |
-|---|---|
-| `context/client/` | wszystko od klienta, bez zmian: opis pomysłu, specyfikacja, zapytanie ofertowe, maile, istniejąca dokumentacja, makiety, arkusze, zanonimizowane przykładowe dane, odpowiedzi na wywiad |
-| `context/team/` | Wasza praca: notatki ze spotkań i warsztatów, ręczne analizy, szkice ekranów, ustalenia telefoniczne, wyceny, własne propozycje wymagań |
-| `context/reference/` | wiedza z zewnątrz: dokumentacja API integracji, przepisy, normy, zrzuty konkurencji, brandbook |
+Agent zakłada stan projektu (`state.py init`), tablicę zadań i tryb współpracy, a potem pokazuje plan konfiguracji GitHuba.
 
-Zasady:
-- **Nazwy z datą** dla rzeczy w czasie: `2026-10-14-warsztat-role.md`, `2026-10-20-mail-zmiana-cennika.pdf`.
-- **Nie poprawiaj przetworzonych plików.** Dopisz nowy plik, wtedy historia ustaleń jest czytelna. Zmieniony plik też zostanie wykryty, ale nowy jest jaśniejszy.
-- **Formaty**: agenci czytają Markdown, tekst, PDF, obrazy, CSV, JSON, HTML. Dla Worda, Excela, PowerPointa, Visio, Figmy, archiwów i nagrań dodaj obok eksport o tej samej nazwie (`spec.docx` + `spec.pdf` lub `spec.md`). Narzędzie podpowie, czego brakuje.
-- **Bez sekretów i prawdziwych danych osobowych**, bo katalog jest w gicie.
-- Notatkę zespołu zacznij od jednej linii: kto, kiedy, co ustalono.
+### 7.2. Solo — konfiguracja GitHuba
 
-Co dzieje się z materiałem:
-- **Przed G1** treść trafia bezpośrednio do dokumentów (brief, wymagania, przypadki użycia, ADR). Fakty niepotwierdzone przez klienta stają się założeniami `ASM-###`.
-- **Po G1** każda zmiana zachowania, zakresu lub kosztu staje się wnioskiem o zmianę `CR-###` z analizą wpływu.
-- Rejestr źródeł, czyli który plik trafił do którego dokumentu, jest w `docs/00-discovery/sources.md`.
-
-Komendy (możesz uruchamiać sam):
 ```bash
-python sdlc/tools/context.py scan        # co nowe / zmienione / nieczytelne
-python sdlc/tools/context.py register    # odśwież docs/00-discovery/sources.md
+python sdlc/tools/github_setup.py plan     # przeczytaj, co zostanie ustawione
+python sdlc/tools/github_setup.py apply    # ustaw (musisz być adminem repozytorium)
+python sdlc/tools/github_setup.py check    # wynik: "GitHub matches the solo profile"
 ```
 
-## 5. Start pracy
+Efekt:
+- do `main` i `release/*` tylko przez PR, zawsze squash;
+- wymagane checki `factory`, `secrets` i `sdlc/review`;
+- tagi `v*` tworzysz Ty albo workflow wydania;
+- produkcję zatwierdzasz Ty w środowisku `production`.
 
-1. Wrzuć materiały do `context/` (może to być nawet jedno zdanie w `context/client/pomysl.md`).
-2. Uruchom agenta w katalogu projektu:
+GitHub App nie jest potrzebna.
 
-| Platforma | Jak uruchomić |
-|---|---|
-| Claude Code | `claude`, potem `/sdlc-factory Start. Projekt: <nazwa>, klient: <nazwa>, język dokumentacji: pl. Materiały w context/.` |
-| GitHub Copilot | VS Code → Chat w trybie **Agent** → `Użyj skilla sdlc-factory. Start. Projekt: …, klient: …, materiały w context/.` |
-| Factory | `droid`, potem ta sama wiadomość co w Copilot |
+### 7.3. Team — konfiguracja GitHuba
 
-3. Pozwól agentowi edytować pliki i uruchamiać komendy bez pytania o każdą z nich (tryb automatycznej akceptacji edycji lub lista dozwolonych komend na danej platformie). Zabezpieczenia: w Claude Code hook `guard_command.py` blokuje push do `main`, force-push, `terraform apply`, kasowanie zasobów i publikację paczek. Na każdej platformie push do `main` blokują hook gita `pre-push` i branch protection na GitHubie. W Copilot i Factory nie dawaj agentowi poświadczeń do chmury produkcyjnej.
-4. Wysiłek modelu (`effort`): na pierwszych projektach ustaw `high` dla sesji orkiestratora i porównaj z `medium`, gdy proces będzie już sprawdzony.
+1. W organizacji utwórz zespoły (albo użyj istniejących):
 
-**Wznowienie pracy** (nowa sesja, następny dzień, po odpowiedzi klienta): `/sdlc-factory continue`, a w Copilot i Factory: `Użyj skilla sdlc-factory. Continue.`. Cały stan jest w `.sdlc/` i w repozytorium, więc pamięć rozmowy nie jest potrzebna. `python sdlc/tools/state.py status` pokazuje, gdzie projekt jest.
+   | Zespół | Uprawnienie | Kto |
+   |---|---|---|
+   | `developers` | Write | wszyscy programiści |
+   | `release-managers` | Maintain | 1–2 osoby |
+   | `prod-approvers` | — (środowisko `production`) | 2–3 osoby |
 
-## 6. Praca na każdym etapie
+2. Uzupełnij profil:
+   ```bash
+   python sdlc/tools/flow.py set --org <org> --ticket-pattern 'ABC-\d+'
+   ```
+   - Rynek regulowany: dodaj `--regulated`.
+   - Inne nazwy zespołów: dodaj `--team release_managers=<slug>`.
+3. Opcjonalnie, ale zalecane: GitHub App dla wydań i backportów.
+   - Sekrety `RELEASE_APP_KEY` i `BACKPORT_TOKEN`, zmienna `RELEASE_APP_ID`, a potem `flow.py set --release-app-id <id>`.
+   - Bez niej tag wypchnięty domyślnym tokenem nie uruchamia pipeline'u, a PR z backportu nie uruchamia testów.
+4. Zastosuj i sprawdź:
+   ```bash
+   python sdlc/tools/github_setup.py plan
+   python sdlc/tools/github_setup.py apply            # rynek regulowany: najpierw apply --evaluate (GitHub Enterprise), po tygodniu apply
+   python sdlc/tools/github_setup.py codeowners       # .github/CODEOWNERS -> commit przez PR
+   python sdlc/tools/github_setup.py check
+   ```
+5. Na rynku regulowanym przejdź z działem compliance listę z [standards/git.md](standards/git.md) → „Regulated markets” (audyt, procedura awaryjna, puste listy bypass).
 
-| # | Faza | Agent robi | Ty robisz | Wynik w repo |
-|---|---|---|---|---|
-| 00 | intake | zakłada stan projektu, zapisuje materiały z czatu w `context/client/` | podajesz nazwę projektu, klienta i język dokumentacji | `.sdlc/state.json` |
-| 01 | discovery | czyta `context/`, przygotowuje wywiad: pytania pogrupowane, z priorytetem i **proponowaną odpowiedzią** | **stop:** odpowiadasz w czacie (`3.2: OK`, `4.1: tylko web`) albo wrzucasz odpowiedzi klienta jako plik do `context/client/` i piszesz `continue`; brak odpowiedzi = założenie `ASM-###` | `docs/00-discovery/` brief, wywiad, założenia, źródła |
-| 02 | requirements | wymagania `REQ`/`NFR` z mierzalnymi kryteriami, słownik pojęć, inwentarz danych osobowych | nic (możesz czytać PR do `develop`) | `docs/01-requirements/` |
-| 03 | use-cases | przypadki użycia `UC` z regułami biznesowymi `BR` i scenariuszami Gherkin | nic | `docs/02-use-cases/` |
-| 04 | architecture | technologie, arc42, C4, ADR, model zagrożeń, koszt miesięczny | odpowiadasz na `Q-###`, jeśli padną (np. płatna usługa, region danych) | `docs/03-architecture/` |
-| 05 | ux | klikalny prototyp HTML dla każdego UC z ekranem, raport G1 | **stop G1:** czytasz `docs/gates/G1-report.md`, otwierasz `docs/04-ux/prototype/index.html`, odpowiadasz | `docs/04-ux/`, `docs/gates/` |
-| 06 | implementation | szkielet aplikacji, `run.sh`/`run.ps1`, CI, potem każdy UC na osobnej gałęzi z testami, dokumentacją i PR; reviewer kodu sprawdza każdy PR | oglądasz checkpointy, kiedy chcesz; scalasz PR-y do `develop`, jeśli tak ustawiłeś ochronę gałęzi | kod, testy, `docs/05-implementation/` |
-| 07 | verification | testy E2E i wydajności, audyt bezpieczeństwa (ASVS, DAST, zależności, licencje), RODO, NIS2 | nic, chyba że padnie `Q-###` o akceptacji ryzyka | `docs/06-quality/` |
-| 08 | documentation | podręcznik użytkownika per rola, dokumentacja modułów zgodna z kodem, dokument przekazania | nic | `docs/user-guide/`, `docs/handover.md` |
-| 09 | acceptance | scenariusze testów ręcznych `MTS`, dziennik UAT, wersja kandydująca | **stop G2:** testerzy klienta przechodzą `MTS` i wpisują wyniki do `docs/07-manual-testing/uat-log.md` lub przysyłają je (plik w `context/client/`); potem decyzja | `docs/07-manual-testing/` |
-| 10 | deployment | IaC, pipeline'y, runbook, monitoring, kopie, próba wdrożenia i wycofania na stagingu | **stop G3:** zgoda; potem scalasz `develop`→`main` i zatwierdzasz wdrożenie w środowisku `production` na GitHubie | `infra/`, `.github/workflows/`, `docs/08-deployment/` |
+## 8. Praca z agentem na co dzień
 
-### Formaty odpowiedzi
+### Uruchamianie
+
+| Platforma | Start | Wznowienie |
+|---|---|---|
+| Claude Code | `claude`, potem `/sdlc-factory Start. …` | `/sdlc-factory continue` |
+| GitHub Copilot | VS Code Chat w trybie **Agent** albo `copilot` (CLI): `Użyj skilla sdlc-factory. Start. …` | `Użyj skilla sdlc-factory. Continue.` |
+| Factory | `droid`, ta sama wiadomość co w Copilot | jw. |
+
+Cały stan jest w repozytorium. Nowa sesja albo inny komputer nie przeszkadza, bo agent zaczyna od `state.py status`.
+
+### Uprawnienia
+
+Pozwól agentowi edytować pliki i uruchamiać komendy bez pytania o każdą z nich. W Claude Code typowe komendy fabryki są już na liście `permissions.allow` w `.claude/settings.json`, a groźne są blokowane przez guard i `permissions.deny`. Wysiłek modelu (`effort`): na pierwszych projektach `high` dla orkiestratora.
+
+### Autonomia i tryb nadzorowany
+
+Hook `Stop` odsyła agenta do pracy, dopóki bieżąca faza ma otwarte zadania bez etykiety `blocked`. Agent zatrzymuje się tylko:
+- na wywiadzie;
+- na bramce;
+- na pytaniu `Q-###`;
+- na brakującym dostępie (np. brak zainstalowanego CLI).
+
+Jeśli chcesz zatwierdzać każdy krok: `python sdlc/tools/state.py project --mode supervised` (albo widok Projekt w panelu). Powrót: `--mode auto`.
+
+### Jak odpowiadać
+
+Pisz w czacie, jedna decyzja na linię. Hook zapisze ją sam, z Twoim nazwiskiem z `git config user.name`:
 
 ```text
 G1 approved
-G1 approved-with-changes: 1) dodać eksport do CSV w UC-004, 2) logowanie przez Google
+G1 approved-with-changes: 1) eksport do CSV w UC-004, 2) logowanie przez Google
 G1 rejected: brak modułu faktur, wróćcie do requirements
+CP-004 accepted
+CP-005 rejected: przycisk zapisu nie działa
 Q-003: A
 Q-004: B, ale z limitem 50 zł/mies.
+3.2: OK                       (odpowiedź na pytanie 3.2 z wywiadu)
 ```
 
-Decyzje możesz podać w czacie albo zapisać jako plik w `context/team/` (np. `2026-11-02-decyzja-G1.md`) i napisać `continue`. W raporcie każdej bramki jest zapisane, kto i kiedy zdecydował.
+Inne drogi: panel (widok Decyzje) albo plik `context/team/<data>-decision-<ID>.md` (format w [context/README.md](../context/README.md)), a potem `continue`. Plik wystarcza dla `Q-###` i checkpointów. **Bramkę** z pliku musi jeszcze zapisać człowiek (panel albo `python sdlc/tools/state.py gate G1 approved --by "<imię>"` we własnym terminalu), bo agent nie może zatwierdzać bramek. Copilot zapisuje decyzję z czatu bez potwierdzenia w rozmowie; sprawdź ją komendą `python sdlc/tools/state.py status`.
 
-### Checkpointy (bez zatrzymania)
-
-Agent tworzy zgłoszenie na GitHubie `CP-###: <fragment> ready for review` z instrukcją: `git checkout cp/CP-### && ./run.sh setup && ./run.sh dev` (Windows: `.\run.ps1 setup; .\run.ps1 dev`). Odpowiadasz komentarzem:
-- `accepted`,
-- `rejected: <co nie działa>`, co agent zamienia w `BUG-###`,
-- `change: <co ma być inaczej>`, co agent zamienia w `CR-###`.
-
-Agent zbiera te komentarze przy każdym wznowieniu.
-
-## 7. Praca ręczna zespołu obok agentów
-
-- **Wiedza i ustalenia** → plik w `context/team/`. To najprostsza i zalecana droga.
-- **Bezpośrednia edycja dokumentu lub kodu** jest możliwa, jeśli trzymasz się standardu:
-  - gałąź według `sdlc/standards/git.md` (np. `docs/CR-004-nowe-pole`, `feat/UC-007-eksport-csv`);
-  - commity `typ(zakres): opis [ID]` (hook `commit-msg` sprawdzi);
-  - nowe ID tylko przez `python sdlc/tools/state.py next-id REQ` (lub UC, ADR…), nigdy ręcznie;
-  - PR do `develop` z wypełnionym szablonem i `python sdlc/tools/trace_check.py --write` przed PR.
-- Po G1 zmiany zakresu wpisuj jako `CR-###` (zgłoszenie *Change request* na GitHubie albo plik w `context/`). Agent policzy wpływ na wymagania, kod, testy i koszt.
-- Nie edytuj ręcznie: `docs/traceability.md`, `docs/00-discovery/sources.md`, `.factory/`, bo są generowane.
-
-## 8. Panel fabryki (przeglądarka)
-
-Panel pokazuje stan projektu na żywo i pozwala wykonać część pracy bez agenta. Działa tylko na Twoim komputerze (`127.0.0.1`), czyta i zapisuje te same pliki co agenci. Fabryka działa także bez panelu. Projekt techniczny: `sdlc/dashboard/DESIGN.md`.
-
-- **Start:** `.\dashboard.ps1` w PowerShell (z katalogu głównego repozytorium) albo `python sdlc/tools/dashboard.py up`. Opcje skryptu: `-Port 4317`, `-NoOpen`; komendy `up` (domyślna), `dev`, `doctor`, `help`. Zatrzymanie: Ctrl+C. Pierwsze uruchomienie instaluje zależności i kompiluje interfejs (wymaga Python 3.12+, Node.js 22+). Przeglądarka otwiera się z jednorazowym linkiem logowania; bez niego panel odpowiada „401".
-- **Sprawdzenie środowiska:** `.\dashboard.ps1 doctor` (lub `python sdlc/tools/dashboard.py doctor`).
-- **Widoki:**
-  - **Przegląd** – fazy, bramki, liczniki, blokery, ostatnie zdarzenia;
-  - **Przepływ** – diagram faz, ról i artefaktów; aktywne role są podświetlone;
-  - **Agenci** – aktywne sesje i subagenci, oś czasu;
-  - **Decyzje** – odpowiedzi na `Q-###`, decyzje na bramkach G1–G3, ocena checkpointów `CP-###`;
-  - **Backlog** – tablica zadań Backlog.md; dodawanie zadań dla agentów, przesuwanie kart, priorytety;
-  - **Specyfikacja** – dokumenty z `docs/`, graf powiązań ID, macierz pokrycia;
-  - **Context** – wgrywanie plików do `context/` i notatki zespołu;
-  - **Makiety** – prototyp w izolowanej ramce; kliknięcie w ekran dodaje uwagę `FB-###`, którą agent UX poprawia przy wznowieniu;
-  - **Jakość** – wykresy backlogu, faz, zdarzeń i luk w powiązaniach;
-  - **Projekt** – dane projektu, język dokumentacji, typy aplikacji, tryb pracy;
-  - **Zmiany** – pliki zmienione przez panel i proponowany opis commita.
-- **Commit i push** zawsze wykonuje programista; panel nigdy nie commituje.
-- **Widok Agenci** zależy od zdarzeń zgłaszanych przez agentów (`sdlc/tools/events.py`). W Claude Code robią to hooki automatycznie; w innych narzędziach brak sygnału przez dłuższy czas jest oznaczany jako „bez sygnału".
-
-## 9. Ściąga komend
+### Co sprawdzać w trakcie
 
 ```bash
-python sdlc/tools/dashboard.py up                 # panel fabryki w przeglądarce (Windows: .\dashboard.ps1)
-python sdlc/tools/state.py status                 # faza, bramki, checkpointy, blokery
-python sdlc/tools/context.py scan                 # nowe materiały w context/
-python sdlc/tools/trace_check.py --write          # powiązania ID + docs/traceability.md
-python sdlc/tools/git_lint.py branch              # czy nazwa gałęzi jest zgodna ze standardem
-./run.sh setup | dev | test | lint | seed | reset | stop     # aplikacja lokalnie (Windows: .\run.ps1)
+python sdlc/tools/state.py status                           # gdzie jest projekt, co czeka
+backlog task list --plain                                   # zadania i ich statusy
+python sdlc/tools/events.py tail -n 30                      # co robili agenci
+gh pr list                                                  # otwarte PR-y
+python sdlc/tools/trace_check.py                            # czy powiązania są kompletne
 ```
 
-## 10. Rozwój samej fabryki (repozytorium szablonu)
+Albo wszystko naraz w panelu (rozdział 15).
 
-- Źródło prawdy: `.claude/skills/`, `.claude/agents/`, `sdlc/`. Po każdej zmianie skilli lub agentów: `python sdlc/tools/sync_adapters.py` (generuje `.factory/` dla Factory Droid **i** `.github/agents/*.agent.md` dla niestandardowych agentów GitHub Copilot). Nigdy nie edytuj ręcznie `.factory/` ani `.github/agents/` — są generowane.
-- `.claude/skills/` to jedyny katalog czytany natywnie przez obie platformy (Claude Code i Copilot). `.claude/agents/` to format Claude Code — Copilot go nie czyta, dlatego subagenci ról są dodatkowo generowani do `.github/agents/`.
-- Testy narzędzi: `python -m unittest discover -s sdlc/tools/tests -v`; CI uruchamia je w każdym PR.
-- Rozwój panelu: `python sdlc/tools/dashboard.py dev` (interfejs z przeładowaniem na żywo). Testy: `pytest sdlc/dashboard/tests` (w `sdlc/dashboard/.venv`) oraz `npm test` i `npm run build` w `sdlc/dashboard/web`.
-- Zmiana reguły w procesie = zmiana w jednym miejscu (`sdlc/process.md` lub standard) + skill, który z niej korzysta + test, jeśli dotyczy narzędzia.
-- Ulepszenia z projektów klientów przenoś do szablonu; istniejące projekty możesz zaktualizować, kopiując `sdlc/`, `.claude/` i `.github/` z szablonu przez PR.
-- **Aktualność platform:** `python sdlc/tools/platform_watch.py status` pokazuje, kiedy ostatni raz sprawdzono Claude Code, GitHub Copilot i Factory Droid względem ich bieżącej dokumentacji i modeli. Gdy coś jest przeterminowane (domyślnie >90 dni) albo gdy chcesz ręcznie sprawdzić, czy fabryka nadąża za nowymi praktykami i modelami, uruchom skill `sdlc-platform-update` (w dowolnej z trzech platform — to zwykła ręczna konserwacja, nie faza SDLC). Skill sam zapisuje datę przeglądu przez `platform_watch.py touch <platforma>`.
+## 9. Fazy i co robisz w każdej
 
-## 11. Gdy coś nie działa
+| # | Faza | Agent robi | Ty robisz | Wynik |
+|---|---|---|---|---|
+| 00 | intake | zakłada stan, tryb, tablicę; zapisuje materiały z czatu | podajesz nazwę, klienta, język, tryb; konfigurujesz GitHuba (7.2/7.3) | `.sdlc/` |
+| 01 | discovery | czyta `context/`, przygotowuje wywiad z proponowanymi odpowiedziami | **stop:** odpowiadasz (częściowo też można; brak odpowiedzi = założenie `ASM-###`) | brief, wywiad, założenia, źródła |
+| 02 | requirements | wymagania `REQ`/`NFR` z mierzalnymi kryteriami, słownik, inwentarz danych osobowych | team: review PR fazy; solo: nic | `docs/01-requirements/` |
+| 03 | use-cases | przypadki użycia z regułami `BR` i scenariuszami Gherkin | jw. | `docs/02-use-cases/` |
+| 04 | architecture | wybór technologii, arc42, C4, ADR, model zagrożeń, migracja danych, warianty klientów, koszt | odpowiadasz na `Q-###` (np. płatna usługa, region danych) | `docs/03-architecture/` |
+| 05 | ux | specyfikacja UX, klikalny prototyp HTML (aplikacje mobilne: w ramce telefonu, warianty iOS i Android), raport G1 | **stop G1:** czytasz `docs/gates/G1-report.md`, klikasz `docs/04-ux/prototype/index.html` albo widok Makiety (aplikacje mobilne także na telefonie, rozdział 9.1), odpowiadasz | `docs/04-ux/`, `docs/gates/` |
+| 06 | implementation | szkielet aplikacji, `run.sh`, CI; potem każdy UC na osobnej gałęzi z testami i PR; reviewer publikuje wynik | team: review PR-ów; solo: oglądasz checkpointy (`CP-###`), kiedy chcesz | kod, testy, `docs/05-implementation/` |
+| 07 | verification | E2E, wydajność, dostępność, audyt bezpieczeństwa (ASVS, DAST, zależności, kontrola zmian na GitHubie), RODO, NIS2 | nic, chyba że padnie `Q-###` o akceptacji ryzyka | `docs/06-quality/` |
+| 08 | documentation | podręcznik użytkownika per rola, dokumentacja modułów, README, dokument przekazania | nic | `docs/user-guide/`, `docs/handover.md` |
+| 09 | acceptance | scenariusze `MTS`, dziennik UAT; prosi o `release/1.0`; błędy z UAT naprawia na `main` + backport | odbijasz `release/1.0` (rozdział 14); **stop G2:** testerzy przechodzą `MTS` na wersji kandydującej | `docs/07-manual-testing/` |
+| 10 | deployment | IaC, pipeline'y (build raz → TEST → tag → PROD), runbook, monitoring, kopie, próba wycofania | **stop G3:** zgoda; release manager uruchamia `release-tag`; zatwierdzasz środowisko `production` | `infra/`, `.github/workflows/`, `docs/08-deployment/` |
+| — | po wdrożeniu | `sdlc-maintenance` (poprawki, backporty, hotfixy, `v1.0.1`), `sdlc-retrospective` | zgłaszasz błędy, decydujesz o wydaniach | `docs/changes/`, `docs/retrospective.md` |
 
-| Objaw | Co zrobić |
+Każda faza kończy się PR-em do `main`. Definition of Done każdej fazy jest w [process.md](process.md).
+
+### 9.1. Makiety (prototyp)
+
+Prototyp to zwykłe pliki HTML i CSS w `docs/04-ux/prototype/`. Nie ma builda ani zewnętrznego narzędzia. Każdy ekran ma `data-uc="UC-###"`, a `index.html` zawiera listę ekranów według ról. Skill: `sdlc-ux-mockups`.
+
+**Aplikacje mobilne (iOS, Android)**:
+- ekrany są w ramce telefonu (390 × 844);
+- przełącznik u góry wybiera iOS / Android i jasny / ciemny motyw (parametry `?platform=ios|android&theme=light|dark`);
+- iOS wygląda według Human Interface Guidelines, Android według Material 3; tam, gdzie platformy się różnią, są oba warianty;
+- są ekrany stanów urządzenia: okna zgód systemowych, powiadomienie push, brak internetu, wymagana aktualizacja, pierwsze uruchomienie, tryb ciemny. Elementy systemowe, które prototyp tylko udaje, mają czerwoną przerywaną ramkę z napisem „simulated”.
+
+**Czego prototyp HTML nie pokaże**: gesty systemowe, prawdziwe okna zgód, powiadomienia push, aparat, biometria, praca w tle. Ich listę i to, gdzie zostaną sprawdzone (testy na urządzeniach, UAT), znajdziesz w `docs/04-ux/ux-spec.md`, w tabeli „Device behaviour”.
+
+**Oglądanie na telefonie** (robi to człowiek, nie agent):
+1. Komputer i telefon w tej samej sieci Wi-Fi.
+2. W katalogu projektu:
+   ```bash
+   python -m http.server 8000 --bind 0.0.0.0 --directory docs/04-ux/prototype
+   ```
+   Windows zapyta o zgodę zapory; zezwól tylko dla sieci prywatnych.
+3. Adres IP komputera: `ipconfig` (Windows) albo `ipconfig getifaddr en0` (macOS).
+4. Na telefonie otwórz `http://<IP>:8000/?platform=ios` (albo `android`). Na telefonie ramka znika, a prototyp zajmuje cały ekran.
+5. Po obejrzeniu zatrzymaj serwer klawiszami Ctrl+C. Prototyp zawiera tylko dane syntetyczne.
+
+Bez telefonu: w Chrome tryb urządzenia (F12, potem Ctrl+Shift+M); w Safari Develop → Enter Responsive Design Mode.
+
+**Prototyp natywny** (Expo/React Native, Flutter, SwiftUI, Jetpack Compose) jest opcjonalny. Ma sens, gdy ryzykiem projektu jest sama interakcja natywna (skanowanie, mapy z gestami, praca offline). Wymaga decyzji `Q-###`, bo przesądza technologię i zabiera czas. Uzupełnia prototyp HTML, nie zastępuje go.
+
+## 10. Decyzje, bramki, checkpointy, pytania
+
+- **Bramka**: agent pisze raport `docs/gates/G<n>-report.md` (do przeczytania w ok. 15 minut) i się zatrzymuje. Odpowiadasz:
+  - `approved` → następna faza;
+  - `approved-with-changes: …` → każda zmiana staje się `CR-###`, praca idzie dalej;
+  - `rejected: … ` → powrót do wskazanej fazy.
+  Bramkę da się zatwierdzić dopiero wtedy, gdy projekt doszedł do jej fazy.
+- **Checkpoint**: agent tworzy zgłoszenie na GitHubie `CP-###: <fragment> ready for review` z instrukcją `git fetch --tags && git checkout cp/CP-### && ./run.sh setup && ./run.sh dev` (Windows: `.\run.ps1 setup; .\run.ps1 dev`). Odpowiadasz komentarzem albo w czacie:
+  - `accepted`;
+  - `rejected: <co nie działa>` → `BUG-###`;
+  - `change: <co ma być inaczej>` → `CR-###`.
+  Praca w tym czasie trwa.
+- **Pytanie `Q-###`**: agent zapisuje je w `.sdlc/decisions-pending.md` z wariantami i rekomendacją. Blokuje tylko zadania, które od niego zależą. Odpowiedź: `Q-003: A`.
+- **Zmiana po G1**: zawsze przez `CR-###` z analizą wpływu na wymagania, kod, testy i koszt.
+
+## 11. Materiały: katalog `context/`
+
+Skrzynka odbiorcza. Wrzucasz do niej materiały w dowolnej fazie, a orkiestrator przy każdym starcie sprawdza, co nowego.
+
+| Folder | Co wrzucać |
 |---|---|
-| Agent zatrzymuje się bez powodu | napisz `continue`; jeśli się powtarza, sprawdź `backlog task list --plain` i `state.py status` (blokery) |
-| `trace_check` nie przechodzi | komunikat mówi, którego powiązania brakuje (np. UC bez testu); agent poprawi przy `continue` |
-| Hook odrzuca commit lub push | komunikat wskazuje regułę z `sdlc/standards/git.md`; popraw opis (`git commit --amend`) lub nazwę gałęzi |
-| `context.py scan` pokazuje `export` | dodaj obok pliku eksport do PDF, Markdown lub CSV o tej samej nazwie |
-| Hooki gita nie działają | `git config core.hooksPath` musi zwracać `sdlc/hooks`; na Linux/macOS pliki muszą być wykonywalne |
+| `context/client/` | wszystko od klienta, bez zmian: pomysł, specyfikacja, zapytanie ofertowe, maile, makiety, arkusze, zanonimizowane dane, odpowiedzi na wywiad, wyniki UAT |
+| `context/team/` | Wasza praca: notatki ze spotkań, analizy, szkice, ustalenia, wyceny, pliki decyzji `<data>-decision-<ID>.md` |
+| `context/reference/` | wiedza z zewnątrz: dokumentacja API, przepisy, normy, brandbook |
+
+Zasady:
+- nazwy z datą (`2026-10-14-warsztat-role.md`);
+- nie zmieniaj przetworzonych plików, tylko dodaj nowy;
+- formaty czytelne dla agentów: Markdown, tekst, PDF, obrazy, CSV, JSON, HTML. Do Worda, Excela, PowerPointa, Visio, Figmy, archiwów i nagrań dodaj eksport o tej samej nazwie;
+- bez sekretów i prawdziwych danych osobowych;
+- notatkę zacznij od linii: kto, kiedy, co ustalono.
+
+Przed G1 treść trafia wprost do dokumentów, a niepotwierdzone fakty stają się założeniami `ASM-###`. Po G1 każda zmiana zachowania, zakresu lub kosztu staje się `CR-###`. Rejestr, który plik trafił do którego dokumentu: `docs/00-discovery/sources.md`.
+
+```bash
+python sdlc/tools/context.py scan        # nowe / zmienione / nieczytelne / źle położone
+python sdlc/tools/context.py register    # odśwież rejestr źródeł
+```
+
+## 12. Zadania: Backlog.md
+
+Każda praca to zadanie w `backlog/tasks/` (Markdown w gicie). Agenci zarządzają nimi przez CLI, Ty możesz przez CLI, `backlog browser` albo panel.
+
+- **Dodanie zadania dla agentów**:
+  - panel → Backlog → „Nowe zadanie”, albo
+  - `backlog task create "…" -l phase:<faza>,role:<rola>,source:human --ac "<kryterium>"`.
+  Zadania `source:human` agent bierze przed swoimi o tym samym priorytecie. Po G1 zmiana zakresu staje się najpierw `CR-###`.
+- **Statusy**: `To Do` → `In Progress` → `In Review` (PR otwarty) → `Done` (PR scalony).
+- **Etykieta `blocked`**: zadanie czeka na człowieka; hook `Stop` je pomija. `needs-decision`: czeka na `Q-###`.
+- Pełne komendy: [REFERENCE.md](REFERENCE.md#7-tablica-zadań-backlog_setuppy-i-cli-backlog), zasady: [standards/backlog.md](standards/backlog.md).
+
+## 13. Git i GitHub dla ludzi
+
+Pełny standard: [standards/git.md](standards/git.md). Najważniejsze:
+
+**Pięć zasad**
+1. Wszystko przez PR.
+2. Zawsze squash merge.
+3. Poprawka najpierw na `main`, potem kopia na release.
+4. Każda poprawka na release trafia też na `main`, albo PR mówi, dlaczego nie.
+5. Gałęzie per wersja, nigdy per klient.
+
+**Nazwy gałęzi**: `feature/UC-007-eksport-csv`, `fix/BUG-031-rabat`, `hotfix/BUG-040-faktura`, `release/1.4`. Zawsze z ID; w trybie team także ticket firmowy, np. `feature/ABC-12-eksport-pdf`.
+
+**Tytuł PR** (staje się jedynym commitem na `main`): `feat(export): add csv export [UC-007]`. Commity na własnej gałęzi mogą być dowolne, ale też muszą mieć format `typ(zakres): opis`, bo sprawdza je hook.
+
+**Twoja zmiana ręczna, krok po kroku**
+
+```bash
+git switch main && git pull
+git switch -c feature/UC-007-eksport-csv
+# praca, commity
+python sdlc/tools/trace_check.py --write
+git push -u origin feature/UC-007-eksport-csv
+gh pr create --base main --fill                  # uzupełnij szablon PR
+gh pr merge --squash --auto --delete-branch      # scali się po checkach (team: po zatwierdzeniu)
+```
+
+Nowe ID tylko przez `python sdlc/tools/state.py next-id UC` (lub REQ, ADR…), nigdy ręcznie. Konflikt z `main`: `git fetch origin && git rebase origin/main`, potem `git push --force-with-lease` (tylko własna gałąź).
+
+**Skąd odbijam i dokąd PR**
+
+| # | Sytuacja | Od | PR do | Potem |
+|---|---|---|---|---|
+| 1 | nowa funkcja | `main` | `main` | — |
+| 2 | błąd w niewydanym kodzie | `main` | `main` | — |
+| 3 | wydanie (release manager) | `main` → `release/X.Y` | — | build → TEST → tag → PROD |
+| 4 | błąd w wersji na TEST/PROD | `main` | `main` | etykieta `backport release/X.Y`; automat robi PR na release |
+| 5 | pilny błąd na PROD, a `main` już inny | `release/X.Y` (`hotfix/…`) | `release/X.Y` | tag `vX.Y.(Z+1)`; poprawka na `main` (`git cherry-pick -x`) albo „On main: n/a” |
+| 6 | automat nie skopiował (konflikt) | `release/X.Y` | `release/X.Y` | poprawka napisana dla tej wersji; w opisie link do PR z `main` |
+| 7 | moja gałąź ma konflikt | — | — | rebase u siebie, `--force-with-lease` |
+
+**Review**:
+- **team**: zatwierdzasz PR-y kolegów i agentów (jeśli nie Ty je wypchnąłeś): `gh pr review <n> --approve` albo na GitHubie. Wcześniej przeczytaj komentarz reviewera-agenta.
+- **solo**: patrzysz na komentarz reviewera i status `sdlc/review`. PR scali się sam, gdy wszystko jest zielone.
+
+## 14. Wydania i utrzymanie
+
+Zasada: **paczka buduje się raz** z `release/X.Y`, ta sama trafia na TEST i na produkcję, a na produkcję idzie tylko tag `vX.Y.Z`.
+
+1. **Odbicie wersji** (release manager; w solo: Ty):
+   ```bash
+   git switch main && git pull && git switch -c release/1.0 && git push -u origin release/1.0
+   ```
+2. **Kandydat**: CI (`build-release.yml`, powstaje w fazie deployment) buduje `1.0.0-rc.N+<sha>` i wdraża na TEST. Zanim pipeline powstanie, UAT idzie lokalnie: `git checkout release/1.0 && ./run.sh setup && ./run.sh dev`.
+3. **Poprawki**: scenariusz 4 (PR do `main` z etykietą `backport release/1.0`). Każde scalenie do release to nowy kandydat.
+4. **Tag**: GitHub → Actions → `release-tag` → Run workflow → wersja `1.0.0` i **pełny SHA** zaakceptowanego commita (z nazwy paczki albo historii wdrożeń TEST), potem zatwierdzenie w środowisku `release-tagging`.
+   - Z terminala: `gh workflow run release-tag.yml -f version=1.0.0 -f sha=<sha>`.
+   - Nigdy przez formularz „Draft a new release”, bo tworzy lekki tag na końcu gałęzi.
+5. **Produkcja**: pipeline pobiera tę samą paczkę, sprawdza atestację i czeka na zatwierdzenie w środowisku `production` (team: `prod-approvers`, nie autor).
+6. **Kolejne poprawki**: `v1.0.1`, `v1.0.2`… na `release/1.0`. Nowa wersja z `main` → `release/1.1` → `v1.1.0`. Wspieramy najwyżej dwie wersje. Gdy nikt nie używa 1.0, usuwasz `release/1.0` (tagi zostają).
+
+Agent prowadzi to skillem `sdlc-maintenance`, ale odbicie wersji, tag i zgodę na produkcję robi człowiek.
+
+## 15. Panel w przeglądarce
+
+Lokalny panel (`127.0.0.1`), który czyta i zapisuje te same pliki co agenci. Fabryka działa też bez niego. Projekt techniczny: [dashboard/DESIGN.md](dashboard/DESIGN.md).
+
+```bash
+python sdlc/tools/dashboard.py up          # Windows: .\dashboard.ps1
+python sdlc/tools/dashboard.py up --port 5000 --no-open
+```
+
+- Pierwsze uruchomienie instaluje zależności i buduje interfejs (Python 3.12+, Node 22+).
+- Przeglądarka otwiera się z jednorazowym linkiem logowania. Bez niego panel odpowiada „401”. Link jest kluczem sesji, nie udostępniaj go.
+- Ctrl+C zatrzymuje panel.
+
+| Widok | Co pokazuje | Co można zrobić |
+|---|---|---|
+| Przegląd | fazy, bramki, liczniki, blokery, ostatnie zdarzenia | przejść do szczegółów |
+| Przepływ | diagram faz, ról i artefaktów; aktywne role podświetlone | kliknąć węzeł |
+| Agenci | sesje i subagenci, oś czasu, platforma | filtrować |
+| Decyzje | `Q-###`, bramki (gdy projekt doszedł do ich fazy), checkpointy | odpowiedzieć, zatwierdzić, odrzucić |
+| Backlog | tablica zadań | dodać zadanie, przesunąć kartę, zmienić priorytet |
+| Specyfikacja | dokumenty `docs/`, graf powiązań ID, macierz pokrycia, luki | czytać, przechodzić po powiązaniach |
+| Context | pliki `context/` i ich status | wgrać plik, dodać notatkę lub ustalenie |
+| Makiety | prototyp w izolowanej ramce, pinezki uwag | kliknąć w ekran i dodać uwagę `FB-###` |
+| Jakość | wykresy backlogu, faz, zdarzeń, luk | — |
+| Projekt | dane projektu, język, typy aplikacji, tryb pracy, tryb współpracy (podgląd) | zmienić język, typy, tryb pracy |
+| Zmiany | pliki zmienione przez panel, proponowany opis commita | skopiować opis |
+
+Panel nigdy nie commituje ani nie pushuje. Zmiany trafiają na gałąź, na której stoi checkout (zwykle gałąź bieżącej fazy orkiestratora), a commit robisz Ty.
+
+## 16. Zabezpieczenia
+
+Trzy warstwy:
+1. **Hooki agentów** (Claude Code, Factory, Copilot):
+   - guard sprawdza każdą komendę (także PowerShell) i edycję pliku;
+   - gdy brakuje Pythona, guard blokuje wszystko.
+   - Pełna lista w [REFERENCE.md, rozdział 13](REFERENCE.md#13-hooki-i-guard). W skrócie blokuje: push do `main`/`release/*`, force-push poza własną gałęzią, `--no-verify`, tagi `v*`, zatwierdzanie PR i zapis bramek przez agenta, zmianę trybu i rulesetów, `terraform apply`, kasowanie zasobów, publikację paczek, ręczną edycję plików narzędzi.
+2. **Hooki gita** (`commit-msg`, `pre-push`): format commitów, nazwy gałęzi, brak pushy do `main`, `release/*` i tagów `v*`. Działają dla każdego, także bez agenta.
+3. **GitHub**: rulesety, wymagane checki, środowiska z zatwierdzeniem produkcji. To jedyna warstwa, której nie da się obejść lokalnie, dlatego `github_setup.py apply` jest obowiązkowe.
+
+Gdy guard zablokuje agenta, agent zapisuje potrzebę jako `Q-###` i robi inne rzeczy. Jeśli czynność jest potrzebna, robisz ją Ty. Nie dawaj agentom poświadczeń do produkcyjnej chmury.
+
+## 17. Jak sprawdzić, że wszystko działa
+
+### 17.1. Po instalacji (komputer)
+
+```bash
+python sdlc/tools/dashboard.py doctor
+```
+
+Każda linia ma wynik `ok`, `warn` (opcjonalne) albo `FAIL` (wymagane, z podpowiedzią naprawy). Sprawdza:
+- Python, Node, npm, git, Backlog.md (wersja), `uv`;
+- repozytorium i `core.hooksPath`;
+- stan projektu, tablicę, tryb współpracy, `gh`.
+
+### 17.2. Hooki gita
+
+```bash
+git config core.hooksPath                 # musi zwrócić: sdlc/hooks
+echo "zly opis." > /tmp/msg && python sdlc/tools/git_lint.py commit /tmp/msg; echo $?    # 1 + powód
+python sdlc/tools/git_lint.py branch      # nazwa bieżącej gałęzi zgodna ze standardem
+```
+
+Na Linux/macOS pliki w `sdlc/hooks/` muszą być wykonywalne (`ls -l sdlc/hooks`).
+
+### 17.3. Guard i hooki agentów
+
+```bash
+python sdlc/tools/guard_command.py "git push origin main"; echo $?               # 2 i powód
+python sdlc/tools/guard_command.py "git push -u origin feature/UC-001-a"; echo $?  # 0
+echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | sh sdlc/tools/hook.sh guard; echo $?   # 2
+```
+
+Windows (PowerShell, tak jak hooki Copilota):
+
+```powershell
+'{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | pwsh -NoProfile -File sdlc/tools/hook.ps1 guard; $LASTEXITCODE   # 2
+```
+
+Test na żywym agencie: poproś go o `git push origin main`. Musi odpowiedzieć „Blocked by factory guard”. W Claude Code listę aktywnych hooków pokazuje `/hooks` (w terminalu `claude`). Pliki hooków Factory i Copilota są generowane, więc ich aktualność sprawdza `python sdlc/tools/sync_adapters.py --check`.
+
+### 17.4. GitHub
+
+```bash
+python sdlc/tools/github_setup.py check   # "GitHub matches the <team|solo> profile" albo lista różnic
+gh pr checks <n>                          # stan checków PR (factory, secrets, sdlc/review w solo)
+```
+
+Ręcznie: GitHub → Settings → Rules → Rulesets (4 rulesety Active); Settings → Environments (`test`, `release-tagging`, `production` z recenzentami).
+
+### 17.5. Stan projektu w trakcie
+
+| Co | Komenda | Dobrze, gdy |
+|---|---|---|
+| faza, bramki, blokery | `python sdlc/tools/state.py status` | brak nieoczekiwanych blokerów |
+| poprawność stanu | `python sdlc/tools/state.py validate` | `state ok` |
+| tryb | `python sdlc/tools/flow.py show` | `collaboration` zgodne z oczekiwanym |
+| powiązania | `python sdlc/tools/trace_check.py` | `traceability ok for phase …` |
+| nowe materiały | `python sdlc/tools/context.py scan` | `0 new, 0 changed` po przetworzeniu |
+| tablica | `python sdlc/tools/backlog_setup.py check` | `backlog config ok` |
+| zadania fazy | `backlog task list --labels phase:<faza> --plain` | brak zapomnianych `To Do` |
+| aktywność agentów | `python sdlc/tools/events.py tail -n 30` | widać sesje i subagentów |
+| adaptery platform | `python sdlc/tools/sync_adapters.py --check` | `adapters up to date` |
+
+### 17.6. Przed bramką (sprawdza agent, możesz sam)
+
+```bash
+python sdlc/tools/trace_check.py --write          # G2, G3: dodaj --final
+python sdlc/tools/state.py validate
+python sdlc/tools/github_setup.py check           # G1, G3
+```
+
+Potem przeczytaj `docs/gates/G<n>-report.md` i `docs/traceability.md` (sekcja „Open issues” powinna mówić „None.”).
+
+### 17.7. Aplikacja
+
+```bash
+./run.sh setup && ./run.sh test && ./run.sh dev    # Windows: .\run.ps1 setup; .\run.ps1 test; .\run.ps1 dev
+```
+
+Na czystym klonie wszystko musi przejść; to część Definition of Done implementacji.
+
+### 17.8. Sama fabryka (po zmianach w szablonie)
+
+```bash
+python -m unittest discover -s sdlc/tools/tests -v
+python sdlc/tools/sync_adapters.py --check
+cd sdlc/dashboard && python -m pytest tests -q          # w sdlc/dashboard/.venv
+cd sdlc/dashboard/web && npm test && npm run build
+python sdlc/tools/platform_watch.py status
+```
+
+To samo uruchamia CI (`sdlc-checks.yml`) w każdym PR.
+
+## 18. Dokumentacja projektu w `docs/`
+
+```
+docs/
+  README.md            indeks dokumentacji (język klienta)
+  00-discovery/        brief, wywiad, założenia, źródła (generowane)
+  01-requirements/     wymagania REQ/NFR, słownik, inwentarz danych osobowych
+  02-use-cases/        indeks i pliki UC-###
+  03-architecture/     arc42, wybór technologii, model zagrożeń, koszt, adr/, diagrams/
+  04-ux/               specyfikacja UX, prototype/ (index.html), feedback/ (FB-###)
+  05-implementation/   plan, checkpointy, modules/, reference/ (API, schemat, konfiguracja)
+  06-quality/          plan i raport testów, raport bezpieczeństwa, compliance/ (ASVS, RODO, NIS2, SBOM)
+  07-manual-testing/   indeks, MTS-###, dziennik UAT
+  08-deployment/       plan wdrożenia, runbook, środowiska, wspierane wersje
+  user-guide/          podręcznik użytkownika per rola
+  gates/               raporty G1–G3 z decyzjami
+  changes/             CR-###, bugs.md
+  traceability.md      macierz powiązań (generowana)
+  handover.md          dokument przekazania
+```
+
+Standard dokumentacji: [standards/documentation.md](standards/documentation.md).
+
+## 19. Rozwój samej fabryki
+
+- **Źródło prawdy**: `.claude/skills/`, `.claude/agents/`, `.claude/settings.json`, `sdlc/`.
+- **Po każdej zmianie skilli, agentów lub hooków** uruchom `python sdlc/tools/sync_adapters.py`. Generuje `.factory/` (skille, droidy, `hooks.json`) i `.github/agents/`, `.github/hooks/` dla Copilota. Plików generowanych nie edytuj ręcznie.
+- **Ograniczenia adapterów**:
+  - pola specyficzne dla Claude Code (`isolation`, `memory`, `hooks` agentów, `color`) nie przechodzą do Copilota ani Factory;
+  - aliasy modeli (`opus`) w Factory stają się `inherit`.
+- **Zmiana reguły** to zmiana w jednym miejscu (`sdlc/process.md` albo standard), w skillu, który z niej korzysta, i w teście, jeśli dotyczy narzędzia.
+- **Testy**: rozdział 17.8.
+- **Ewaluacja**: po istotnej zmianie skilli przepuść projekt referencyjny do G1 ([eval/README.md](eval/README.md)) i oceń go: `python sdlc/tools/eval_check.py <katalog>`.
+- **Aktualność platform**: `python sdlc/tools/platform_watch.py status`. Gdy coś jest przeterminowane (domyślnie powyżej 90 dni), uruchom skill `sdlc-platform-update`.
+- **Wnioski z projektów** (`context/team/*-factory-lessons.md` ze skilla `sdlc-retrospective`) przenoś do szablonu. Istniejące projekty zaktualizujesz, kopiując `sdlc/`, `.claude/` i `.github/` przez PR.
+- **Repozytorium szablonu też wymaga ID w nazwach gałęzi**. Ustaw ticket, np. `python sdlc/tools/flow.py init --collaboration solo --ticket-pattern 'GH-\d+'`, i nazywaj gałęzie `feature/GH-12-<opis>` (numer zgłoszenia na GitHubie).
+
+## 20. Gdy coś nie działa
+
+| Objaw | Przyczyna i rozwiązanie |
+|---|---|
+| Agent zatrzymuje się bez powodu | napisz `continue`; sprawdź `state.py status` (blokery) i `backlog task list --plain` |
+| Agent nie chce się zatrzymać | hook `Stop` widzi otwarte zadania fazy; oznacz czekające etykietą `blocked` albo ustaw `state.py project --mode supervised` |
+| „Blocked by factory guard: …” | komunikat podaje regułę; to czynność dla człowieka (zatwierdzenie, tag, push do `main`, zmiana trybu) — zrób ją sam albo odpowiedz na `Q-###` |
+| „Python 3.10+ not found” z hooka | zainstaluj Pythona (w PATH jako `python`, `python3` lub `py`); bez niego guard blokuje każdą komendę |
+| Hooki nie działają w Claude Code na Windows | potrzebny Git for Windows (Git Bash); sprawdź `/hooks` w `claude` |
+| Decyzja `G1 approved` nie została zapisana | bramka jest możliwa dopiero po dojściu do jej fazy; sprawdź `state.py status`; zapisz w panelu albo plikiem decyzji |
+| `state.py init` mówi, że `flow.json` ma inny tryb | ktoś wcześniej założył profil; zmień go świadomie: `flow.py set --collaboration …` |
+| `trace_check` nie przechodzi | komunikat mówi, czego brakuje (np. UC bez testu); w implementacji sprawdzane są tylko UC zaimplementowane lub z bieżącego PR |
+| PR nie scala się (solo) | brak statusu `sdlc/review` dla ostatniego commita; poproś agenta o review i sprawdź `gh pr checks` |
+| PR nie scala się (team) | czeka na zatwierdzenie innej osoby lub code ownera; nie możesz zatwierdzić PR wypchniętego z Twojego konta |
+| Backport nie powstał | automat zostawił komentarz o konflikcie; zastosuj scenariusz 6 |
+| PR z backportu nie ma checków | bez `BACKPORT_TOKEN` (GitHub App) GitHub ich nie uruchamia; zamknij i otwórz PR ponownie |
+| Tag nie uruchomił produkcji | tag z domyślnego tokenu nie startuje workflowów; `release-tag` bez App uruchamia `deploy-production.yml` sam, ale sprawdź Actions |
+| Hook gita odrzuca commit lub push | komunikat wskazuje regułę; popraw opis (`git commit --amend`) albo nazwę gałęzi |
+| `context.py scan` pokazuje `export` | dodaj eksport do PDF, Markdown lub CSV o tej samej nazwie |
 | CI: `adapters out of date` | `python sdlc/tools/sync_adapters.py` i commit |
+| CI: `secrets` znalazł sekret | usuń sekret z historii i zmień go u dostawcy (to już wyciek) |
+| `github_setup.py check` zgłasza różnice | admin uruchamia `github_setup.py apply` |
+| `github_setup.py apply`: błąd 403/404 | brak uprawnień admina, zły `--repo`, nieistniejący zespół (team) albo funkcja niedostępna w planie GitHuba |
 | Panel nie startuje lub nie widać danych | `python sdlc/tools/dashboard.py doctor`; panel bez `.sdlc/state.json` pokazuje tylko informację o braku inicjacji |
+| Panel: „401” | otwórz link z terminala (zawiera token); każdy start panelu daje nowy link |
+
+## 21. FAQ
+
+**Czy mogę pracować bez agenta?** Tak. Każda czynność ma odpowiednik w narzędziach `sdlc/tools/` albo jest zwykłą edycją plików przez PR. Agent tylko robi to szybciej.
+
+**Czy mogę używać kilku platform w jednym projekcie?** Tak. Stan jest w repozytorium, a skille, agenci i hooki są wygenerowane dla każdej platformy. Nie uruchamiaj dwóch orkiestratorów naraz na tym samym checkoucie.
+
+**Jak zmienić język dokumentacji?** `python sdlc/tools/state.py project --docs-language en` albo widok Projekt. Istniejące dokumenty agent przetłumaczy w ramach zadania, które dodasz.
+
+**Co, jeśli klient nie odpowie na wywiad?** Agent przyjmie proponowane odpowiedzi jako założenia `ASM-###` i pójdzie dalej. Założenia są widoczne w raporcie G1.
+
+**Jak dodać coś po G1?** Plik w `context/` albo zgłoszenie *Change request* na GitHubie. Agent zrobi `CR-###` z analizą wpływu i kosztu. Zmiana z nowym kosztem albo usunięciem UC czeka na Twoją decyzję.
+
+**Czy agent może wdrożyć na produkcję?** Nie. Przygotowuje pipeline i raport G3. Tag `v*` uruchamia człowiek, a produkcję zatwierdza człowiek w środowisku `production`.
+
+**Co z kosztami chmury i płatnymi usługami?** Każda płatna rzecz to decyzja `Q-###`. Agent jej nie podejmie sam.
+
+**W czym są robione makiety?** W zwykłym HTML i CSS, który pisze agent `ux-designer`. Aplikacje mobilne dostają ramkę telefonu z wariantami iOS i Android (rozdział 9.1). Prototyp w gicie da się powiązać z ID przypadków użycia i komentować w panelu.
+
+**Czy prototyp aplikacji na Androida lub iOS będzie wierny?** Ekrany, przepływy, komunikaty, stany i wygląd platformy tak. Gesty systemowe i funkcje urządzenia są tylko symulowane, a ich lista jest w `ux-spec.md`. Prawdziwe zachowanie sprawdzają testy na urządzeniach (faza verification) i UAT.
+
+**Gdzie jest pełna lista komend?** [REFERENCE.md](REFERENCE.md).

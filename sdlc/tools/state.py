@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Manage the factory project state in .sdlc/state.json (stdlib only)."""
+"""Manage the factory project state in .sdlc/state.json (stdlib only).
+
+The state lives in the main checkout (sdlc/tools/paths.py), also when a tool runs in a subagent's
+worktree. Writes take a lock file and replace the file atomically, so parallel commands cannot
+hand out the same ID twice.
+"""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from events import emit_event
+from paths import SDLC_DIR, STATE_ROOT as ROOT
 
-ROOT = Path(__file__).resolve().parents[2]
-SDLC_DIR = ROOT / ".sdlc"
 STATE = SDLC_DIR / "state.json"
+LOCK = SDLC_DIR / ".state.lock"
 
 PHASES = [
     "intake", "discovery", "requirements", "use-cases", "architecture", "ux",
@@ -30,16 +39,52 @@ def now() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
+@contextlib.contextmanager
+def locked(timeout: float = 15.0) -> Iterator[None]:
+    """Exclusive lock for read-modify-write; a lock older than 60 s is treated as stale."""
+    SDLC_DIR.mkdir(exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - LOCK.stat().st_mtime > 60:
+                    LOCK.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                sys.exit(f"error: {LOCK.name} is held by another command; try again")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            LOCK.unlink()
+
+
+def mutating(fn: Callable[[argparse.Namespace], None]) -> Callable[[argparse.Namespace], None]:
+    def wrapper(a: argparse.Namespace) -> None:
+        with locked():
+            fn(a)
+    return wrapper
+
+
 def load() -> dict:
     if not STATE.exists():
-        sys.exit(f"error: {STATE.relative_to(ROOT)} not found; run: python sdlc/tools/state.py init --name <app> --client <client>")
+        sys.exit(f"error: {STATE.relative_to(ROOT)} not found; run: python sdlc/tools/state.py init "
+                 "--name <app> --client <client> --collaboration team|solo")
     return json.loads(STATE.read_text(encoding="utf-8"))
 
 
 def save(state: dict) -> None:
     state["updated"] = now()
     validate(state)
-    STATE.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = STATE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, STATE)
 
 
 def validate(state: dict) -> None:
@@ -59,6 +104,18 @@ def validate(state: dict) -> None:
         sys.exit("state invalid:\n  " + "\n  ".join(errors))
 
 
+def reached(state: dict, phase: str) -> bool:
+    return PHASES.index(state["phase"]) >= PHASES.index(phase)
+
+
+def collaboration() -> str:
+    try:
+        return json.loads((SDLC_DIR / "flow.json").read_text(encoding="utf-8")).get("collaboration", "?")
+    except (OSError, ValueError):
+        return "solo (default)"
+
+
+@mutating
 def cmd_init(a: argparse.Namespace) -> None:
     if STATE.exists() and not a.force:
         sys.exit("state already exists; use --force to overwrite")
@@ -76,6 +133,15 @@ def cmd_init(a: argparse.Namespace) -> None:
         "blockers": [],
     }
     state["phases"]["intake"] = {"status": "in-progress", "started": now()}
+    flow = subprocess.run([sys.executable, str(Path(__file__).with_name("flow.py")), "init",
+                           "--collaboration", a.collaboration], cwd=ROOT, capture_output=True, text=True, check=False)
+    if flow.returncode != 0:
+        if "already exists" not in flow.stderr + flow.stdout:
+            sys.exit(f"error: {(flow.stderr or flow.stdout).strip()}")
+        if collaboration() != a.collaboration:
+            sys.exit(f"error: .sdlc/flow.json already sets collaboration '{collaboration()}', not "
+                     f"'{a.collaboration}'; a human changes it with: python sdlc/tools/flow.py set "
+                     f"--collaboration {a.collaboration}")
     if not a.skip_backlog:
         setup = subprocess.run([sys.executable, str(Path(__file__).with_name("backlog_setup.py")), "setup",
                                 "--name", a.name], cwd=ROOT, check=False)
@@ -85,13 +151,14 @@ def cmd_init(a: argparse.Namespace) -> None:
     pending = SDLC_DIR / "decisions-pending.md"
     if not pending.exists():
         pending.write_text("# Decisions waiting for a human\n\nFormat: sdlc/standards/decisions.md\n", encoding="utf-8")
-    print(f"initialized {STATE.relative_to(ROOT)}")
+    print(f"initialized {STATE.relative_to(ROOT)} (collaboration: {collaboration()})")
 
 
 def cmd_status(_: argparse.Namespace) -> None:
     s = load()
     p = s["project"]
-    print(f"Project: {p['name']} ({p['client']}) | docs language: {p['docs_language']} | mode: {s['mode']}")
+    print(f"Project: {p['name']} ({p['client']}) | docs language: {p['docs_language']} | mode: {s['mode']} "
+          f"| collaboration: {collaboration()}")
     print(f"Phase:   {s['phase']}")
     print("Phases:  " + ", ".join(f"{k}={v['status']}" for k, v in s["phases"].items()))
     print("Gates:   " + ", ".join(f"{k}={v['status']}" for k, v in s["gates"].items()))
@@ -101,6 +168,7 @@ def cmd_status(_: argparse.Namespace) -> None:
         print(f"Blocker [{i}]: {b['text']} (since {b['since']})")
 
 
+@mutating
 def cmd_set_phase(a: argparse.Namespace) -> None:
     s = load()
     target = PHASES.index(a.phase)
@@ -117,24 +185,30 @@ def cmd_set_phase(a: argparse.Namespace) -> None:
     print(f"phase -> {a.phase}")
 
 
+@mutating
 def cmd_complete_phase(a: argparse.Namespace) -> None:
     s = load()
+    if not reached(s, a.phase):
+        sys.exit(f"cannot complete '{a.phase}': the project is in '{s['phase']}'")
     s["phases"][a.phase].update(status="done", finished=now())
     save(s)
     print(f"phase {a.phase} done")
 
 
+@mutating
 def cmd_next_id(a: argparse.Namespace) -> None:
     s = load()
     prefix = a.prefix.upper()
     if prefix not in PREFIXES:
         sys.exit(f"unknown prefix {prefix}; allowed: {', '.join(PREFIXES)}")
-    n = s["next_ids"].get(prefix, 1)
-    s["next_ids"][prefix] = n + 1
+    first = s["next_ids"].get(prefix, 1)
+    s["next_ids"][prefix] = first + a.count
     save(s)
-    print(f"{prefix}-{n:0{PREFIXES[prefix]}d}")
+    for n in range(first, first + a.count):
+        print(f"{prefix}-{n:0{PREFIXES[prefix]}d}")
 
 
+@mutating
 def cmd_project(a: argparse.Namespace) -> None:
     s = load()
     if a.docs_language:
@@ -147,14 +221,19 @@ def cmd_project(a: argparse.Namespace) -> None:
     print(json.dumps(s["project"], ensure_ascii=False))
 
 
+@mutating
 def cmd_gate(a: argparse.Namespace) -> None:
     s = load()
+    if a.status != "pending" and not reached(s, GATES[a.gate]):
+        sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s['phase']}'")
     s["gates"][a.gate] = {"status": a.status, "by": a.by, "date": now(), "notes": a.notes}
     save(s)
-    emit_event("gate.decided", ids=[a.gate], by=a.by, note=a.status)
+    if a.status != "pending":  # a ready package is reported with its report path (sdlc-gate-review)
+        emit_event("gate.decided", ids=[a.gate], by=a.by, note=a.status)
     print(f"gate {a.gate} -> {a.status}")
 
 
+@mutating
 def cmd_checkpoint(a: argparse.Namespace) -> None:
     s = load()
     cps = {c["id"]: c for c in s["checkpoints"]}
@@ -174,6 +253,7 @@ def cmd_checkpoint(a: argparse.Namespace) -> None:
     print(f"{a.id} {a.action} ok")
 
 
+@mutating
 def cmd_blocker(a: argparse.Namespace) -> None:
     s = load()
     if a.action == "add":
@@ -200,39 +280,44 @@ def main() -> None:
     sp.add_argument("--name", required=True)
     sp.add_argument("--client", required=True)
     sp.add_argument("--lang", default="en", help="client documentation language (ISO 639-1)")
+    sp.add_argument("--collaboration", required=True, choices=["team", "solo"],
+                    help="team: a different person reviews and approves; solo: you approve yourself "
+                         "(sdlc/standards/git.md). Ask the human; never assume.")
     sp.add_argument("--force", action="store_true")
     sp.add_argument("--skip-backlog", action="store_true", help="tests only: do not set up Backlog.md")
     sp.set_defaults(fn=cmd_init)
 
-    sub.add_parser("status").set_defaults(fn=cmd_status)
-    sub.add_parser("validate").set_defaults(fn=cmd_validate)
+    sub.add_parser("status", help="phase, gates, checkpoints, blockers, collaboration").set_defaults(fn=cmd_status)
+    sub.add_parser("validate", help="check state.json against the schema (CI)").set_defaults(fn=cmd_validate)
 
-    sp = sub.add_parser("set-phase")
+    sp = sub.add_parser("set-phase", help="enter a phase (refused past an unapproved gate)")
     sp.add_argument("phase", choices=PHASES)
     sp.set_defaults(fn=cmd_set_phase)
 
-    sp = sub.add_parser("complete-phase")
+    sp = sub.add_parser("complete-phase", help="mark a reached phase done")
     sp.add_argument("phase", choices=PHASES)
     sp.set_defaults(fn=cmd_complete_phase)
 
-    sp = sub.add_parser("next-id")
+    sp = sub.add_parser("next-id", help="allocate the next factory ID, e.g. UC -> UC-007")
     sp.add_argument("prefix")
+    sp.add_argument("--count", type=int, default=1, help="allocate a block of IDs (one per line)")
     sp.set_defaults(fn=cmd_next_id)
 
     sp = sub.add_parser("project", help="update project settings")
     sp.add_argument("--docs-language")
     sp.add_argument("--app-types", help="comma-separated: web,mobile,desktop,api,cli,worker")
-    sp.add_argument("--mode", choices=["auto", "supervised"])
+    sp.add_argument("--mode", choices=["auto", "supervised"],
+                    help="supervised: the Stop hook never forces the session to continue")
     sp.set_defaults(fn=cmd_project)
 
-    sp = sub.add_parser("gate")
+    sp = sub.add_parser("gate", help="pending: package ready; other statuses are recorded for humans only")
     sp.add_argument("gate", choices=list(GATES))
     sp.add_argument("status", choices=GATE_STATUSES)
     sp.add_argument("--by", required=True, help="name of the approving person")
     sp.add_argument("--notes", default="")
     sp.set_defaults(fn=cmd_gate)
 
-    sp = sub.add_parser("checkpoint")
+    sp = sub.add_parser("checkpoint", help="add a CP-### or record its review")
     sp.add_argument("action", choices=["add", "set"])
     sp.add_argument("id")
     sp.add_argument("--title")
@@ -241,12 +326,14 @@ def main() -> None:
     sp.add_argument("--notes")
     sp.set_defaults(fn=cmd_checkpoint)
 
-    sp = sub.add_parser("blocker")
+    sp = sub.add_parser("blocker", help="add a blocker or clear one by index")
     sp.add_argument("action", choices=["add", "clear"])
     sp.add_argument("text", help="blocker text (add) or index (clear)")
     sp.set_defaults(fn=cmd_blocker)
 
     args = p.parse_args()
+    if args.cmd == "next-id" and args.count < 1:
+        sys.exit("--count must be at least 1")
     args.fn(args)
 
 

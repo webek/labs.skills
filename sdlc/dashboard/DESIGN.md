@@ -1,6 +1,12 @@
 # Panel fabryki — dokument projektowy
 
-Status: propozycja do akceptacji · Wersja 0.1 · 2026-10-06
+Status: zrealizowany (M1–M4); testy end-to-end w Playwright nadal planowane · Wersja 0.2 · 2026-10-09
+
+Różnice względem pierwotnej propozycji:
+- Zależności Pythona instaluje `pip` (albo `uv pip`, gdy jest dostępny) z `requirements*.txt`, a nie `uv sync`. Tryb `dev` nie używa `--reload` po stronie serwera.
+- Panel czyta pliki zadań Backlog.md bezpośrednio (frontmatter), a nie wynik `--json`. Dlatego wersja CLI jest sprawdzana (`backlog_setup.py version`, `doctor`), choć nie jest przypięta w `package.json`.
+- Bramka jest „gotowa” dopiero wtedy, gdy projekt doszedł do jej fazy. `state.py` odrzuca wcześniejszą decyzję.
+- Widok Projekt pokazuje tryb współpracy (`team`/`solo`) z `.sdlc/flow.json` tylko do odczytu.
 
 ## 1. Cel
 
@@ -147,7 +153,7 @@ Nazwa `run.sh` zostaje zarezerwowana dla aplikacji klienta.
 
 **Uwaga do makiety**
 1. Klikasz miejsce na ekranie prototypu i wpisujesz uwagę. Panel tworzy `FB-###` (ID z `state.py next-id FB`) ze statusem `open`.
-2. Przy `continue` orkiestrator zbiera otwarte `FB` i przekazuje je jednemu agentowi UX. Ten grupuje uwagi po ekranach, poprawia prototyp na gałęzi `docs/FB-###-<slug>` i ustawia `fixed` z opisem zmiany.
+2. Przy `continue` orkiestrator zbiera otwarte `FB` i przekazuje je jednemu agentowi UX. Ten grupuje uwagi po ekranach, poprawia prototyp (w fazie `ux` na gałęzi fazy, później na `fix/FB-###-<slug>` od `main`) i ustawia `fixed` z opisem zmiany.
 3. Przed G1 poprawki wchodzą od razu. Po G1 uwaga zmieniająca zachowanie lub zakres staje się `CR-###` (obecny skill `sdlc-change-request`).
 4. Panel pokazuje pinezkę w kolorze statusu; zamknięcie lub ponowne otwarcie uwagi należy do człowieka.
 
@@ -192,7 +198,7 @@ sdlc/dashboard/
 | **M3 — zapis i współpraca** | wgrywanie do `context/`, ustalenia, Backlog (kanban), Decyzje, Makiety z uwagami, Zmiany (`git status`) | pełna pętla: uwaga → agent → poprawka → zamknięcie |
 | **M4 — analityka i animacje** | Agenci (oś czasu), Jakość (wykresy), animowane przejścia faz i przekazań, przełącznik PL/EN | widok pracy agentów w czasie |
 
-Każdy etap to osobny PR do `develop` zgodnie ze standardem gita, z testami i aktualizacją `GUIDE.md`.
+Każdy etap to osobny PR do `main` zgodnie ze standardem gita, z testami i aktualizacją `GUIDE.md`.
 
 ## 12. Testy
 

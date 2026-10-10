@@ -1,0 +1,28 @@
+# Weekly dependency updates for the factory itself (dashboard and workflows). Dependabot branches
+# are exempt from the branch and title lint (git_lint.py); a person reviews them like any PR.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /sdlc/dashboard
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+  - package-ecosystem: npm
+    directory: /sdlc/dashboard/web
+    schedule:
+      interval: weekly
+    groups:
+      dashboard-ui:
+        patterns: ["*"]
+    commit-message:
+      prefix: build
+      include: scope
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope

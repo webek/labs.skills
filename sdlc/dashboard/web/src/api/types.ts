@@ -83,4 +83,11 @@ export interface GitStatus { branch: string; user: string; files: GitFile[]; com
 export interface ProjectInfo {
   project: Partial<ProjectState["project"]>; mode: string | null; phase: string | null; brief: string | null;
   supervisors: string[]; user: string; app_types: string[]; blockers: Blocker[];
+  collaboration?: Collaboration;
+}
+
+/** Collaboration profile from .sdlc/flow.json (sdlc/standards/git.md); changed only with flow.py set. */
+export interface Collaboration {
+  collaboration: "team" | "solo"; configured: boolean; regulated: boolean;
+  approvals: { main: number; release: number }; required_checks: string[];
 }

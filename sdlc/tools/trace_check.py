@@ -3,6 +3,10 @@
 
 Rules depend on the phase (from .sdlc/state.json or --phase); see sdlc/standards/traceability.md.
 --write regenerates docs/traceability.md. Exit code 1 when a rule fails.
+
+During `implementation` a UC must have an automated test once it is implemented: a Backlog task
+covering it is In Review or Done, or the UC is named with --require (CI passes the PR branch and
+title). --final applies the rule to every live UC; it runs at the phase exit and in later phases.
 """
 from __future__ import annotations
 
@@ -14,15 +18,20 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from backlog_setup import read_tasks  # noqa: E402
+from paths import SDLC_DIR, TREE as ROOT  # noqa: E402
+
 DOCS = ROOT / "docs"
 PHASES = ["intake", "discovery", "requirements", "use-cases", "architecture", "ux",
           "implementation", "verification", "documentation", "acceptance", "deployment"]
 HEADING = re.compile(r"^#{2,4}\s+(?P<id>(?:REQ|NFR|RISK)-\d{3})\b\s*[—:-]*\s*(?P<title>.*)$")
 ATTR = re.compile(r"^\s*(?:[-*]\s+)?\**(?P<k>Covers|Status|Acceptance|Mitigation)\**\s*:\s*\**\s*(?P<v>.*)$")
 ID_REF = re.compile(r"\b(?:REQ|NFR|UC|ADR|RISK|MTS|CR|FB)-\d{3,4}\b")
-TASK_ID = re.compile(r"^id:\s*['\"]?(?P<id>[A-Za-z]+-\d+(?:\.\d+)?)['\"]?\s*$", re.M)
-UC_IN_TEST = re.compile(r"\bUC[-_]?(\d{3})(?!\d)")
+# UC-012, UC_012, UC012 anywhere in an identifier (TestUC012, PasswordReset_UC012Tests);
+# lowercase uc_012 / uc012 when not preceded by a letter (test_uc_012_reset, but not func_012).
+UC_IN_TEST = re.compile(r"UC[-_]?(\d{3})(?!\d)|(?<![A-Za-z])uc[-_]?(\d{3})(?!\d)")
+IMPLEMENTED = {"In Review", "Done"}
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv", "venv", "__pycache__",
              "docs", "sdlc", ".claude", ".factory", ".sdlc", ".github", "coverage", ".next", "target",
              "context", "backlog"}
@@ -96,14 +105,8 @@ def parse_files(folder: Path, prefix: str) -> list[Item]:
 
 
 def parse_tasks() -> list[Item]:
-    items = []
-    for folder in ("tasks", "completed"):
-        for path in sorted((ROOT / "backlog" / folder).glob("*.md")):
-            text = path.read_text(encoding="utf-8")
-            m = TASK_ID.search(text)
-            if m:
-                items.append(Item(m["id"].upper(), path.stem, rel(path), parse_attrs(text.splitlines())))
-    return items
+    return [Item(t["id"], t["title"], rel(t["file"]), {"Covers": t["covers"], "Status": t["status"]})
+            for t in read_tasks(ROOT)]
 
 
 def find_test_refs() -> dict[str, set[str]]:
@@ -121,21 +124,21 @@ def find_test_refs() -> dict[str, set[str]]:
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            for num in set(UC_IN_TEST.findall(text)):
-                refs.setdefault(f"UC-{num}", set()).add(rel(path))
+            for upper, lower in set(UC_IN_TEST.findall(text)):
+                refs.setdefault(f"UC-{upper or lower}", set()).add(rel(path))
     return refs
 
 
 def current_phase(arg: str | None) -> str:
     if arg:
         return arg
-    state = ROOT / ".sdlc" / "state.json"
+    state = SDLC_DIR / "state.json"
     if state.exists():
         return json.loads(state.read_text(encoding="utf-8")).get("phase", "intake")
     return "intake"
 
 
-def check(phase: str) -> tuple[list[str], dict]:
+def check(phase: str, final: bool = False, require: set[str] | None = None) -> tuple[list[str], dict]:
     at = PHASES.index(phase)
     reached = lambda p: at >= PHASES.index(p)  # noqa: E731
     req_file = DOCS / "01-requirements" / "requirements.md"
@@ -183,8 +186,11 @@ def check(phase: str) -> tuple[list[str], dict]:
             if not k.attrs.get("Mitigation"):
                 errors.append(f"{k.id} has no 'Mitigation:' ({k.source})")
     if reached("implementation"):
+        everything = final or at > PHASES.index("implementation")
+        implemented = set(require or ()) | {c for t in tasks if t.attrs.get("Status") in IMPLEMENTED
+                                            for c in t.covers}
         for u in live_ucs:
-            if u.id not in tests:
+            if (everything or u.id in implemented) and u.id not in tests:
                 errors.append(f"{u.id} has no automated test referencing it")
     for it in tasks + fbs:
         for c in it.covers - known:
@@ -234,9 +240,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--phase", choices=PHASES, help="override phase from .sdlc/state.json")
     ap.add_argument("--write", action="store_true", help="regenerate docs/traceability.md")
+    ap.add_argument("--final", action="store_true", help="every live UC needs a test (phase exit, gates)")
+    ap.add_argument("--require", default="", help="text with UC IDs that must have tests (PR branch and title)")
     args = ap.parse_args()
     phase = current_phase(args.phase)
-    errors, model = check(phase)
+    require = {f"UC-{m[0] or m[1]}" for m in UC_IN_TEST.findall(args.require)}
+    errors, model = check(phase, args.final, require)
     if args.write and PHASES.index(phase) >= PHASES.index("requirements"):
         print(f"wrote {rel(write_matrix(phase, errors, model))}")
     if errors:

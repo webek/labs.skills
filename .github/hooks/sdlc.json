@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" guard",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard",
+        "env": {
+          "SDLC_PLATFORM": "copilot"
+        },
+        "timeoutSec": 15,
+        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" prompt",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') prompt",
+        "env": {
+          "SDLC_PLATFORM": "copilot"
+        },
+        "timeoutSec": 30
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" stop",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') stop",
+        "env": {
+          "SDLC_PLATFORM": "copilot"
+        },
+        "timeoutSec": 15
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events",
+        "env": {
+          "SDLC_PLATFORM": "copilot"
+        },
+        "timeoutSec": 10
+      }
+    ],
+    "SessionEnd": [
+      {
+        "type": "command",
+        "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events",
+        "env": {
+          "SDLC_PLATFORM": "copilot"
+        },
+        "timeoutSec": 10
+      }
+    ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events",
+        "env": {
+          "SDLC_PLATFORM": "copilot"
+        },
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

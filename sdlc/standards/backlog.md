@@ -4,7 +4,7 @@ Every planned piece of work is a Backlog.md task in `backlog/tasks/`. Humans add
 
 ## Setup (once per project, done by `state.py init`)
 
-`python sdlc/tools/backlog_setup.py setup --name "<app>"` runs `backlog init` (CLI instructions in `AGENTS.md`), writes the standard config, and creates one milestone per phase. `backlog_setup.py check` verifies the config; CI runs it. Install the CLI with `npm i -g backlog.md`.
+`python sdlc/tools/backlog_setup.py setup --name "<app>"` runs `backlog init` without writing agent instructions into `AGENTS.md` (this file and `backlog instructions …` are the rules), writes the standard config, and creates one milestone per phase. `backlog_setup.py check` verifies the config; CI runs it. Install the tested CLI version: `npm i -g backlog.md@1.50.1` (`backlog_setup.py version` compares; the dashboard reads the task files, so a newer CLI with a changed file format can break it).
 
 Standard config (`backlog/config.yml`, print it with `backlog_setup.py config`):
 
@@ -49,12 +49,14 @@ backlog task create "Implement UC-007 export to CSV" \
 | Pick work | `backlog task list -s "To Do" --labels phase:<phase> --plain`, highest priority, `isReady` first | orchestrator |
 | Start | `backlog task edit TASK-012 -s "In Progress" -a @<role> --plan "<steps>"` | assigned role |
 | Progress | `backlog task edit TASK-012 --append-notes "<finding>"` | assigned role |
-| Review | `-s "In Review"` when the PR is open | assigned role |
-| Finish | `--check-ac <n>`, `--check-dod <n>`, `--final-summary "<files, IDs, follow-ups>"`, `-s Done` | assigned role after approval |
+| Review | `-s "In Review"` when the PR is open (auto-merge enabled) | assigned role |
+| Finish | `--check-ac <n>`, `--check-dod <n>`, `--final-summary "<files, IDs, follow-ups>"`, `-s Done` | orchestrator after the PR is merged |
 | Blocked | add label `blocked`, `--append-notes "Blocked: <reason>"`; one-way door → also `needs-decision` and `Q-###` | anyone |
+| Waiting for a person | label `blocked` with the reason (client answers, human review in the team profile, a gate) | orchestrator |
 | Clean up | `backlog cleanup` after a phase ends | orchestrator |
 
-- Use the CLI, never edit task files by hand (Backlog.md keeps metadata consistent).
+- Use the CLI, never edit task files by hand (Backlog.md keeps metadata consistent; the factory guard hook blocks direct edits).
+- The `Stop` hook (Claude Code, Factory Droid, GitHub Copilot) keeps the session working while the current phase has `To Do` or `In Progress` tasks without `blocked` or `needs-decision`. Label what waits for a person, so the session can stop at a real stop.
 - Before creating, executing, or finalizing tasks, read `backlog instructions task-creation | task-execution | task-finalization`.
 - Tasks with `source:human` or `source:client` come from people (dashboard, browser). Take them before agent-created tasks of the same priority. After G1, a task that changes scope becomes a `CR-###` first.
 - Factory IDs (`REQ`, `UC`, `ADR`, …) still come from `state.py next-id`; task IDs come from Backlog.md.
@@ -62,7 +64,7 @@ backlog task create "Implement UC-007 export to CSV" \
 
 ## Activity log (`.sdlc/events/`)
 
-Agents report what they do so the dashboard can show who works on what. `state.py` records phase changes, gate decisions, and checkpoints automatically; Claude Code hooks record sessions and subagents. Everything else is reported with:
+Agents report what they do so the dashboard can show who works on what. `state.py` records phase changes, gate decisions, and checkpoints automatically; hooks (Claude Code, Factory Droid, GitHub Copilot) record sessions and subagents. Everything else is reported with:
 
 ```bash
 python sdlc/tools/events.py emit --type task.start --role developer --task TASK-012 --ids UC-007
@@ -71,7 +73,7 @@ python sdlc/tools/events.py emit --type task.done  --role developer --task TASK-
 
 | Type | When |
 |---|---|
-| `subagent.start`, `subagent.end` | before delegating and after the result (orchestrator; automatic in Claude Code) |
+| `subagent.start`, `subagent.end` | before delegating and after the result (orchestrator; automatic through hooks: `SubagentStart`/`SubagentStop` in Claude Code, paired by agent ID; `SubagentStop` in Factory Droid and Copilot) |
 | `task.start`, `task.done` | task moves to In Progress or Done |
 | `gate.ready`, `decision.requested` | gate package sent, `Q-###` recorded |
 | `artifact.written` | a document or prototype screen is created (`--ids`, `--note <path>`) |

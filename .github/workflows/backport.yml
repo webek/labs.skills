@@ -1,0 +1,37 @@
+# Copies a fix merged to main onto release/X.Y (sdlc/standards/git.md, scenario 4).
+# Add the label "backport release/1.4" to the PR to main; after the squash merge this workflow
+# opens a PR with the cherry-picked fix to release/1.4. If the cherry-pick conflicts, it comments
+# on the PR and the fix is written by hand on release/1.4 (scenario 6).
+# BACKPORT_TOKEN: token of a GitHub App with minimal rights (contents and pull requests: write).
+# Without it the default token is used, and GitHub does not run checks on the PR it creates:
+# close and reopen that PR, or push to it, to start them.
+name: backport
+
+on:
+  pull_request_target:
+    types: [closed, labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  backport:
+    if: github.event.pull_request.merged == true && contains(join(github.event.pull_request.labels.*.name, ','), 'backport release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: korthout/backport-action@v4
+        with:
+          github_token: ${{ secrets.BACKPORT_TOKEN || github.token }}
+          label_pattern: '^backport (release/\d+\.\d+)$'
+          branch_name: 'backport/${pull_number}-to-${target_branch}'
+          pull_title: '${pull_title}'
+          pull_description: |-
+            Backport of #${pull_number} to `${target_branch}`.
+
+            ## Release PR
+            On main: #${pull_number}
+
+            Review only one thing: the PR contains nothing but the changes of #${pull_number}.

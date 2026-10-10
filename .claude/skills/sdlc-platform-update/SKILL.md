@@ -33,9 +33,14 @@ these docs change often. Minimum per platform:
 | GitHub Copilot | Custom agents configuration (`.github/agents/*.agent.md` frontmatter, tool aliases, `target`/`disable-model-invocation`/`mcp-servers` fields), Agent Skills (`.github/skills`, `.claude/skills`, `.agents/skills`), supported models page |
 | Factory Droid | Droid config and `AGENTS.md` usage, skills format, supported model names |
 
-Start from `docs.claude.com` (Claude Code), `docs.github.com/en/copilot` (Custom agents
-configuration, Add agent skills, Supported models), and `docs.factory.ai` (Droids, Skills). If a
+Start from `code.claude.com/docs` (Claude Code: sub-agents, skills, hooks, settings), `docs.github.com/en/copilot` (Custom agents
+configuration, Add agent skills, Supported models), and `docs.factory.com` (custom droids, skills; Factory accepts `model: inherit` or a full model ID, so `sync_adapters.py` maps Claude aliases to `inherit`). If a
 page moved, web-search for its current location rather than guessing the URL.
+
+Compare field by field, not only what the factory already uses:
+- List every frontmatter field the docs define for subagents/droids/custom agents and for skills, and for each say "used", "not needed (why)", or "adopt". Fields added since the last pass (e.g. `isolation`, `memory`, `hooks`, `effort`, `disallowedTools`) are where the factory falls behind.
+- For each platform list every hook event, its payload format (field and tool names), and how it blocks (exit code, JSON decision); check `.claude/settings.json`, the generated `.factory/hooks.json` and `.github/hooks/sdlc.json` (`sync_adapters.py` → `hook_files`), `sdlc/tools/hook.sh`, `hook.ps1`, and the tool names in `guard_command.py` against it (matchers for all shell tools, e.g. `Bash|PowerShell`; how a non-zero exit is treated; which shell runs hooks on Windows).
+- Re-check every factual statement about the platform in `CLAUDE.md`, `AGENTS.md`, and `sdlc/GUIDE.md` (e.g. whether subagents can start subagents, and the setting that limits it).
 
 ## 3. Compare and classify every difference found
 

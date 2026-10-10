@@ -16,7 +16,7 @@ docs/
   05-implementation/            plan.md, checkpoints.md, modules/<module>.md
   06-quality/                   test-plan.md, test-report.md, security-report.md, compliance/
   07-manual-testing/            index.md, MTS-###-<slug>.md, uat-log.md
-  08-deployment/                deployment-plan.md, runbook.md, environments.md
+  08-deployment/                deployment-plan.md, runbook.md, environments.md, releases.md (supported versions)
   user-guide/                   end-user manual, one chapter per user role
   gates/                        G1-report.md, G2-report.md, G3-report.md
   changes/                      CR-###-<slug>.md, bugs.md

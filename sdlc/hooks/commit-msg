@@ -1,9 +1,15 @@
 #!/bin/sh
 # Validates the commit message against sdlc/standards/git.md.
 # Enable once per clone: git config core.hooksPath sdlc/hooks
-PY=$(command -v python3 || command -v python)
+PY=""
+for c in python3 python py; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c "import sys; sys.exit(sys.version_info < (3, 10))" >/dev/null 2>&1; then
+    PY=$c
+    break
+  fi
+done
 if [ -z "$PY" ]; then
-  echo "commit-msg: python not found, skipping commit lint" >&2
+  echo "commit-msg: Python 3.10+ not found, skipping commit lint" >&2
   exit 0
 fi
 exec "$PY" "$(git rev-parse --show-toplevel)/sdlc/tools/git_lint.py" commit "$1"

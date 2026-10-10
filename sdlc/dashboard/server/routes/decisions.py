@@ -77,14 +77,16 @@ def write_decision(root: Path, key: str, title: str, lines: dict[str, str], note
 def get_decisions(s: Settings = Depends(settings)) -> dict:
     state = read_json(s.root / ".sdlc" / "state.json", {}) or {}
     answered = decision_files(s.root)
-    gate_after = tool(s.root, "backlog_setup").GATE_AFTER
+    setup = tool(s.root, "backlog_setup")
+    current = setup.PHASES.index(state["phase"]) if state.get("phase") in setup.PHASES else 0
     gates = []
-    for phase, gate in gate_after.items():
+    for phase, gate in setup.GATE_AFTER.items():
         info = state.get("gates", {}).get(gate, {"status": "pending"})
         report = s.root / "docs" / "gates" / f"{gate}-report.md"
-        gates.append({"id": gate, "after": phase, **info, "decision_file": answered.get(gate),
+        reached = current >= setup.PHASES.index(phase)
+        gates.append({"id": gate, "after": phase, **info, "decision_file": answered.get(gate), "reached": reached,
                       "report": report.relative_to(s.root).as_posix() if report.exists() else None,
-                      "ready": report.exists() and info.get("status") == "pending"})
+                      "ready": reached and report.exists() and info.get("status") == "pending"})
     checkpoints = [{**cp, "decision_file": answered.get(cp["id"])} for cp in state.get("checkpoints", [])]
     qs = questions(s.root, answered)
     waiting = (sum(1 for q in qs if q["status"] == "open" and not q["answer_file"])

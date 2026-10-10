@@ -66,7 +66,10 @@ def project(s: Settings = Depends(settings)) -> dict:
     log = events.read(s.root)
     people = set(events.stats(log)["supervisors"])
     people |= {g.get("by") for g in state.get("gates", {}).values() if g.get("by") and g.get("by") != "orchestrator"}
+    flow = tool(s.root, "flow").load()
+    collaboration = {k: flow[k] for k in ("collaboration", "configured", "approvals", "required_checks", "regulated")}
     return {"project": state.get("project", {}), "mode": state.get("mode"), "phase": state.get("phase"),
+            "collaboration": collaboration,
             "brief": brief.relative_to(s.root).as_posix() if brief.exists() else None,
             "supervisors": sorted(people - {"orchestrator"}), "user": author(s.root),
             "app_types": sorted(APP_TYPES), "blockers": state.get("blockers", [])}

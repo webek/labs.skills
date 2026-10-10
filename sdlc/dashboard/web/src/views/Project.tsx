@@ -14,6 +14,9 @@ const dict: Dict = {
     docsLanguage: "Język dokumentacji", docsLanguageHint: "dwuliterowy kod, np. pl, en", appTypes: "Typy aplikacji",
     "mode.auto": "automatyczny", "mode.supervised": "nadzorowany", since: "od", noChange: "Brak zmian do zapisania.",
     appTypesRequired: "Wybierz co najmniej jeden typ aplikacji.",
+    collaboration: "Współpraca", approvals: "zatwierdzenia", checks: "wymagane checki",
+    "collaboration.team": "zespół (inny reviewer)", "collaboration.solo": "solo (zatwierdzasz sam)",
+    collaborationHint: "Zmienia człowiek: python sdlc/tools/flow.py set …, potem github_setup.py apply",
   },
   en: {
     heading: "Project", name: "Name", client: "Client", created: "Created", mode: "Mode", supervisors: "Supervisors",
@@ -22,6 +25,9 @@ const dict: Dict = {
     docsLanguage: "Documentation language", docsLanguageHint: "two-letter code, e.g. pl, en", appTypes: "Application types",
     "mode.auto": "automatic", "mode.supervised": "supervised", since: "since", noChange: "Nothing to save.",
     appTypesRequired: "Select at least one application type.",
+    collaboration: "Collaboration", approvals: "approvals", checks: "required checks",
+    "collaboration.team": "team (another reviewer)", "collaboration.solo": "solo (you approve)",
+    collaborationHint: "Changed by a human: python sdlc/tools/flow.py set …, then github_setup.py apply",
   },
 };
 
@@ -76,6 +82,14 @@ function SettingsForm({ info }: { info: ProjectInfo }) {
           <option value="supervised">{t("mode.supervised")}</option>
         </select>
       </Field>
+      {info.collaboration && (
+        <Field label={t("collaboration")} hint={t("collaborationHint")}>
+          <span>
+            {t(`collaboration.${info.collaboration.collaboration}`)} · {t("approvals")}: main {info.collaboration.approvals.main},
+            release {info.collaboration.approvals.release} · {t("checks")}: {info.collaboration.required_checks.join(", ")}
+          </span>
+        </Field>
+      )}
       <div className="row">
         <button type="submit" className="primary" disabled={send.isPending}>{t("save")}</button>
         {message && <span className="muted">{message}</span>}

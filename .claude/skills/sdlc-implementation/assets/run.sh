@@ -13,7 +13,16 @@ fail() { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 
 load_env() {
   [ -f .env ] || { cp .env.example .env; info "created .env from .env.example"; }
-  set -a; . ./.env; set +a
+  # Read KEY=VALUE lines without executing the file (values may contain spaces, $, or quotes).
+  local key value
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    key="${key%$'\r'}"; value="${value%$'\r'}"
+    [[ "$key" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+    [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]] && value="${BASH_REMATCH[1]}"
+    export "$key=$value"
+  done < .env
 }
 
 check_prereqs() {

@@ -14,6 +14,7 @@ Stop work that depends on the decision, write it to `.sdlc/decisions-pending.md`
 6. Scope: removing or materially changing a use case accepted at G1 (handle as `CR-###`).
 7. Security or compliance trade-offs: accepting a known high/critical risk, sending personal data to a new processor or outside the EEA, weakening authentication.
 8. External commitments: contacting third parties, creating accounts, accepting terms of service on the client's behalf.
+9. Controls: changing the collaboration profile (`team` ↔ `solo`), GitHub rulesets, environments, or required checks; cutting a `release/X.Y` branch or creating a `v*` tag (release managers do this; agents prepare the exact commands).
 
 ## Two-way doors — decide and record
 

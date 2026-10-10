@@ -74,6 +74,12 @@ def test_decisions(client, repo) -> None:
           "- Asked: 2026-10-06 · Status: open\n")
     write(repo, "docs/gates/G1-report.md", "# G1\n")
     d = client.get("/api/decisions").json()
+    assert not d["gates"][0]["ready"] and d["waiting"] == 1  # the project is still in intake
+    r = client.post("/api/decisions/gates/G1", json={"status": "approved"})
+    assert r.status_code == 400 and "follows 'ux'" in r.text
+    subprocess.run([sys.executable, "sdlc/tools/state.py", "set-phase", "ux"], cwd=repo, check=True,
+                   capture_output=True)
+    d = client.get("/api/decisions").json()
     q = d["questions"][0]
     assert q["id"] == "Q-001" and [o["key"] for o in q["options"]] == ["A", "B"] and q["status"] == "open"
     assert d["gates"][0]["ready"] and d["waiting"] == 2
@@ -110,7 +116,7 @@ def test_backlog_reads_task_files(client, repo) -> None:
 def test_git_status_suggests_standard_commit(client) -> None:
     client.post("/api/feedback", json={"screen": "prototype/login.html", "x": 1, "y": 1, "comment": "Kolor"})
     g = client.get("/api/git/status").json()
-    assert g["branch"] in ("develop", "HEAD") and g["is_repo"]
+    assert g["branch"] in ("main", "HEAD") and g["is_repo"]
     assert g["commit_message"].startswith("docs(ux): add mockup feedback [FB-001]")
 
 

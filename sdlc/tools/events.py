@@ -3,7 +3,8 @@
 
   events.py emit --type task.start --role developer --task TASK-12 --ids UC-007
   events.py tail [-n 20] [--since 2026-10-01T00:00:00+00:00] [--type gate.ready]
-  events.py hook                    read a Claude Code hook payload from stdin (never fails)
+  events.py hook                    read a hook payload from stdin (Claude Code, Factory Droid, and
+                                    Copilot's Claude-compatible format; never fails)
 
 The dashboard reads the same files. One JSON object per line; files merge with `merge=union`.
 """
@@ -16,9 +17,11 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-EVENTS_DIR = ROOT / ".sdlc" / "events"
-STATE = ROOT / ".sdlc" / "state.json"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import SDLC_DIR  # noqa: E402  (events go to the main checkout, also from worktrees)
+
+EVENTS_DIR = SDLC_DIR / "events"
+STATE = SDLC_DIR / "state.json"
 EVENT_TYPES = [
     "session.start", "session.end", "phase.change", "subagent.start", "subagent.end",
     "task.start", "task.done", "gate.ready", "gate.decided", "decision.requested", "decision.answered",
@@ -44,9 +47,29 @@ def current_phase() -> str:
 def detect_platform() -> str:
     if os.environ.get("SDLC_PLATFORM"):
         return os.environ["SDLC_PLATFORM"]
+    if os.environ.get("FACTORY_PROJECT_DIR"):
+        return "factory"
     if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_PROJECT_DIR"):
         return "claude-code"
     return "unknown"
+
+
+def recently_logged(event_type: str, session: str, agent: str | None, seconds: int = 5) -> bool:
+    """True when the same hook event was just logged. Copilot CLI runs the hooks of
+    .github/hooks/ and of .claude/settings.json, so one lifecycle event can arrive twice."""
+    files = sorted(EVENTS_DIR.glob("*.jsonl")) if EVENTS_DIR.exists() else []
+    if not files:
+        return False
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=seconds)).replace(microsecond=0).isoformat()
+    for line in files[-1].read_text(encoding="utf-8").splitlines()[-20:]:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if (e.get("type") == event_type and e.get("session", "") == session and e.get("agent") == agent
+                and e.get("ts", "") >= cutoff):
+            return True
+    return False
 
 
 def emit_event(event_type: str, **fields: str | list[str] | None) -> dict:
@@ -91,19 +114,17 @@ def read_events(since: str | None = None, event_type: str | None = None) -> list
 
 
 def from_hook(payload: dict) -> dict | None:
+    """SubagentStart and SubagentStop carry the same agent_id, so the dashboard pairs start and end."""
     name = payload.get("hook_event_name", "")
+    if name not in HOOK_TYPES:
+        return None
     session = str(payload.get("session_id", ""))[:12]
-    if name in ("PreToolUse",) and payload.get("tool_name") in ("Task", "Agent"):
-        tool_input = payload.get("tool_input") or {}
-        return emit_event("subagent.start", session=session, role=tool_input.get("subagent_type"),
-                          note=str(tool_input.get("description", ""))[:200], platform="claude-code")
-    if name in HOOK_TYPES:
-        if name == "SubagentStart":
-            return None  # PreToolUse on the Task tool already records the start with its role
-        return emit_event(HOOK_TYPES[name], session=session, role=payload.get("agent_type"),
-                          agent=payload.get("agent_id"), note=payload.get("source") or payload.get("reason"),
-                          platform="claude-code")
-    return None
+    agent = payload.get("agent_id")
+    if recently_logged(HOOK_TYPES[name], session, agent):
+        return None
+    note = payload.get("source") or payload.get("reason") or payload.get("description")
+    return emit_event(HOOK_TYPES[name], session=session, role=payload.get("agent_type"),
+                      agent=agent, note=str(note)[:200] if note else None, platform=detect_platform())
 
 
 def cmd_emit(a: argparse.Namespace) -> None:

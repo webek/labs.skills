@@ -7,3 +7,5 @@ sdlc/dashboard/.venv/
 sdlc/dashboard/web/node_modules/
 sdlc/dashboard/web/dist/
 sdlc/dashboard/.build-hash
+.sdlc/.state.lock
+.sdlc/*.tmp

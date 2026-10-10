@@ -30,11 +30,11 @@ def write(root: Path, rel: str, text: str) -> Path:
 def repo(tmp_path: Path) -> Path:
     shutil.copytree(REPO / "sdlc" / "tools", tmp_path / "sdlc" / "tools",
                     ignore=shutil.ignore_patterns("__pycache__", "tests"))
-    subprocess.run(["git", "init", "-q", "-b", "develop"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.name", "Anna Test"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.email", "anna@example.com"], cwd=tmp_path, check=True)
     subprocess.run([sys.executable, "sdlc/tools/state.py", "init", "--name", "Demo", "--client", "ACME",
-                    "--skip-backlog"], cwd=tmp_path, check=True, capture_output=True)
+                    "--collaboration", "solo", "--skip-backlog"], cwd=tmp_path, check=True, capture_output=True)
     write(tmp_path, "docs/01-requirements/requirements.md",
           "# Requirements\n\n## REQ-001 — Login\n- Acceptance: user logs in\n\n## REQ-002 — Logout\n- Acceptance: ok\n")
     write(tmp_path, "docs/02-use-cases/UC-001-login.md", "# UC-001 — Login\n- Covers: REQ-001\n")

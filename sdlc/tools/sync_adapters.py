@@ -12,6 +12,9 @@ Generated (never edit):
     agents (cloud agent, CLI, VS Code, JetBrains, Eclipse, Xcode). The "model" property is
     intentionally omitted: Claude's model vocabulary (opus/sonnet/inherit) does not translate
     to Copilot's model IDs, and GitHub's docs state the property is only honored in IDEs.
+  .factory/hooks.json  .github/hooks/sdlc.json              the factory hooks of .claude/settings.json
+    (guard, decisions, Stop, activity log) for Factory Droid and GitHub Copilot. Hooks that a
+    subagent declares in its own frontmatter stay Claude Code only.
 
   sync_adapters.py           write generated files
   sync_adapters.py --check   exit 1 if generated files are out of date (CI)
@@ -19,6 +22,7 @@ Generated (never edit):
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -36,6 +40,7 @@ DROID_TOOL_MAP = {"Read": ["Read", "LS"], "Grep": ["Grep"], "Glob": ["Glob"], "E
                    "MultiEdit": ["Edit"], "Write": ["Create"], "Bash": ["Execute"],
                    "WebFetch": ["FetchUrl"], "WebSearch": ["WebSearch"]}
 DROID_SKIP_TOOLS = {"TodoWrite", "Task", "Agent", "NotebookEdit"}
+CLAUDE_MODEL_ALIASES = {"inherit", "opus", "sonnet", "haiku", "fable", "opusplan", "default"}
 
 # GitHub Copilot custom agents use short tool aliases, see docs.github.com/en/copilot/
 # reference/custom-agents-configuration#tool-aliases.
@@ -44,6 +49,60 @@ COPILOT_TOOL_MAP = {"Read": ["read"], "Grep": ["search"], "Glob": ["search"], "E
                      "Bash": ["execute"], "WebFetch": ["web"], "WebSearch": ["web"],
                      "TodoWrite": ["todo"], "Task": ["agent"], "Agent": ["agent"]}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+# Hooks: .claude/settings.json is the source. Factory Droid reads .factory/hooks.json (same event names,
+# its own tool names, $FACTORY_PROJECT_DIR; docs.factory.com hooks reference). GitHub Copilot reads
+# .github/hooks/*.json; PascalCase event names select its Claude-compatible payload (snake_case fields,
+# Claude tool names), so the same scripts parse it (docs.github.com copilot hooks reference).
+SETTINGS_SRC = ROOT / ".claude" / "settings.json"
+FACTORY_HOOKS_DST = ROOT / ".factory" / "hooks.json"
+COPILOT_HOOKS_DST = ROOT / ".github" / "hooks" / "sdlc.json"
+HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>.+)$')
+FACTORY_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
+COPILOT_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
+FACTORY_MATCHER = {"Bash": ["Execute"], "PowerShell": ["Execute"], "Edit": ["Edit", "ApplyPatch"],
+                   "MultiEdit": ["Edit", "ApplyPatch"], "Write": ["Create"], "NotebookEdit": []}
+
+
+def factory_matcher(matcher: str) -> str:
+    names: list[str] = []
+    for tool in matcher.split("|"):
+        for mapped in FACTORY_MATCHER.get(tool, [tool]):
+            if mapped not in names:
+                names.append(mapped)
+    return "|".join(names)
+
+
+def hook_files(errors: list[str]) -> dict[Path, bytes]:
+    """Factory and Copilot hook configs generated from the factory hooks in .claude/settings.json."""
+    settings = json.loads(SETTINGS_SRC.read_text(encoding="utf-8"))
+    factory: dict[str, list] = {}
+    copilot: dict[str, list] = {}
+    for event, groups in settings.get("hooks", {}).items():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                m = HOOK_CALL.search(hook.get("command", ""))
+                if not m:
+                    errors.append(f"settings.json hook for {event} does not call sdlc/tools/hook.sh")
+                    continue
+                args, timeout = m["args"], hook.get("timeout", 30)
+                matcher = group.get("matcher")
+                if event in FACTORY_EVENTS:
+                    entry = {"hooks": [{"type": "command", "timeout": timeout, "command":
+                                        f'SDLC_PLATFORM=factory sh "$FACTORY_PROJECT_DIR/sdlc/tools/hook.sh" {args}'}]}
+                    if matcher:
+                        entry = {"matcher": factory_matcher(matcher), **entry}
+                    factory.setdefault(event, []).append(entry)
+                if event in COPILOT_EVENTS:
+                    entry = {"type": "command",
+                             "bash": f'sh "$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh" {args}',
+                             "powershell": f"& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') {args}",
+                             "env": {"SDLC_PLATFORM": "copilot"}, "timeoutSec": timeout}
+                    if matcher:
+                        entry["matcher"] = matcher
+                    copilot.setdefault(event, []).append(entry)
+    dump = lambda data: (json.dumps(data, indent=2) + "\n").encode("utf-8")  # noqa: E731
+    return {FACTORY_HOOKS_DST: dump(factory), COPILOT_HOOKS_DST: dump({"version": 1, "hooks": copilot})}
 
 
 def norm(text: str) -> str:
@@ -99,7 +158,11 @@ def expected_files() -> tuple[dict[Path, bytes], list[str]]:
             for mapped in DROID_TOOL_MAP.get(tool, []):
                 if mapped not in droid_tools:
                     droid_tools.append(mapped)
+        # Factory accepts `inherit` or a full model ID (docs.factory.com custom droids); Claude Code
+        # aliases such as opus/sonnet/haiku are not valid there, so they become `inherit`.
         model = meta.get("model", "inherit")
+        if model in CLAUDE_MODEL_ALIASES:
+            model = "inherit"
         droid_lines = ["---", f"name: {name}", f"description: {description}", f"model: {model}"]
         if droid_tools:
             droid_lines.append("tools: [" + ", ".join(f'"{t}"' for t in droid_tools) + "]")
@@ -121,6 +184,8 @@ def expected_files() -> tuple[dict[Path, bytes], list[str]]:
             copilot_lines.append("tools: [" + ", ".join(f'"{t}"' for t in copilot_tools) + "]")
         copilot_lines += ["---", "", GENERATED_NOTE.format(name=name), "", body.rstrip("\n"), ""]
         files[COPILOT_AGENTS_DST / f"{name}.agent.md"] = "\n".join(copilot_lines).encode("utf-8")
+    if SETTINGS_SRC.exists():
+        files.update(hook_files(errors))
     return files, errors
 
 

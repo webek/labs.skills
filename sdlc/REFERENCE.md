@@ -1,0 +1,372 @@
+# Referencja fabryki: komendy, pliki, reguły
+
+Uzupełnienie [GUIDE.md](GUIDE.md). Tu jest **każda** komenda z opcjami, znaczeniem i kodem wyjścia oraz pełna mapa plików, reguły guarda i zmienne środowiskowe. Wszystkie narzędzia `sdlc/tools/*.py` używają tylko biblioteki standardowej Pythona 3.10+ i drukują pomoc po `--help`.
+
+Oznaczenia w kolumnie „Kto”: **C** człowiek, **A** agent (orkiestrator lub subagent), **CI** GitHub Actions, **H** hook (uruchamiany automatycznie przez platformę agentową lub git).
+
+Kody wyjścia (wspólne): `0` sukces, `1` problem do naprawy (opisany w komunikacie), `2` błędne argumenty albo blokada przez guard.
+
+## Spis treści
+
+1. [Stan projektu: state.py](#1-stan-projektu-statepy)
+2. [Tryb współpracy: flow.py](#2-tryb-współpracy-flowpy)
+3. [Konfiguracja GitHuba: github_setup.py](#3-konfiguracja-githuba-github_setuppy)
+4. [Skrzynka materiałów: context.py](#4-skrzynka-materiałów-contextpy)
+5. [Śledzalność: trace_check.py](#5-śledzalność-trace_checkpy)
+6. [Dziennik zdarzeń: events.py](#6-dziennik-zdarzeń-eventspy)
+7. [Tablica zadań: backlog_setup.py i CLI backlog](#7-tablica-zadań-backlog_setuppy-i-cli-backlog)
+8. [Standard gita: git_lint.py](#8-standard-gita-git_lintpy)
+9. [Adaptery platform: sync_adapters.py](#9-adaptery-platform-sync_adapterspy)
+10. [Panel: dashboard.py, dashboard.ps1](#10-panel-dashboardpy-dashboardps1)
+11. [Aktualność platform: platform_watch.py](#11-aktualność-platform-platform_watchpy)
+12. [Ewaluacja fabryki: eval_check.py](#12-ewaluacja-fabryki-eval_checkpy)
+13. [Hooki i guard](#13-hooki-i-guard)
+14. [Skrypt aplikacji: run.sh, run.ps1](#14-skrypt-aplikacji-runsh-runps1)
+15. [Workflowy GitHub Actions](#15-workflowy-github-actions)
+16. [Komendy gh i git używane w procesie](#16-komendy-gh-i-git-używane-w-procesie)
+17. [Identyfikatory](#17-identyfikatory)
+18. [Mapa plików](#18-mapa-plików)
+19. [Zmienne środowiskowe](#19-zmienne-środowiskowe)
+
+---
+
+## 1. Stan projektu: `state.py`
+
+Plik `.sdlc/state.json` przechowuje fazę, bramki, liczniki ID, checkpointy i blokery. Zawsze leży w głównym checkoucie, także gdy narzędzie działa w worktree subagenta. Zapis jest atomowy, z blokadą `.sdlc/.state.lock`, która po 60 s uznawana jest za porzuconą.
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `state.py init --name "<app>" --client "<klient>" --collaboration team\|solo [--lang pl] [--force]` | A (intake) lub C | Zakłada `.sdlc/state.json`, `.sdlc/flow.json` i `.sdlc/decisions-pending.md`, a przez `backlog_setup.py setup` także tablicę `backlog/`. `--collaboration` jest obowiązkowe; agent musi zapytać człowieka. Jeśli `flow.json` już istnieje z innym trybem, kończy się błędem. `--force` nadpisuje istniejący stan. |
+| `state.py status` | C, A | Wypisuje projekt, język dokumentacji, tryb (`auto`/`supervised`), współpracę (`team`/`solo`), bieżącą fazę, status wszystkich faz i bramek, checkpointy czekające na ocenę i blokery z indeksami. |
+| `state.py validate` | CI, A | Sprawdza schemat (`1` = błędy). |
+| `state.py set-phase <faza>` | A | Wchodzi do fazy. Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1). Zapisuje zdarzenie `phase.change`. |
+| `state.py complete-phase <faza>` | A | Oznacza osiągniętą fazę jako `done`. Odmawia dla faz, do których projekt jeszcze nie doszedł. |
+| `state.py next-id <PREFIKS> [--count N]` | A, C | Przydziela kolejne ID (`UC` → `UC-007`; `ADR` ma 4 cyfry: `ADR-0003`). `--count 5` drukuje blok pięciu ID, po jednym w linii. Prefiksy: `ASM REQ NFR UC ADR RISK CP MTS CR BUG Q FB`. |
+| `state.py project [--docs-language pl] [--app-types web,api] [--mode auto\|supervised]` | C, A | Zmienia ustawienia projektu. `supervised` wyłącza hook `Stop`, który zmusza agenta do kontynuacji. Typy aplikacji: `web, mobile, desktop, api, cli, worker`. |
+| `state.py gate <G1\|G2\|G3> pending --by orchestrator` | A | Oznacza pakiet bramki jako gotowy do decyzji. |
+| `state.py gate <G> approved\|approved-with-changes\|rejected --by "<osoba>" [--notes "..."]` | **tylko C** | Zapisuje decyzję. Wymaga, żeby projekt doszedł do fazy bramki (G1 po `ux`, G2 po `acceptance`, G3 po `deployment`). Guard blokuje to agentom. Zwykle robi to hook z wiadomości `G1 approved` albo panel. |
+| `state.py checkpoint add CP-### [--title "..."] [--covers UC-001,UC-002]` | A | Rejestruje checkpoint (status `ready-for-review`, zdarzenie `checkpoint.ready`). |
+| `state.py checkpoint set CP-### --status accepted\|rejected [--notes "..."]` | C, A, H | Zapisuje ocenę checkpointu. |
+| `state.py blocker add "<opis>"` / `state.py blocker clear <indeks>` | A, C | Dodaje lub usuwa bloker; indeks pokazuje `status`. |
+
+## 2. Tryb współpracy: `flow.py`
+
+Plik `.sdlc/flow.json` przechowuje tylko wybrane wartości, a resztę wylicza z profilu. Bez pliku obowiązuje `solo` (np. w samym repozytorium szablonu).
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `flow.py show` | C, A | Drukuje efektywny profil jako JSON: `collaboration`, `approvals` (main/release), `required_checks`, `prevent_self_review`, `ticket_in_every_title`, `teams`, `org`, `ticket_pattern`, `regulated`, `configured`. |
+| `flow.py init --collaboration team\|solo [--org <org>] [--ticket-pattern '<regex>'] [--regulated]` | A (przez `state.py init`) lub C | Tworzy plik. Nie nadpisuje istniejącego. |
+| `flow.py set [opcje]` | **tylko C** | Zmienia istniejący profil (guard blokuje to agentom). Opcje: `--collaboration team\|solo`, `--org <org>`, `--ticket-pattern 'ABC-\d+'`, `--regulated` / `--not-regulated` (team: 2 zatwierdzenia na `main`), `--add-check <job>` / `--remove-check <job>` (dodatkowe wymagane checki CI, np. `build`), `--team release_managers=<slug>` (także `developers=`, `prod_approvers=`), `--release-app-id <id>`. Po zmianie uruchom `github_setup.py apply`. |
+
+Profile:
+
+| Wartość | `team` | `solo` |
+|---|---|---|
+| `approvals.main` / `approvals.release` | 1 (2 przy `--regulated`) / 2 | 0 / 0 |
+| `require_code_owner_review`, `require_last_push_approval`, `prevent_self_review` | tak | nie |
+| `required_checks` | `factory`, `secrets` + dodatkowe | `factory`, `secrets`, `sdlc/review` + dodatkowe |
+| `ticket_in_every_title` | tak | nie (tylko `feat fix refactor perf test`) |
+
+## 3. Konfiguracja GitHuba: `github_setup.py`
+
+Wymaga zalogowanego `gh` (`gh auth login`) z uprawnieniami admina repozytorium (dla `apply`).
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `github_setup.py plan [--repo owner/nazwa] [--evaluate]` | C, A | Drukuje każde wywołanie API, które wykonałby `apply`, bez sieci i bez zmian. W trybie team w miejscu ID zespołów wstawia `<team:slug>`. |
+| `github_setup.py check [--repo owner/nazwa]` | C, A, CI | Tylko odczyt. Porównuje ustawienia scalania, rulesety (istnienie, `active`, liczba zatwierdzeń, wymagane checki) i środowiska (istnienie, recenzenci, team: prevent self-review). `1` = różnice z listą. |
+| `github_setup.py apply [--repo owner/nazwa] [--evaluate]` | **tylko C (admin)** | Tworzy albo aktualizuje: ustawienia repozytorium, rulesety `protect-main`, `protect-release`, `release-creation`, `protect-tags`, środowiska `test`, `release-tagging`, `production` z politykami gałęzi i tagów oraz etykiety `type:*`. `--evaluate` zakłada rulesety w trybie raportowania (GitHub Enterprise). Idempotentne. |
+| `github_setup.py codeowners` | C | Team: zapisuje `.github/CODEOWNERS` (`*` → developers; `.github/`, `infra/`, `config/clients/`, `sdlc/`, `.claude/` → release-managers). Plik commitujesz przez PR. |
+
+## 4. Skrzynka materiałów: `context.py`
+
+Indeks przetworzonych plików jest w `.sdlc/context-index.json` (SHA-256 każdego pliku).
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `context.py scan [--strict]` | C, A | Wypisuje, co jest `new`, `changed` i `removed`, oraz `export` (format nieczytelny dla agentów, np. `.docx` bez eksportu `.md`/`.pdf`) i `unsorted` (plik poza `client/`, `team/`, `reference/`). `--strict`: kod `1`, gdy cokolwiek czeka. |
+| `context.py ack <ścieżka>... --used-in "<dokumenty lub ID>" [--note "..."]` | A | Oznacza pliki jako przetworzone i zapisuje, do czego trafiły. |
+| `context.py ack --all --used-in "..."` | A | Oznacza wszystko, co czeka. |
+| `context.py register` | A, C | Generuje `docs/00-discovery/sources.md` (rejestr źródeł). |
+
+## 5. Śledzalność: `trace_check.py`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `trace_check.py` | C, A, CI | Sprawdza reguły dla bieżącej fazy (z `state.json`). |
+| `--phase <faza>` | | Sprawdza reguły dla podanej fazy zamiast bieżącej. |
+| `--write` | A | Dodatkowo generuje `docs/traceability.md` (macierz dla klienta; od fazy `requirements`). |
+| `--final` | A | W fazie implementacji wymaga testu dla **każdego** aktywnego UC (wyjście z fazy, bramki). |
+| `--require "<tekst>"` | CI, A | Wymaga testów dla UC wymienionych w tekście (CI podaje nazwę gałęzi i tytuł PR). |
+
+Reguły narastają z fazami:
+
+| Od fazy | Reguła |
+|---|---|
+| zawsze | ID unikalne; `Covers:` w zadaniach i `FB` wskazuje istniejące ID |
+| `requirements` | plik wymagań istnieje; każdy REQ/NFR ma `Acceptance:` |
+| `use-cases` | każdy REQ pokryty przez UC; każdy UC pokrywa istniejący REQ |
+| `architecture` | każdy ADR ma `Status:`; każde RISK ma `Mitigation:` |
+| `implementation` | każdy zaimplementowany UC ma test automatyczny (UC jest zaimplementowany, gdy zadanie z `Covers:` tym UC ma status In Review albo Done, albo gdy UC wskazano przez `--require`); z `--final` i od `verification`: każdy UC |
+| `acceptance` | każdy UC ma scenariusz `MTS` |
+
+Test „odnosi się” do UC, gdy plik w katalogu testów (`test`, `tests`, `__tests__`, `e2e`, `spec`, `specs`, `acceptance`, `integration`) albo o nazwie testowej (`*.test.*`, `*.spec.*`, `*Tests.cs`, `test_*.py`, `*_test.go`, `*.feature`, `*Test.java`) zawiera `UC-012`, `UC_012` lub `UC012` (także w identyfikatorze, np. `TestUC012`) albo `uc_012`, przed którym nie stoi litera.
+
+## 6. Dziennik zdarzeń: `events.py`
+
+Zdarzenia trafiają do `.sdlc/events/<RRRR-MM>.jsonl`, po jednej linii JSON. Plik jest tylko dopisywany, a git scala go przez `merge=union`.
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `events.py emit --type <typ> [--role <rola>] [--task TASK-012] [--ids UC-007,REQ-002] [--note "..."] [--phase] [--by] [--session] [--agent] [--platform]` | A | Dopisuje zdarzenie. Faza i platforma uzupełniają się same. |
+| `events.py tail [-n 20] [--since <ISO czas>] [--type <typ>]` | C | Pokazuje ostatnie zdarzenia. |
+| `events.py hook` | H | Czyta payload hooka (Claude Code, Factory, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Nigdy nie kończy się błędem. |
+
+Typy: `session.start`, `session.end`, `phase.change`, `subagent.start`, `subagent.end`, `task.start`, `task.done`, `task.created`, `task.updated`, `gate.ready`, `gate.decided`, `decision.requested`, `decision.answered`, `checkpoint.ready`, `checkpoint.reviewed`, `artifact.written`, `feedback.created`, `feedback.updated`, `feedback.fixed`, `context.added`, `note`.
+
+## 7. Tablica zadań: `backlog_setup.py` i CLI `backlog`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `backlog_setup.py setup [--name "<app>"]` | A (przez `state.py init`) | Uruchamia `backlog init` (bez dopisywania instrukcji do `AGENTS.md`), zapisuje standardową konfigurację i tworzy kamienie milowe faz (`01 discovery` … `10 deployment + G3`). Wymaga Backlog.md ≥ 1.50.0. |
+| `backlog_setup.py check` | CI, A | Sprawdza zgodność `backlog/config.yml` ze standardem (statusy, priorytety, typy, etykiety, DoD, `auto_commit: false`). |
+| `backlog_setup.py config` | C | Drukuje standardową konfigurację. |
+| `backlog_setup.py version` | C | Porównuje zainstalowane CLI z wersją przetestowaną (1.50.1). |
+
+Najczęściej używane komendy CLI Backlog.md:
+
+```bash
+backlog task list --plain                                      # wszystkie zadania
+backlog task list -s "To Do" --labels phase:ux --plain          # zadania fazy do zrobienia
+backlog task list --labels source:human --plain                 # zadania dodane przez ludzi
+backlog task create "UC-007 eksport CSV" -d "Covers: UC-007" --type feature --priority high \
+  -l phase:implementation,role:developer,source:human -m "06 implementation" --ac "Eksport 10k wierszy < 3 s"
+backlog task edit TASK-012 -s "In Progress" -a @developer --plan "kroki"
+backlog task edit TASK-012 --append-notes "ustalenie" --check-ac 1 --check-dod 1 --final-summary "..." -s Done
+backlog task edit TASK-012 --add-label blocked --append-notes "Blocked: czeka na klienta"
+backlog instructions task-creation | task-execution | task-finalization
+backlog browser                                                # tablica w przeglądarce (Backlog.md)
+backlog cleanup                                                # przenosi stare zakończone zadania
+```
+
+Statusy: `To Do`, `In Progress`, `In Review` (PR otwarty), `Done`. Etykiety: `phase:<faza>`, `role:<rola>`, `source:agent|human|client`, `blocked`, `needs-decision`, `checkpoint`.
+
+## 8. Standard gita: `git_lint.py`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `git_lint.py commit <plik-z-opisem>` | H (`commit-msg`), CI | Sprawdza nagłówek `typ(zakres): opis`: typ z listy, maks. 72 znaki, mała litera, bez kropki, pusta linia przed treścią, linie treści ≤ 100 znaków. `feat`, `fix`, `refactor`, `perf` i `test` muszą zawierać ID. |
+| `git_lint.py title "<tytuł PR>"` | CI | To samo dla tytułu PR. W trybie team ID jest wymagane w każdym tytule. |
+| `git_lint.py branch [<nazwa>]` | H (`pre-push`), CI | Dozwolone nazwy: `feature/<ID>-<slug>`, `fix/<ID>-<slug>`, `hotfix/<ID>-<slug>`, `backport/<PR>-to-release/X.Y`, `release/X.Y`, `main`, `dependabot/…`. Slug ma maks. 5 słów. |
+| `git_lint.py release-body <plik>` | CI | PR do `release/*` musi mieć wypełnione `On main: #123` albo `On main: n/a: <powód>`. |
+
+ID w nazwach i tytułach: ID fabryki (`UC-012`, `BUG-031`, `TASK-021`…) oraz, gdy ustawiono `ticket_pattern`, ticket firmowy (`ABC-12`). Typy commitów: `feat fix docs style refactor perf test build ci chore revert`.
+
+## 9. Adaptery platform: `sync_adapters.py`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `sync_adapters.py` | C (rozwój fabryki) | Generuje pliki z `.claude/`: `.factory/skills/`, `.factory/droids/`, `.factory/hooks.json` (Factory Droid), `.github/agents/*.agent.md` i `.github/hooks/sdlc.json` (GitHub Copilot). Usuwa nieaktualne. |
+| `sync_adapters.py --check` | CI, H (`pre-push`) | `1`, gdy pliki generowane są nieaktualne; podaje, które. |
+
+Sprawdza też źródła: nazwa skilla = nazwa folderu, opis 1–1024 znaki, nazwa agenta = nazwa pliku, znane nazwy narzędzi.
+
+## 10. Panel: `dashboard.py`, `dashboard.ps1`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `dashboard.py up [--port 4317] [--no-open]` | C | Przy pierwszym uruchomieniu instaluje zależności (`sdlc/dashboard/.venv`, `npm ci`), buduje UI, gdy zmienił się kod, startuje serwer na `127.0.0.1` i otwiera przeglądarkę z jednorazowym tokenem. Ctrl+C kończy. |
+| `dashboard.py dev [--port 4317]` | C (rozwój panelu) | Vite z przeładowaniem na żywo plus serwer API. |
+| `dashboard.py doctor` | C | Sprawdza Python ≥ 3.12, Node ≥ 22, npm, git, Backlog.md ≥ 1.50, `uv` (opcjonalnie), repozytorium, `core.hooksPath`, stan projektu, tablicę, tryb współpracy i `gh`. `1` = brak czegoś wymaganego. |
+| `.\dashboard.ps1 [up\|dev\|doctor\|help] [-Port 4317] [-NoOpen]` | C (Windows) | To samo z PowerShella. |
+
+## 11. Aktualność platform: `platform_watch.py`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `platform_watch.py status [--max-age-days 90] [--strict]` | C | Pokazuje, kiedy ostatnio sprawdzono Claude Code, GitHub Copilot i Factory Droid względem ich dokumentacji. `--strict`: `1`, gdy coś jest przeterminowane. |
+| `platform_watch.py touch claude-code\|github-copilot\|factory-droid [--note "..."]` | A (skill `sdlc-platform-update`) | Zapisuje datę przeglądu w `sdlc/platform-watch.json`. |
+
+## 12. Ewaluacja fabryki: `eval_check.py`
+
+`eval_check.py <katalog-projektu> [--until discovery|requirements|use-cases|architecture|ux]` (C). Ocenia przebieg projektu referencyjnego (`sdlc/eval/README.md`): czy faza została osiągnięta, czy dokumenty każdej fazy istnieją, czy `trace_check` przechodzi, a dla `ux` — czy jest raport G1 i czy każdy UC z interfejsem ma ekran `data-uc`. `1` = któraś kontrola nie przeszła.
+
+## 13. Hooki i guard
+
+### Pliki konfiguracji
+
+| Platforma | Plik | Źródło |
+|---|---|---|
+| Claude Code | `.claude/settings.json` | edytowany ręcznie (przez człowieka) |
+| Factory Droid | `.factory/hooks.json` | generowany przez `sync_adapters.py` |
+| GitHub Copilot (CLI, agent chmurowy) | `.github/hooks/sdlc.json` | generowany przez `sync_adapters.py` |
+| git (każde narzędzie) | `sdlc/hooks/commit-msg`, `sdlc/hooks/pre-push` | `git config core.hooksPath sdlc/hooks` |
+
+Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS) albo `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu):
+
+| Rodzaj | Zdarzenie | Skrypt | Gdy brak Pythona albo błąd |
+|---|---|---|---|
+| `guard` | przed narzędziem (powłoka, edycja i tworzenie pliku) | `guard_command.py` | **blokuje** (exit 2) |
+| `prompt` | wiadomość człowieka | `human_input.py` | przepuszcza |
+| `stop` | koniec tury agenta | `stop_check.py` | przepuszcza |
+| `events` | start i koniec sesji oraz subagenta | `events.py hook` | przepuszcza |
+
+### Co blokuje guard
+
+| Kategoria | Przykłady |
+|---|---|
+| Gałęzie chronione | `git push` do `main`, `master`, `develop`, `release/*` (także `HEAD:refs/heads/main`, `git -C . push origin main`, wewnątrz `bash -c`, `$(...)`, `` `...` ``) |
+| Force-push | `--force`/`-f` zawsze; `--force-with-lease` tylko na własną gałąź `feature/`, `fix/`, `hotfix/`, `backport/` |
+| Omijanie kontroli | `--no-verify`, `git commit -n`, `git -c core.hooksPath=…`, `SDLC_ALLOW_MAIN_PUSH`, `gh pr merge --admin` |
+| Usuwanie | `git push --delete` / `:gałąź`, `git push --all/--mirror/--prune/--tags`, `rm -rf` (także `Remove-Item -Recurse`) na `/`, `~`, `.`, `..`, `*`, `C:\`, `.git` |
+| Wydania | tworzenie, przesuwanie i usuwanie tagów `v*`, push tagu `v*`, `gh release create/edit/delete`, `gh workflow run release-tag/deploy-prod…` |
+| Decyzje ludzi | `gh pr review --approve`, `state.py gate … approved/approved-with-changes/rejected`, `flow.py set`, `flow.py init --force`, `github_setup.py apply`, `gh repo delete/edit/rename/archive`, `gh secret/variable/ruleset set…`, `gh api` z metodą zapisu do rulesetów, środowisk, ochrony gałęzi, sekretów, uprawnień i refów |
+| Infrastruktura i dane | `terraform`/`tofu apply|destroy`, `pulumi up|destroy`, `kubectl delete|drain`, kasowanie zasobów w az/aws/gcloud, `DROP DATABASE/SCHEMA` |
+| Publikacja | `npm/pnpm/yarn publish`, `dotnet nuget push`, `twine upload`, `cargo publish` |
+| Sieć | `python -m http.server … --bind 0.0.0.0` (udostępnianie prototypu w sieci robi człowiek) |
+| Scalanie | `gh pr merge --merge` i `--rebase` (dozwolone tylko `--squash`) |
+| Pliki tylko dla narzędzi | `.sdlc/state.json`, `.sdlc/flow.json`, `.sdlc/context-index.json`, `.sdlc/events/`, `docs/traceability.md`, `docs/00-discovery/sources.md`, `.factory/`, `.github/agents/`, `.github/hooks/`, `.claude/settings.json`, `backlog/tasks/`, `backlog/completed/`, `.env*` (poza `.env.example`) |
+
+Dozwolone są m.in. push własnych gałęzi roboczych, tagi `cp/CP-###`, `gh pr create`, `gh pr merge --squash --auto`, `gh api …/statuses/<sha>` (status `sdlc/review`) i `state.py gate … pending`.
+
+Zakresy zapisu subagentów (tylko Claude Code, hook we frontmatterze): `security-auditor` → `docs/03-architecture/threat-model.md`, `docs/06-quality/security-report.md`, `docs/06-quality/compliance/`; `code-reviewer` → `.claude/agent-memory/code-reviewer/`.
+
+Ręczny test guarda:
+
+```bash
+python sdlc/tools/guard_command.py "git push origin main"; echo $?          # 2 + powód
+python sdlc/tools/guard_command.py "git push -u origin feature/UC-001-a"; echo $?   # 0
+echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | sh sdlc/tools/hook.sh guard; echo $?   # 2
+```
+
+```powershell
+'{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | pwsh -NoProfile -File sdlc/tools/hook.ps1 guard; $LASTEXITCODE   # 2
+```
+
+### Hook `Stop` (`stop_check.py`)
+
+Gdy agent chce zakończyć turę, a bieżąca faza ma zadania `To Do` lub `In Progress` bez etykiety `blocked` ani `needs-decision`, hook każe mu kontynuować i podaje listę zadań. Nie blokuje, gdy: kontynuacja już wynika z tego hooka (`stop_hook_active`), nie ma stanu projektu, tryb to `supervised`, albo bramka fazy czeka na decyzję z gotowym raportem.
+
+### Hook wiadomości (`human_input.py`)
+
+Rozpoznaje w wiadomości człowieka:
+
+| Wiadomość | Zapis |
+|---|---|
+| `G1 approved` / `G2 approved-with-changes: lista` / `G3 rejected: powód` (dalsze linie trafiają do notatek) | `state.py gate` z autorem z `git config user.name` + `context/team/<data>-decision-G1.md` |
+| `CP-004 accepted` / `CP-004 rejected: co nie działa` | `state.py checkpoint set` + plik decyzji |
+| `Q-003: A, uwagi` | plik decyzji `context/team/<data>-decision-Q-003.md` |
+
+Claude Code i Factory pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
+
+### Hooki gita
+
+| Hook | Sprawdza |
+|---|---|
+| `commit-msg` | `git_lint.py commit` |
+| `pre-push` | brak pushy do `main`/`master`/`release/*` i tagów `v*`; `git_lint.py branch`; `sync_adapters.py --check` |
+
+## 14. Skrypt aplikacji: `run.sh`, `run.ps1`
+
+Powstaje w projekcie klienta w checkpoincie `CP-001` (szablony w `.claude/skills/sdlc-implementation/assets/`, kontrakt w `sdlc/standards/run-script.md`).
+
+| Komenda | Co robi |
+|---|---|
+| `./run.sh setup` | sprawdza narzędzia, tworzy `.env` z `.env.example`, instaluje zależności, uruchamia kontenery, migracje, dane demo |
+| `./run.sh dev` | uruchamia wszystko z przeładowaniem, czeka na health checki, drukuje adresy i konto demo |
+| `./run.sh test` | testy jednostkowe, integracyjne i akceptacyjne |
+| `./run.sh lint` | formatowanie, lint, typy |
+| `./run.sh seed` | ponownie ładuje syntetyczne dane |
+| `./run.sh reset [--yes]` | usuwa lokalne dane i wolumeny, potem `setup` |
+| `./run.sh stop` | zatrzymuje aplikację i kontenery |
+| `./run.sh help` | lista komend |
+
+Windows: `.\run.ps1 <komenda>`.
+
+## 15. Workflowy GitHub Actions
+
+| Workflow | Kiedy | Co robi |
+|---|---|---|
+| `sdlc-checks.yml` → job `factory` | PR i push do `main`, `release/**` | tytuł PR, nazwa gałęzi, commity, „On main:” dla PR do release, testy narzędzi, adaptery, stan, tablica, `trace_check --require` |
+| `sdlc-checks.yml` → job `dashboard` | jw. | testy serwera i UI panelu, build |
+| `sdlc-checks.yml` → job `secrets` | jw. | gitleaks na całej historii |
+| `backport.yml` | scalenie PR z etykietą `backport release/X.Y` | otwiera PR `backport/<PR>-to-release/X.Y` z cherry-pickiem; przy konflikcie zostawia komentarz |
+| `release-tag.yml` | ręcznie (Run workflow: `version`, `sha`), zatwierdzenie w środowisku `release-tagging` | sprawdza format wersji, gałąź `release/X.Y`, brak tagu i zielone checki; tworzy tag adnotowany i GitHub Release; bez GitHub App uruchamia `deploy-production.yml` |
+| `ci.yml`, `build-release.yml`, `deploy-production.yml` | powstają w projekcie (implementacja, wdrożenie) | build i testy aplikacji; build kandydata z `release/**` → TEST; wdrożenie tagu `v*` na PROD |
+
+Sekrety i zmienne (opcjonalne): `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_ID` (zmienna).
+
+## 16. Komendy gh i git używane w procesie
+
+| Komenda | Kto | Po co |
+|---|---|---|
+| `gh pr create --base main --title "<typ(zakres): opis [ID]>" --body-file <plik>` | A, C | PR z szablonem |
+| `gh pr merge <n> --squash --auto --delete-branch` | A, C | auto-merge po zielonych checkach i wymaganych zatwierdzeniach |
+| `gh pr checks <n>` / `gh pr view <n>` / `gh pr diff <n>` | C, A | stan checków, szczegóły, zmiany |
+| `gh pr review <n> --approve` | **tylko C (team, inna osoba)** | zatwierdzenie |
+| `gh pr comment <n> --body-file <plik>` | A (reviewer) | wynik recenzji |
+| `gh api repos/{owner}/{repo}/statuses/<sha> -f state=success -f context=sdlc/review -f description="approve: …"` | A (reviewer) | status `sdlc/review` |
+| `gh pr list --author @me --state all --json number,title,reviewDecision,mergedAt` | A | stan PR przy wznowieniu |
+| `gh workflow run release-tag.yml -f version=1.4.0 -f sha=<pełny sha>` | **tylko C (release manager)** | to samo co „Run workflow” |
+| `git switch -c feature/UC-007-eksport origin/main` | A, C | nowa gałąź robocza |
+| `git fetch origin && git rebase origin/main` + `git push --force-with-lease` | A, C | aktualizacja własnej gałęzi |
+| `git switch main && git pull && git switch -c release/1.4 && git push -u origin release/1.4` | **tylko C (release manager)** | odbicie wersji |
+| `git cherry-pick -x <sha>` | A, C | ręczna kopia poprawki (scenariusze 5 i 6) |
+| `git tag cp/CP-003 origin/main && git push origin cp/CP-003` | A | znacznik checkpointu |
+
+## 17. Identyfikatory
+
+| ID | Znaczenie | Gdzie |
+|---|---|---|
+| `ASM-###` | założenie bez potwierdzenia klienta | `docs/00-discovery/assumptions.md` |
+| `REQ-###`, `NFR-###` | wymaganie funkcjonalne, niefunkcjonalne | `docs/01-requirements/requirements.md` |
+| `UC-###` | przypadek użycia | `docs/02-use-cases/UC-###-<slug>.md` |
+| `BR-<UC>-<n>` | reguła biznesowa w UC | w pliku UC |
+| `ADR-####` | decyzja architektoniczna | `docs/03-architecture/adr/` |
+| `RISK-###` | zagrożenie | `docs/03-architecture/threat-model.md` |
+| `FB-###` | uwaga do makiety | `docs/04-ux/feedback/` |
+| `CP-###` | checkpoint | `docs/05-implementation/checkpoints.md`, tag `cp/CP-###` |
+| `MTS-###` | ręczny scenariusz testowy | `docs/07-manual-testing/` |
+| `CR-###` | wniosek o zmianę | `docs/changes/` |
+| `BUG-###` | defekt | zgłoszenie GitHub + `docs/changes/bugs.md` |
+| `Q-###` | decyzja dla człowieka | `.sdlc/decisions-pending.md` |
+| `TASK-###` | zadanie | `backlog/tasks/` |
+| `ABC-###` | ticket firmowy (tryb team, opcjonalnie) | firmowy tracker |
+| `G1`–`G3` | bramki | `docs/gates/G<n>-report.md` |
+
+## 18. Mapa plików
+
+| Ścieżka | Edytuje | Opis |
+|---|---|---|
+| `AGENTS.md`, `CLAUDE.md` | C (rozwój fabryki) | zasady zawsze ładowane przez agentów |
+| `README.md` | C | wejście do repozytorium |
+| `sdlc/GUIDE.md`, `sdlc/REFERENCE.md` | C | ten podręcznik i referencja |
+| `sdlc/process.md`, `sdlc/standards/*.md` | C | proces, Definition of Done, standardy |
+| `sdlc/tools/*.py`, `hook.sh`, `hook.ps1` | C | narzędzia (testy w `sdlc/tools/tests/`) |
+| `sdlc/hooks/` | C | hooki gita |
+| `sdlc/dashboard/` | C | panel (serwer FastAPI, UI React) |
+| `sdlc/eval/` | C | projekt referencyjny ewaluacji |
+| `sdlc/platform-watch.json` | `platform_watch.py` | daty przeglądów platform |
+| `.claude/skills/`, `.claude/agents/` | C | skille faz i role (źródło dla wszystkich platform) |
+| `.claude/settings.json` | C | hooki, uprawnienia, zmienne Claude Code (źródło hooków dla wszystkich platform) |
+| `.factory/`, `.github/agents/`, `.github/hooks/` | `sync_adapters.py` | **generowane** |
+| `.github/workflows/`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/dependabot.yml` | C, A (DevOps przez PR) | CI/CD i szablony |
+| `.github/CODEOWNERS` | `github_setup.py codeowners` | team |
+| `context/` | C, panel | materiały; przetworzonych plików nie zmieniamy |
+| `.sdlc/state.json`, `.sdlc/flow.json`, `.sdlc/context-index.json`, `.sdlc/events/` | narzędzia | **tylko przez narzędzia** |
+| `.sdlc/decisions-pending.md` | A | pytania `Q-###` |
+| `backlog/` | CLI `backlog`, panel | tablica zadań |
+| `docs/` | A, C przez PR | dokumentacja dla klienta (`traceability.md` i `00-discovery/sources.md` są generowane) |
+| `src/`, `tests/`, `infra/` | A, C przez PR | kod aplikacji (układ ustala ADR) |
+
+## 19. Zmienne środowiskowe
+
+| Zmienna | Gdzie | Znaczenie |
+|---|---|---|
+| `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | `.claude/settings.json` | subagenci nie uruchamiają kolejnych subagentów |
+| `CLAUDE_PROJECT_DIR` | Claude Code | katalog projektu w hookach |
+| `FACTORY_PROJECT_DIR` | Factory Droid | katalog projektu w hookach |
+| `SDLC_PLATFORM` | hooki Factory i Copilota, profil powłoki | etykieta platformy w dzienniku (`factory`, `copilot`) |
+| `SDLC_DASHBOARD_TOKEN`, `SDLC_DASHBOARD_DEV_ORIGIN` | ustawia `dashboard.py` | token sesji panelu i adres Vite w trybie dev (nie ustawiaj ręcznie) |
+| `DASHBOARD_API` | `dashboard.py dev` | adres API dla Vite |

@@ -1,0 +1,84 @@
+# Creates the annotated release tag vX.Y.Z on the accepted commit of release/X.Y and its GitHub
+# Release (sdlc/standards/git.md, "Tags and releases"). Started by a human with "Run workflow";
+# the environment release-tagging requires approval (team: release-managers).
+# Token: a GitHub App (vars.RELEASE_APP_ID + secrets.RELEASE_APP_KEY, in the protect-tags bypass)
+# pushes the tag so the tag starts the production pipeline. Without an app (solo) the default token
+# is used; the GitHub Actions app is in the protect-tags bypass, and this workflow starts the
+# production workflow explicitly, because a tag pushed with the default token triggers nothing.
+name: release-tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 1.4.0"
+        required: true
+      sha:
+        description: "Full SHA of the commit accepted on TEST"
+        required: true
+
+permissions:
+  contents: write
+  actions: write
+  checks: read
+  statuses: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-tagging
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA: ${{ inputs.sha }}
+      ACTOR: ${{ github.actor }}
+    steps:
+      - name: GitHub App token
+        id: app
+        if: vars.RELEASE_APP_ID != ''
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: Check version, branch, and tag
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Wrong version format: $VERSION"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Give the full 40-character SHA"; exit 1; }
+          BRANCH="release/${VERSION%.*}"
+          git merge-base --is-ancestor "$SHA" "origin/$BRANCH" || { echo "Commit $SHA is not on $BRANCH"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then echo "Tag v$VERSION already exists"; exit 1; fi
+      - name: Check results on the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          FAILED=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length')
+          [ "$FAILED" = "0" ] || { echo "Not all checks passed on $SHA"; exit 1; }
+          BAD=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" \
+            --jq '[group_by(.context)[] | max_by(.updated_at) | select(.state == "failure" or .state == "error")] | length')
+          [ "$BAD" = "0" ] || { echo "A commit status failed on $SHA"; exit 1; }
+      # Here: check that the package built from $SHA exists in the artifact repository (stack-specific,
+      # added by sdlc-deployment).
+      - name: Create tag and Release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git tag -a "v$VERSION" "$SHA" -m "Release $VERSION (started by $ACTOR)"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" --verify-tag --generate-notes --title "$VERSION"
+      - name: Start the production workflow (default token only)
+        if: vars.RELEASE_APP_ID == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f .github/workflows/deploy-production.yml ]; then
+            gh workflow run deploy-production.yml --ref "v$VERSION" -f tag="v$VERSION"
+          else
+            echo "No deploy-production.yml yet; tag v$VERSION created."
+          fi

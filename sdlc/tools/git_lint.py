@@ -4,6 +4,11 @@
   git_lint.py commit <message-file>   used by the commit-msg hook
   git_lint.py title "<pr title>"      used by CI for pull requests
   git_lint.py branch [<name>]         current branch when name is omitted
+  git_lint.py release-body <file>     a PR to release/* names its counterpart on main
+
+The collaboration profile (.sdlc/flow.json, see flow.py) decides whether every PR title needs a
+ticket ID (team) or only feat/fix/refactor/perf/test (solo), and which company ticket IDs
+(e.g. ABC-123) count next to the factory IDs.
 """
 from __future__ import annotations
 
@@ -12,23 +17,32 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import flow  # noqa: E402
+
 TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert"
-ID = r"(?:REQ|NFR|UC|ADR|RISK|CP|MTS|CR|BUG|ASM|Q|FB|TASK)-\d{3,4}"
 HEADER = re.compile(rf"^(?P<type>{TYPES})(?:\((?P<scope>[a-z0-9][a-z0-9-]*)\))?(?P<bang>!)?: (?P<subject>.+)$")
 NEEDS_ID = {"feat", "fix", "refactor", "perf", "test"}
-ID_RE = re.compile(rf"\b{ID}\b")
-BRANCH_RULES = [
-    re.compile(rf"^(?:feat|fix|refactor|perf|test)/{ID}-[a-z0-9]+(?:-[a-z0-9]+){{0,4}}$"),
-    re.compile(rf"^(?:docs|build|ci|chore|spike)/(?:{ID}-)?[a-z0-9]+(?:-[a-z0-9]+){{0,4}}$"),
-    re.compile(r"^phase/\d{2}-[a-z-]+$"),
-    re.compile(r"^release/v\d+\.\d+\.\d+$"),
-    re.compile(rf"^hotfix/BUG-\d{{3}}-[a-z0-9]+(?:-[a-z0-9]+){{0,4}}$"),
-    re.compile(r"^(?:main|develop)$"),
-]
+SLUG = r"[a-z0-9]+(?:-[a-z0-9]+){0,4}"
 SKIP_PREFIXES = ("Merge ", "Revert \"", "fixup! ", "squash! ", "amend! ")
+EXEMPT_BRANCHES = re.compile(r"^(?:dependabot|renovate)/")
 
 
-def lint_header(header: str, full: str) -> list[str]:
+def ticket() -> str:
+    return flow.ticket_regex()
+
+
+def branch_rules() -> list[re.Pattern]:
+    t = ticket()
+    return [
+        re.compile(rf"^(?:feature|fix|hotfix)/{t}-{SLUG}$"),
+        re.compile(r"^backport/\d+-to-release/\d+\.\d+$"),
+        re.compile(r"^release/\d+\.\d+$"),
+        re.compile(r"^main$"),
+    ]
+
+
+def lint_header(header: str, full: str, every_type_needs_id: bool = False) -> list[str]:
     if header.startswith(SKIP_PREFIXES):
         return []
     m = HEADER.match(header)
@@ -38,12 +52,14 @@ def lint_header(header: str, full: str) -> list[str]:
     if len(header) > 72:
         errors.append(f"header is {len(header)} chars; max 72")
     subject = m["subject"]
-    if subject[0].isupper() and not ID_RE.match(subject):
+    id_re = re.compile(rf"\b{ticket()}\b")
+    if subject[0].isupper() and not id_re.match(subject):
         errors.append("subject must start with a lowercase letter")
     if subject.endswith("."):
         errors.append("subject must not end with a period")
-    if m["type"] in NEEDS_ID and not ID_RE.search(full):
-        errors.append(f"'{m['type']}' must reference an ID (e.g. [UC-012] or 'Refs: UC-012')")
+    needs_id = m["type"] in NEEDS_ID or every_type_needs_id
+    if needs_id and not id_re.search(full):
+        errors.append(f"'{m['type']}' must reference a ticket ID (e.g. [UC-012] or 'Refs: UC-012')")
     return errors
 
 
@@ -53,6 +69,8 @@ def lint_commit(path: str) -> list[str]:
         lines.pop(0)
     if not lines:
         return ["empty commit message"]
+    # Work-branch commits are squashed into the PR title, which carries the team rule
+    # "a ticket in every title"; commits keep the base rule.
     errors = lint_header(lines[0], "\n".join(lines))
     if len(lines) > 1 and lines[1].strip():
         errors.append("leave a blank line between header and body")
@@ -66,24 +84,43 @@ def lint_branch(name: str | None) -> list[str]:
     if not name:
         name = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
                               capture_output=True, text=True, check=False).stdout.strip()
-    if name in ("HEAD", ""):
+    if name in ("HEAD", "") or EXEMPT_BRANCHES.match(name):
         return []
-    if any(rule.match(name) for rule in BRANCH_RULES):
+    if any(rule.match(name) for rule in branch_rules()):
         return []
     return [f"branch name {name!r} does not match sdlc/standards/git.md "
-            "(e.g. feat/UC-012-password-reset, phase/04-architecture, chore/update-deps)"]
+            "(feature/UC-012-password-reset, fix/BUG-031-login-timeout, hotfix/BUG-040-invoice, "
+            "release/1.4; the ticket ID is required)"]
+
+
+ON_MAIN = re.compile(r"^\s*[-*]?\s*On main:\s*(?P<v>.*)$", re.M | re.I)
+
+
+def lint_release_body(path: str) -> list[str]:
+    """A PR to release/* names the same fix on main (#123) or says why it does not apply (n/a: ...)."""
+    text = re.sub(r"<!--.*?-->", "", Path(path).read_text(encoding="utf-8"), flags=re.S)  # template hints
+    m = ON_MAIN.search(text)
+    value = m["v"].strip() if m else ""
+    if re.search(r"#\d+|https://\S+/pull/\d+", value) or re.match(r"(?i)n/?a\b\s*[:,-]?\s*\S{3,}", value):
+        return []
+    return ["a PR to release/* fills 'On main:' with the PR of the same fix on main (#123) "
+            "or 'n/a: <reason>' (sdlc/standards/git.md, rule 4)"]
 
 
 def main() -> None:
-    if len(sys.argv) < 2 or sys.argv[1] not in ("commit", "title", "branch"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("commit", "title", "branch", "release-body"):
         sys.exit(__doc__)
     kind, arg = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else None)
-    if kind == "commit":
+    if kind == "release-body":
+        if not arg:
+            sys.exit("usage: git_lint.py release-body <pr-body-file>")
+        errors = lint_release_body(arg)
+    elif kind == "commit":
         if not arg:
             sys.exit("usage: git_lint.py commit <message-file>")
         errors = lint_commit(arg)
     elif kind == "title":
-        errors = lint_header(arg or "", arg or "")
+        errors = lint_header(arg or "", arg or "", flow.load()["ticket_in_every_title"])
     else:
         errors = lint_branch(arg)
     if errors:

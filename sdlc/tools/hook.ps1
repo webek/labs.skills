@@ -1,0 +1,33 @@
+# Runs a factory hook from PowerShell (GitHub Copilot on Windows). Same contract as hook.sh:
+#   hook.ps1 guard [--only-write <prefix>...]   fails CLOSED (exit 2) if Python cannot run
+#   hook.ps1 events | stop | prompt             fail OPEN, never block the agent
+param(
+    [Parameter(Position = 0)][string]$Kind,
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest = @()
+)
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$py = $null
+foreach ($candidate in @(@('python3'), @('python'), @('py', '-3'))) {
+    if (Get-Command $candidate[0] -ErrorAction SilentlyContinue) {
+        $prefix = @($candidate | Select-Object -Skip 1)
+        & $candidate[0] @prefix -c "import sys; sys.exit(sys.version_info < (3, 10))" *> $null
+        if ($LASTEXITCODE -eq 0) { $py = $candidate; break }
+    }
+}
+$payload = [Console]::In.ReadToEnd()
+$scripts = @{ guard = 'guard_command.py'; events = 'events.py'; stop = 'stop_check.py'; prompt = 'human_input.py' }
+if (-not $scripts.ContainsKey($Kind)) { [Console]::Error.WriteLine("hook.ps1: unknown hook '$Kind'"); exit 0 }
+if (-not $py) {
+    if ($Kind -ne 'guard') { exit 0 }
+    [Console]::Error.WriteLine('Blocked by factory guard: Python 3.10+ not found, so the command cannot be checked.')
+    exit 2
+}
+$arguments = @($py | Select-Object -Skip 1) + @(Join-Path $PSScriptRoot $scripts[$Kind])
+$arguments += if ($Kind -eq 'events') { @('hook') } else { $Rest }
+# The script's stdout (a decision as JSON) goes straight to the platform.
+$payload | & $py[0] @arguments
+$rc = $LASTEXITCODE
+if ($Kind -ne 'guard') { exit 0 }
+if ($rc -eq 0) { exit 0 }
+if ($rc -ne 2) { [Console]::Error.WriteLine("Blocked by factory guard: the guard failed (exit $rc).") }
+exit 2

@@ -9,7 +9,7 @@ labels: ["type:checkpoint"]
 UC-###, UC-###
 
 ## How to run
-Tag `cp/CP-###`: `git checkout cp/CP-### && ./run.sh setup && ./run.sh dev` (Windows: `.\run.ps1 setup; .\run.ps1 dev`)
+Tag `cp/CP-###` on `main`: `git fetch --tags && git checkout cp/CP-### && ./run.sh setup && ./run.sh dev` (Windows: `.\run.ps1 setup; .\run.ps1 dev`)
 URL: <url> · Demo account: <role / login>
 
 ## What to check

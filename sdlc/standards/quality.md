@@ -7,7 +7,7 @@
 | Unit | Business rules, calculations, validation | With the code | PR |
 | Integration | Module + real dependencies (DB, queue) via Testcontainers or docker compose | With the code | PR |
 | Acceptance (UC) | Each Gherkin scenario of a UC, through the public interface (API or UI) | With the UC implementation | PR |
-| End-to-end | Main user journeys across UCs in a browser/device (Playwright, Maestro, Appium, WinAppDriver) | Implementation, completed in verification | `develop` nightly + verification |
+| End-to-end | Main user journeys across UCs in a browser/device (Playwright, Maestro, Appium, WinAppDriver) | Implementation, completed in verification | `main` nightly + verification + each release candidate |
 | Contract | External API integrations | With the integration | PR |
 | Performance | NFR targets (latency, throughput) | Verification | verification |
 | Security | SAST, SCA, secrets (PR); DAST, auth tests (verification) | See security-compliance.md | PR + verification |
@@ -24,13 +24,13 @@
 6. **Coverage** is a signal, not a goal: at least 80% line coverage for domain/business modules; every branch of a business rule tested.
 7. **Never weaken a test to make it pass.** If the requirement changed, change it through a `CR-###`.
 
-## CI quality bar (every PR to `develop`)
+## CI quality bar (every PR to `main` and `release/*`)
 
 - Build, lint, format check, type check.
 - Unit, integration, acceptance tests green.
 - SAST, dependency scan (no new high/critical), secret scan clean.
-- `python sdlc/tools/trace_check.py` passes for the current phase.
-- Commit and PR title lint (`git_lint.py`).
+- `python sdlc/tools/trace_check.py --require "<branch> <title>"` passes for the current phase (during implementation it checks the UCs that are implemented or named in the PR; `--final` at the phase exit checks all).
+- Commit, branch, and PR title lint (`git_lint.py`); a PR to `release/*` names its counterpart on `main`.
 - `./run.sh test` works from a clean checkout (the CI job runs it).
 
 ## Code review (reviewer subagent checklist)
@@ -38,6 +38,12 @@
 Correctness against the UC and its business rules · tests cover every acceptance scenario · security (input validation, authz on every endpoint, no secrets, safe queries) · personal data handling matches data-inventory · errors handled and logged without personal data · docs updated · naming and structure match the architecture · no dead code or TODO without an ID.
 
 Review result is one of: `approve`, `request-changes` (list of concrete findings with file:line), `blocked` (needs a decision → `Q-###`).
+
+Publishing the result (the author and the reviewer subagent use the same GitHub account, and GitHub does not let an account approve its own PR):
+1. Comment on the PR: `gh pr comment <n> --body-file <review.md>` with the result and the findings.
+2. Commit status on the PR head: `gh api repos/{owner}/{repo}/statuses/<head-sha> -f state=<success|failure> -f context=sdlc/review -f description="<approve|request-changes|blocked>: <one line>"`.
+
+`sdlc/review` is a required check in the `solo` profile; in the `team` profile a person approves the PR as well (`sdlc/standards/git.md`).
 
 ## Definition of Done for an implementation item
 

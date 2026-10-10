@@ -17,10 +17,12 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import SDLC_DIR, STATE_ROOT as ROOT  # noqa: E402  (one inbox: the main checkout)
+
 CONTEXT = ROOT / "context"
-INDEX = ROOT / ".sdlc" / "context-index.json"
-STATE = ROOT / ".sdlc" / "state.json"
+INDEX = SDLC_DIR / "context-index.json"
+STATE = SDLC_DIR / "state.json"
 REGISTER = ROOT / "docs" / "00-discovery" / "sources.md"
 CATEGORIES = ("client", "team", "reference")
 NEEDS_EXPORT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",

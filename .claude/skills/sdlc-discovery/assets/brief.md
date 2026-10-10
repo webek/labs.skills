@@ -19,10 +19,14 @@ What hurts today, for whom, and what it costs.
 
 ## 5. Platforms
 Web / mobile (iOS, Android) / desktop / API / other — with reasons.
+Mobile: platforms and minimum OS versions, phones and/or tablets, native or responsive web, device features (camera, location, push, biometrics, offline), store publication (App Store, Google Play) — or "Not applicable — <reason>".
 
 ## 6. Integrations and existing systems
 | System | Purpose | Interface | Owner |
 |---|---|---|---|
+
+Data to migrate: sources, volume, quality, personal data, cut-over window — or "Not applicable — <reason>".
+Clients or variants of the product: who, and what differs between them — or "Not applicable — <reason>".
 
 ## 7. Constraints
 Technology, hosting, legal, organizational, timeline.

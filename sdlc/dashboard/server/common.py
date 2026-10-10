@@ -33,8 +33,15 @@ def today() -> str:
     return dt.date.today().isoformat()
 
 
+TOOL_SIBLINGS = ("paths", "flow", "backlog_setup", "events")  # modules the tools import from each other
+
+
 def tool(root: Path, name: str) -> ModuleType:
-    """Load sdlc/tools/<name>.py of this project; each root gets its own module so ROOT is correct."""
+    """Load sdlc/tools/<name>.py of this project; each root gets its own module so ROOT is correct.
+
+    The tools import siblings by plain name (`from paths import ...`). Those are loaded fresh from this
+    root's sdlc/tools and removed from sys.modules afterwards, so another root never reuses them.
+    """
     key = (str(root), name)
     if key not in _modules:
         path = root / "sdlc" / "tools" / f"{name}.py"
@@ -44,7 +51,16 @@ def tool(root: Path, name: str) -> ModuleType:
             raise HTTPException(500, f"factory tool not found: sdlc/tools/{name}.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        saved = {n: sys.modules.pop(n) for n in TOOL_SIBLINGS if n in sys.modules}
+        sys.path.insert(0, str(path.parent))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            while str(path.parent) in sys.path:
+                sys.path.remove(str(path.parent))
+            for n in TOOL_SIBLINGS:
+                sys.modules.pop(n, None)
+            sys.modules.update(saved)
         _modules[key] = module
     return _modules[key]
 

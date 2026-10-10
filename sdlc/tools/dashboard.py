@@ -19,6 +19,10 @@ import time
 import webbrowser
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import backlog_setup  # noqa: E402
+import flow  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DASH = ROOT / "sdlc" / "dashboard"
 VENV = DASH / ".venv"
@@ -206,8 +210,8 @@ def cmd_doctor(_: argparse.Namespace) -> None:
         ("Node.js", node_major() >= MIN_NODE, True, version_of(["node", "--version"]), "install Node.js 22 LTS+"),
         ("npm", bool(shutil.which("npm")), True, version_of(["npm", "--version"]), "comes with Node.js"),
         ("git", bool(shutil.which("git")), True, version_of(["git", "--version"]), "install git"),
-        ("Backlog.md", bool(shutil.which("backlog")), True, version_of(["backlog", "--version"]),
-         "npm i -g backlog.md"),
+        ("Backlog.md", (backlog_setup.version() or (0,)) >= backlog_setup.MIN_VERSION, True,
+         version_of(["backlog", "--version"]), backlog_setup.INSTALL_HINT),
         ("uv", bool(shutil.which("uv")), False, version_of(["uv", "--version"]), "optional: faster installs"),
         ("git repository", (ROOT / ".git").exists(), True, str(ROOT), "git init -b main (sdlc/GUIDE.md)"),
         ("git hooks", hooks == "sdlc/hooks", True, hooks or "not set", "git config core.hooksPath sdlc/hooks"),
@@ -215,6 +219,10 @@ def cmd_doctor(_: argparse.Namespace) -> None:
          "/sdlc-factory Start … (or state.py init)"),
         ("task board", (ROOT / "backlog" / "config.yml").exists(), False, "backlog/config.yml",
          "python sdlc/tools/backlog_setup.py setup --name <app>"),
+        ("collaboration", (ROOT / ".sdlc" / "flow.json").exists(), False, flow.load()["collaboration"],
+         "chosen at intake: state.py init --collaboration team|solo"),
+        ("gh CLI", bool(shutil.which("gh")), False, version_of(["gh", "--version"]),
+         "install GitHub CLI and run gh auth login (PRs, reviews, github_setup.py)"),
     ]
     failed = False
     for name, ok, required, detail, fix in checks:

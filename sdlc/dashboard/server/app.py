@@ -47,7 +47,7 @@ def create_app(s: Settings, watch_files: bool = True) -> FastAPI:
 def create_prototype_app(s: Settings) -> FastAPI:
     """Static prototype on its own origin, sandboxed: no cookies, no access to the panel API."""
     hosts = {f"127.0.0.1:{s.proto_port}", f"localhost:{s.proto_port}"}
-    panel = " ".join(f"http://{h}" for h in s.hosts)
+    panel = " ".join(f"http://{h}" for h in sorted(s.hosts))
     csp = (f"sandbox allow-scripts allow-forms allow-modals; default-src 'self' 'unsafe-inline' data: blob:; "
            f"connect-src 'none'; frame-ancestors {panel}")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

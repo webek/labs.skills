@@ -4,8 +4,11 @@
   backlog_setup.py setup --name "<project>"   backlog init + standard config + phase milestones
   backlog_setup.py check                      config matches the standard (statuses, labels, DoD...)
   backlog_setup.py config                     print the standard config (YAML)
+  backlog_setup.py version                    installed CLI version against the tested one
 
-Conventions: sdlc/standards/backlog.md. Requires the CLI: npm i -g backlog.md
+Conventions: sdlc/standards/backlog.md. Requires the CLI: npm i -g backlog.md@<TESTED_VERSION>
+`backlog init` runs with --agent-instructions none: the task rules live in
+sdlc/standards/backlog.md and `backlog instructions ...`, so AGENTS.md stays small.
 """
 from __future__ import annotations
 
@@ -20,7 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BACKLOG = ROOT / "backlog"
 CONFIG = BACKLOG / "config.yml"
-INSTALL_HINT = "install Backlog.md: npm i -g backlog.md  (or: brew install backlog-md)"
+TESTED_VERSION = "1.50.1"
+MIN_VERSION = (1, 50, 0)
+INSTALL_HINT = f"install Backlog.md: npm i -g backlog.md@{TESTED_VERSION}"
 
 PHASES = ["intake", "discovery", "requirements", "use-cases", "architecture", "ux",
           "implementation", "verification", "documentation", "acceptance", "deployment"]
@@ -51,6 +56,69 @@ def milestone_title(phase: str) -> str:
 
 def backlog_cmd() -> str | None:
     return shutil.which("backlog")
+
+
+def version() -> tuple[int, ...] | None:
+    exe = backlog_cmd()
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def require_version() -> None:
+    found = version()
+    if found is None:
+        sys.exit(f"error: Backlog.md CLI not found; {INSTALL_HINT}")
+    if found < MIN_VERSION:
+        sys.exit(f"error: Backlog.md {'.'.join(map(str, found))} is older than "
+                 f"{'.'.join(map(str, MIN_VERSION))}; {INSTALL_HINT}")
+
+
+def frontmatter(text: str) -> dict:
+    """Minimal YAML frontmatter reader for Backlog.md task files (scalars and string lists)."""
+    meta: dict = {}
+    if not text.startswith("---"):
+        return meta
+    key = None
+    for line in text.split("\n---", 2)[0].splitlines()[1:]:
+        item = re.match(r"^\s+-\s+(.*)$", line)
+        if item and key:
+            if not isinstance(meta.get(key), list):
+                meta[key] = []
+            meta[key].append(item[1].strip().strip("'\""))
+            continue
+        m = re.match(r"^([A-Za-z_]+):\s*(.*)$", line)
+        if not m:
+            continue
+        key, raw = m[1], m[2].strip()
+        if raw.startswith("[") and raw.endswith("]"):
+            meta[key] = [v.strip().strip("'\"") for v in raw[1:-1].split(",") if v.strip()]
+        else:
+            meta[key] = raw.strip("'\"")
+    return meta
+
+
+def read_tasks(root: Path = ROOT) -> list[dict]:
+    """Task files of the board: id, title, status, labels, the `Covers:` line, and the file path."""
+    tasks = []
+    for folder in ("tasks", "completed"):
+        for path in sorted((root / "backlog" / folder).glob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            meta = frontmatter(text)
+            if not meta.get("id"):
+                continue
+            covers = re.search(r"^\s*(?:[-*]\s+)?\**Covers\**\s*:\s*(.*)$", text, re.M)
+            labels = meta.get("labels") or []
+            tasks.append({"id": str(meta["id"]).upper(), "title": meta.get("title", path.stem),
+                          "status": "Done" if folder == "completed" else meta.get("status", "To Do"),
+                          "labels": labels if isinstance(labels, list) else [labels],
+                          "covers": covers[1].strip() if covers else "", "file": path})
+    return tasks
 
 
 def run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -99,10 +167,9 @@ def read_config() -> dict:
 
 
 def cmd_setup(a: argparse.Namespace) -> None:
-    if not backlog_cmd():
-        sys.exit(f"error: Backlog.md CLI not found; {INSTALL_HINT}")
+    require_version()
     if not CONFIG.exists():
-        run("init", a.name, "--defaults", "--integration-mode", "cli", "--agent-instructions", "agents",
+        run("init", a.name, "--defaults", "--integration-mode", "cli", "--agent-instructions", "none",
             "--backlog-dir", "backlog", "--config-location", "folder", "--task-prefix", "task")
     current = read_config()
     cfg = standard_config(current.get("project_name") or a.name, has_remote())
@@ -139,6 +206,17 @@ def cmd_check(_: argparse.Namespace) -> None:
     print("backlog config ok")
 
 
+def cmd_version(_: argparse.Namespace) -> None:
+    found = version()
+    if found is None:
+        sys.exit(f"Backlog.md CLI not found; {INSTALL_HINT}")
+    text = ".".join(map(str, found))
+    note = "" if text == TESTED_VERSION else f" (factory tested with {TESTED_VERSION})"
+    print(f"backlog {text}{note}")
+    if found < MIN_VERSION:
+        sys.exit(1)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -146,6 +224,7 @@ def main() -> None:
     sp.add_argument("--name", default=ROOT.name)
     sp.set_defaults(fn=cmd_setup)
     sub.add_parser("check").set_defaults(fn=cmd_check)
+    sub.add_parser("version").set_defaults(fn=cmd_version)
     sub.add_parser("config").set_defaults(fn=lambda _: print(to_yaml(standard_config("<project>", True)), end=""))
     args = p.parse_args()
     args.fn(args)

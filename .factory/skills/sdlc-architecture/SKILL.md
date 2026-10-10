@@ -16,9 +16,11 @@ Goal: a design that satisfies every REQ/NFR within budget, with every significan
 5. **ADRs** `adr/ADR-####-<slug>.md` from [assets/adr.md](assets/adr.md), `Status: proposed` until G1, then `accepted`. Mandatory ADRs: architecture style, each technology layer, repository layout (`src/`, `tests/`, `infra/`), authentication, ASVS level, hosting region, NIS2 applicability, test strategy.
 6. **Threat model** `threat-model.md` from [assets/threat-model.md](assets/threat-model.md) (security-auditor): STRIDE per container and trust boundary; each threat `### RISK-### — <title>` with likelihood, impact, `Mitigation:` mapped to NFR/ADR/UC. DPIA in `docs/06-quality/compliance/dpia.md` if the data inventory screening says required.
 7. **Infrastructure and deployment design** in arc42 §7: environments (local, dev/staging, production), hosting, CI/CD flow, secrets management, backup, monitoring, scaling.
-8. **Cost estimate** `cost-estimate.md`: monthly running cost per environment (itemized, with source prices and date) and development effort per module. Exceeding the brief budget is a one-way door → `Q-###`.
-9. **Review**: `security-auditor` reviews the design against the threat model; `developer` reviews for buildability; `devops-engineer` reviews infrastructure. Fix findings.
-10. `python sdlc/tools/trace_check.py --write`.
+8. **Data migration** (when the brief lists existing systems or data): sources, volumes, mapping to the ER model, cleansing rules, personal data handling (data inventory), tooling, dry run on TEST with reconciliation counts, cut-over plan and fallback; record the approach in an ADR (`Covers:` the related REQ/NFR) and add the migration as UCs or tasks for implementation.
+9. **Client variants** (when several clients use the product): configuration, feature flags, extension points, or client modules in the same code, never client branches (`sdlc/standards/git.md`, rule 5); record the mechanism in an ADR.
+10. **Cost estimate** `cost-estimate.md`: monthly running cost per environment (itemized, with source prices and date) and development effort per module. Exceeding the brief budget is a one-way door → `Q-###`.
+11. **Review**: `security-auditor` reviews the design against the threat model; `developer` reviews for buildability; `devops-engineer` reviews infrastructure. Fix findings.
+12. `python sdlc/tools/trace_check.py --write`.
 
 ## Done when
 
