@@ -24,9 +24,12 @@ Poza zakresem wersji 1: hosting, dostęp klienta przez internet, logowanie, uruc
 
 | Widok | Co pokazuje | Co można zrobić |
 |---|---|---|
-| **Przegląd** | animowany pasek 11 faz (bieżąca pulsuje), stan bramek G1–G3, liczniki (REQ, UC, testy, MTS, CR, BUG), odznaka „do decyzji", strumień ostatnich zdarzeń | przejść do szczegółów |
+| **Przegląd** | animowany pasek 11 faz (bieżąca pulsuje), stan bramek G1–G3, liczniki (REQ, UC, testy, MTS, CR, BUG), odznaka „do decyzji", karta „Narzędzie agentów" (które narzędzie pracuje teraz albo pracowało ostatnio, trzy ostatnie przełączenia, przekazanie, którego nikt nie przejął), strumień ostatnich zdarzeń | przejść do szczegółów |
+| **Na żywo** | pasek „Pracuje teraz" (karta na aktywną sesję narzędzia agentów z `/api/live`: narzędzie, rola, zadanie, od kiedy, wiek ostatniego sygnału; po 2 min bez sygnału karta jest wyszarzona), trwające uruchomienia zadań (zadanie, tytuł, rola, narzędzie, model i poziom, tykający czas, wywołania, tokeny we/wy/cache, koszt), panel szczegółów uruchomienia z dziennikiem na żywo (`/api/runs/{id}/log?offset=`, najwyżej 2000 linii w pamięci, zdarzenia JSON Claude i Codex jako czytelne linie albo surowo, ostatnia wiadomość po zakończeniu), ostatnie uruchomienia ze statusem, suma tokenów i kosztu na zadanie, ostatnie 50 zdarzeń z wyróżnieniem `run.*`, `intent.classified`, `presence.*`. Odświeżanie przez tematy SSE `live` i `runs`; otwarty dziennik trwającego uruchomienia dodatkowo co 5 s | wybrać preferowane narzędzie (Claude Code, Codex, Factory Droid, Copilot albo automatycznie: `POST /api/presence/preferred`), otworzyć uruchomienie |
 | **Przepływ** | diagram procesu: fazy → role subagentów → artefakty; aktywne role podświetlone, krawędzie animowane, gdy trwa przekazanie pracy | kliknąć węzeł → zadania i pliki tej fazy lub roli |
-| **Agenci** | aktywne sesje i subagenci (rola, zadanie, czas trwania, nadzorujący człowiek, platforma), oś czasu (Gantt) z dziennika zdarzeń | filtrować po fazie, roli, osobie |
+| **Agenci** | aktywne sesje i subagenci (rola, zadanie, czas trwania, nadzorujący człowiek, platforma), oś czasu (Gantt) z dziennika zdarzeń; informacja o pominiętych uszkodzonych liniach dziennika | filtrować po fazie, roli, osobie |
+| **Zużycie i limity** | limity konta Claude (5 h, tydzień, reset, wstrzymanie) i Codex, oś przełączeń narzędzi agentów (np. Claude Code → Factory Droid → Claude Code z datą, przerwą i powodem; z dziennika zdarzeń i przekazań, także bez autopilota), narzędzia agentów z kolejnością przejmowania pracy i ostatnim przekazaniem, polityka modeli (`sdlc/models.json`), autopilot; tokeny, modele i szacowany koszt z transkryptów Claude Code na rolę, sesję, subagenta, model i dzień; model ustawiony dla każdej roli | zmienić okres |
+| **Pytania** | otwarte `Q-###` (`.sdlc/decisions-pending.md`) i pytania wywiadu `IQ-n.m` (`docs/00-discovery/interview.md`), szkice, przekazane i zastosowane odpowiedzi | odpowiedzieć, przekazać odpowiedzi agentom (ręcznie albo automatycznie po ostatniej) |
 | **Decyzje** | oczekujące `Q-###` z wariantami, bramki z raportem (`docs/gates/`), checkpointy `CP-###` | wybrać wariant, zatwierdzić lub odrzucić bramkę, ocenić checkpoint |
 | **Backlog** | tablica kanban zadań z Backlog.md, filtr po UC, fazie, roli, źródle (agent lub człowiek) | dodać zadanie dla agentów, zmienić priorytet, przesunąć kartę |
 | **Specyfikacja** | drzewo `docs/`, Markdown z diagramami Mermaid, ID jako klikalne odnośniki, graf powiązań REQ → UC → test → MTS z kolorem pokrycia, macierz z `traceability.md` | czytać, przejść po powiązaniach, zobaczyć luki |
@@ -99,7 +102,11 @@ Wymagania na komputerze programisty: Python 3.12+, Node.js 22 LTS (kompilacja in
 | `context/team/<data>-<slug>.md` | jak dotąd | panel (formularz „Nowe ustalenie") | ustalenia trafiają do istniejącego procesu |
 | `context/team/<data>-decision-<ID>.md` | decyzja, autor, data, uwagi | panel (widok Decyzje) | ślad decyzji zgodny z obecną regułą orkiestratora |
 
-Typy zdarzeń: `session.start`, `session.end`, `phase.change`, `subagent.start`, `subagent.end`, `task.start`, `task.done`, `gate.ready`, `decision.requested`, `checkpoint.ready`, `artifact.written`.
+Typy zdarzeń: `session.start`, `session.end`, `phase.change`, `subagent.start`, `subagent.end`, `task.start`, `task.done`, `gate.ready`, `decision.requested`, `checkpoint.ready`, `artifact.written`, `usage.limit`, `usage.resumed`, `harness.switch`, `handoff.written`.
+
+**Które narzędzie pracuje (nagłówek, Przegląd, Zużycie i limity).** Pole `platform` ma jedną nazwę na narzędzie (`claude-code`, `factory`, `codex`, `copilot`); aliasy (`claude`, `factory-droid`, `droid`, `codex-cli`, `github-copilot`) łączy `events.py` przy zapisie i odczycie, więc stare wpisy też się scalają. Droida rozpoznaje `SDLC_PLATFORM` z komend hooków (`sync_adapters.py`), a w powłoce komend agenta `FACTORY_SESSION_ID`. Zdarzenia z etykietą spoza listy narzędzi (`dashboard`, `unknown`) nie należą do żadnego narzędzia i nie tworzą przełączeń; tak samo `session.start` i `session.end` (otwarcie sesji innego narzędzia w trakcie cudzej pracy nie jest przełączeniem). Kolejne zdarzenia jednego narzędzia tworzą odcinek; początek odcinka po odcinku innego narzędzia to przełączenie. Powód pochodzi z zapisanego przekazania (`handoff.written`, `.sdlc/usage/handoff.json`), a w razie braku z zdarzenia `usage.limit` albo notatki przejęcia. „Pracuje teraz" znaczy zdarzenie w ciągu 30 minut albo działający autopilot (świeży odczyt `autopilot.json`); inaczej widać „ostatnio pracowało". Czytnik dziennika pomija linie, które nie są obiektem JSON (urwany zapis współbieżny), i zwraca ich liczbę; dziennika nie edytujemy.
+
+Nieprzejęte przekazanie oznaczają jako przejęte tylko dwie ścieżki: `handoff.py resume` (pierwszy krok Orient, także w podpowiedzi autopilota) oraz wznowienie Claude Code po własnym limicie (`usage.py`). Sam start sesji (hook `SessionStart`) go nie przejmuje: otwarcie albo wznowienie innego narzędzia bez pracy nie jest przejęciem. Zdarzenie `harness.switch` zapisuje się tylko wtedy, gdy przejmuje inne narzędzie niż to, które napisało przekazanie, i nie dubluje wpisu autopilota z ostatnich 10 minut.
 
 Dziennik zdarzeń w gicie: wpisy są tylko dopisywane, jeden plik na miesiąc (żeby nie rósł bez końca), a w `.gitattributes` ustawiamy `.sdlc/events/*.jsonl merge=union`. Wtedy równoległe gałęzie scalają się bez konfliktów.
 
@@ -141,6 +148,7 @@ Nazwa `run.sh` zostaje zarezerwowana dla aplikacji klienta.
 | `GET /api/state` | stan projektu, fazy, bramki, checkpointy |
 | `GET /api/stream` | SSE: `state`, `events`, `docs`, `context`, `backlog`, `feedback` |
 | `GET /api/events?since=` | zdarzenia od podanego czasu; agregaty dla wykresów |
+| `GET /api/events/harness` | które narzędzie agentów pracuje teraz albo pracowało ostatnio, odcinki, przełączenia z powodem, liczba pominiętych linii, stan przekazania; odpytywane co 60 s, bo „teraz" zależy od czasu |
 | `GET /api/docs/tree`, `GET /api/docs/file?path=` | dokumentacja |
 | `GET /api/trace` | graf i macierz powiązań, luki (z `trace_check`) |
 | `GET /api/context`, `POST /api/context/upload`, `POST /api/context/note` | materiały i ustalenia |
@@ -148,6 +156,8 @@ Nazwa `run.sh` zostaje zarezerwowana dla aplikacji klienta.
 | `GET /api/decisions`, `POST /api/decisions/{id}` | `Q-###`, bramki, checkpointy |
 | `GET /api/feedback`, `POST /api/feedback`, `PATCH /api/feedback/{id}` | uwagi do makiet |
 | `GET /api/git/status` | zmienione pliki i proponowany opis commita |
+| `GET /api/usage?days=`, `GET /api/usage/limits` | zużycie tokenów i limity (`sdlc/tools/usage.py`); transkrypty są poza repozytorium, więc interfejs odpytuje co 30–60 s |
+| `GET /api/questions`, `PUT/DELETE /api/questions/{id}/draft`, `POST /api/questions/submit` | pytania i odpowiedzi (`sdlc/tools/questions.py`, `.sdlc/answers.json`) |
 
 ## 9. Przepływy pracy przez panel
 

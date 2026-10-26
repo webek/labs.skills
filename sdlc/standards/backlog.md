@@ -39,7 +39,7 @@ backlog task create "Implement UC-007 export to CSV" \
 - **Labels**: exactly one `phase:`, one `role:` (the owner), one `source:`.
 - **Milestone**: the phase milestone. **Dependencies**: `--dep` for real ordering only.
 - **Documentation**: `--doc` to the spec files the agent must read; `--ref` to code paths.
-- Size: one task = one agent session = one PR. Split anything larger with `-p <parent>` subtasks.
+- Size: one task = one agent session = one PR. Split anything larger with `-p <parent>` subtasks. Implementation subtasks carry the label `spec` and a task spec `tasks/<ID>.yaml` (`sdlc/standards/task-spec.md`); the `Stop` hook leaves them to `runner.py`.
 
 ## Workflow
 
@@ -78,5 +78,8 @@ python sdlc/tools/events.py emit --type task.done  --role developer --task TASK-
 | `gate.ready`, `decision.requested` | gate package sent, `Q-###` recorded |
 | `artifact.written` | a document or prototype screen is created (`--ids`, `--note <path>`) |
 | `feedback.fixed` | an `FB-###` is fixed |
+| `decision.answered` | answers handed over in the dashboard or applied (`questions.py`, automatic) |
+| `usage.limit`, `usage.resumed` | a Claude Code usage limit stopped the work; automatic continue after the reset (`usage.py hook`, automatic) |
+| `handoff.written`, `harness.switch` | a harness wrote a handoff (reason in `--note`); another one took it (`handoff.py`, automatic) |
 
-Set `SDLC_PLATFORM=copilot` or `factory` in the shell profile on those platforms so events show their origin.
+Events show their origin in `platform`, one name per harness (`claude-code`, `factory`, `codex`, `copilot`; aliases such as `droid` and `factory-droid` are merged). `events.py` detects it from the environment (`SDLC_PLATFORM`, then `FACTORY_SESSION_ID`/`FACTORY_PROJECT_DIR`, `CLAUDECODE`, `CODEX_THREAD_ID`); set `SDLC_PLATFORM=copilot` in the shell profile where nothing is detected. The dashboard derives "which harness works now" and the switch timeline from these events, with or without autopilot.

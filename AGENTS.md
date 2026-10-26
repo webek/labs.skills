@@ -1,6 +1,6 @@
 # AGENTS.md — Software Factory
 
-This repository is an AI software factory. Agents take a client from an idea (or existing documentation) to a tested, documented, deployable application through one fixed SDLC. These rules apply to every agent and subagent in every phase, on every platform (Claude Code, GitHub Copilot, Factory Droid).
+This repository is an AI software factory. Agents take a client from an idea (or existing documentation) to a tested, documented, deployable application through one fixed SDLC. These rules apply to every agent and subagent in every phase, on every platform (Claude Code, OpenAI Codex, GitHub Copilot, Factory Droid).
 
 ## Start here
 
@@ -47,6 +47,31 @@ Everything else: decide, record an ADR, continue. When something is ready for a 
 7. **Author is not reviewer.** Code, security, and documentation are reviewed by a different subagent than the one that wrote them.
 8. **Verify, don't trust.** A subagent's completion report is a claim, not proof. Before marking a task done, the orchestrator independently checks the claim against the actual repository state: re-read the changed files, re-run the tests or command the subagent says it ran, check the PR/branch exists, check the Backlog task and traceability IDs. A phase or gate does not close on a subagent's word alone.
 
+## Token budget (every agent, every session)
+
+Long sessions are the main cost: every call re-reads the whole conversation. So:
+- **One task, one fresh session.** Implementation runs per task spec (`tasks/<ID>.yaml`, `sdlc/standards/task-spec.md`) in a new session (`sdlc/tools/runner.py`, started by a person, or a delegation with `spec.py brief <ID>` as the whole brief). Do not carry several items in one session.
+- **Read narrowly.** `grep -n -m 20` and line ranges instead of `cat`; never print whole files, diffs, or logs (`tail -n 40`); read `.sdlc/decisions-pending.md` by heading.
+- **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start.
+- **Small specs for cheap models.** `task-planner` (deep) does the thinking once; `light`/`standard` models implement. A spec that is too big or unclear goes back to the planner, not to a bigger model.
+- **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
+## Models: right model for the task
+
+`sdlc/models.json` gives every role a tier and every tier a model per platform (`python sdlc/tools/models.py show`):
+- **deep** (Claude `opus`, Codex `gpt-6-astra`): architecture and ADRs, threat models and security audits, reviews of risky code, ambiguous requirements, a root cause after two failed attempts.
+- **standard** (Claude `sonnet`, Codex `gpt-6.1-sol`): implementing a use case with tests, requirements, use cases, test plans, infrastructure, UX, coordination.
+- **light** (Claude `sonnet` at low effort, Codex `gpt-6-luna`): documentation updates, formatting, renames, regenerated indexes, simple screens or endpoints that copy an existing pattern, test data.
+
+Do not use a deep model for light work. When you delegate, keep the role's tier unless the task is clearly harder or simpler; then move that one delegation up or down a tier (Claude Code: the Agent tool's `model` and `effort` parameters) and say why in the brief. The role files carry the defaults; change models only in `sdlc/models.json`, then `models.py apply` and `sync_adapters.py`.
+
+## Several harnesses, one factory
+
+Claude Code, Codex, Factory Droid, and Copilot can work on the same project one after another. Everything durable is in the repository; `.sdlc/handoff.md` adds what the previous session knew (its last message, work in progress, uncommitted worktrees, notes).
+- On every start or resume run `python sdlc/tools/handoff.py resume` before anything else: it prints the handoff and marks this harness as working now in `.sdlc/active.json` (the session hooks keep that presence alive; the dashboard's Live view shows it). Where it cannot detect your harness, run `python sdlc/tools/presence.py claim --by <your platform>`.
+- Switching vendor is one command for a person: `python sdlc/tools/presence.py use <claude-code|codex|factory|copilot>` (or the selector in the dashboard). The runner and autopilot start the next session on the preferred harness; `use --clear` returns to the order in `sdlc/harnesses.json`.
+- While working, leave a note for a possible successor when you start something long or decide something not yet written down: `handoff.py note "…"`.
+- A person (not an agent) starts `python sdlc/tools/autopilot.py run` from a terminal; it switches harness automatically when one hits a usage limit and returns to the preferred one after its reset (order: `sdlc/harnesses.json`). Never work around a limit with other accounts or API keys.
+
 ## Collaboration profile
 
 Every project runs one of two profiles (`.sdlc/flow.json`, `python sdlc/tools/flow.py show`), chosen by a human at intake:
@@ -55,7 +80,7 @@ Every project runs one of two profiles (`.sdlc/flow.json`, `python sdlc/tools/fl
 
 ## Hooks (all platforms)
 
-The same factory hooks run in Claude Code (`.claude/settings.json`), Factory Droid (`.factory/hooks.json`), and GitHub Copilot (`.github/hooks/sdlc.json`); the last two are generated by `sync_adapters.py`. A guard blocks the "Never" list and human-only actions before a tool runs, a `Stop` hook sends you back to work while the phase has unblocked tasks, a prompt hook records decisions the human types (`G1 approved`, `CP-004 accepted`, `Q-003: A`), and session and subagent events go to `.sdlc/events/`. If the guard blocks you, do not work around it; record the need as a `Q-###` in `.sdlc/decisions-pending.md`.
+The same factory hooks run in Claude Code (`.claude/settings.json`), OpenAI Codex (`.codex/hooks.json`, active once you trust the project's `.codex/` layer), Factory Droid (`.factory/hooks.json`), and GitHub Copilot (`.github/hooks/sdlc.json`); all but the first are generated by `sync_adapters.py`. A guard blocks the "Never" list and human-only actions before a tool runs, a `Stop` hook sends you back to work while the phase has unblocked tasks, a prompt hook records decisions the human types (`G1 approved`, `CP-004 accepted`, `Q-003: A`) and adds an intent check of every other human message (light model, `sdlc/intent.json`), and session and subagent events go to `.sdlc/events/`. If the guard blocks you, do not work around it; record the need as a `Q-###` in `.sdlc/decisions-pending.md`.
 
 ## Never
 
@@ -64,6 +89,7 @@ The same factory hooks run in Claude Code (`.claude/settings.json`), Factory Dro
 - Approve a pull request, record a gate decision, cut a `release/*` branch, create a `v*` tag, or change the collaboration profile or GitHub rulesets. These are human actions; prepare them and ask.
 - Delete data, cloud resources, or repositories; run destructive migrations on shared environments.
 - Deploy to production before gate G3 is approved.
+- Start `autopilot.py run` or run any harness with `bypassPermissions` / `--dangerously-skip-permissions` (or another flag that turns permission checks off); a person starts autopilot from a terminal.
 - Add a paid service, change a license, or replace an accepted technology without asking (one-way doors).
 - Ask the model to "think step by step" in prompts you write for subagents; give them context, goal, constraints, and the expected output instead.
 
@@ -79,9 +105,18 @@ python sdlc/tools/state.py status            # current phase, gates, open items
 python sdlc/tools/context.py scan            # new or changed material in context/
 python sdlc/tools/state.py next-id UC        # allocate the next ID (UC-007)
 python sdlc/tools/trace_check.py --write     # verify and regenerate docs/traceability.md
+python sdlc/tools/changelog.py new <ID> <slug> --type Added|Changed|Fixed|Removed|Security   # changelog fragment for a PR (never edit CHANGELOG.md)
 backlog task list --labels phase:<phase> --plain   # open work of the current phase
 python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012 --ids UC-007
 python sdlc/tools/dashboard.py up            # local dashboard for humans
+python sdlc/tools/questions.py pending       # answers people handed over in the dashboard (then: questions.py applied <IDs>)
+python sdlc/tools/questions.py wait          # at a stop: block until answers or a decision arrive (run in the background)
+python sdlc/tools/usage.py limits            # Claude 5-hour/weekly limits and resets; usage.py report: tokens per role and model
+python sdlc/tools/autopilot.py run           # HUMAN ONLY, from your own terminal (guard blocks agents): unattended run across harnesses, switches on usage limits, waits for people, resumes
+python sdlc/tools/autopilot.py harnesses     # which harnesses are installed, limited, or ready
+python sdlc/tools/handoff.py resume          # handoff from the previous harness; marks it taken by this harness (taken --by <platform> if not detected)
+python sdlc/tools/events.py harness          # which harness works now or worked last, and the harness switches
+python sdlc/tools/models.py show            # tier and model of every role per platform (sdlc/models.json)
 python sdlc/tools/git_lint.py branch         # validate current branch name
 python sdlc/tools/flow.py show               # collaboration profile (team/solo) and its rules
 python sdlc/tools/github_setup.py check      # GitHub rulesets/environments match the profile (read-only)
@@ -101,12 +136,14 @@ Use `python3` where `python` is not available. Install git hooks once per clone:
 | `AGENTS.md`, `CLAUDE.md` | Always-loaded rules (this file) |
 | `sdlc/` | Factory process, standards, tools, git hooks (same in every project) |
 | `.claude/skills/` | Phase skills (canonical). Skills are a cross-platform standard: also read natively by GitHub Copilot (`.claude/skills` is a supported Agent Skills path) |
-| `.claude/agents/` | Role subagents (canonical). **Claude Code only** — GitHub Copilot does not read this directory |
+| `.claude/agents/` | Role subagents (canonical). **Claude Code only** — other platforms get generated copies |
+| `sdlc/models.json`, `sdlc/harnesses.json` | Model per role and platform; harnesses autopilot may use and their order |
+| `.agents/skills/`, `.codex/` | Generated for OpenAI Codex: skill copies, custom agents (`.codex/agents/*.toml`), `hooks.json`, `config.toml` — do not edit, run `sync_adapters.py` |
 | `.factory/` | Generated copies for Factory Droid (skills, droids, `hooks.json`) — do not edit, run `sync_adapters.py` |
 | `.github/hooks/` | Generated factory hooks for GitHub Copilot — do not edit, run `sync_adapters.py` |
 | `.github/agents/` | Generated copies of the role subagents as GitHub Copilot custom agents (`*.agent.md`, Copilot tool aliases) — do not edit, run `sync_adapters.py` |
 | `context/` | Inbox for source material from the client and the team; read it, never edit processed files |
-| `.sdlc/` | Project runtime state: `state.json`, `flow.json` (collaboration profile), pending decisions, context index, activity log `events/`. Always in the main checkout, also for subagents in worktrees |
+| `.sdlc/` | Project runtime state: `state.json`, `flow.json` (collaboration profile), pending decisions, answers, context index, activity log `events/`; local only: `handoff.md`, `usage/` (limits, harness state). Always in the main checkout, also for subagents in worktrees |
 | `backlog/` | Task board (Backlog.md); change only through the `backlog` CLI or the dashboard |
 | `docs/` | Client deliverable documentation, created during the phases |
 | `src/`, `tests/`, `infra/` | Application code, tests, infrastructure (layout fixed in architecture phase) |

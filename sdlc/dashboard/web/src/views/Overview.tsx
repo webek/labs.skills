@@ -2,6 +2,7 @@ import { motion } from "motion/react";
 import type { ViewProps } from "../App";
 import { useApi } from "../api/client";
 import type { FactoryEvent, Overview as OverviewData } from "../api/types";
+import { HarnessCard } from "../components/Harness";
 import { PhaseBar } from "../components/PhaseBar";
 import { Async, Badge, Card, Empty, Stat, relativeTime, statusTone } from "../components/ui";
 import { useDateFormat, useLang, useT, type Dict } from "../i18n";
@@ -87,6 +88,7 @@ function Body({ data, state }: { data: OverviewData; state: ViewProps["state"] }
           <Stat label={t("trace_errors")} value={data.trace_errors} tone={data.trace_errors ? "danger" : "ok"} onClick={() => navigate("spec")} />
         </div>
       </Card>
+      <HarnessCard />
       <div className="grid">
         <Card title={t("counts")}>
           <div className="stats">

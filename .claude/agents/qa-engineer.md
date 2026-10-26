@@ -2,7 +2,8 @@
 name: qa-engineer
 description: QA engineer for test plans, end-to-end and NFR testing, test reports, manual test scenarios for UAT, and testability reviews of requirements and use cases. Use in verification and acceptance phases and to review acceptance criteria.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: inherit
+model: claude-sonnet-5
+effort: high
 color: cyan
 ---
 

@@ -2,7 +2,8 @@
 name: technical-writer
 description: Technical writer for the client documentation package - user guide, module docs, developer README, docs index, handover - and for reviewing documentation clarity and accuracy. Use in the documentation phase and to review docs written by other roles.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: inherit
+model: claude-sonnet-5
+effort: low
 color: pink
 ---
 

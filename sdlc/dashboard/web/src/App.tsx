@@ -1,6 +1,8 @@
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { useApi, useLiveUpdates } from "./api/client";
 import type { Overview, StateResponse } from "./api/types";
+import { HarnessBadge } from "./components/Harness";
+import { LimitsBar } from "./components/Limits";
 import { ErrorBox } from "./components/ui";
 import { useLang, useT } from "./i18n";
 import { href, useRoute, VIEWS, type Route, type View } from "./router";
@@ -9,8 +11,11 @@ export interface ViewProps { route: Route; state: StateResponse }
 
 const PAGES: Record<View, LazyExoticComponent<ComponentType<ViewProps>>> = {
   overview: lazy(() => import("./views/Overview")),
+  live: lazy(() => import("./views/Live")),
   flow: lazy(() => import("./views/Flow")),
   agents: lazy(() => import("./views/Agents")),
+  usage: lazy(() => import("./views/Usage")),
+  questions: lazy(() => import("./views/Questions")),
   decisions: lazy(() => import("./views/Decisions")),
   backlog: lazy(() => import("./views/Backlog")),
   spec: lazy(() => import("./views/Spec")),
@@ -26,7 +31,7 @@ const NEEDS_STATE: View[] = ["overview", "flow", "decisions", "backlog", "qualit
 function Sidebar({ current, overview }: { current: View; overview?: Overview }) {
   const t = useT();
   const counters: Partial<Record<View, number>> = {
-    decisions: overview?.decisions_waiting, agents: overview?.agents_running, mockups: overview?.feedback_open,
+    decisions: overview?.decisions_waiting, questions: overview?.questions_open, agents: overview?.agents_running, mockups: overview?.feedback_open,
     context: (overview?.context?.new ?? 0) + (overview?.context?.changed ?? 0),
   };
   return (
@@ -35,7 +40,7 @@ function Sidebar({ current, overview }: { current: View; overview?: Overview }) 
       {VIEWS.map((v) => (
         <a key={v} href={href(v)} className={v === current ? "active" : ""} aria-current={v === current ? "page" : undefined}>
           <span>{t(`nav.${v}`)}</span>
-          {!!counters[v] && <span className={`count${v === "decisions" ? " count-warn" : ""}`}>{counters[v]}</span>}
+          {!!counters[v] && <span className={`count${v === "decisions" || v === "questions" ? " count-warn" : ""}`}>{counters[v]}</span>}
         </a>
       ))}
     </nav>
@@ -55,6 +60,8 @@ function Header({ state }: { state?: StateResponse }) {
         {state?.state && <span className="muted"> · {t("phase")}: {t(`phase.${state.state.phase}` as never)}</span>}
       </div>
       <div className="row">
+        <HarnessBadge />
+        <LimitsBar />
         <span className={`live live-${live}`}>● {t(`live.${live}`)}</span>
         {state?.user && <span className="muted">{state.user}</span>}
         <button type="button" className="ghost" onClick={() => setLang(lang === "pl" ? "en" : "pl")}>{lang === "pl" ? "EN" : "PL"}</button>

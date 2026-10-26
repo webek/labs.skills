@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Validate commit messages, PR titles, and branch names against sdlc/standards/git.md.
 
-  git_lint.py commit <message-file>   used by the commit-msg hook
-  git_lint.py title "<pr title>"      used by CI for pull requests
+  git_lint.py commit <message-file> [--bot]   used by the commit-msg hook and CI
+  git_lint.py title "<pr title>" [--bot]      used by CI for pull requests
   git_lint.py branch [<name>]         current branch when name is omitted
   git_lint.py release-body <file>     a PR to release/* names its counterpart on main
 
 The collaboration profile (.sdlc/flow.json, see flow.py) decides whether every PR title needs a
 ticket ID (team) or only feat/fix/refactor/perf/test (solo), and which company ticket IDs
 (e.g. ABC-123) count next to the factory IDs.
+
+--bot is for Dependabot PRs (CI passes it only when the PR author is dependabot[bot] on a
+dependabot/ branch): the bot writes the header ("build(deps): Bump the nuget-minor-patch group in
+/backend with 7 updates", often over 72 characters), has no ticket ID, and puts the update metadata
+in the body. NuGet headers have no scope ("build: Bump coverlet.collector from 6.0.4 to 10.1.0").
+Type, scope syntax and no trailing period still apply; the subject starts lowercase, except that the
+bot's own capital "Bump" is accepted (any other capital start still fails).
 """
 from __future__ import annotations
 
@@ -42,28 +49,29 @@ def branch_rules() -> list[re.Pattern]:
     ]
 
 
-def lint_header(header: str, full: str, every_type_needs_id: bool = False) -> list[str]:
+def lint_header(header: str, full: str, every_type_needs_id: bool = False, bot: bool = False) -> list[str]:
     if header.startswith(SKIP_PREFIXES):
         return []
     m = HEADER.match(header)
     if not m:
         return [f"header must be '<type>(<scope>): <subject>' with type in [{TYPES}]: {header!r}"]
     errors = []
-    if len(header) > 72:
+    if len(header) > 72 and not bot:
         errors.append(f"header is {len(header)} chars; max 72")
     subject = m["subject"]
     id_re = re.compile(rf"\b{ticket()}\b")
-    if subject[0].isupper() and not id_re.match(subject):
+    bot_bump = bot and subject.startswith("Bump ")  # Dependabot capitalises its verb
+    if subject[0].isupper() and not id_re.match(subject) and not bot_bump:
         errors.append("subject must start with a lowercase letter")
     if subject.endswith("."):
         errors.append("subject must not end with a period")
-    needs_id = m["type"] in NEEDS_ID or every_type_needs_id
+    needs_id = (m["type"] in NEEDS_ID or every_type_needs_id) and not bot
     if needs_id and not id_re.search(full):
         errors.append(f"'{m['type']}' must reference a ticket ID (e.g. [UC-012] or 'Refs: UC-012')")
     return errors
 
 
-def lint_commit(path: str) -> list[str]:
+def lint_commit(path: str, bot: bool = False) -> list[str]:
     lines = [ln for ln in Path(path).read_text(encoding="utf-8").splitlines() if not ln.startswith("#")]
     while lines and not lines[0].strip():
         lines.pop(0)
@@ -71,10 +79,11 @@ def lint_commit(path: str) -> list[str]:
         return ["empty commit message"]
     # Work-branch commits are squashed into the PR title, which carries the team rule
     # "a ticket in every title"; commits keep the base rule.
-    errors = lint_header(lines[0], "\n".join(lines))
+    errors = lint_header(lines[0], "\n".join(lines), bot=bot)
     if len(lines) > 1 and lines[1].strip():
         errors.append("leave a blank line between header and body")
-    long = [i + 1 for i, ln in enumerate(lines[2:], start=2) if len(ln) > 100 and not ln.startswith("http")]
+    long = [i + 1 for i, ln in enumerate(lines[2:], start=2)
+            if len(ln) > 100 and not ln.startswith("http") and not bot]
     if long:
         errors.append(f"body lines longer than 100 chars: {long}")
     return errors
@@ -110,7 +119,9 @@ def lint_release_body(path: str) -> list[str]:
 def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] not in ("commit", "title", "branch", "release-body"):
         sys.exit(__doc__)
-    kind, arg = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else None)
+    bot = "--bot" in sys.argv[2:]
+    args = [a for a in sys.argv[2:] if a != "--bot"]
+    kind, arg = sys.argv[1], (args[0] if args else None)
     if kind == "release-body":
         if not arg:
             sys.exit("usage: git_lint.py release-body <pr-body-file>")
@@ -118,9 +129,9 @@ def main() -> None:
     elif kind == "commit":
         if not arg:
             sys.exit("usage: git_lint.py commit <message-file>")
-        errors = lint_commit(arg)
+        errors = lint_commit(arg, bot)
     elif kind == "title":
-        errors = lint_header(arg or "", arg or "", flow.load()["ticket_in_every_title"])
+        errors = lint_header(arg or "", arg or "", flow.load()["ticket_in_every_title"], bot)
     else:
         errors = lint_branch(arg)
     if errors:

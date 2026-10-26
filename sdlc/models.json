@@ -1,0 +1,37 @@
+{
+  "$comment": "Model policy of the factory: which model each role uses on each platform. Edit here, then run `python sdlc/tools/models.py apply` (updates model/effort in .claude/agents/*.md) and `python sdlc/tools/sync_adapters.py` (Codex, Factory, Copilot copies). The orchestrator may move one delegation up or down a tier (sdlc-factory, section 4).",
+  "tiers": {
+    "deep": {
+      "use": "Hard reasoning where a mistake is expensive: architecture and ADRs, threat models and security audits, reviews of risky code, ambiguous requirements, root causes after two failed attempts.",
+      "claude": { "model": "opus", "effort": "high" },
+      "codex": { "model": "gpt-6-astra", "effort": "medium" }
+    },
+    "standard": {
+      "use": "Normal engineering and analysis: implementing a use case with tests, requirements and use cases, test plans, infrastructure, UX specs and prototypes, coordination.",
+      "claude": { "model": "claude-sonnet-5", "effort": "high" },
+      "codex": { "model": "gpt-6.1-sol", "effort": "medium" }
+    },
+    "light": {
+      "use": "Clear, low-risk work: documentation updates, formatting, renames, regenerating indexes, simple CRUD screens or endpoints that follow an existing pattern, test data.",
+      "claude": { "model": "claude-sonnet-5", "effort": "low" },
+      "codex": { "model": "gpt-6-luna", "effort": "high" }
+    }
+  },
+  "roles": {
+    "orchestrator": "standard",
+    "solution-architect": "deep",
+    "security-auditor": "deep",
+    "code-reviewer": "deep",
+    "developer": "standard",
+    "business-analyst": "standard",
+    "qa-engineer": "standard",
+    "ux-designer": "standard",
+    "devops-engineer": "standard",
+    "technical-writer": "light",
+    "project-manager-backlog": "standard",
+    "task-planner": "deep",
+    "backend-developer": "standard",
+    "mobile-developer": "standard",
+    "quick-reviewer": "light"
+  }
+}

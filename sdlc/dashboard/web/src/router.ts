@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 export const VIEWS = [
-  "overview", "flow", "agents", "decisions", "backlog", "spec", "context", "mockups", "quality", "project", "changes",
+  "overview", "live", "flow", "agents", "usage", "questions", "decisions", "backlog", "spec", "context", "mockups", "quality", "project", "changes",
 ] as const;
 export type View = (typeof VIEWS)[number];
 

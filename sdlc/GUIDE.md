@@ -164,10 +164,10 @@ python sdlc/tools/github_setup.py check    # wynik: "GitHub matches the solo pro
 Efekt:
 - do `main` i `release/*` tylko przez PR, zawsze squash;
 - wymagane checki `factory`, `secrets` i `sdlc/review`;
-- tagi `v*` tworzysz Ty albo workflow wydania;
-- produkcję zatwierdzasz Ty w środowisku `production`.
+- tagi `v*` tworzysz Ty albo workflow wydania (w repozytorium organizacji workflow potrzebuje GitHub App, patrz niżej);
+- produkcję zatwierdzasz Ty w środowisku `production` (w repozytorium prywatnym na planie GitHub Pro/Team GitHub nie obsługuje wymaganych recenzentów środowiska; wtedy zatwierdzeniem produkcji jest utworzenie tagu `v*`, który `protect-tags` pozwala tworzyć tylko administratorom; po skonfigurowaniu GitHub App wydań tag może utworzyć też workflow `release-tag`, uruchomiony przez każdego z prawem zapisu, co w repozytorium solo jest akceptowalne, a `apply` zakłada środowisko bez recenzentów i ostrzega).
 
-GitHub App nie jest potrzebna.
+W repozytorium na koncie osobistym GitHub App nie jest potrzebna: workflow wydania taguje przez `GITHUB_TOKEN`, a ruleset `protect-tags` przepuszcza aplikację GitHub Actions. W repozytorium organizacji GitHub nie przyjmuje aplikacji GitHub Actions jako wyjątku w rulesecie (HTTP 422), więc bez własnej GitHub App tagi `v*` tworzy tylko administrator. Żeby workflow wydania mógł tagować, utwórz GitHub App, zainstaluj ją w organizacji, ustaw zmienną `RELEASE_APP_ID` i sekret `RELEASE_APP_KEY`, wpisz `release_app_id` w `.sdlc/flow.json` i ponownie zastosuj konfigurację GitHuba.
 
 ### 7.3. Team — konfiguracja GitHuba
 
@@ -206,6 +206,7 @@ GitHub App nie jest potrzebna.
 | Claude Code | `claude`, potem `/sdlc-factory Start. …` | `/sdlc-factory continue` |
 | GitHub Copilot | VS Code Chat w trybie **Agent** albo `copilot` (CLI): `Użyj skilla sdlc-factory. Start. …` | `Użyj skilla sdlc-factory. Continue.` |
 | Factory | `droid`, ta sama wiadomość co w Copilot | jw. |
+| OpenAI Codex | `codex` w katalogu projektu (zaufaj projektowi, żeby działały `.codex/hooks.json` i agenci), potem `$sdlc-factory Start. …` | `$sdlc-factory continue` |
 
 Cały stan jest w repozytorium. Nowa sesja albo inny komputer nie przeszkadza, bo agent zaczyna od `state.py status`.
 
@@ -220,6 +221,25 @@ Hook `Stop` odsyła agenta do pracy, dopóki bieżąca faza ma otwarte zadania b
 - na bramce;
 - na pytaniu `Q-###`;
 - na brakującym dostępie (np. brak zainstalowanego CLI).
+
+**Limity użycia i przejmowanie pracy.** Gdy skończy się limit sesji (5 h), interaktywna sesja Claude Code czeka i po odnowieniu sama wznawia zadanie (ustawienie `autoContinueAtUsageLimit`, domyślnie włączone; okno musi zostać otwarte). Jednocześnie hook `StopFailure` zapisuje `.sdlc/handoff.md`, więc możesz od razu uruchomić inne narzędzie (np. `codex`), które przeczyta przekazanie (`python sdlc/tools/handoff.py resume` — pierwszy krok każdego startu) i pracuje dalej. Panel (Przegląd, nagłówek, „Zużycie i limity") pokazuje, które narzędzie pracuje teraz albo pracowało ostatnio, oraz oś przełączeń między nimi — także bez autopilota. Automatycznie, bez nadzoru i także po limicie tygodniowym:
+
+```bash
+python sdlc/tools/autopilot.py harnesses     # co jest zainstalowane, co ma limit
+python sdlc/tools/autopilot.py run           # praca w pętli z przełączaniem narzędzi
+```
+
+Autopilot bierze pierwsze dostępne narzędzie z `sdlc/harnesses.json` (domyślnie Claude Code → Codex → Factory → Copilot) i uruchamia je bez okna (`claude -p`, `codex exec`, `droid exec`, `copilot -p`). Program musi być w `PATH` (na Windows także nakładki npm `.cmd`, np. `claude`) albo pasować do wzorca `search` danego narzędzia; dla Factory jest to CLI `droid.exe` dołączone do aplikacji desktopowej (`%LOCALAPPDATA%\Factory\app-*\resources\bin`), więc osobna instalacja CLI nie jest potrzebna (przy kilku wersjach aplikacji wygrywa najwyższa `app-X.Y.Z`). Autopilot ustawia `NoDefaultCurrentDirectoryInExePath=1` dla siebie i uruchamianych narzędzi i pomija programy znalezione w bieżącym folderze albo w repozytorium, żeby agent nie mógł podłożyć np. `droid.cmd`; w każdej rundzie wypisuje pełną ścieżkę uruchamianego programu (także `autopilot.py harnesses`). Prompt podany w `--prompt` nie może zaczynać się od `-`. Po każdej rundzie:
+- limit (5 h, tygodniowy, kredyty) → zapisuje przekazanie, oznacza narzędzie jako zablokowane do godziny odnowienia i od razu przekazuje pracę następnemu;
+- przed każdą rundą znów wybiera pierwsze dostępne, więc po odnowieniu limitu praca wraca do Claude;
+- pytania albo bramka → czeka na Twoje odpowiedzi (panel albo czat), potem wznawia;
+- błąd rozliczeń (np. brak kredytów) → to narzędzie jest wyłączone do ponownego startu autopilota, a pracę przejmuje następne;
+- wszystkie narzędzia z limitem → czeka do najbliższego odnowienia.
+Komendy, kolejność i wyłączenie narzędzia (`"enabled": false`) zmieniasz w `sdlc/harnesses.json`. Model głównej sesji bierze z `sdlc/models.json` (poziom orkiestratora). Stan: `python sdlc/tools/autopilot.py status` albo panel, widok Zużycie i limity.
+
+Autopilota uruchamia wyłącznie człowiek, z własnego terminala. Agent nie może go uruchomić: strażnik fabryki blokuje `autopilot.py run`, a sam autopilot odmawia startu wewnątrz sesji agenta (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*` albo `FACTORY_SESSION_ID`). Komendy w `sdlc/harnesses.json`, które wyłączają kontrolę uprawnień (`--dangerously-skip-permissions`, `bypassPermissions`, `--yolo`, `danger-full-access`, `--dangerously-bypass-approvals-and-sandbox`), są odrzucane, bo wyłączyłyby reguły uprawnień i strażnika. Domyślne tryby uprawnień: Claude `auto`, Codex piaskownica `workspace-write`, Droid `--auto high` (przy `--auto medium` Droid nie może wykonać `git push`, więc nie wypchnąłby gałęzi roboczej ani nie otworzył PR; strażnik nadal blokuje gałęzie chronione i działania zastrzeżone dla ludzi), Copilot lista dozwolonych narzędzi. Możesz je zmienić w `sdlc/harnesses.json` na własną odpowiedzialność (np. Copilot `--allow-all-tools`); strażnik i hooki nadal działają. Po 3 kolejnych nieudanych rundach (błąd, który nie jest limitem, albo runda bez nowego commita i z tą samą listą otwartych zadań, np. przez odmowy uprawnień) autopilot zatrzymuje się ze stanem `error`. Błąd rozliczeń (`billing_error`, np. HTTP 402 albo brak kredytów) wyłącza to narzędzie (stan `billing` w `autopilot.py harnesses`) i praca przechodzi do następnego; gdy nie ma żadnego innego, autopilot zatrzymuje się ze stanem `billing`. Sprawdź plan, kredyty albo limit wydatków, a potem uruchom autopilota ponownie (start czyści stan `billing` i wstrzymanie bez znanej godziny odnowienia). Oczekiwanie na odpowiedzi ludzi ma limit 6 h; potem autopilot się zatrzymuje (stan `stopped`). Limit bez znanej godziny odnowienia wygasa po 5 h albo gdy sesja znów pracuje.
+
+**Modele.** `sdlc/models.json` przypisuje każdej roli poziom: głęboki (Opus / `gpt-6-astra`: architektura, bezpieczeństwo, przegląd kodu), standard (Sonnet / `gpt-6.1-sol`: implementacja, analiza, testy, UX, DevOps) albo lekki (Sonnet z niskim wysiłkiem / `gpt-6-luna`: dokumentacja i proste, powtarzalne zmiany). Orkiestrator podnosi albo obniża poziom pojedynczego zlecenia, gdy zadanie jest wyraźnie trudniejsze albo prostsze. Podgląd: `python sdlc/tools/models.py show` albo panel. Po zmianie pliku: `python sdlc/tools/models.py apply` i `python sdlc/tools/sync_adapters.py`. Najwięcej tokenów zużywa główna sesja (orkiestrator), która ma model wybrany przez Ciebie; polityka zakłada Sonnet (`/model sonnet` w Claude Code), a trudne rzeczy i tak trafiają do ról z Opusem.
 
 Jeśli chcesz zatwierdzać każdy krok: `python sdlc/tools/state.py project --mode supervised` (albo widok Projekt w panelu). Powrót: `--mode auto`.
 
@@ -238,7 +258,9 @@ Q-004: B, ale z limitem 50 zł/mies.
 3.2: OK                       (odpowiedź na pytanie 3.2 z wywiadu)
 ```
 
-Inne drogi: panel (widok Decyzje) albo plik `context/team/<data>-decision-<ID>.md` (format w [context/README.md](../context/README.md)), a potem `continue`. Plik wystarcza dla `Q-###` i checkpointów. **Bramkę** z pliku musi jeszcze zapisać człowiek (panel albo `python sdlc/tools/state.py gate G1 approved --by "<imię>"` we własnym terminalu), bo agent nie może zatwierdzać bramek. Copilot zapisuje decyzję z czatu bez potwierdzenia w rozmowie; sprawdź ją komendą `python sdlc/tools/state.py status`.
+Pytania `Q-###` i pytania z wywiadu (`IQ-1.2`) najwygodniej odpowiadasz w panelu, w widoku **Pytania**: zapisujesz odpowiedzi po kolei, a „Przekaż odpowiedzi agentom” (albo zapisanie ostatniej, gdy włączone jest przekazywanie automatyczne) daje znać agentom. Orkiestrator, który czeka na odpowiedzi (`questions.py wait` w tle), wznawia pracę sam.
+
+Inne drogi: panel (widok Pytania dla `Q-###`, widok Decyzje dla bramek i checkpointów) albo plik `context/team/<data>-decision-<ID>.md` (format w [context/README.md](../context/README.md)), a potem `continue`. Plik wystarcza dla `Q-###` i checkpointów. **Bramkę** z pliku musi jeszcze zapisać człowiek (panel albo `python sdlc/tools/state.py gate G1 approved --by "<imię>"` we własnym terminalu), bo agent nie może zatwierdzać bramek. Copilot zapisuje decyzję z czatu bez potwierdzenia w rozmowie; sprawdź ją komendą `python sdlc/tools/state.py status`.
 
 ### Co sprawdzać w trakcie
 
@@ -310,7 +332,7 @@ Bez telefonu: w Chrome tryb urządzenia (F12, potem Ctrl+Shift+M); w Safari Deve
   - `rejected: <co nie działa>` → `BUG-###`;
   - `change: <co ma być inaczej>` → `CR-###`.
   Praca w tym czasie trwa.
-- **Pytanie `Q-###`**: agent zapisuje je w `.sdlc/decisions-pending.md` z wariantami i rekomendacją. Blokuje tylko zadania, które od niego zależą. Odpowiedź: `Q-003: A`.
+- **Pytanie `Q-###`**: agent zapisuje je w `.sdlc/decisions-pending.md` z wariantami i rekomendacją. Blokuje tylko zadania, które od niego zależą. Odpowiedź: `Q-003: A` w czacie albo w panelu, widok Pytania.
 - **Zmiana po G1**: zawsze przez `CR-###` z analizą wpływu na wymagania, kod, testy i koszt.
 
 ## 11. Materiały: katalog `context/`
@@ -430,7 +452,9 @@ python sdlc/tools/dashboard.py up --port 5000 --no-open
 | Przegląd | fazy, bramki, liczniki, blokery, ostatnie zdarzenia | przejść do szczegółów |
 | Przepływ | diagram faz, ról i artefaktów; aktywne role podświetlone | kliknąć węzeł |
 | Agenci | sesje i subagenci, oś czasu, platforma | filtrować |
-| Decyzje | `Q-###`, bramki (gdy projekt doszedł do ich fazy), checkpointy | odpowiedzieć, zatwierdzić, odrzucić |
+| Zużycie i limity | limit 5 h i tygodniowy (procent, godzina odnowienia), wstrzymanie przez limit, autopilot; tokeny, model i szacowany koszt na rolę agenta, sesję, model i dzień; ustawiony model każdej roli | zmienić okres (24 h, 7 d, 30 d) |
+| Pytania | otwarte `Q-###` i pytania z wywiadu `IQ-n.m`, zapisane szkice, odpowiedzi przekazane i zastosowane | odpowiedzieć, przyjąć propozycję, przekazać odpowiedzi agentom |
+| Decyzje | `Q-###` (odpowiedzi w widoku Pytania), bramki (gdy projekt doszedł do ich fazy), checkpointy | przejść do widoku Pytania, zatwierdzić lub odrzucić bramkę, ocenić checkpoint |
 | Backlog | tablica zadań | dodać zadanie, przesunąć kartę, zmienić priorytet |
 | Specyfikacja | dokumenty `docs/`, graf powiązań ID, macierz pokrycia, luki | czytać, przechodzić po powiązaniach |
 | Context | pliki `context/` i ich status | wgrać plik, dodać notatkę lub ustalenie |
@@ -438,6 +462,14 @@ python sdlc/tools/dashboard.py up --port 5000 --no-open
 | Jakość | wykresy backlogu, faz, zdarzeń, luk | — |
 | Projekt | dane projektu, język, typy aplikacji, tryb pracy, tryb współpracy (podgląd) | zmienić język, typy, tryb pracy |
 | Zmiany | pliki zmienione przez panel, proponowany opis commita | skopiować opis |
+
+Skąd panel bierze dane o zużyciu:
+- tokeny i modele: z transkryptów Claude Code (`~/.claude/projects/<projekt>/`, także subagentów) i z plików sesji Codex (`~/.codex/sessions/`, sesje z katalogu projektu); koszt to szacunek po cenniku API, tylko dla modeli Claude (w subskrypcji to wartość pracy, nie rachunek);
+- limity 5 h i tygodniowy: z linii statusu Claude Code (`statusLine` w `.claude/settings.json`). Claude Code uruchamia ją tylko w sesji w terminalu i tylko w planie Pro/Max; aplikacja desktop jej nie uruchamia, więc wtedy otwórz `claude` w terminalu w projekcie, żeby odświeżyć odczyt. Linia statusu pokazuje też w terminalu model, limity i koszt sesji;
+- wstrzymanie limitem: hook `StopFailure` (`rate_limit`) i komunikat „You've hit your … limit · resets …”;
+- saldo kredytów nie jest udostępniane przez Claude Code: sprawdź `/usage` w sesji albo ustawienia konta na claude.ai.
+
+Limity Codex (okno krótkie i tygodniowe) panel pokazuje, gdy Codex zapisze je w pliku sesji. Pliki `.sdlc/usage/` i `.sdlc/handoff.md` są lokalne (w `.gitignore`). Copilot i Factory nie zapisują takich danych.
 
 Panel nigdy nie commituje ani nie pushuje. Zmiany trafiają na gałąź, na której stoi checkout (zwykle gałąź bieżącej fazy orkiestratora), a commit robisz Ty.
 

@@ -1,22 +1,26 @@
-import { useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import type { ViewProps } from "../App";
 import { useApi } from "../api/client";
 import type { Feedback, FeedbackItem, FeedbackStatus, Screen } from "../api/types";
 import { Async, Badge, Card, Empty, Field, statusTone } from "../components/ui";
 import { useDateFormat, useT } from "../i18n";
 import { dict } from "./mockups/dict";
+import { useReportedHeight } from "./mockups/frameHeight";
 import { FeedbackDetails } from "./mockups/FeedbackDetails";
 import { NewFeedbackModal } from "./mockups/NewFeedbackModal";
 
 const percent = (value: number) => Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
-
 function ScreenFrame({ screen, url, items, onPin }: {
   screen: Screen; url: string; items: FeedbackItem[]; onPin: (id: string) => void;
 }) {
   const t = useT(dict);
   const [commentMode, setCommentMode] = useState(false);
   const [draft, setDraft] = useState<{ x: number; y: number } | null>(null);
+  const [fit, setFit] = useState(true);
+  const frame = useRef<HTMLIFrameElement>(null);
   const src = url + screen.path.replace(/^prototype\//, "");
+  const reported = useReportedHeight(frame, src);
+  const height = fit && reported ? `${reported}px` : undefined;
 
   const place = (e: MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -27,13 +31,15 @@ function ScreenFrame({ screen, url, items, onPin }: {
     <Card title={screen.title} actions={
       <>
         <a href={src} target="_blank" rel="noreferrer noopener">{t("openPrototype")}</a>
+        <button type="button" aria-pressed={fit} className={fit ? "primary" : ""} disabled={!reported}
+          title={reported ? undefined : t("fitUnavailable")} onClick={() => setFit((on) => !on)}>{t("fitContent")}</button>
         <button type="button" className={commentMode ? "primary" : ""} aria-pressed={commentMode}
           onClick={() => setCommentMode((on) => !on)}>{t("commentMode")}</button>
       </>
     }>
       {commentMode && <p className="muted">{t("commentOn")}</p>}
-      <div className="mockup-frame">
-        <iframe title={screen.title} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" />
+      <div className={`mockup-frame${height ? " mockup-fit" : ""}`}>
+        <iframe ref={frame} title={screen.title} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" style={{ height }} />
         {commentMode && <div className="mockup-overlay" onClick={place} />}
         {items.map((item) => (
           <button key={item.id} type="button" className={`pin pin-${item.status}`} title={`${item.id} — ${item.title}`}
@@ -97,8 +103,8 @@ function MockupsBody({ data }: { data: Feedback }) {
     <div className="stack">
       <h2>{t("heading")}</h2>
       {data.screens.length === 0 ? <p className="notice">{t("noScreens")}</p> : (
-        <div className="grid-2">
-          <Card title={t("screens")}>
+        <div className="mockups-layout">
+          <Card title={t("screens")} className="mockup-list">
             <ul className="list">
               {data.screens.map((s) => (
                 <li key={s.path}>

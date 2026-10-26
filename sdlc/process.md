@@ -12,7 +12,7 @@ One process for every project. Phases run in order; within a phase, independent 
 | 03 | `use-cases` | `sdlc-use-cases` | business-analyst | `UC-###` + Gherkin acceptance criteria | — |
 | 04 | `architecture` | `sdlc-architecture` | solution-architect | arc42, C4, `ADR-####`, tech selection, infra design, threat model, cost estimate | — |
 | 05 | `ux` | `sdlc-ux-mockups` | ux-designer | clickable prototype for every UI use case | **G1** design acceptance |
-| 06 | `implementation` | `sdlc-implementation` | developer (many) + code-reviewer | code, tests, run scripts, `CP-###` checkpoints | — |
+| 06 | `implementation` | `sdlc-implementation` | task-planner (specs) + backend-/mobile-developer (one fresh session per spec) + quick-/code-reviewer | `tasks/*.yaml` specs, code, tests, run scripts, `CP-###` checkpoints | — |
 | 07 | `verification` | `sdlc-testing`, `sdlc-security-compliance` | qa-engineer, security-auditor | test report, security and compliance report | — |
 | 08 | `documentation` | `sdlc-documentation` | technical-writer | user guide, technical docs, handover | — |
 | 09 | `acceptance` | `sdlc-manual-testing` | qa-engineer | `release/1.0` cut, `MTS-###` manual scenarios, UAT log | **G2** UAT acceptance |

@@ -1,0 +1,26 @@
+{
+  "$comment": "Intent check of the UserPromptSubmit hook (sdlc/tools/intent.py, human_input.py). A light model classifies each human prompt and the hook adds the result and clarifying questions to the agent's context. harness: auto = the CLI of the platform that runs the hook (Claude Code -> claude, Factory Droid -> droid, Codex -> codex); or a harnesses.json name. model/effort: null = light tier of sdlc/models.json (effort below overrides the tier's effort for this short call). platforms: where the hook output reaches the model (Copilot drops UserPromptSubmit output, so it is not listed). skip_patterns: case-insensitive regexes matched against the whole trimmed prompt. command: optional argv list that replaces the built-in CLI call ({model} and {effort} placeholders; the classifier prompt goes to stdin; output parsed as Claude/Droid JSON, Codex JSONL, or plain text). Set SDLC_INTENT=off in the environment to switch it off for one session (autopilot and runner.py set it for headless sessions). The hook has a 30 s timeout: the classifier gets at most timeout_seconds and never more than what is left of a 25 s budget.",
+  "enabled": true,
+  "timeout_seconds": 15,
+  "min_chars": 25,
+  "confidence_threshold": 0.75,
+  "harness": "auto",
+  "model": null,
+  "effort": "low",
+  "platforms": ["claude-code", "factory", "codex"],
+  "command": null,
+  "skip_patterns": [
+    "(?:please\\s+)?continue[.!]*",
+    "(?:go\\s+)?on[.!]*",
+    "dalej[.!]*",
+    "kontynuuj[.!]*",
+    "ok(?:ay)?[.!]*",
+    "tak[.!]*",
+    "nie[.!]*",
+    "yes[.!]*",
+    "no[.!]*",
+    "go(?:\\s+ahead)?[.!]*",
+    "thanks?(?:\\s+you)?[.!]*",
+    "dzi[eę]ki[.!]*"
+  ]
+}

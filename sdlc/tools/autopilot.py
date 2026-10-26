@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""Run the factory unattended across agent harnesses: switch on usage limits, come back when they reset (stdlib).
+
+  autopilot.py run [--harness claude,codex] [--prompt TEXT] [--resume SESSION_ID] [--max-runs 100] [--dry-run]
+  autopilot.py harnesses                      which harnesses are installed, limited, or ready
+  autopilot.py status                         what autopilot is doing now
+
+Harnesses and their order: sdlc/harnesses.json (Claude Code, Codex, Factory Droid, Copilot; edit the commands
+for your setup). Models: sdlc/models.json, tier of the orchestrator. Each round runs one harness headless in
+this repository, then:
+  - usage limit (5-hour, weekly, quota, credits)  -> mark that harness limited until its reset, write
+    .sdlc/handoff.md, and continue at once with the next available harness;
+  - waiting for people (open questions, a gate package ready) -> wait for answers or a decision
+    (questions.py wait), then continue;
+  - open unblocked tasks in the phase -> continue;
+  - nothing left -> stop.
+Before every round the first available harness in the order is chosen (the one `presence.py use <harness>`
+prefers comes first), so work returns to the preferred one as soon as its limit resets. A harness that takes over starts a fresh session with the handoff; the same
+harness in consecutive rounds resumes its session. When every harness is limited, autopilot sleeps until the
+earliest reset. Interactive Claude Code sessions wait for a 5-hour reset by themselves; autopilot is for
+unattended runs, weekly limits, and switching between subscriptions.
+
+Human-only: a person starts autopilot from a terminal. It refuses to run inside an agent session
+(CLAUDECODE, CODEX_*, FACTORY_SESSION_ID), and the factory guard blocks `autopilot.py run` for agents.
+Harness commands that turn permission checks off (--dangerously-skip-permissions, bypassPermissions, --yolo,
+danger-full-access, ...) are refused, so the factory guard and the permission rules stay in force. Autopilot
+stops after 3 failed or stalled rounds in a row. A billing error takes that harness out until autopilot is
+started again and work continues with another harness; with none left, autopilot stops. A person may widen
+the permissions of a harness in sdlc/harnesses.json (for example Copilot --allow-all-tools) on their own
+responsibility. A program missing from PATH is also looked up through the harness's "search" globs (highest
+app version). Programs are never taken from the current folder or the repository: autopilot sets
+NoDefaultCurrentDirectoryInExePath for itself and the harnesses (and their hooks), so a planted python.cmd or
+droid.cmd cannot run instead of the real program.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import handoff  # noqa: E402
+import models  # noqa: E402
+import questions  # noqa: E402
+import stop_check  # noqa: E402
+import usage  # noqa: E402
+from paths import SDLC_DIR, STATE_ROOT, TREE  # noqa: E402
+
+CONFIG = Path(os.environ.get("SDLC_HARNESSES") or TREE / "sdlc" / "harnesses.json")
+STATE = SDLC_DIR / "usage" / "harnesses.json"
+STATUS = SDLC_DIR / "usage" / "autopilot.json"
+# Windows (cmd.exe, shutil.which, CreateProcess) otherwise searches the current folder before PATH.
+os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+CMD_LIMIT = 8191  # longest command line cmd.exe accepts
+DEFAULT_COOLDOWN = 30 * 60
+ERROR_COOLDOWN = 15 * 60
+MAX_ERRORS = 2  # per harness: rounds that fail (not a limit) before it is put on a cooldown
+MAX_ERROR_ROUNDS = 3  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
+WAIT_PEOPLE_SECONDS = 6 * 3600  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
+# Harness sessions, and the sessions the runner and the intent classifier start (their children must never
+# start autopilot or the runner again).
+SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
+               "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+               "SDLC_INTENT_CHILD")
+# Flags and values that switch a harness's permission checks off. The factory guard (hooks) and the permission
+# rules must stay in force, so autopilot refuses to run a command that contains one.
+BYPASS = re.compile(r"dangerously|bypass[-_ ]?(?:permissions|approvals)|skip[-_]permissions|\byolo\b"
+                    r"|danger-full-access|permission-mode[= ]*bypass", re.I)
+BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b", re.I)
+LIMIT = re.compile(r"usage limit|rate[ -]?limit|hit your [\w -]*limit|quota|too many requests|\b429\b|"
+                   r"credits? (?:exhausted|exceeded|depleted)|out of credits|insufficient (?:credits|balance)|"
+                   r"premium requests?|out of tokens|insufficient tokens|tokens? (?:exhausted|depleted)", re.I)
+RETRY_AT = re.compile(r"(?:try again|available again|retry|resets?|reset)\s+(?:at|after|on)\s+", re.I)
+RETRY_IN = re.compile(r"\bin\s+(?:(?P<d>\d+)\s*d(?:ays?)?)?\s*(?:(?P<h>\d+)\s*h(?:ours?|rs?)?)?\s*"
+                      r"(?:(?P<m>\d+)\s*m(?:in(?:ute)?s?)?)?", re.I)
+ISO_TIME = re.compile(r"\b(20\d\d-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)")
+RESUME = {
+    "takeover": "You are taking over the software factory from {prev} ({reason}). Read .sdlc/handoff.md first, "
+                "run `python sdlc/tools/handoff.py resume --by {name}`, then continue from Orient.",
+    "limit": "Your usage limit has reset. Read .sdlc/handoff.md if another harness worked meanwhile, then "
+             "continue the factory where it stopped.",
+    "answers": "People answered in the dashboard or the chat. Run `python sdlc/tools/questions.py pending` and "
+               "`python sdlc/tools/state.py status`, apply what arrived, then continue the factory.",
+    "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+}
+
+
+def inside_agent_session() -> bool:
+    return any(os.environ.get(name) for name in SESSION_ENV)
+
+
+def now() -> float:
+    return time.time()
+
+
+def stamp(epoch: float | None) -> str:
+    return dt.datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M") if epoch else "?"
+
+
+# ---------- configuration and state ----------
+
+def load_config() -> dict:
+    data = json.loads(CONFIG.read_text(encoding="utf-8"))
+    for name in data.get("order", []):
+        if name not in data.get("harnesses", {}):
+            raise ValueError(f"{CONFIG.name}: order names unknown harness {name!r}")
+    for name, cfg in data.get("harnesses", {}).items():
+        for key in ("command", "resume"):
+            command = " ".join(str(part) for part in cfg.get(key) or [])
+            if BYPASS.search(command):
+                raise ValueError(f"{CONFIG.name}: harness {name!r} {key} turns permission checks off "
+                                 f"({BYPASS.search(command)[0]!r}); that is not allowed")
+    return data
+
+
+def load_state() -> dict:
+    try:
+        data = json.loads(STATE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def write_status(**fields: object) -> None:
+    STATUS.parent.mkdir(parents=True, exist_ok=True)
+    STATUS.write_text(json.dumps({"ts": usage.iso(usage.utcnow()), **fields}, ensure_ascii=False, indent=1),
+                      encoding="utf-8")
+
+
+def trusted(path: str) -> bool:
+    """False for a program directly in the current folder (where Windows looks first) or anywhere in the repository,
+    where an agent could have planted it."""
+    p = Path(path).resolve()
+    if p.parent == Path.cwd().resolve():
+        return False
+    for root in {Path(STATE_ROOT).resolve(), Path(TREE).resolve()}:
+        if p == root or root in p.parents:
+            return False
+    return True
+
+
+def version_key(path: str) -> tuple:
+    """Sort key of a search match: the X.Y.Z of an app-X.Y.Z folder, then the modification time."""
+    m = re.search(r"app-(\d+(?:\.\d+)*)", path.replace("\\", "/"))
+    return (tuple(int(x) for x in m[1].split(".")) if m else (), os.path.getmtime(path))
+
+
+def executable(cfg: dict) -> str | None:
+    """Full path of the harness program: an absolute path as given, on PATH (with PATHEXT, so npm .cmd shims
+    count), or the highest-version match of the harness's "search" globs (for example the droid CLI bundled with
+    the Factory desktop app). Matches inside the current folder or the repository are ignored."""
+    exe = (cfg.get("command") or [""])[0]
+    if not exe:
+        return None
+    if Path(exe).is_absolute():
+        return exe if Path(exe).is_file() and trusted(exe) else None
+    found = shutil.which(exe)
+    if found and trusted(found):
+        return found
+    matches = [p for pattern in cfg.get("search") or []
+               for p in glob.glob(os.path.expandvars(os.path.expanduser(pattern))) if Path(p).is_file() and trusted(p)]
+    return max(matches, key=version_key) if matches else None
+
+
+def installed(cfg: dict) -> bool:
+    return executable(cfg) is not None
+
+
+def availability(name: str, cfg: dict, state: dict, at: float | None = None) -> tuple[str, float | None]:
+    """('ready'|'limited'|'error'|'billing'|'missing'|'disabled', until)."""
+    at = at or now()
+    if not cfg.get("enabled", True):
+        return "disabled", None
+    if not installed(cfg):
+        return "missing", None
+    s = state.get(name, {})
+    if s.get("status") == "billing":  # does not reset with time; a person restarting autopilot clears it
+        return "billing", None
+    until = s.get("until")
+    if name == "claude":  # the Claude Code StopFailure hook records interactive limits too
+        paused = usage.limits()["paused"]
+        if paused:
+            until = max(until or 0, paused.get("resets_at") or at + DEFAULT_COOLDOWN)
+            s = {**s, "status": "limited"}
+    if until and until > at:
+        return ("error" if s.get("status") == "error" else "limited"), until
+    return "ready", None
+
+
+def overview(config: dict, state: dict) -> list[dict]:
+    out = []
+    for name in config["order"]:
+        cfg = config["harnesses"][name]
+        status, until = availability(name, cfg, state)
+        s = state.get(name, {})
+        out.append({"name": name, "status": status, "until": until, "session": s.get("session"),
+                    "rounds": s.get("rounds", 0), "last_run": s.get("last_run"), "reason": s.get("reason", ""),
+                    "command": executable(cfg) or (cfg.get("command") or [""])[0]})
+    return out
+
+
+def preferred_order(config: dict) -> list[str]:
+    """The harness order with the preferred harness (`presence.py use <harness>`) first."""
+    order = list(config["order"])
+    try:
+        import events  # noqa: PLC0415
+        import presence  # noqa: PLC0415
+        want = presence.preferred()
+    except Exception:  # noqa: BLE001 - no presence file: the configured order
+        return order
+    if not want:
+        return order
+    first = [n for n in order if events.normalize_platform(n) == want]
+    return first + [n for n in order if n not in first]
+
+
+def pick(config: dict, state: dict, allowed: list[str] | None) -> tuple[str | None, float | None]:
+    """First ready harness, the preferred one before the order; otherwise (None, earliest reset of a limited one)."""
+    earliest = None
+    for name in preferred_order(config):
+        if allowed and name not in allowed:
+            continue
+        status, until = availability(name, config["harnesses"][name], state)
+        if status == "ready":
+            return name, None
+        if until and status in ("limited", "error"):
+            earliest = min(earliest or until, until)
+    return None, earliest
+
+
+# ---------- one round ----------
+
+def build_command(cfg: dict, prompt: str, session: str | None) -> list[str]:
+    template = cfg.get("resume") if session and cfg.get("resume") else cfg["command"]
+    platform = cfg.get("models")
+    model = models.for_role("orchestrator", platform)["model"] if platform in models.PLATFORMS else ""
+    values = {"prompt": prompt, "session": session or "", "model": model}
+    out: list[str] = []
+    for part in template:
+        if part == "{model}" and not model:
+            if out and out[-1].startswith("-"):
+                out.pop()  # drop the flag of an empty placeholder
+            continue
+        out.append(part.format(**values))
+    if out:
+        out[0] = executable(cfg) or out[0]
+    return out
+
+
+def windows_command(cmd: list[str]) -> list[str] | str:
+    """On Windows a .cmd/.bat program runs through cmd.exe, which re-parses the arguments: quote every one and
+    drop the characters cmd.exe would act on even inside quotes (line breaks, %, !, ")."""
+    if os.name != "nt" or Path(cmd[0]).suffix.lower() not in (".cmd", ".bat"):
+        return cmd
+    def quote(arg: str) -> str:
+        arg = re.sub(r"\s*[\r\n]+\s*", " ", arg).replace('"', "'").replace("%", " percent").replace("!", ".")
+        return '"' + re.sub(r"(\\+)$", r"\1\1", arg) + '"'  # backslashes before the closing quote stay literal
+    line = " ".join(quote(arg) for arg in cmd)
+    if len(line) > CMD_LIMIT:
+        raise ValueError(f"command line is {len(line)} characters; cmd.exe accepts at most {CMD_LIMIT}")
+    return line
+
+
+def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
+    result = {"text": "", "session": None, "is_error": code != 0}
+    if kind == "json-result":  # Claude Code -p --output-format json, droid exec -o json
+        for line in reversed(stdout.strip().splitlines()):
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and ("result" in data or "session_id" in data):
+                result.update(text=str(data.get("result") or ""), session=data.get("session_id"),
+                              is_error=bool(data.get("is_error")) or code != 0
+                              or str(data.get("subtype", "")).startswith("error"))
+                break
+        else:
+            result["text"] = stdout[-4000:]
+    elif kind == "codex-jsonl":  # codex exec --json: thread.started, item.completed, turn.failed, error
+        messages: list[str] = []
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind_ = event.get("type", "")
+            if kind_ == "thread.started":
+                result["session"] = event.get("thread_id") or result["session"]
+            elif kind_ == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
+                messages.append(str(event["item"].get("text", "")))
+            elif kind_ in ("turn.failed", "error"):
+                result["is_error"] = True
+                err = event.get("error") or {}
+                messages.append(str(err.get("message") if isinstance(err, dict) else err or event.get("message", "")))
+        result["text"] = "\n".join(m for m in messages if m)[-6000:]
+    else:
+        result["text"] = stdout[-6000:]
+    if result["is_error"] and stderr.strip():
+        result["text"] = (result["text"] + "\n" + stderr.strip()[-2000:]).strip()
+    return result
+
+
+def parse_retry(text: str, at: float | None = None) -> float | None:
+    """Reset time from a limit message: 'resets 2:50am', 'try again at 3:45 PM', 'in 2 hours 5 minutes', ISO."""
+    at = at or now()
+    base = dt.datetime.fromtimestamp(at, dt.timezone.utc)
+    m = ISO_TIME.search(text)
+    if m:
+        value = usage.parse_iso(m[1])
+        if value and value.timestamp() > at:
+            return value.timestamp()
+    resets = usage.parse_reset(RETRY_AT.sub("resets ", text), base)
+    if resets:
+        return resets
+    for m in RETRY_IN.finditer(text):
+        d, h, mi = (int(m[k] or 0) for k in ("d", "h", "m"))
+        if d or h or mi:
+            return at + d * 86400 + h * 3600 + mi * 60
+    return None
+
+
+def limit_of(name: str, result: dict, at: float | None = None) -> tuple[bool, float | None]:
+    at = at or now()
+    if name == "claude" and usage.limits()["paused"]:
+        return True, usage.limits()["paused"].get("resets_at")
+    if not result["is_error"] or not LIMIT.search(result["text"]):
+        return False, None
+    return True, parse_retry(result["text"], at)
+
+
+def billing_error(name: str, result: dict) -> bool:
+    """A billing problem (plan, credits, spend limit) does not reset with time: a person resolves it."""
+    if name == "claude" and usage.limits().get("billing"):
+        return True
+    return bool(result["is_error"] and BILLING.search(result["text"]))
+
+
+def progress_mark() -> str:
+    """What a productive round changes: the commit in the main checkout and the open task list."""
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=STATE_ROOT, capture_output=True, text=True,
+                              timeout=10, check=False).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        head = ""
+    return head + "|" + str((stop_check.decide({}) or {}).get("reason", ""))
+
+
+def run_round(cmd: list[str], env: dict) -> tuple[str, str, int]:
+    try:
+        p = subprocess.run(windows_command(cmd), cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, **env, "SDLC_INTENT": "off"}, check=False)
+    except (OSError, ValueError) as e:
+        return "", str(e), 127
+    return p.stdout, p.stderr, p.returncode
+
+
+def waiting_for_people() -> list[str]:
+    reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
+    try:
+        state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return reasons
+    gate = stop_check.GATE_AFTER.get(state.get("phase", ""))
+    if gate and state.get("gates", {}).get(gate, {}).get("status") == "pending" \
+            and (stop_check.TREE / "docs" / "gates" / f"{gate}-report.md").exists():
+        reasons.append(gate)
+    return reasons
+
+
+def next_step() -> str:
+    if questions.pending(STATE_ROOT):
+        return "answers"
+    if stop_check.decide({}):
+        return "tasks"
+    if waiting_for_people():
+        return "people"
+    return "done"
+
+
+# ---------- commands ----------
+
+def stop_after_failures(failures: int, n: int, name: str, s: dict) -> None:
+    if failures < MAX_ERROR_ROUNDS:
+        return
+    write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures)
+    usage.emit("note", role="orchestrator", platform=name,
+               note=f"autopilot stopped: {failures} failed or stalled rounds in a row")
+    print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row (errors, permission denials, "
+          "or no new commit and the same open tasks); see `autopilot.py harnesses` and .sdlc/handoff.md",
+          flush=True)
+    sys.exit(1)
+
+
+def cmd_run(a: argparse.Namespace) -> None:
+    if inside_agent_session() and not a.dry_run:
+        sys.exit("error: autopilot is started by a person from a terminal, not from an agent session "
+                 f"({', '.join(n for n in SESSION_ENV if os.environ.get(n))} is set). "
+                 "Ask a human to run: python sdlc/tools/autopilot.py run")
+    if a.prompt and a.prompt.lstrip().startswith("-"):
+        sys.exit("error: --prompt must not start with '-' (the harness would read it as an option)")
+    config = load_config()
+    if not a.dry_run:
+        cleared = usage.clear_stale_pauses()  # a person (re)starting autopilot is the signal they were handled
+        if cleared:
+            print(f"[autopilot] cleared earlier state: {', '.join(cleared)}", flush=True)
+    allowed = [h.strip() for h in a.harness.split(",")] if a.harness else None
+    state = load_state()
+    if not a.dry_run:
+        billed = [name for name, s in state.items() if isinstance(s, dict) and s.get("status") == "billing"]
+        for name in billed:
+            state[name].update(status="ready", reason="")
+        if billed:
+            save_state(state)
+            print(f"[autopilot] cleared billing errors: {', '.join(billed)}", flush=True)
+    previous = a.from_harness  # harness that worked last (for the takeover prompt)
+    prompt_kind, reason, note_reason = ("first", "", "")  # note_reason: no CLI text, safe for the shared event log
+    failures, last_mark = 0, None  # consecutive failed or stalled rounds
+    for n in range(1, a.max_runs + 1):
+        name, earliest = pick(config, state, allowed)
+        if not name:
+            if not earliest:
+                write_status(state="stopped", round=n, reason="no harness installed or enabled")
+                sys.exit("error: no harness available; check sdlc/harnesses.json and `autopilot.py harnesses`")
+            write_status(state="paused-limit", round=n, until=earliest, harnesses=overview(config, state))
+            print(f"[autopilot] every harness is limited; sleeping until {stamp(earliest)}", flush=True)
+            if a.dry_run:
+                return
+            time.sleep(max(60, min(earliest + 60 - now(), 3600)))
+            state = load_state()
+            continue
+        cfg = config["harnesses"][name]
+        s = state.setdefault(name, {})
+        takeover = previous is not None and previous != name
+        session = None if takeover else (a.resume if n == 1 and a.resume else s.get("session"))
+        if prompt_kind == "first" and not takeover:
+            prompt = a.prompt or cfg.get("start_prompt", "/sdlc-factory continue")
+        elif takeover:
+            prompt = (cfg.get("start_prompt", "") + "\n\n" + RESUME["takeover"].format(
+                prev=previous, reason=note_reason or "round finished", name=name)).strip()
+        else:
+            prompt = RESUME[prompt_kind]
+        cmd = build_command(cfg, prompt, session)
+        flags = " ".join(part for part in cmd[1:] if part != prompt)
+        if BYPASS.search(flags):
+            sys.exit(f"error: the {name} command turns permission checks off ({BYPASS.search(flags)[0]!r})")
+        print(f"[autopilot] round {n}: {name} ({cmd[0]})" + (f" (resume {session})" if session else "")
+              + (f", taking over from {previous}" if takeover else ""), flush=True)
+        if a.dry_run:
+            print("[autopilot] dry run: " + " ".join(cmd))
+            return
+        write_status(state="running", round=n, harness=name, session=session)
+        if takeover:
+            usage.emit("harness.switch", role="orchestrator", platform=name,
+                       note=f"{previous} -> {name}: {note_reason or 'preferred harness available'}"[:200])
+        stdout, stderr, code = run_round(cmd, cfg.get("env") or {})
+        result = parse_output(cfg.get("output", "text"), stdout, stderr, code)
+        s.update(session=result["session"] or session, last_run=usage.iso(usage.utcnow()),
+                 rounds=s.get("rounds", 0) + 1)
+        if billing_error(name, result):  # does not reset with time: a person checks, then starts autopilot again
+            reason = note_reason = f"{name} billing error"
+            s.update(status="billing", until=None, reason=reason)
+            save_state(state)
+            handoff.write(name, reason, result["text"], s.get("session") or "")
+            previous = name
+            if any(pick(config, state, allowed)):  # another harness is ready, or limited until a known reset
+                usage.emit("note", role="orchestrator", platform=name, note=f"autopilot: {reason}, switching harness")
+                print(f"[autopilot] billing error in {name}: it stays off until autopilot is started again (a person "
+                      "checks the plan, credits, or spend limit); continuing with another harness", flush=True)
+                prompt_kind = "limit"
+                continue
+            write_status(state="billing", round=n, harness=name, session=s.get("session"))
+            usage.emit("note", role="orchestrator", platform=name, note=f"autopilot stopped: {name} billing error")
+            print(f"[autopilot] stopped: billing error in {name} and no other harness; a person checks the plan, "
+                  "credits, or spend limit (python sdlc/tools/usage.py limits)", flush=True)
+            sys.exit(1)
+        limited, until = limit_of(name, result)
+        if limited:
+            until = until or now() + cfg.get("cooldown_minutes", DEFAULT_COOLDOWN // 60) * 60
+            reason = note_reason = f"{name} usage limit until {stamp(until)}"
+            s.update(status="limited", until=until, reason=reason, errors=0)
+            usage.emit("usage.limit", role="orchestrator", platform=name, note=reason[:200])
+        elif result["is_error"]:
+            s["errors"] = s.get("errors", 0) + 1
+            note_reason = f"{name} failed (exit {code})"
+            reason = f"{note_reason}: {result['text'][-160:]}"  # CLI text stays in the local handoff and state
+            if s["errors"] >= MAX_ERRORS:
+                s.update(status="error", until=now() + ERROR_COOLDOWN, reason=reason)
+        else:
+            s.update(status="ready", until=None, reason="", errors=0)
+        save_state(state)
+        print(f"[autopilot] round {n} ended: {'limit' if limited else 'error' if result['is_error'] else 'ok'}"
+              f" ({name}, session {s.get('session')})", flush=True)
+        # Always leave a handoff: the next round may run on another harness.
+        handoff.write(name, reason or f"{name} finished round {n}", result["text"], s.get("session") or "")
+        previous = name
+        if limited:
+            failures = 0
+        elif result["is_error"]:
+            failures += 1
+        stop_after_failures(failures, n, name, s)
+        if limited or result["is_error"]:
+            prompt_kind = "limit"
+            continue
+        reason = note_reason = ""
+        step = next_step()
+        usage.emit("note", role="orchestrator", platform=name, note=f"autopilot round {n} ({name}): {step}")
+        mark = progress_mark() if step == "tasks" else None
+        stalled = mark is not None and mark == last_mark
+        last_mark = mark
+        failures = failures + 1 if stalled else 0
+        stop_after_failures(failures, n, name, s)
+        if step == "done":
+            write_status(state="done", round=n, harness=name, session=s.get("session"))
+            print("[autopilot] nothing left to do")
+            return
+        if step == "people":
+            write_status(state="waiting-people", round=n, harness=name, waiting=waiting_for_people())
+            print(f"[autopilot] waiting for people: {', '.join(waiting_for_people())}", flush=True)
+            waited = subprocess.run([sys.executable, str(Path(__file__).with_name("questions.py")), "wait",
+                                     "--timeout", str(WAIT_PEOPLE_SECONDS)], check=False)
+            if waited.returncode == 3:  # timed out: do not wait forever; a person starts autopilot again
+                write_status(state="stopped", round=n, harness=name, reason="no answers before the wait timeout")
+                print(f"[autopilot] stopped: no answers within {WAIT_PEOPLE_SECONDS // 3600} h", flush=True)
+                sys.exit(1)
+            prompt_kind = "answers"
+        else:
+            prompt_kind = step
+        time.sleep(2)
+    print(f"[autopilot] stopped after --max-runs {a.max_runs}")
+
+
+def cmd_harnesses(a: argparse.Namespace) -> None:
+    rows = overview(load_config(), load_state())
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+        return
+    for r in rows:
+        extra = f" until {stamp(r['until'])}" if r["until"] else ""
+        print(f"{r['name']:<9} {r['status']:<9}{extra:<24} rounds {r['rounds']:<4} {r['reason'][:80]}")
+        if r["status"] != "missing":
+            print(f"{'':<9} {r['command']}")
+
+
+def cmd_status(_: argparse.Namespace) -> None:
+    try:
+        print(STATUS.read_text(encoding="utf-8"))
+    except OSError:
+        print("autopilot has not run in this project")
+
+
+def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("run")
+    sp.add_argument("--harness", help="comma-separated subset of sdlc/harnesses.json, in its order")
+    sp.add_argument("--prompt", help="first prompt (default: the harness's start_prompt)")
+    sp.add_argument("--resume", help="session ID of the first harness to continue")
+    sp.add_argument("--from-harness", help="harness that worked last; the first round then takes over from it")
+    sp.add_argument("--max-runs", type=int, default=100)
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(fn=cmd_run)
+    sp = sub.add_parser("harnesses")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_harnesses)
+    sub.add_parser("status").set_defaults(fn=cmd_status)
+    args = p.parse_args()
+    try:
+        args.fn(args)
+    except ValueError as e:
+        sys.exit(f"error: {e}")
+
+
+if __name__ == "__main__":
+    main()

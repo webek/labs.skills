@@ -9,3 +9,11 @@ sdlc/dashboard/web/dist/
 sdlc/dashboard/.build-hash
 .sdlc/.state.lock
 .sdlc/*.tmp
+.sdlc/usage/
+.sdlc/handoff.md
+.sdlc/runs/
+.sdlc-wt/
+.sdlc/active.json
+.sdlc/active.json.lock
+.sdlc/intents/
+.sdlc/events/*.bak

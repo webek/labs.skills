@@ -1,0 +1,121 @@
+/* Device frame for mobile prototypes (sdlc-ux-mockups → "Mobile apps"). Copy to prototype/assets/.
+   <html data-platform="ios|android" data-theme="light|dark"> is set by device.js from ?platform=&theme=.
+   Screen content goes inside <div class="device"><div class="device-screen"> … </div></div>.
+   On a real phone (narrow viewport) the frame disappears and the screen fills the display. */
+
+:root {
+  /* Platform tokens: replace the values with the brand tokens from ux-spec.md. */
+  --touch-min: 44px;              /* iOS HIG: 44 pt */
+  --font: -apple-system, "SF Pro Text", system-ui, sans-serif;
+  --radius: 12px;
+  --bar-height: 44px;             /* navigation bar */
+  --safe-top: 47px;               /* status bar + notch / Dynamic Island */
+  --safe-bottom: 34px;            /* home indicator */
+  --bg: #ffffff;
+  --fg: #111111;
+  --muted: #6b6b6b;
+  --accent: #0a84ff;
+  --surface: #f2f2f7;
+}
+html[data-platform="android"] {
+  --touch-min: 48px;              /* Material 3: 48 dp */
+  --font: Roboto, "Noto Sans", system-ui, sans-serif;
+  --radius: 16px;
+  --bar-height: 64px;             /* top app bar */
+  --safe-top: 24px;               /* status bar */
+  --safe-bottom: 24px;            /* gesture navigation bar */
+  --accent: #6750a4;
+  --surface: #f7f2fa;
+}
+html[data-theme="dark"] {
+  --bg: #000000;
+  --fg: #f2f2f2;
+  --muted: #a0a0a0;
+  --surface: #1c1c1e;
+}
+
+body.device-page {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  background: #d9dde3;
+  font-family: var(--font);
+}
+
+/* Phone frame: 390 × 844 CSS px (common iPhone and Android size). */
+.device {
+  position: relative;
+  width: 390px;
+  height: 844px;
+  border-radius: 48px;
+  border: 12px solid #1b1b1d;
+  background: var(--bg);
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.25);
+}
+.device-screen {
+  position: absolute;
+  inset: 0;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+  overflow-y: auto;
+  color: var(--fg);
+  background: var(--bg);
+  font-family: var(--font);
+}
+.device-screen a { color: var(--accent); }
+html[data-theme="dark"] .device-screen a { color: color-mix(in srgb, var(--accent) 55%, white); }
+
+/* Safe areas are visible while designing: content must not go under them. */
+.device-screen::before,
+.device-screen::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+.device-screen::before { top: 0; height: var(--safe-top); background: rgb(255 0 0 / 0.04); }
+.device-screen::after { bottom: 0; height: var(--safe-bottom); background: rgb(255 0 0 / 0.04); }
+
+/* Every interactive element respects the platform's minimum touch target. */
+.device-screen :is(a, button, input, select, textarea, [role="button"]) {
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
+
+/* Prototype toolbar outside the phone: platform, theme, back to index. */
+.device-toolbar {
+  display: flex;
+  gap: 8px;
+  font: 14px system-ui, sans-serif;
+}
+.device-toolbar a { padding: 6px 10px; border-radius: 8px; background: #fff; color: #111; text-decoration: none; }
+.device-toolbar a[aria-current="true"] { background: #111; color: #fff; }
+
+/* Simulated system UI (permission dialog, push notification, offline banner): mark it clearly. */
+.simulated {
+  outline: 2px dashed #e5484d;
+  outline-offset: 2px;
+}
+.simulated::after {
+  content: "simulated";
+  display: inline-block;
+  margin-left: 6px;
+  font: 11px system-ui, sans-serif;
+  color: #e5484d;
+}
+
+/* Real phone or narrow browser window: no frame, full screen, real safe areas. */
+@media (max-width: 500px) {
+  body.device-page { display: block; background: var(--bg); }
+  .device { width: 100%; height: 100dvh; border: 0; border-radius: 0; box-shadow: none; }
+  .device-screen {
+    padding-top: env(safe-area-inset-top, var(--safe-top));
+    padding-bottom: env(safe-area-inset-bottom, var(--safe-bottom));
+  }
+  .device-screen::before, .device-screen::after { display: none; }
+  .device-toolbar { display: none; }
+}

@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import unicodedata
 from pathlib import Path
 from types import ModuleType
@@ -18,6 +19,7 @@ from fastapi import HTTPException, Request
 from .config import Settings
 
 _modules: dict[tuple[str, str], ModuleType] = {}
+_load_lock = threading.Lock()
 ATTR_LINE = re.compile(r"^\s*[-*]\s+\**(?P<k>[A-Z][A-Za-z ]{1,30})\**\s*:\s*(?P<v>.*)$")
 
 
@@ -33,7 +35,8 @@ def today() -> str:
     return dt.date.today().isoformat()
 
 
-TOOL_SIBLINGS = ("paths", "flow", "backlog_setup", "events")  # modules the tools import from each other
+TOOL_SIBLINGS = ("paths", "flow", "backlog_setup", "events", "questions", "usage", "models", "handoff",
+                 "stop_check", "autopilot", "presence")  # modules the tools import from each other
 
 
 def tool(root: Path, name: str) -> ModuleType:
@@ -41,8 +44,16 @@ def tool(root: Path, name: str) -> ModuleType:
 
     The tools import siblings by plain name (`from paths import ...`). Those are loaded fresh from this
     root's sdlc/tools and removed from sys.modules afterwards, so another root never reuses them.
+    Loading is serialized: routes run in a thread pool and concurrent loads would race on sys.modules.
     """
     key = (str(root), name)
+    if key in _modules:
+        return _modules[key]
+    with _load_lock:
+        return _load(root, name, key)
+
+
+def _load(root: Path, name: str, key: tuple[str, str]) -> ModuleType:
     if key not in _modules:
         path = root / "sdlc" / "tools" / f"{name}.py"
         digest = hashlib.sha1(str(root).encode()).hexdigest()[:10]

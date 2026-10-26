@@ -1,0 +1,47 @@
+{
+  "$comment": "Agent harnesses autopilot.py may use, in order of preference. When the current one hits a usage limit, the next available one takes over through .sdlc/handoff.md; when a preferred one is available again, work goes back to it after the current round. Placeholders: {prompt}, {session}, {model} (from sdlc/models.json, tier of the orchestrator). Set enabled to false for tools you do not have. Commands are argument lists (no shell); a program not on PATH is looked up through the optional \"search\" globs (highest app-X.Y.Z version; never inside the current folder or the repository; Factory: the droid CLI bundled with the desktop app on Windows). Defaults: Claude auto, Codex workspace-write sandbox, Droid --auto high (medium blocks git push, so Droid could not push work branches or open PRs; the factory guard still blocks protected branches and human-only actions), Copilot an allowlist of tools. A person may change them here on their own responsibility (for example Copilot --allow-all-tools); autopilot refuses commands that switch permission checks off (--dangerously-skip-permissions, bypassPermissions, --yolo, danger-full-access). task_command is what runner.py uses for one task spec in a fresh session (fallback: command); placeholders {prompt}, {model}, {effort}, {max_turns}, with {model}/{effort} from the spec's tier on the task_models family (default: models); an empty placeholder drops its flag. stdin_prompt: when the program is a .cmd/.bat shim, runner.py sends the prompt through stdin instead of the {prompt} argument, because cmd.exe would mangle a multi-line prompt.",
+  "order": ["claude", "codex", "factory", "copilot"],
+  "harnesses": {
+    "claude": {
+      "enabled": true,
+      "command": ["claude", "-p", "{prompt}", "--output-format", "json", "--model", "{model}", "--permission-mode", "auto"],
+      "resume": ["claude", "-p", "{prompt}", "--output-format", "json", "--model", "{model}", "--permission-mode", "auto", "--resume", "{session}"],
+      "task_command": ["claude", "-p", "{prompt}", "--output-format", "stream-json", "--verbose", "--model", "{model}", "--permission-mode", "auto", "--max-turns", "{max_turns}"],
+      "stdin_prompt": true,
+      "output": "json-result",
+      "models": "claude",
+      "start_prompt": "/sdlc-factory continue",
+      "env": { "SDLC_PLATFORM": "claude-code" }
+    },
+    "codex": {
+      "enabled": true,
+      "command": ["codex", "exec", "--json", "--sandbox", "workspace-write", "-m", "{model}", "{prompt}"],
+      "resume": ["codex", "exec", "resume", "{session}", "--json", "{prompt}"],
+      "task_command": ["codex", "exec", "--json", "--sandbox", "workspace-write", "-m", "{model}", "{prompt}"],
+      "stdin_prompt": true,
+      "output": "codex-jsonl",
+      "models": "codex",
+      "start_prompt": "Use the $sdlc-factory skill: continue the factory.",
+      "env": { "SDLC_PLATFORM": "codex" }
+    },
+    "factory": {
+      "enabled": true,
+      "command": ["droid", "exec", "--auto", "high", "-o", "json", "{prompt}"],
+      "resume": ["droid", "exec", "--auto", "high", "-o", "json", "--session-id", "{session}", "{prompt}"],
+      "task_command": ["droid", "exec", "--auto", "high", "-o", "stream-json", "-m", "{model}", "-r", "{effort}", "{prompt}"],
+      "task_models": "codex",
+      "stdin_prompt": true,
+      "search": ["$LOCALAPPDATA/Factory/app-*/resources/bin/droid.exe"],
+      "output": "json-result",
+      "start_prompt": "Use the sdlc-factory skill: continue the factory.",
+      "env": { "SDLC_PLATFORM": "factory" }
+    },
+    "copilot": {
+      "enabled": true,
+      "command": ["copilot", "-p", "{prompt}", "--allow-tool", "write", "--allow-tool", "shell(git)", "--allow-tool", "shell(python)", "--allow-tool", "shell(python3)", "--allow-tool", "shell(backlog)"],
+      "output": "text",
+      "start_prompt": "Use the sdlc-factory skill: continue the factory.",
+      "env": { "SDLC_PLATFORM": "copilot" }
+    }
+  }
+}

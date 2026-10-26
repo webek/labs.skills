@@ -79,13 +79,52 @@ def require_version() -> None:
                  f"{'.'.join(map(str, MIN_VERSION))}; {INSTALL_HINT}")
 
 
+BLOCK_SCALAR = re.compile(r"^([|>])([+-]?)\d?\s*(?:#.*)?$")
+
+
+def block_scalar(style: str, chomp: str, lines: list[str]) -> str:
+    """Value of a YAML literal (|) or folded (>) block scalar. Keep (+) keeps the trailing line breaks; strip (-)
+    and clip drop them, since a frontmatter value (a title) is used as one piece of text."""
+    indent = min((len(line) - len(line.lstrip()) for line in lines if line.strip()), default=0)
+    body = [line[indent:] if line.strip() else "" for line in lines]
+    if style == "|":
+        value = "\n".join(body)
+    else:
+        value, previous = "", None
+        for line in body:
+            if previous is None:
+                value = line
+            elif line == "":
+                value += "\n"
+            elif previous == "" or line.startswith(" ") or previous.startswith(" "):
+                value += line
+            else:
+                value += " " + line
+            previous = line
+    return value + "\n" if chomp == "+" else value.rstrip("\n")
+
+
 def frontmatter(text: str) -> dict:
-    """Minimal YAML frontmatter reader for Backlog.md task files (scalars and string lists)."""
+    """Minimal YAML frontmatter reader for Backlog.md task files (scalars, block scalars, and string lists)."""
     meta: dict = {}
     if not text.startswith("---"):
         return meta
     key = None
-    for line in text.split("\n---", 2)[0].splitlines()[1:]:
+    lines = text.split("\n---", 2)[0].splitlines()[1:]
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        block = re.match(r"^([A-Za-z_]+):\s*(.*)$", line)
+        scalar = BLOCK_SCALAR.match(block[2].strip()) if block else None
+        if block and scalar:
+            body = []
+            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in (" ", "\t")):
+                body.append(lines[i])
+                i += 1
+            key = block[1]
+            meta[key] = block_scalar(scalar[1], scalar[2], body)
+            continue
         item = re.match(r"^\s+-\s+(.*)$", line)
         if item and key:
             if not isinstance(meta.get(key), list):

@@ -46,8 +46,8 @@ LABELS = {"type:checkpoint": "0e8a16", "type:bug": "d73a4a", "type:change-reques
 class Actors:
     """Resolves team, user, and app IDs; in plan mode returns readable placeholders."""
 
-    def __init__(self, cfg: dict, live: bool) -> None:
-        self.cfg, self.live = cfg, live
+    def __init__(self, cfg: dict, live: bool, org_owned: bool = False) -> None:
+        self.cfg, self.live, self.org_owned = cfg, live, org_owned
 
     def team(self, key: str) -> dict:
         slug = self.cfg["teams"][key]
@@ -60,7 +60,11 @@ class Actors:
         return {"type": "User", "id": gh("GET", "/user")["id"] if self.live else "<you>"}
 
 
-def gh(method: str, path: str, body: dict | None = None, ok_status: tuple[int, ...] = ()) -> dict:
+REVIEWERS_NOT_IN_PLAN = "billing plan supports the required reviewers"
+
+
+def gh(method: str, path: str, body: dict | None = None, ok_status: tuple[int, ...] = (),
+       soft: tuple[str, ...] = ()) -> dict:
     cmd = ["gh", "api", "--method", method, path, "-H", "Accept: application/vnd.github+json"]
     if body is not None:
         cmd += ["--input", "-"]
@@ -69,8 +73,14 @@ def gh(method: str, path: str, body: dict | None = None, ok_status: tuple[int, .
     if p.returncode != 0:
         if any(f"HTTP {s}" in p.stderr for s in ok_status):
             return {}
+        if any(text in p.stderr or text in p.stdout for text in soft):
+            raise PlanLimit(p.stderr.strip() or p.stdout.strip())
         sys.exit(f"gh api {method} {path} failed: {p.stderr.strip() or p.stdout.strip()}")
     return json.loads(p.stdout) if p.stdout.strip() else {}
+
+
+class PlanLimit(Exception):
+    """GitHub refused a setting because the account's plan does not include it."""
 
 
 def detect_repo() -> str:
@@ -106,8 +116,16 @@ def bypass(cfg: dict, actors: Actors, with_release_app: bool) -> list[dict]:
         return out
     out = [{"actor_id": ADMIN_ROLE_ID, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
     if with_release_app:  # solo: the release-tag workflow tags with GITHUB_TOKEN unless an app is configured
-        app = int(cfg["release_app_id"]) if cfg["release_app_id"] else GITHUB_ACTIONS_APP_ID
-        out.append({"actor_id": app, "actor_type": "Integration", "bypass_mode": "always"})
+        if cfg["release_app_id"]:
+            out.append({"actor_id": int(cfg["release_app_id"]), "actor_type": "Integration", "bypass_mode": "always"})
+        elif actors.org_owned:
+            # GitHub rejects the built-in GitHub Actions app as a bypass actor on organization repositories
+            # (422 "must be part of the ruleset source or owner organization"); tagging then needs a release app.
+            print("warning: organization repository without release_app_id: protect-tags lets only admins create "
+                  "v* tags; the release-tag workflow needs a GitHub App (vars.RELEASE_APP_ID, "
+                  "secrets.RELEASE_APP_KEY, and release_app_id in .sdlc/flow.json)", file=sys.stderr)
+        else:
+            out.append({"actor_id": GITHUB_ACTIONS_APP_ID, "actor_type": "Integration", "bypass_mode": "always"})
     return out
 
 
@@ -155,6 +173,9 @@ def cmd_plan(a: argparse.Namespace) -> None:
     actors = Actors(cfg, live=False)
     enforcement = "evaluate" if a.evaluate else "active"
     print(f"# collaboration: {cfg['collaboration']} | repository: {repo}")
+    if cfg["collaboration"] == "solo" and not cfg["release_app_id"]:
+        print("# note: on an organization repository apply leaves the GitHub Actions bypass out of protect-tags "
+              "(GitHub accepts only an installed app there); set release_app_id to let the release workflow tag")
     print(f"PATCH /repos/{repo}\n{json.dumps(REPO_SETTINGS, indent=2)}")
     for r in rulesets(cfg, actors, enforcement):
         print(f"\nPOST|PUT /repos/{repo}/rulesets  ({r['name']})\n{json.dumps(r, indent=2)}")
@@ -173,7 +194,7 @@ def cmd_apply(a: argparse.Namespace) -> None:
     if not cfg["configured"]:
         sys.exit("no .sdlc/flow.json: choose the profile first (python sdlc/tools/flow.py init --collaboration ...)")
     repo = a.repo or detect_repo()
-    actors = Actors(cfg, live=True)
+    actors = Actors(cfg, live=True, org_owned=gh("GET", f"/repos/{repo}")["owner"]["type"] == "Organization")
     gh("PATCH", f"/repos/{repo}", REPO_SETTINGS)
     print("repository merge settings: squash only, auto-merge on, delete head branches")
     existing = {r["name"]: r["id"] for r in gh("GET", f"/repos/{repo}/rulesets?per_page=100") or []}
@@ -184,7 +205,7 @@ def cmd_apply(a: argparse.Namespace) -> None:
             gh("POST", f"/repos/{repo}/rulesets", r)
         print(f"ruleset {r['name']}: {r['enforcement']}")
     for name, body, policies in environments(cfg, actors):
-        gh("PUT", f"/repos/{repo}/environments/{name}", body)
+        put_environment(repo, cfg, name, body)
         have = {p["name"] for p in gh("GET", f"/repos/{repo}/environments/{name}/deployment-branch-policies")
                 .get("branch_policies", [])}
         for policy in policies:
@@ -194,6 +215,20 @@ def cmd_apply(a: argparse.Namespace) -> None:
     for label, color in LABELS.items():
         gh("POST", f"/repos/{repo}/labels", {"name": label, "color": color}, ok_status=(422,))
     print("labels: ok")
+
+
+def put_environment(repo: str, cfg: dict, name: str, body: dict) -> None:
+    """Creates or updates an environment; on a solo repository whose plan has no required reviewers, without them."""
+    soft = (REVIEWERS_NOT_IN_PLAN,) if cfg["collaboration"] == "solo" else ()
+    try:
+        gh("PUT", f"/repos/{repo}/environments/{name}", body, soft=soft)
+    except PlanLimit:
+        # Required reviewers on private repositories need GitHub Enterprise; GitHub Pro and Team refuse them.
+        body = {k: v for k, v in body.items() if k not in ("reviewers", "prevent_self_review")}
+        gh("PUT", f"/repos/{repo}/environments/{name}", body)
+        print(f"warning: environment {name}: this GitHub plan has no required reviewers on private "
+              "repositories; the human approval of production is the v* tag, which only admins can create "
+              "(protect-tags)", file=sys.stderr)
 
 
 def cmd_check(a: argparse.Namespace) -> None:
@@ -230,9 +265,18 @@ def cmd_check(a: argparse.Namespace) -> None:
     prod = envs.get("production", {})
     rules = {r.get("type"): r for r in prod.get("protection_rules", [])}
     if prod and "required_reviewers" not in rules:
-        problems.append("environment production has no required reviewers")
+        if settings.get("private") and cfg["collaboration"] == "solo":
+            print("warning: environment production has no required reviewers (not in this GitHub plan for private "
+                  "repositories); production is approved by creating the v* tag, which protect-tags limits to admins",
+                  file=sys.stderr)
+        else:
+            problems.append("environment production has no required reviewers")
     if prod and cfg["prevent_self_review"] and not rules.get("required_reviewers", {}).get("prevent_self_review"):
         problems.append("environment production must prevent self-review (team profile)")
+    if (cfg["collaboration"] == "solo" and not cfg["release_app_id"]
+            and settings.get("owner", {}).get("type") == "Organization"):
+        print("warning: protect-tags has no release app: the release-tag workflow cannot create v* tags "
+              "(set vars.RELEASE_APP_ID, secrets.RELEASE_APP_KEY and release_app_id)", file=sys.stderr)
     if problems:
         print(f"GitHub does not match the {cfg['collaboration']} profile ({repo}):")
         for p in problems:

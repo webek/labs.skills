@@ -10,5 +10,9 @@
   "github-copilot": {
     "last_checked": "2026-10-07",
     "note": "Verified custom agents live in .github/agents/*.agent.md (not .claude/agents/), tool aliases, and that .claude/skills is a supported Agent Skills path; added .github/agents generation to sync_adapters.py"
+  },
+  "openai-codex": {
+    "last_checked": "2026-10-13",
+    "note": "Verified AGENTS.md discovery (32 KiB default), .agents/skills, .codex/agents/*.toml fields, hooks events and blocking, codex exec --json/resume, model IDs (gpt-6-astra, gpt-6.1-sol, gpt-6-luna); added Codex adapters to sync_adapters.py"
   }
 }

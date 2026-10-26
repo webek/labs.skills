@@ -1,37 +1,36 @@
 ---
 name: sdlc-implementation
-description: Builds the application use case by use case with parallel developer subagents - walking skeleton with run scripts, per-UC branches from main with tests and docs, code review, squash-merged PRs to main, and non-blocking checkpoints for human review. Use in phase `implementation`, or to implement a UC, CR, or BUG item.
+description: Builds the application use case by use case - walking skeleton with run scripts, task-planner splitting each UC into small YAML task specs, one fresh session per spec (runner.py or delegation), quick or deep review, squash-merged PRs to main, and non-blocking checkpoints for human review. Use in phase `implementation`, or to implement a UC, CR, or BUG item.
 ---
 
 # Implementation
 
-Goal: every UC implemented, tested, documented, reviewed, merged to `main`, and runnable locally. Leads: `developer` (several in parallel, each in its own worktree), `code-reviewer`. Requires G1 approved (`state.py status`). Git rules: `sdlc/standards/git.md`.
+Goal: every UC implemented, tested, documented, reviewed, merged to `main`, and runnable locally. Leads: `task-planner` (specs), `backend-developer` / `mobile-developer` / `developer` (one spec each, own worktree, fresh session), `quick-reviewer` and `code-reviewer`. Requires G1 approved (`state.py status`). Git rules: `sdlc/standards/git.md`.
 
 ## 1. Plan
 
 1. On the phase branch (`feature/<phase task>-implementation`) write `docs/05-implementation/plan.md`: order of UCs (dependencies first, riskiest early), grouping into checkpoints (each a user-visible slice), modules, parallel tracks that do not touch the same files, and features that need a feature flag because they will not be finished before a release.
-2. Create a Backlog task per item: title `UC-007 <title>`, description `Covers: UC-007, REQ-…` plus branch `feature/UC-007-<slug>` and checkpoint `CP-003`, one acceptance criterion per Gherkin scenario, `--dep` for ordering, labels `phase:implementation,role:developer,source:agent` (`sdlc/standards/backlog.md`).
+2. Create one parent Backlog task per UC/CR/BUG: title `UC-007 <title>`, description `Covers: UC-007, REQ-…` and checkpoint `CP-003`, one acceptance criterion per Gherkin scenario, `--dep` for ordering, labels `phase:implementation,role:task-planner,source:agent` (`sdlc/standards/backlog.md`).
 3. Set ADRs from G1 to `Status: accepted`.
-
+4. Split each parent with `task-planner` (one UC per brief) into task specs `tasks/<ID>.yaml` (`sdlc/standards/task-spec.md`): small slices (≤ ~150 changed lines, ≤ 6 files), each with its own Backlog subtask (`-p <parent>`, label `spec`), tier, role, and acceptance commands. `python sdlc/tools/spec.py validate --strict` must pass before anything is executed. A spec that fails validation goes back to `task-planner`, never to a developer.
 ## 2. Walking skeleton (always first, `CP-001`)
 
 Repository layout from the ADR, all application parts starting and talking to each other with one trivial endpoint/screen, `docker-compose.yml` for infrastructure, `.env.example`, `run.sh` and `run.ps1` from [assets/run.sh](assets/run.sh) and [assets/run.ps1](assets/run.ps1) adapted to the stack (contract: `sdlc/standards/run-script.md`), test projects for every level, CI workflow `ci.yml` (on PRs to `main` and `release/**`: build, lint, tests, security scans) whose job names a human adds to the required checks (`flow.py set --add-check <job>`, then `github_setup.py apply`), and `./run.sh setup && ./run.sh test`. Developer README with quick start.
 
-## 3. Per item (UC, CR, or BUG)
+## 3. Per spec (fresh session per task)
 
-Brief a `developer` subagent with: UC file, related ADRs, module doc, prototype screen, branch name (`feature/UC-###-<slug>`, `fix/BUG-###-<slug>`, `feature/CR-###-<slug>`), base `origin/main`. The developer, in its own worktree:
-1. Branches from `origin/main`.
-2. Writes acceptance tests from the Gherkin scenarios (tagged with the UC ID, see `sdlc/standards/traceability.md`), then unit tests for business rules, then the code.
-3. Updates `docs/05-implementation/modules/<module>.md` (business rules with BR IDs), generated reference docs, `CHANGELOG.md`.
-4. Runs `./run.sh lint`, `./run.sh test`, `trace_check.py --require <branch>`, and the `./run.sh dev` smoke check.
-5. Commits per `sdlc/standards/git.md`, pushes, opens a PR to `main` with the template filled, and enables auto-merge (`gh pr merge <n> --squash --auto --delete-branch`).
+Specs are executed in **fresh sessions**, one per spec, so no session carries the history of another task:
 
-You set the task to `In Review`. Then a **different** subagent (`code-reviewer`) reviews the PR using the checklist in `sdlc/standards/quality.md` and publishes the result (PR comment + `sdlc/review` status). `request-changes` → back to the developer, then a new review of the new head commit.
+- **Runner (preferred, started by a person):** `python sdlc/tools/runner.py run --parallel 2`. It picks ready specs (`spec.py ready`), starts a new headless session of the preferred harness (`presence.py use <harness>`) with the model of the spec's tier and the compact brief from `spec.py brief <ID>`, and records each run (tokens, cost, log) for the dashboard's Live view. The runner sets the task `In Progress` before a session starts (back to `To Do` after a usage limit) and does not start a task again once a run finished; the session itself never touches the board. Check progress with `runner.py status`; never start `runner.py run` yourself.
+- **Without the runner:** set the task `In Progress` and delegate the spec to its `role` with the output of `python sdlc/tools/spec.py brief <ID>` as the whole brief (no extra context), at the spec's tier.
 
-GitHub merges the PR when the required checks are green and, in the team profile, a person approved it. While a PR waits for a person, label its task `blocked` ("waiting for review by <who>") and continue with items that do not depend on it. Items that depend on unmerged code wait; never stack feature branches on each other. After the merge you set the task `Done` (acceptance criteria, DoD, final summary).
+The agent of the spec, in its own worktree: branches from `origin/<base>`, writes the tests, then the code, runs the `acceptance` commands, commits per `sdlc/standards/git.md`, opens the PR with the template and a changelog fragment, enables auto-merge only when `github_setup.py check` passes, and finishes without waiting for CI. It ends with a JSON status line (`done`, `blocked`, `failed`).
 
-Run independent items in parallel; each developer has its own worktree, so they never share a checkout. Before you brief an item that depends on a merged one, the developer starts from the new `origin/main`.
+The agent never runs the backlog CLI. You move the subtask to `In Review` after reading its run record (`runner.py status`, the agent's status line) or its PR, and to `Done` after the merge. Review by a **different** subagent: `quick-reviewer` for `review: quick`, `code-reviewer` for `review: deep` or when quick-reviewer returns `escalate`. Reviewers read the diff once and rely on CI for the test run. `request-changes` → write the findings to a file and start a new fresh session for the same spec with them appended to the brief: ask the person to run `runner.py run --retry --tasks <ID> --notes-file <findings>` (`--retry` because the task already has a finished run), or delegate again with `spec.py brief <ID> --notes-file <findings>` as the whole brief; then a new review of the new head commit. A spec that fails twice goes back to `task-planner` to be split or corrected.
 
+GitHub merges the PR when the required checks are green and, in the team profile, a person approved it. While a PR waits for a person, label its subtask `blocked` ("waiting for review by <who>") and continue with specs that do not depend on it. Never stack feature branches on each other. After the merge you set the subtask `Done`; the parent is `Done` when all its subtasks are.
+
+Do not watch CI from a session (`sleep`, `until`, `--watch`). Check PR states once at the next orientation (`gh pr list … --json`), and when CI is stopped for reasons outside the repository (billing, outage), record one blocker and stop starting new specs that need a merge.
 ## 4. Mark a checkpoint (non-blocking)
 
 When a group of UCs from the plan is merged to `main`:

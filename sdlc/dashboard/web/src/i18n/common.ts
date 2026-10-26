@@ -1,5 +1,6 @@
 const pl = {
-  "nav.overview": "Przegląd", "nav.flow": "Przepływ", "nav.agents": "Agenci", "nav.decisions": "Decyzje",
+  "nav.overview": "Przegląd", "nav.live": "Na żywo", "nav.flow": "Przepływ", "nav.agents": "Agenci", "nav.usage": "Zużycie i limity",
+  "nav.questions": "Pytania", "nav.decisions": "Decyzje",
   "nav.backlog": "Backlog", "nav.spec": "Specyfikacja", "nav.context": "Context", "nav.mockups": "Makiety",
   "nav.quality": "Jakość", "nav.project": "Projekt", "nav.changes": "Zmiany",
   "live.live": "na żywo", "live.connecting": "łączenie…", "live.offline": "brak połączenia",
@@ -17,11 +18,14 @@ const pl = {
   "role.orchestrator": "Orkiestrator", "role.business-analyst": "Analityk biznesowy",
   "role.solution-architect": "Architekt", "role.ux-designer": "Projektant UX", "role.developer": "Programista",
   "role.code-reviewer": "Recenzent kodu", "role.qa-engineer": "Tester QA", "role.security-auditor": "Audytor bezpieczeństwa",
-  "role.technical-writer": "Redaktor techniczny", "role.devops-engineer": "DevOps",
+  "role.technical-writer": "Redaktor techniczny", "role.devops-engineer": "DevOps", "role.subagent": "Subagent",
+  "limit.5h": "Sesja 5 h", "limit.7d": "Tydzień", "limit.reset": "reset {when}", "limit.paused": "Wstrzymane limitem do {when}",
+  "limit.none": "Limity: brak danych", "limit.unknown": "nieznany",
 };
 
 const en: Record<keyof typeof pl, string> = {
-  "nav.overview": "Overview", "nav.flow": "Flow", "nav.agents": "Agents", "nav.decisions": "Decisions",
+  "nav.overview": "Overview", "nav.live": "Live", "nav.flow": "Flow", "nav.agents": "Agents", "nav.usage": "Usage & limits",
+  "nav.questions": "Questions", "nav.decisions": "Decisions",
   "nav.backlog": "Backlog", "nav.spec": "Specification", "nav.context": "Context", "nav.mockups": "Mockups",
   "nav.quality": "Quality", "nav.project": "Project", "nav.changes": "Changes",
   "live.live": "live", "live.connecting": "connecting…", "live.offline": "offline",
@@ -39,7 +43,9 @@ const en: Record<keyof typeof pl, string> = {
   "role.orchestrator": "Orchestrator", "role.business-analyst": "Business analyst",
   "role.solution-architect": "Solution architect", "role.ux-designer": "UX designer", "role.developer": "Developer",
   "role.code-reviewer": "Code reviewer", "role.qa-engineer": "QA engineer", "role.security-auditor": "Security auditor",
-  "role.technical-writer": "Technical writer", "role.devops-engineer": "DevOps engineer",
+  "role.technical-writer": "Technical writer", "role.devops-engineer": "DevOps engineer", "role.subagent": "Subagent",
+  "limit.5h": "5-hour session", "limit.7d": "Week", "limit.reset": "resets {when}", "limit.paused": "Paused by usage limit until {when}",
+  "limit.none": "Limits: no data", "limit.unknown": "unknown",
 };
 
 export const common = { pl, en };

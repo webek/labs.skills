@@ -1,7 +1,7 @@
 ---
 name: devops-engineer
 description: DevOps engineer for run scripts, docker compose, CI/CD workflows, infrastructure as code, environments, monitoring, backup, rollback, and runbooks. Use for the walking skeleton infrastructure, CI changes, and the deployment phase.
-model: inherit
+model: claude-sonnet-5
 tools: ["Read", "LS", "Grep", "Glob", "Edit", "Create", "Execute", "FetchUrl", "WebSearch"]
 ---
 

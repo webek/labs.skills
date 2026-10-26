@@ -23,14 +23,20 @@ def topics_for(root: Path, path: Path) -> set[str]:
     topics = {"git"}
     rules = [
         (".sdlc/state.json", {"state", "decisions", "overview", "trace"}),
-        (".sdlc/events/", {"events", "overview"}),
-        (".sdlc/decisions-pending.md", {"decisions", "overview"}),
+        (".sdlc/events/", {"events", "overview", "usage", "live"}),
+        (".sdlc/active", {"live", "usage"}),
+        (".sdlc/runs/", {"live", "runs"}),
+        (".sdlc/usage/", {"usage"}),
+        (".sdlc/handoff.md", {"usage"}),
+        (".sdlc/answers.json", {"questions", "decisions", "overview"}),
+        (".sdlc/decisions-pending.md", {"decisions", "questions", "overview"}),
         (".sdlc/context-index.json", {"context", "overview"}),
-        ("context/team/", {"context", "decisions", "overview"}),
+        ("context/team/", {"context", "decisions", "questions", "overview"}),
         ("context/", {"context", "overview"}),
         ("docs/04-ux/feedback/", {"feedback", "trace", "overview"}),
         ("docs/04-ux/prototype/", {"prototype", "docs"}),
         ("docs/gates/", {"decisions", "docs"}),
+        ("docs/00-discovery/interview.md", {"questions", "docs", "overview"}),
         ("docs/", {"docs", "trace", "overview"}),
         ("backlog/", {"backlog", "trace", "overview"}),
     ]

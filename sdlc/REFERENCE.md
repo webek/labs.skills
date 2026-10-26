@@ -121,9 +121,12 @@ Zdarzenia trafiają do `.sdlc/events/<RRRR-MM>.jsonl`, po jednej linii JSON. Pli
 |---|---|---|
 | `events.py emit --type <typ> [--role <rola>] [--task TASK-012] [--ids UC-007,REQ-002] [--note "..."] [--phase] [--by] [--session] [--agent] [--platform]` | A | Dopisuje zdarzenie. Faza i platforma uzupełniają się same. |
 | `events.py tail [-n 20] [--since <ISO czas>] [--type <typ>]` | C | Pokazuje ostatnie zdarzenia. |
+| `events.py harness` | C | Pokazuje, które narzędzie agentów (Claude Code, Factory Droid, Codex, Copilot) pracuje teraz albo pracowało ostatnio, oraz oś przełączeń między nimi. Nie wymaga autopilota. |
 | `events.py hook` | H | Czyta payload hooka (Claude Code, Factory, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Nigdy nie kończy się błędem. |
 
-Typy: `session.start`, `session.end`, `phase.change`, `subagent.start`, `subagent.end`, `task.start`, `task.done`, `task.created`, `task.updated`, `gate.ready`, `gate.decided`, `decision.requested`, `decision.answered`, `checkpoint.ready`, `checkpoint.reviewed`, `artifact.written`, `feedback.created`, `feedback.updated`, `feedback.fixed`, `context.added`, `note`.
+Typy: `session.start`, `session.end`, `phase.change`, `subagent.start`, `subagent.end`, `task.start`, `task.done`, `task.created`, `task.updated`, `gate.ready`, `gate.decided`, `decision.requested`, `decision.answered`, `checkpoint.ready`, `checkpoint.reviewed`, `artifact.written`, `feedback.created`, `feedback.updated`, `feedback.fixed`, `context.added`, `usage.limit`, `usage.resumed`, `harness.switch`, `handoff.written`, `note`.
+
+Nazwy platform są ujednolicone przy zapisie i odczycie: `claude` → `claude-code`; `factory-droid`, `droid` → `factory`; `codex-cli` → `codex`; `github-copilot` → `copilot`. Czytnik pomija linie, które nie są obiektem JSON (np. urwany zapis współbieżny), i je zlicza; panel pokazuje tę liczbę.
 
 ## 7. Tablica zadań: `backlog_setup.py` i CLI `backlog`
 
@@ -159,6 +162,7 @@ Statusy: `To Do`, `In Progress`, `In Review` (PR otwarty), `Done`. Etykiety: `ph
 | `git_lint.py commit <plik-z-opisem>` | H (`commit-msg`), CI | Sprawdza nagłówek `typ(zakres): opis`: typ z listy, maks. 72 znaki, mała litera, bez kropki, pusta linia przed treścią, linie treści ≤ 100 znaków. `feat`, `fix`, `refactor`, `perf` i `test` muszą zawierać ID. |
 | `git_lint.py title "<tytuł PR>"` | CI | To samo dla tytułu PR. W trybie team ID jest wymagane w każdym tytule. |
 | `git_lint.py branch [<nazwa>]` | H (`pre-push`), CI | Dozwolone nazwy: `feature/<ID>-<slug>`, `fix/<ID>-<slug>`, `hotfix/<ID>-<slug>`, `backport/<PR>-to-release/X.Y`, `release/X.Y`, `main`, `dependabot/…`. Slug ma maks. 5 słów. |
+| `git_lint.py commit\|title ... --bot` | CI | Dla PR Dependabota (autor `dependabot[bot]` na gałęzi `dependabot/…`): bez limitu 72 znaków nagłówka, bez wymogu ID i bez limitu długości linii treści; typ, zakres i brak kropki nadal obowiązują, temat zaczyna się od małej litery (wyjątek: wielkie „Bump ” Dependabota, TA-298). |
 | `git_lint.py release-body <plik>` | CI | PR do `release/*` musi mieć wypełnione `On main: #123` albo `On main: n/a: <powód>`. |
 
 ID w nazwach i tytułach: ID fabryki (`UC-012`, `BUG-031`, `TASK-021`…) oraz, gdy ustawiono `ticket_pattern`, ticket firmowy (`ABC-12`). Typy commitów: `feat fix docs style refactor perf test build ci chore revert`.
@@ -203,7 +207,7 @@ Sprawdza też źródła: nazwa skilla = nazwa folderu, opis 1–1024 znaki, nazw
 | GitHub Copilot (CLI, agent chmurowy) | `.github/hooks/sdlc.json` | generowany przez `sync_adapters.py` |
 | git (każde narzędzie) | `sdlc/hooks/commit-msg`, `sdlc/hooks/pre-push` | `git config core.hooksPath sdlc/hooks` |
 
-Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS) albo `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu):
+Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rodzaj>` (Factory Droid: na Windows uruchamia komendy hooków przez `cmd.exe`, gdzie nie ma `sh`, więc wygenerowana komenda startuje `hook.py` przez `python`, `python3` albo `py -3`, a gdy żaden nie działa, guard kończy się kodem 2; komenda zaczyna się od `set NoDefaultCurrentDirectoryInExePath=1`, więc `cmd.exe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera):
 
 | Rodzaj | Zdarzenie | Skrypt | Gdy brak Pythona albo błąd |
 |---|---|---|---|
@@ -226,7 +230,8 @@ Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux
 | Publikacja | `npm/pnpm/yarn publish`, `dotnet nuget push`, `twine upload`, `cargo publish` |
 | Sieć | `python -m http.server … --bind 0.0.0.0` (udostępnianie prototypu w sieci robi człowiek) |
 | Scalanie | `gh pr merge --merge` i `--rebase` (dozwolone tylko `--squash`) |
-| Pliki tylko dla narzędzi | `.sdlc/state.json`, `.sdlc/flow.json`, `.sdlc/context-index.json`, `.sdlc/events/`, `docs/traceability.md`, `docs/00-discovery/sources.md`, `.factory/`, `.github/agents/`, `.github/hooks/`, `.claude/settings.json`, `backlog/tasks/`, `backlog/completed/`, `.env*` (poza `.env.example`) |
+| Pliki tylko dla narzędzi | `.sdlc/state.json`, `.sdlc/flow.json`, `.sdlc/context-index.json`, `.sdlc/events/`, `docs/traceability.md`, `docs/00-discovery/sources.md`, `.factory/`, `.github/agents/`, `.github/hooks/`, `.claude/settings.json`, sam guard (`sdlc/tools/guard_command.py`, `hook.py`, `hook.sh`, `hook.ps1`; zmienia go człowiek), `backlog/tasks/`, `backlog/completed/`, `.env*` (poza `.env.example`) |
+| Podłożone programy | pliki o nazwie interpretera albo narzędzia z rozszerzeniem wykonywalnym Windows (`python.cmd`, `python3.bat`, `py.exe`, `droid.cmd`, `claude.cmd`…; rozszerzenia z domyślnego `PATHEXT`, `.js` tylko dla nazw interpretera Pythona) zapisywane narzędziem plików, przekierowaniem (`>`), `cp`/`Copy-Item`/`Set-Content`/`New-Item`/`Rename-Item` itp.; `cmd.exe` szuka programu najpierw w bieżącym folderze |
 
 Dozwolone są m.in. push własnych gałęzi roboczych, tagi `cp/CP-###`, `gh pr create`, `gh pr merge --squash --auto`, `gh api …/statuses/<sha>` (status `sdlc/review`) i `state.py gate … pending`.
 
@@ -242,6 +247,7 @@ echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | sh
 
 ```powershell
 '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | pwsh -NoProfile -File sdlc/tools/hook.ps1 guard; $LASTEXITCODE   # 2
+'{"tool_name":"Execute","tool_input":{"command":"git push origin main"}}' | python sdlc/tools/hook.py guard; $LASTEXITCODE   # 2 (Factory Droid)
 ```
 
 ### Hook `Stop` (`stop_check.py`)
@@ -295,7 +301,7 @@ Windows: `.\run.ps1 <komenda>`.
 | `release-tag.yml` | ręcznie (Run workflow: `version`, `sha`), zatwierdzenie w środowisku `release-tagging` | sprawdza format wersji, gałąź `release/X.Y`, brak tagu i zielone checki; tworzy tag adnotowany i GitHub Release; bez GitHub App uruchamia `deploy-production.yml` |
 | `ci.yml`, `build-release.yml`, `deploy-production.yml` | powstają w projekcie (implementacja, wdrożenie) | build i testy aplikacji; build kandydata z `release/**` → TEST; wdrożenie tagu `v*` na PROD |
 
-Sekrety i zmienne (opcjonalne): `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_ID` (zmienna).
+Sekrety i zmienne: `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_ID` (zmienna). Release app jest opcjonalna w repozytorium osobistym (profil solo), ale wymagana w repozytorium organizacji, jeśli tagi `v*` ma tworzyć workflow wydania.
 
 ## 16. Komendy gh i git używane w procesie
 
@@ -367,6 +373,7 @@ Sekrety i zmienne (opcjonalne): `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `
 | `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | `.claude/settings.json` | subagenci nie uruchamiają kolejnych subagentów |
 | `CLAUDE_PROJECT_DIR` | Claude Code | katalog projektu w hookach |
 | `FACTORY_PROJECT_DIR` | Factory Droid | katalog projektu w hookach |
-| `SDLC_PLATFORM` | hooki Factory i Copilota, profil powłoki | etykieta platformy w dzienniku (`factory`, `copilot`) |
+| `FACTORY_SESSION_ID` | Factory Droid | ustawiona także w powłoce komend agenta (`Execute`); `events.py` rozpoznaje po niej Droida |
+| `SDLC_PLATFORM` | hooki Factory, Copilota i Codexa, autopilot, profil powłoki | etykieta platformy w dzienniku (`claude-code`, `factory`, `codex`, `copilot`); ma pierwszeństwo przed wykrywaniem |
 | `SDLC_DASHBOARD_TOKEN`, `SDLC_DASHBOARD_DEV_ORIGIN` | ustawia `dashboard.py` | token sesji panelu i adres Vite w trybie dev (nie ustawiaj ręcznie) |
 | `DASHBOARD_API` | `dashboard.py dev` | adres API dla Vite |

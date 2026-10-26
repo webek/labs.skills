@@ -35,6 +35,9 @@
 
 ## Code review (reviewer subagent checklist)
 
+Two levels: `quick-reviewer` (diff against the task spec, every PR with `review: quick`) and `code-reviewer` (deep; `review: deep` specs, auth, permissions, crypto, personal data, data migrations, concurrency, or an escalation). Reviewers rely on CI for the test run and read the diff once.
+
+
 Correctness against the UC and its business rules · tests cover every acceptance scenario · security (input validation, authz on every endpoint, no secrets, safe queries) · personal data handling matches data-inventory · errors handled and logged without personal data · docs updated · naming and structure match the architecture · no dead code or TODO without an ID.
 
 Review result is one of: `approve`, `request-changes` (list of concrete findings with file:line), `blocked` (needs a decision → `Q-###`).
@@ -47,4 +50,4 @@ Publishing the result (the author and the reviewer subagent use the same GitHub 
 
 ## Definition of Done for an implementation item
 
-Code + tests + docs in one PR · CI green · reviewer approval · trace check passes · `./run.sh dev` still works · checkpoint marked if the item completes a user-visible slice · CHANGELOG updated.
+Code + tests + docs in one PR · CI green · reviewer approval · trace check passes · `./run.sh dev` still works · checkpoint marked if the item completes a user-visible slice · changelog fragment added.

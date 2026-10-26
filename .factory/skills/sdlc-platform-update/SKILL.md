@@ -57,8 +57,11 @@ Compare field by field, not only what the factory already uses:
 ## 4. Apply, regenerate, verify
 
 - Edit only the canonical sources: `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
-  `sdlc/tools/sync_adapters.py`, `sdlc/tools/guard_command.py`, `AGENTS.md`, `CLAUDE.md`. Never
+  `sdlc/tools/sync_adapters.py`, `AGENTS.md`, `CLAUDE.md`. Never
   hand-edit `.factory/` or `.github/agents/` — both are generated.
+- The guard itself (`sdlc/tools/guard_command.py`, `hook.py`, `hook.sh`, `hook.ps1`) is changed by a
+  person: the guard blocks agents from editing it. Put the proposed change (diff and tests) in your
+  final report for the person supervising the pass.
 - `python sdlc/tools/sync_adapters.py` then `python sdlc/tools/sync_adapters.py --check`.
 - `python -m unittest discover -s sdlc/tools/tests -v` — update or add tests for any behavior
   you changed (tool-alias maps, guard rules, frontmatter schema).

@@ -31,7 +31,7 @@ Goal: every fix reaches each supported version it affects and `main`, through th
 
 1. Each merge to `release/X.Y` builds a new candidate `X.Y.Z-rc.N+<sha>` and deploys it to TEST (`build-release.yml`). Re-run the affected MTS and smoke tests there; record the accepted SHA.
 2. Ask the release manager (team) or the owner (solo) to run the `release-tag` workflow with version `X.Y.(Z+1)` and the accepted SHA (never the newest commit if something was merged after the test). Production waits for approval in the environment `production` (team: prod-approvers, not the author).
-3. Update `CHANGELOG.md` (through a PR to `main`), `releases.md`, and the BUG line (fixed in `vX.Y.Z+1`, PRs).
+3. Update `CHANGELOG.md` with `python sdlc/tools/changelog.py assemble --version <patch version> --ref v<patch version>` after the tag exists (through a PR to `main` from a branch off `origin/main`, after `git fetch --tags`; it takes the fix fragments that are in the tag's tree and still on `main`; add `--only <fix ID>` when the release fix is a separate change; step 6 of "Releases and tags" in `sdlc/standards/git.md`), `releases.md`, and the BUG line (fixed in `vX.Y.Z+1`, PRs).
 
 ## 4. New minor release and end of support
 

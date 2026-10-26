@@ -1,0 +1,82 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" guard"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" prompt"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 15,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" stop"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+          }
+        ]
+      }
+    ]
+  }
+}

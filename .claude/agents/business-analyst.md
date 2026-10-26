@@ -2,7 +2,8 @@
 name: business-analyst
 description: Business analyst for discovery, requirements, use cases, change requests, and reviewing client-facing documents for consistency with requirements. Use for interview preparation, SRS, UC writing, impact analysis, and checking that docs or prototypes follow the use cases.
 tools: Read, Grep, Glob, Edit, Write, WebFetch, WebSearch
-model: inherit
+model: claude-sonnet-5
+effort: high
 color: purple
 ---
 

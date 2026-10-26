@@ -1,0 +1,49 @@
+# Task spec: one small task for one fresh headless agent session (sdlc/standards/task-spec.md).
+# Copy with: python sdlc/tools/spec.py new <BACKLOG-ID> --role <role> --branch <branch>
+# Then: python sdlc/tools/spec.py validate <BACKLOG-ID>
+# Keep it small: one use case, at most 6 files, about 200 changed lines. Split bigger work.
+
+id: TASK-000                      # Backlog task ID; the file is tasks/<id>.yaml
+title: Short imperative title
+covers: [UC-000]                # UC/REQ/BR/NFR/CR/BUG IDs this task implements (one UC at most)
+role: developer                 # agent file in .claude/agents/ without .md
+# tier: standard                # light | standard | deep; default: the role's tier in sdlc/models.json
+depends_on: []                  # Backlog IDs that must be Done first
+branch: feature/TASK-000-short-slug
+base: main
+goal: One sentence, at most 200 characters, saying what is true when the task is done.
+
+context:                        # at most 6 files the agent reads; give line ranges for big files
+  - path: README.md
+    why: where the module is described
+    lines: 1-40
+
+change:                         # at most 6 files: action create | modify | delete
+  - path: README.md
+    action: modify
+    what: add the new endpoint to the endpoint list
+
+contract: |
+  # Exact signatures, endpoints, JSON shapes, i18n keys the change must provide.
+  GET /api/example -> 200 {"items": [{"id": "string"}]}
+
+steps:                          # at most 8 short steps
+  - Write the failing acceptance test for the scenario.
+  - Implement the change until the test passes.
+
+acceptance:                     # at least one: {run, expect} or {check}
+  - run: python -m pytest tests -q
+    expect: all tests pass
+  - check: the README lists GET /api/example
+
+out_of_scope:
+  - anything not listed under change
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick                   # none | quick | deep (deep for auth, security, migrations, payments, personal data)
+notes: ""

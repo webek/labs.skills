@@ -1,8 +1,11 @@
 #!/bin/sh
 # Runs a factory hook for Claude Code (.claude/settings.json). Usage:
 #   hook.sh guard [--only-write <prefix>...]   PreToolUse: fails CLOSED (exit 2) if Python cannot run
-#   hook.sh events | stop | prompt             logging and helper hooks: fail OPEN, never block the agent
+#   hook.sh events | stop | prompt | usage     logging and helper hooks: fail OPEN, never block the agent
+#   hook.sh statusline                         status line: prints model, 5-hour/weekly limits, cost
 # Hook commands run in Git Bash on Windows; Python 3.10+ is required (python3, python, or py).
+# Claude Code sends UTF-8 JSON; without this Python on Windows reads stdin in the legacy code page.
+export PYTHONUTF8=1
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PY=""
 for c in python3 python py; do
@@ -29,8 +32,13 @@ case "$kind" in
   events) script=events.py; set -- hook ;;
   stop) script=stop_check.py ;;
   prompt) script=human_input.py ;;
+  usage) script=usage.py; set -- hook ;;
+  statusline) script=usage.py; set -- statusline ;;
   *) echo "hook.sh: unknown hook '$kind'" >&2; exit 0 ;;
 esac
-[ -z "$PY" ] && exit 0
+if [ -z "$PY" ]; then
+  [ "$kind" = statusline ] && echo "Claude"
+  exit 0
+fi
 "$PY" "$DIR/$script" "$@"
 exit 0

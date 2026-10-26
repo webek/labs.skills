@@ -11,6 +11,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 
 ## 1. Orient (every start or resume)
 
+0. Handoff first, on every platform and every start or resume: `python sdlc/tools/handoff.py resume`. It prints `.sdlc/handoff.md` (written when another harness stopped, for example at a usage limit) and marks it taken by this harness, so the dashboard shows who works now. Read what it prints before anything else. Prints "this harness is not recognised": run `python sdlc/tools/handoff.py taken --by <claude-code|codex|factory|copilot>` yourself. No handoff yet: continue.
 1. Run `python sdlc/tools/state.py status` and `python sdlc/tools/flow.py show`.
    - No state file → go to **Intake**.
    - Otherwise read the open tasks of the current phase (`backlog task list --labels phase:<phase> --plain`) and `.sdlc/decisions-pending.md`, then continue the current phase. Task board rules: [sdlc/standards/backlog.md](../../../sdlc/standards/backlog.md).
@@ -18,6 +19,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 2. Check for human input that arrived since the last run and record it before doing anything else:
    - Gate decision. A chat message such as `G1 approved` is recorded by the `UserPromptSubmit` hook (Claude Code and Factory show "Factory recorded human decisions"; Copilot records it silently, so check `state.py status`); a decision made in the dashboard is recorded too. A decision file `context/team/<date>-decision-G1.md` without a recorded state is not enough: ask the human to record it in the dashboard or with `state.py gate` in their own terminal; you never run `state.py gate … approved`. Then follow the outcome in `sdlc-gate-review`.
    - Checkpoint feedback (GitHub issues labelled `type:checkpoint`, or the chat) → `state.py checkpoint set CP-### --status accepted|rejected --notes ...`; rejected → add `BUG-###`/`CR-###` to the task list.
+   - Answers handed over in the dashboard's Questions view: `python sdlc/tools/questions.py pending`. For each `Q-###` do what the next item says; for each `IQ-n.m` record the answer verbatim in `docs/00-discovery/interview.md` (`OK` accepts the proposed default). Then `python sdlc/tools/questions.py applied <IDs>`. The `Stop` hook sends you back while handed-over answers are not applied.
    - Answered `Q-###` (decision files `context/team/*-decision-Q-###.md`) → mark answered, write ADR if architectural, `state.py blocker clear <i>`, `events.py emit --type decision.answered --ids Q-###`.
    - Pull requests: `gh pr list --author @me --json number,title,headRefName,reviewDecision,statusCheckRollup,mergedAt --state all --limit 30`. Merged → set the task `Done` (acceptance criteria, DoD, final summary). Changes requested by a person → back to the developer with the comments. Waiting for a person's review (team) → keep the task `In Review` with label `blocked` and note who reviews.
    - New context → see **Context inbox** below.
@@ -25,6 +27,20 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
    - Open mockup feedback (`Status: open` in `docs/04-ux/feedback/FB-*.md`) → one batch for `ux-designer`, see `sdlc-ux-mockups` → "Mockup feedback".
 3. `git fetch origin` and rebase the phase branch on `origin/main` when `main` moved (`git rebase origin/main`; commit your board changes first).
 4. Tell the user in one line what you are about to do, then do it.
+
+### Human messages: intent first
+
+The prompt hook adds an **Intent check** (a light model classifies every human message: intent, summary, ambiguities, suggested questions). Before acting on a human message:
+1. Restate the intent in one sentence in the user's language.
+2. When the check says confidence below 0.75, lists ambiguities, or you see two plausible readings: ask the suggested questions (multiple choice; AskUser where the platform has it) and wait. Do not start work on a guess.
+3. Otherwise act: a new requirement or change after G1 goes through `sdlc-change-request`; a bug becomes `BUG-###`; a task from a person gets `source:human`.
+
+### Session hygiene (tokens)
+
+- This session plans, routes, and verifies; it does not implement. Implementation runs in fresh sessions per task spec (`sdlc-implementation` → 3).
+- Keep it short: after planning a batch of specs or reaching a stop, end the turn. The next session starts from the repository state, not from this conversation. The `Stop` hook sends you back at most three times.
+- Read summaries, not dumps: `backlog task list --plain` filtered by label, `grep -n` and line ranges, `tail -n 40` on long outputs. Read `.sdlc/decisions-pending.md` by heading (`grep -n '^## Q-'`) and only the questions you act on.
+- Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`).
 
 ### Context inbox
 
@@ -66,7 +82,7 @@ Apply the phase protocol from process.md for every phase: enter (set-phase, phas
 
 ## 4. Delegating to subagents
 
-Subagents start with no memory of this conversation. Brief each one completely:
+For implementation items with a task spec, the brief is exactly the output of `python sdlc/tools/spec.py brief <ID>`, delegated to the spec's `role` at the spec's tier; add nothing else. For other work, subagents start with no memory of this conversation; brief each one completely but briefly (paths, not pasted content):
 
 ```
 Role: <subagent name>   Phase: <phase>   Task: <TASK-###>
@@ -89,7 +105,9 @@ Return: list of files changed, IDs created or touched, open questions, anything 
 ## 5. Stops and progress
 
 - Planned stops: discovery interview, gates G1-G3, one-way-door decisions (`sdlc/standards/decisions.md`), protected blockers. In the team profile a PR that waits for a person's review is not a stop: label the task `blocked` and continue with independent work.
-- At a stop, end with a short report: what was done, what was found, exactly what you need from the human, and how they answer (e.g. "Reply `G1 approved` or `G1 approved-with-changes: …`"). Emit `gate.ready` or `decision.requested` with the IDs so the dashboard shows the pending decision.
+- At a stop, end with a short report: what was done, what was found, exactly what you need from the human, and how they answer (e.g. "Reply `G1 approved` or `G1 approved-with-changes: …`"). Emit `gate.ready` or `decision.requested` with the IDs so the dashboard shows the pending decision. Questions can also be answered in the dashboard's Questions view.
+- Before ending the turn at a stop that waits for people (interview, `Q-###`, gate), start `python sdlc/tools/questions.py wait --timeout 7000` as a background command (Claude Code: Bash with `run_in_background`; the timeout keeps it under the 2-hour background limit). It exits 0 when people hand answers over in the dashboard or record a gate or checkpoint decision, and its exit wakes the session: then go to **Orient** step 2. Exit code 3 (timeout) or a stopped command means nothing arrived: start the same wait again and end the turn; do not resume work that waits for the answer. On platforms without background commands the human says `continue`.
+- Usage limits: an interactive Claude Code session waits for a 5-hour limit to reset and continues by itself. The dashboard (view Usage & limits) and `python sdlc/tools/usage.py limits` show the 5-hour and weekly windows. For unattended runs, including weekly limits, the human runs `python sdlc/tools/autopilot.py run`. Never work around a limit (other accounts, API keys).
 - A one-way-door question blocks only the items that depend on it: record `Q-###`, add a blocker, label the tasks `needs-decision`, continue with everything else, and ask all pending questions together at the next natural stop or when nothing else can proceed.
 - Status notes go in the same message as the next tool call. Never end a turn just to report progress; the `Stop` hook sends you back while unblocked tasks are open.
 - After three attempts at the same item without progress, label it `blocked`, record a blocker, and move on.

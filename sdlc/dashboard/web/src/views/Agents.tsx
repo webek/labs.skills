@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useApi } from "../api/client";
 import type { Activity, EventStats } from "../api/types";
 import { Chart } from "../components/Chart";
+import { MalformedNotice } from "../components/Harness";
 import { Async, Badge, Card, Empty, Field, duration, relativeTime, statusTone } from "../components/ui";
 import { useLang, useT, type Dict } from "../i18n";
 import { ganttOption, roleOption } from "./agents/charts";
@@ -53,6 +54,7 @@ function Body({ activity, stats }: { activity: Activity; stats: EventStats }) {
 
   return (
     <>
+      <MalformedNotice count={stats.malformed} />
       <Card>
         <div className="row">
           <Select label={t("phase")} value={f.phase} options={phases} onChange={(phase) => setF({ ...f, phase })} render={(p) => t(`phase.${p}`)} />

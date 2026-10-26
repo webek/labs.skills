@@ -27,7 +27,7 @@ export interface FactoryEvent {
 export interface Overview {
   phase: string | null; phases: Record<string, PhaseInfo>; gates: Record<string, GateInfo>;
   counts: Record<string, number>; trace_errors: number; tasks: Record<string, number>; feedback_open: number;
-  decisions_waiting: number; context: Record<string, number>; agents_running: number; sessions_active: number;
+  decisions_waiting: number; questions_open: number; context: Record<string, number>; agents_running: number; sessions_active: number;
   blockers: Blocker[]; recent: FactoryEvent[];
 }
 
@@ -35,7 +35,16 @@ export interface Session { id: string; start: string; last: string; platform: st
 export interface RunningAgent { session: string; role: string; start: string; note: string; task: string; phase: string; by: string; platform: string; status: "running" | "no-signal" }
 export interface TimelineBar { kind: "subagent" | "task"; label: string; role: string; start: string; end: string | null; note: string }
 export interface Activity { sessions: Session[]; agents: RunningAgent[]; tasks: { task: string; role: string; start: string; ids: string[] }[]; timeline: TimelineBar[] }
-export interface EventStats { per_day: Record<string, Record<string, number>>; per_role: Record<string, Record<string, number>>; phase_changes: { ts: string; phase: string }[]; supervisors: string[]; total: number }
+export interface EventStats { per_day: Record<string, Record<string, number>>; per_role: Record<string, Record<string, number>>; phase_changes: { ts: string; phase: string }[]; supervisors: string[]; total: number; malformed: number }
+
+// sdlc/tools/events.py harness_activity() via routes/events.py: who works now and the harness switches
+export interface HarnessCurrent { platform: string; label: string; since: string; last: string; state: "working" | "idle"; source?: "autopilot" }
+export interface HarnessSegment { platform: string; start: string; end: string; events: number }
+export interface HarnessSwitch { ts: string; from: string; to: string; after: string; reason: string }
+export interface HarnessActivity {
+  current: HarnessCurrent | null; segments: HarnessSegment[]; switches: HarnessSwitch[]; switch_count: number;
+  events: Record<string, number>; malformed: number; handoff: HandoffStatus;
+}
 
 export type FileKind = "markdown" | "mermaid" | "html" | "image" | "pdf" | "text" | "binary";
 export interface DocEntry { path: string; kind: FileKind }
@@ -90,4 +99,70 @@ export interface ProjectInfo {
 export interface Collaboration {
   collaboration: "team" | "solo"; configured: boolean; regulated: boolean;
   approvals: { main: number; release: number }; required_checks: string[];
+}
+
+// sdlc/tools/questions.py via routes/questions.py
+export interface AnswerDraft { answer: string; notes: string; by: string; ts: string }
+export interface HandedOver extends AnswerDraft { submitted_at: string; submitted_by: string; file: string; applied: string | null }
+export interface OpenQuestion {
+  id: string; source: "decision" | "interview"; title: string; group: string; blocks: string;
+  options: { key: string; text: string }[]; recommendation: string; default: string; priority: string; asked: string;
+  status: "open" | "submitted" | "answered"; answer_file: string | null; file: string; recorded_answer?: string;
+  draft: AnswerDraft | null; submitted: HandedOver | null;
+}
+export interface Questions {
+  items: OpenQuestion[];
+  counts: { open: number; drafts: number; unanswered: number; submitted: number; pending: number };
+  last_submit: string | null;
+}
+
+// sdlc/tools/usage.py via routes/usage.py
+export interface TokenTotals { input: number; output: number; cache_read: number; cache_write: number; calls: number; cost: number }
+export interface UsageRow extends TokenTotals { models: Record<string, number>; model: string }
+export interface AgentUsage extends UsageRow { session: string; agent: string; role: string; harness: string; first: string; last: string }
+export interface SessionUsage extends UsageRow { session: string; title: string; harness: string; first: string; last: string; agents: number }
+export interface RoleUsage extends UsageRow { role: string; configured: string; effort: string; tier: string }
+export interface LimitWindow { used_percentage: number | null; resets_at: number | null; expired?: boolean }
+export interface LiveSession { ts: string; model: string; model_name: string; cost_usd: number | null; context_pct: number | null; name: string; agent: string }
+export interface Autopilot { ts: string; state: "running" | "paused-limit" | "waiting-people" | "done" | "stopped" | "error" | "billing"; round: number; harness?: string; session: string | null; waiting?: string[]; until?: number }
+export interface Harness { name: string; status: "ready" | "limited" | "error" | "billing" | "missing" | "disabled"; until: number | null; session: string | null; rounds: number; last_run: string | null; reason: string; command: string }
+export interface ModelChoice { role: string; tier: string; platform: string; model: string; effort: string }
+export interface ModelPolicy {
+  tiers: Record<string, { use: string; claude: { model: string; effort?: string }; codex: { model: string; effort?: string } }>;
+  roles: { role: string; tier: string; claude: ModelChoice; codex: ModelChoice }[];
+}
+export interface HandoffStatus { ts: string | null; from: string | null; reason: string | null; session: string | null; taken_by: string | null; taken_at: string | null; notes: number; file: string | null }
+export interface CodexLimits { updated: string; primary?: LimitWindow & { window_minutes?: number }; secondary?: LimitWindow & { window_minutes?: number } }
+export interface Limits {
+  five_hour: LimitWindow | null; seven_day: LimitWindow | null;
+  spend_limit: { used_percentage?: number; resets_at?: number; used_usd?: number; limit_usd?: number; period?: string } | null;
+  updated: string | null; available: boolean; sessions: Record<string, LiveSession>;
+  paused: { since: string; error: string; message: string; resets_at: number | null; session: string } | null;
+  billing?: { since: string; error: string; session: string } | null;
+  autopilot: Autopilot | null; harnesses?: Harness[];
+}
+// routes/live.py: who works now (presence), agent runs started by autopilot or the factory, their logs
+export type HarnessName = "claude-code" | "codex" | "factory" | "copilot";
+export interface Presence {
+  harness: string; session: string; role: string | null; task: string | null; pid: number | null; host: string | null;
+  since: string; heartbeat: string; source: string | null;
+}
+export type RunStatus = "running" | "ok" | "error" | "limit" | "timeout" | "killed";
+export interface RunTokens { input: number; output: number; cache_read: number; cache_write: number }
+export interface RunRecord {
+  id: string; task: string | null; title: string | null; role: string | null; harness: string; model: string | null; tier: string | null;
+  status: RunStatus; start: string; end: string | null; pid: number | null; cwd: string | null; exit: number | null;
+  tokens: RunTokens; cost_usd: number | null; calls: number | null; last_message: string | null; log: string | null;
+}
+export interface LiveResponse {
+  presence: Presence[]; preferred: string | null; runs: RunRecord[]; recent_runs: RunRecord[]; events: FactoryEvent[];
+}
+export interface RunLog { offset: number; text: string; done: boolean }
+
+export interface Usage {
+  days: number; since: string; totals: TokenTotals; windows: Record<string, TokenTotals & { since: string }>;
+  sessions: SessionUsage[]; agents: AgentUsage[]; roles: RoleUsage[]; models: (TokenTotals & { model: string })[];
+  per_day: Record<string, TokenTotals>; limit_hits: { ts: string; kind: string; message: string; session: string }[];
+  limits: Limits; source: string[]; autopilot: Autopilot | null;
+  harnesses: Harness[]; policy: ModelPolicy | null; handoff: HandoffStatus; codex_limits: CodexLimits | null;
 }

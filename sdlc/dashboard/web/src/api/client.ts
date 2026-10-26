@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 // Query keys are SSE topics (server/watch.py), so a file change refreshes exactly the affected views.
 export type Topic =
   | "state" | "overview" | "events" | "docs" | "trace" | "context" | "backlog" | "decisions" | "feedback"
-  | "git" | "project" | "prototype";
+  | "git" | "project" | "prototype" | "questions" | "usage" | "live" | "runs";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -38,6 +38,8 @@ export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
+  put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
+  delete: <T>(path: string, _body?: unknown) => request<T>("DELETE", path),
 };
 
 export function useApi<T>(topic: Topic, path: string, extraKey: unknown[] = [], enabled = true) {
@@ -46,7 +48,7 @@ export function useApi<T>(topic: Topic, path: string, extraKey: unknown[] = [], 
 
 /** Mutation that refreshes the given topics afterwards (the SSE event usually arrives too). */
 export function useSend<TBody, TResult = unknown>(
-  method: "post" | "patch",
+  method: "post" | "patch" | "put" | "delete",
   path: (body: TBody) => string,
   topics: Topic[],
   payload: (body: TBody) => unknown = (b) => b,
@@ -75,4 +77,13 @@ export function useLiveUpdates(): LiveStatus {
     return () => source.close();
   }, [qc]);
   return status;
+}
+
+/** Refreshes a topic on a timer, for data the file watcher cannot see (Claude Code transcripts in ~/.claude). */
+export function usePolling(topic: Topic, ms: number): void {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const id = window.setInterval(() => qc.invalidateQueries({ queryKey: [topic] }), ms);
+    return () => window.clearInterval(id);
+  }, [qc, topic, ms]);
 }

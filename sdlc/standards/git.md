@@ -13,7 +13,7 @@ Chosen at intake (`state.py init --collaboration team|solo`), stored in `.sdlc/f
 | Human approvals on `release/*` | 2 | none required |
 | Code owners (`.github/CODEOWNERS`) | required review | not used |
 | `sdlc/review` status (reviewer subagent) | informational | required check |
-| Who merges | the author (agent or person) after approval and green checks; agents enable auto-merge | the agent enables auto-merge; it merges when checks are green |
+| Who merges | the author (agent or person) after approval and green checks; agents enable auto-merge once branch protection is verified | the agent enables auto-merge once branch protection is verified; it merges when checks are green |
 | Who creates `release/*` and `v*` tags | `release-managers` team | you (repository admin) |
 | Production approval | `prod-approvers`, never the author (prevent self-review) | you |
 | Ticket ID in every PR title | yes (`ticket-check`) | `feat`, `fix`, `refactor`, `perf`, `test` |
@@ -62,6 +62,7 @@ BREAKING CHANGE: <description>          (only when applicable; also add ! after 
 - Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Subject imperative, lowercase start, no trailing period, header at most 72 characters.
 - `scope`: module or bounded context from the architecture (`auth`, `billing`, `infra`, `docs`).
 - On a work branch commit as often as you like ("wip" is fine in the body); the **PR title** becomes the single commit on `main`, so it must be a valid header with the ticket ID (team: every type; solo: `feat`, `fix`, `refactor`, `perf`, `test`).
+- Exception, Dependabot (`.github/dependabot.yml`): a PR opened by `dependabot[bot]` from a `dependabot/*` branch is linted with `git_lint.py --bot` (CI decides from the PR author and branch, never from the title). The bot's header may exceed 72 characters (`build(deps): Bump the mobile-minor-patch group in /mobile with 12 updates`; NuGet headers have no scope: `build: Bump coverlet.collector from 6.0.4 to 10.1.0`), needs no ticket ID in either profile, and its body lines may exceed 100 characters; type, scope syntax and no trailing period still apply, and the subject starts lowercase except for the bot's own capital `Bump ` (accepted only with `--bot`). Commits a person adds to such a branch follow the normal rules above where practical. See `sdlc/REFERENCE.md` section 8 and `docs/06-quality/ci.md`.
 - Agents add `Co-authored-by:` only if the platform does so by default; never invent authors.
 
 Examples: `feat(auth): add password reset via email link [UC-012]` · `fix(billing): round VAT per line item [BUG-007]` · `docs(requirements): write software requirements [TASK-005]`
@@ -71,7 +72,7 @@ Examples: `feat(auth): add password reset via email link [UC-012]` · `fix(billi
 - Body: `.github/pull_request_template.md`, every section filled; "n/a" with a reason instead of deleting a section.
 - Size: under 400 changed lines excluding generated files; split larger work, hide unfinished features behind a disabled feature flag and merge them in slices.
 - Before merge: required checks green, conversations resolved, the reviewer subagent's result posted (comment + `sdlc/review` status), approvals required by the profile.
-- Merge: `gh pr merge <n> --squash --auto --delete-branch`. Never `--merge`, `--rebase`, or `--admin`.
+- Merge: `gh pr merge <n> --squash --auto --delete-branch`, and only when `python sdlc/tools/github_setup.py check` passes (without branch protection `--auto` merges at once, before review). Never `--merge`, `--rebase`, or `--admin`.
 - Keep the branch current: `git fetch origin && git rebase origin/main`, then `git push --force-with-lease` (only on your own work branch), or "Update branch" on GitHub. Resolve conflicts on your branch, never on `main`.
 
 ## Developer scenarios
@@ -94,13 +95,14 @@ Scenario 4 in detail: branch `fix/<ID>-<slug>` from `main`, change only what fix
 2. **Build once.** CI builds the package from the newest commit on `release/X.Y`, versions it `X.Y.Z-rc.N+<sha>`, stores it with a build attestation (`sdlc-deployment`).
 3. **TEST.** That package is deployed to TEST/UAT (environment `test`). Fixes follow scenario 4; each merge to the release gives `rc.N+1`.
 4. **Accept and tag.** Tag exactly the commit whose package was accepted, not the newest commit on the branch. Run the `release-tag` workflow (Actions → release-tag → Run workflow, version and full SHA); it checks the version format, that the commit is on the matching `release/X.Y`, that the tag does not exist, and that all checks passed, then creates the annotated tag and the GitHub Release with generated notes. Never create a tag in the GitHub "Draft a new release" form (it tags the branch tip with a lightweight tag).
-5. **PROD.** The tag starts `deploy-production.yml`; it does not build: it fetches the tested package, verifies its attestation, and waits for approval in the environment `production`.
+5. **PROD.** The tag starts `deploy-production.yml`; it does not build: it fetches the tested package, verifies its attestation, and waits for approval in the environment `production` (on a private repository with GitHub Pro or Team the environment has no required reviewers, so creating the `v*` tag, limited to admins by `protect-tags`, is the approval).
+6. **Changelog.** After the tag exists, whoever cut the release (release manager; solo: the owner) opens a PR to `main` from a branch off `origin/main`: `git fetch --tags && python sdlc/tools/changelog.py assemble --version X.Y.Z --ref vX.Y.Z`. `--ref` takes only the fragments that are also in the tag's tree, so fragments of features merged to `main` between the cut and the tag stay in `changes/unreleased/` for the next release; the fragments taken are moved into `## [X.Y.Z] - <date>` and deleted. For a patch tag `vX.Y.Z` the same command takes the backported fix fragments (the 1.0.0 fragments are already gone from `main`); add `--only <ID>` (repeatable) when the release fix is a separate change (scenario 6). The PR changes only `CHANGELOG.md` and `changes/`, so it needs no fragment.
 
 Numbering: `vMAJOR.MINOR.PATCH` (SemVer). `release/1.4` → `v1.4.0`, hotfixes `v1.4.1`, `v1.4.2`; the next release from `main` → `v1.5.0`; a breaking change → `v2.0.0`. `0.x` until the first production release (`v1.0.0` from `release/1.0`). A `v1.4.x` tag lies only on `release/1.4`. Tags are annotated, never moved or deleted: a mistake is a new number. Checkpoint tags `cp/CP-###` (on `main`) are not release tags.
 
 Maintenance: `release/X.Y` lives while any client runs X.Y; support at most two versions (current and previous). When nobody runs X.Y, the release manager deletes the branch; tags stay (`git switch -c release/X.Y vX.Y.Z` recreates it). Release often: the longer `main` and a release diverge, the more fixes are written twice.
 
-`CHANGELOG.md` follows Keep a Changelog and is updated in every PR under `## [Unreleased]`; the GitHub Release notes list the PRs since the previous tag.
+`CHANGELOG.md` follows Keep a Changelog, but a PR does not edit it: every PR that changes code adds a fragment file `changes/unreleased/<ID>-<slug>.md` (`python sdlc/tools/changelog.py new`; the `factory` check fails a PR without one, docs/board-only PRs are exempt), and step 6 of "Releases and tags" runs `changelog.py assemble --version X.Y.Z --ref vX.Y.Z` after the tag to move that release's fragments into a dated section (details: `sdlc/standards/documentation.md`). The GitHub Release notes list the PRs since the previous tag.
 
 ## GitHub configuration
 
@@ -111,7 +113,7 @@ Applied by a repository admin with `python sdlc/tools/github_setup.py apply` (pr
 | `protect-main` | `main` | PR required with the profile's approvals, stale approvals dismissed, (team) code owners and last-push approval, conversations resolved, squash only, required checks, no force-push, no deletion | nobody |
 | `protect-release` | `release/*` | the same with the release approval count | nobody |
 | `release-creation` | `release/*` | only creation and deletion | team: `release-managers`; solo: repository admins |
-| `protect-tags` | `v*` | creation, update, deletion | team: `release-managers` + release app; solo: admins + the release workflow |
+| `protect-tags` | `v*` | creation, update, deletion | team: `release-managers` + release app; solo: admins + the release workflow (GitHub Actions on a personal repository; on an organization repository GitHub accepts only an installed app, so set `release_app_id` or only admins can tag) |
 
 Environments: `test` (deployments from `release/*`), `release-tagging` (approval by `release-managers`), `production` (only `v*` tags; team: `prod-approvers` with prevent self-review; solo: you). Team roles: `developers` (Write), `release-managers` (Maintain, 1–2 people), `prod-approvers` (2–3 people), `admins` (configuration; they do not bypass `protect-main` or `protect-release`). Code owners (team): `python sdlc/tools/github_setup.py codeowners` writes `.github/CODEOWNERS` (CI/CD, infrastructure, client configuration, and the factory itself need a release manager).
 

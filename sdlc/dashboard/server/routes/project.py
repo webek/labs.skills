@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..common import author, read_json, run_tool, settings, tool
 from ..config import Settings
-from . import backlog, context, decisions, docs, events, feedback
+from . import backlog, context, decisions, docs, events, feedback, questions
 
 router = APIRouter(prefix="/api", tags=["project"])
 APP_TYPES = {"web", "mobile", "desktop", "api", "cli", "worker"}
@@ -51,6 +51,7 @@ def overview(s: Settings = Depends(settings)) -> dict:
         "tasks": dict(Counter(t["status"] for t in tasks)),
         "feedback_open": sum(1 for f in fb if f["status"] in ("open", "in-progress")),
         "decisions_waiting": decisions.get_decisions(s)["waiting"],
+        "questions_open": questions.list_questions(s)["counts"]["open"],
         "context": context.list_context(s)["counts"],
         "agents_running": sum(1 for a in act["agents"] if a["status"] == "running"),
         "sessions_active": sum(1 for x in act["sessions"] if x["status"] == "active"),

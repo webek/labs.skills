@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- One prototype screen of a mobile app. data-platforms: the platforms from the brief ("ios", "android", or both). -->
+<html lang="pl" data-platforms="ios,android">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Login — UC-001</title>
+  <link rel="stylesheet" href="assets/device.css">
+  <link rel="stylesheet" href="assets/app.css"><!-- brand tokens and components from ux-spec.md -->
+  <script src="assets/device.js"></script>
+</head>
+<body class="device-page">
+  <nav class="device-toolbar" aria-label="Prototype controls"></nav>
+  <div class="device">
+    <div class="device-screen">
+      <main data-uc="UC-001">
+        <!-- iOS: navigation bar with a back button on the left; Android: top app bar.
+             Use [data-platform] selectors in app.css when the platforms differ. -->
+        <h1>Logowanie</h1>
+        <form action="home.html">
+          <label for="email">E-mail</label>
+          <input id="email" type="email" autocomplete="email" required>
+          <button type="submit">Zaloguj</button>
+        </form>
+        <p><a href="login-error.html">Stan: błędne hasło</a> · <a href="offline.html">Stan: brak internetu</a></p>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

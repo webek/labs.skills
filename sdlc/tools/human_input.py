@@ -14,16 +14,30 @@ and records what it finds, before the model sees the message:
 Each decision also gets a file context/team/<date>-decision-<ID>.md (same format as the dashboard),
 and a short confirmation is added to the conversation. Text after the first line of a gate decision
 is kept as notes. Other platforms record decisions through the dashboard or these files.
+
+After the decisions, the rest of the message gets an intent check (intent.py, sdlc/intent.json): a light model
+classifies it and the hook adds the intent, ambiguities, and clarifying questions to the agent's context.
+Short messages, slash commands, skip patterns, messages that recorded decisions, runner sessions
+(SDLC_RUNNER_TASK), and the classifier's own session (SDLC_INTENT_CHILD) are not classified. The classifier
+gets at most what is left of a 25 s budget (the hook timeout is 30 s); nothing here may block or fail the
+human's message.
 """
 from __future__ import annotations
 
 import datetime as dt
 import getpass
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+HOOK_START = time.monotonic()
+# The platforms give a UserPromptSubmit hook 30 s; the classifier gets what is left of this budget.
+HOOK_BUDGET_SECONDS = 25.0
+MIN_CLASSIFIER_SECONDS = 3.0
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import SDLC_DIR, STATE_ROOT  # noqa: E402
@@ -58,6 +72,45 @@ def state_tool(*args: str) -> tuple[bool, str]:
                        text=True, encoding="utf-8", check=False)
     lines = (p.stdout + p.stderr).strip().splitlines()
     return p.returncode == 0, lines[-1] if lines else ""
+
+
+def remainder(prompt: str) -> str:
+    """The prompt without the lines that record() treats as decisions (a gate decision takes the rest)."""
+    kept: list[str] = []
+    for line in prompt.strip().splitlines():
+        if GATE.match(line):
+            break
+        if not (CHECKPOINT.match(line) or QUESTION.match(line)):
+            kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def remaining_budget(now: float | None = None) -> float:
+    """Seconds left of the hook budget since this hook process started."""
+    return HOOK_BUDGET_SECONDS - ((time.monotonic() if now is None else now) - HOOK_START)
+
+
+def intent_check(prompt: str) -> str:
+    """Context block with the classified intent of the human's message, or "" when it is skipped."""
+    import intent
+    cfg = intent.load_config()
+    text = remainder(prompt)
+    if intent.skip_reason(text, cfg):
+        return ""
+    budget = remaining_budget()
+    if budget < MIN_CLASSIFIER_SECONDS:
+        return ""  # recording the decisions took the time; better no check than a killed hook
+    cfg = {**cfg, "timeout_seconds": min(float(cfg.get("timeout_seconds", 15)), budget)}
+    try:
+        import events
+        platform = events.detect_platform()
+    except Exception:  # noqa: BLE001
+        platform = "unknown"
+    if platform not in (cfg.get("platforms") or []):
+        return ""  # the platform drops this hook's output (Copilot) or is not known
+    result = intent.classify(text, platform, cfg)
+    intent.record_trace(result, platform, len(text))
+    return intent.format_block(result, cfg)
 
 
 def record(prompt: str) -> list[str]:
@@ -97,14 +150,25 @@ def record(prompt: str) -> list[str]:
 
 
 def main() -> None:
+    if os.environ.get("SDLC_INTENT_CHILD") or os.environ.get("SDLC_RUNNER_TASK"):
+        return  # the intent classifier's own session, or a non-interactive runner session
+    prompt = ""
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        results = record(str(payload.get("prompt", ""))) if isinstance(payload, dict) else []
+        prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
+        results = record(prompt)
     except Exception:  # noqa: BLE001 - never block the human's message
         results = []
     if results:
         print("Factory recorded human decisions from this message (do not record them again; "
-              "continue with the outcome steps):\n- " + "\n- ".join(results))
+              "continue with the outcome steps):\n- " + "\n- ".join(results), flush=True)
+    try:
+        # a message that records decisions is a decision; classifying it would only cost time
+        block = intent_check(prompt) if prompt and not results else ""
+    except Exception:  # noqa: BLE001 - the intent check is advisory
+        block = ""
+    if block:
+        print(block)
 
 
 if __name__ == "__main__":

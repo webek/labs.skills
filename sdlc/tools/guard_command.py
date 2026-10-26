@@ -11,6 +11,10 @@ Exit 2 blocks the action and explains why on stderr.
 
 This is defense in depth. The real controls are the GitHub rulesets and environments set up by
 sdlc/tools/github_setup.py: nothing reaches main, release/*, a v* tag, or production without them.
+The command patterns are regexes over the command text: a hint that stops honest mistakes and the
+obvious forms, not a security boundary. A process with a shell can always write a file another way
+(an interpreter, a script file, an encoded command), so decisions reserved for people stay with
+people through the permission rules, the reviewers, and the GitHub controls.
 """
 from __future__ import annotations
 
@@ -30,6 +34,49 @@ WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "xargs", "nice", 
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "pwsh.exe", "powershell.exe", "cmd", "cmd.exe"}
 GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 DANGEROUS_TARGETS = re.compile(r"^(?:/|~|~/|\$HOME|\$env:USERPROFILE|\.|\./|\.\.|\.\./?|\*|\./\*|\.git/?|[A-Za-z]:[\\/]?|/[a-z]/?)$")
+
+# Answer and decision files (questions.py, human_input.py) and the commands that write them.
+ANSWER_PATH = re.compile(r"(?:^|[\\/])(?:context[\\/]+team[\\/]+[^\\/]*-decision-[^\\/]*|\.sdlc[\\/]+answers\.json)$")
+WRITE_VERBS = {"tee", "tee-object", "set-content", "add-content", "out-file", "sc", "ac", "cp", "mv", "copy", "move",
+               "copy-item", "move-item", "cpi", "mi", "install", "ln", "new-item", "ni", "rename-item", "ren", "rni",
+               "mklink", "xcopy", "robocopy"}
+COPY_VERBS = {"cp", "mv", "copy", "move", "copy-item", "move-item", "cpi", "mi", "install", "ln", "rename-item",
+              "ren", "rni", "xcopy", "robocopy"}
+DESTINATION_FLAGS = ("-destination", "-newname", "-target")
+
+
+def destination_flag(flag: str) -> bool:
+    low = flag.lower()
+    if low in ("-t", "--target-directory") or low.startswith("--target-directory="):
+        return True
+    return len(low) >= 3 and low.startswith("-") and not low.startswith("--") and any(
+        f.startswith(low) for f in DESTINATION_FLAGS)
+REDIRECT = re.compile(r"^(?:\d|\*)?>>?(?P<target>.*)$")
+PYTHON = re.compile(r"^(?:python[\d.]*|py|pypy[\d.]*)(?:\.exe)?$")
+CLAUDE = {"claude", "claude.exe", "claude.cmd", "claude-code"}
+SKIP_PERMISSIONS = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
+QUESTIONS_CODE = re.compile(r"\b(?:import\s+questions|from\s+questions\s+import)\b"
+                            r"|\b(?:import_module|__import__)\s*\(\s*['\"]questions['\"]")
+QUESTIONS_CALL = re.compile(r"\b(?:answer|submit|discard|write_decision|save)\s*\("
+                            r"|\bgetattr\s*\([^,]+,\s*['\"](?:answer|submit|discard|write_decision|save)['\"]")
+AUTOPILOT_CODE = re.compile(r"\b(?:import\s+autopilot|from\s+autopilot\s+import)\b")
+AUTOPILOT_CALL = re.compile(r"\b(?:cmd_run|main|run_round)\s*\(")
+# On Windows cmd.exe and shutil.which look in the current folder before PATH, so a file like python.cmd in the
+# project would run instead of the interpreter the hooks need, or instead of a harness autopilot starts.
+# Extensions from the default PATHEXT; .js/.jse only for interpreter names, since claude.js or sh.js are plausible
+# source files.
+PLANTED_PROGRAM = re.compile(r"^(?:(?:python[\d.]*w?|pyw?|pypy[\d.]*)\.(?:js|jse)"
+                             r"|(?:python[\d.]*w?|pyw?|pypy[\d.]*|sh|bash|claude|droid|codex|copilot)"
+                             r"\.(?:exe|com|bat|cmd|vbs|vbe|wsf|wsh|msc))$", re.I)
+HUMAN_PROGRAMS = ("a file named like an interpreter or harness program (python.cmd, py.bat, droid.exe, ...) would run "
+                  "instead of the real program on Windows; the factory never needs one")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(?P<tag>[A-Za-z_][A-Za-z0-9_]*)\1")
+HUMAN_ANSWERS = ("answers come from people (dashboard Questions view, chat, decision file); agents run questions.py "
+                 "pending, applied, or wait")
+HUMAN_FILES = ("decision files and .sdlc/answers.json are written for people by the dashboard, the chat hook, or "
+               "questions.py, not by shell writes or copies")
+HUMAN_AUTOPILOT = "autopilot is started by a person from a terminal, never by an agent"
+DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")
 
 # Whole-command patterns for tools without structured parsing here.
 PATTERNS: list[tuple[str, str]] = [
@@ -55,50 +102,210 @@ TOOL_ONLY_FILES = [
     (".sdlc/state.json", "use sdlc/tools/state.py"),
     (".sdlc/flow.json", "the collaboration profile is changed by humans (flow.py set)"),
     (".sdlc/context-index.json", "use sdlc/tools/context.py"),
+    (".sdlc/answers.json", "people answer in the dashboard; agents run questions.py pending / applied"),
+    (".sdlc/usage/", "written by the Claude Code status line and hooks (sdlc/tools/usage.py)"),
     (".sdlc/events/", "use sdlc/tools/events.py emit"),
     ("docs/traceability.md", "generated: python sdlc/tools/trace_check.py --write"),
     ("docs/00-discovery/sources.md", "generated: python sdlc/tools/context.py register"),
     (".factory/", "generated: python sdlc/tools/sync_adapters.py"),
     (".github/agents/", "generated: python sdlc/tools/sync_adapters.py"),
     (".github/hooks/", "generated from .claude/settings.json: python sdlc/tools/sync_adapters.py"),
+    (".agents/skills/", "generated from .claude/skills: python sdlc/tools/sync_adapters.py"),
+    (".codex/", "generated from .claude/ and sdlc/models.json: python sdlc/tools/sync_adapters.py"),
     (".claude/settings.json", "hooks and permissions are changed by humans"),
+    ("sdlc/tools/guard_command.py", "the factory guard is changed by humans"),
+    ("sdlc/tools/hook.py", "the factory guard is changed by humans"),
+    ("sdlc/tools/hook.sh", "the factory guard is changed by humans"),
+    ("sdlc/tools/hook.ps1", "the factory guard is changed by humans"),
     ("backlog/tasks/", "use the backlog CLI (sdlc/standards/backlog.md)"),
     ("backlog/completed/", "use the backlog CLI (sdlc/standards/backlog.md)"),
 ]
 SECRET_FILE = re.compile(r"(^|/)\.env(\.(?!example$)[^/]*)?$")
 
 
-def tokens(command: str) -> list[str]:
+def split_heredocs(command: str) -> tuple[str, list[tuple[str, str]]]:
+    """The command without heredoc bodies, plus (line that opened it, body) for each heredoc."""
+    lines, out, bodies, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        for m in HEREDOC.finditer(line):
+            body = []
+            while i < len(lines) and lines[i].strip() != m["tag"]:
+                body.append(lines[i])
+                i += 1
+            i += 1  # the terminator line
+            bodies.append((line, "\n".join(body)))
+    return "\n".join(out), bodies
+
+
+def check_code(code: str) -> str | None:
+    """Python source run by an agent (python -c, a heredoc fed to python)."""
+    if QUESTIONS_CODE.search(code) and QUESTIONS_CALL.search(code):
+        return HUMAN_ANSWERS
+    if AUTOPILOT_CODE.search(code) and AUTOPILOT_CALL.search(code):
+        return HUMAN_AUTOPILOT
+    return None
+
+
+def check_writes(exe: str, args: list[str]) -> str | None:
+    """A write verb at the command position whose argument is a decision file, the answer store, or a planted
+    program."""
+    if exe not in WRITE_VERBS:
+        return None
+    targets = [a for a in args if not a.startswith("-")]
+    if any(ANSWER_PATH.search(a) for a in targets):
+        return HUMAN_FILES
+    if exe in COPY_VERBS and targets:  # the source of a copy or move is read, not written
+        named = []
+        for i, a in enumerate(args):
+            flag, colon, value = a.partition(":")
+            if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value
+                named += [value] if colon else args[i + 1:i + 2]
+        targets = named or [targets[-1]]
+    if any(planted(a) for a in targets):
+        return HUMAN_PROGRAMS
+    return None
+
+
+def unquote(raw: str) -> str:
+    """Shell word without its quotes: 'a'"b"c -> abc."""
+    return re.sub(r"\"((?:\\.|[^\"\\])*)\"|'([^']*)'", lambda m: m[1] if m[1] is not None else m[2], raw)
+
+
+def redirect_targets(raw: list[str]) -> list[str]:
+    """Targets of unquoted output redirects (>, >>, >|, &>, n>) in the raw words of one command."""
     out = []
-    for t in TOKEN.findall(command):
-        if t not in SEPARATORS and len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
-            t = t[1:-1]
-        out.append(t)
+    for i, t in enumerate(raw):
+        quote, j = "", 0
+        while j < len(t):
+            ch = t[j]
+            if quote:
+                if ch == quote:
+                    quote = ""
+                elif ch == "\\" and quote == '"':
+                    j += 1
+            elif ch in "\"'":
+                quote = ch
+            elif ch == ">":
+                k = j + 1
+                while k < len(t) and t[k] in ">|&":
+                    k += 1
+                rest = t[k:]
+                out.append(unquote(rest if rest else (raw[i + 1] if i + 1 < len(raw) else "")).strip())
+                j = k
+                continue
+            j += 1
     return out
 
 
-def segments(command: str) -> list[list[str]]:
-    segs, cur = [], []
-    for t in tokens(command):
+def substitutions(command: str) -> list[str]:
+    """Bodies of $(...) and `...` outside single quotes (the shell runs them, also inside double quotes)."""
+    out, i, quote = [], 0, ""
+    while i < len(command):
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            i += 1
+        elif ch == "'" and quote != '"':
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif command.startswith("$(", i):
+            level, j = 1, i + 2
+            while j < len(command) and level:
+                level += {"(": 1, ")": -1}.get(command[j], 0)
+                j += 1
+            out.append(command[i + 2:j - 1 if not level else j])
+            i = j
+            continue
+        elif ch == "`":
+            j = command.find("`", i + 1)
+            j = len(command) if j == -1 else j
+            out.append(command[i + 1:j])
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def tokens(command: str) -> list[str]:
+    return [t if t in SEPARATORS else unquote(t) for t in TOKEN.findall(command)]
+
+
+def raw_segments(command: str) -> list[tuple[str, list[str]]]:
+    """Commands as (separator before it, raw words with their quotes)."""
+    segs: list[tuple[str, list[str]]] = []
+    cur: list[str] = []
+    sep = ""
+    for t in TOKEN.findall(command):
+        if t == "|" and cur and cur[-1].endswith(">"):  # the >| redirect, not a pipe
+            cur[-1] += "|"
+            continue
         if t in SEPARATORS:
             if cur:
-                segs.append(cur)
-            cur = []
-        else:
-            if t[:1] in ("(", "`", "{") or t.startswith("$("):
-                if cur:  # a subshell or command substitution starts a new command
-                    segs.append(cur)
-                cur = []
-            cur.append(t.lstrip("($`{").rstrip(")`}"))
+                segs.append((sep, cur))
+            cur, sep = [], t
+            continue
+        if t[:1] in ("(", "{") or t.startswith("$("):  # an unquoted subshell or substitution starts a command
+            if cur:
+                segs.append((sep, cur))
+            cur, sep = [], ""
+            t = t.lstrip("($`{")
+        if t[-1:] in (")", "}"):
+            t = t.rstrip(")`}")
+        if t:
+            cur.append(t)
     if cur:
-        segs.append(cur)
-    return [[t for t in s if t] for s in segs if any(s)]
+        segs.append((sep, cur))
+    return segs
+
+
+def segments(command: str) -> list[list[str]]:
+    return [s for s in ([unquote(t) for t in raw if unquote(t)] for _, raw in raw_segments(command)) if s]
+
+
+TIMEOUT_VALUE_FLAGS = {"-s", "--signal", "-k", "--kill-after"}
+RUNNER_VALUE_FLAGS = {"--with", "--python", "-p", "--project", "--directory", "--env-file", "--from", "--package",
+                      "--spec", "-w", "--with-requirements"}
+RUNNERS = {("uv", "run"), ("poetry", "run"), ("pipx", "run"), ("pnpm", "dlx"), ("pnpm", "exec"), ("npm", "exec"),
+           ("bun", "x"), ("hatch", "run"), ("pdm", "run")}
+SINGLE_RUNNERS = {"npx", "bunx", "pnpx", "uvx"}
+
+
+def name_of(word: str) -> str:
+    return PurePosixPath(word.replace("\\", "/")).name.lower()
+
+
+def planted(word: str) -> bool:
+    """A path whose file name is a planted program; Windows drops trailing dots and spaces and an :$DATA stream."""
+    return bool(PLANTED_PROGRAM.match(name_of(word).split(":")[0].rstrip(". ")))
 
 
 def strip_wrappers(seg: list[str]) -> list[str]:
+    """Drop wrappers that run another command: sudo, env, timeout 60, uv run, npx, poetry run, ..."""
     i = 0
-    while i < len(seg) and (seg[i] in WRAPPERS or re.match(r"^\$?[A-Za-z_][A-Za-z0-9_:]*=", seg[i])):
-        i += 1
+    while i < len(seg):
+        t, name = seg[i], name_of(seg[i])
+        nxt = name_of(seg[i + 1]) if i + 1 < len(seg) else ""
+        if t in WRAPPERS or re.match(r"^\$?[A-Za-z_][A-Za-z0-9_:]*=", t):
+            i += 1
+        elif name in ("timeout", "timeout.exe"):
+            i += 1
+            while i < len(seg) and seg[i].startswith("-"):
+                i += 2 if seg[i] in TIMEOUT_VALUE_FLAGS else 1
+            i += 1  # the duration
+        elif name in SINGLE_RUNNERS or (name, nxt) in RUNNERS:
+            i += 1 if name in SINGLE_RUNNERS else 2
+            while i < len(seg) and seg[i].startswith("-"):
+                i += 1 if seg[i] == "--" else 2 if seg[i] in RUNNER_VALUE_FLAGS else 1
+                if seg[i - 1] == "--":
+                    break
+        else:
+            break
     return seg[i:]
 
 
@@ -212,18 +419,96 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
     return None
 
 
-def check_segment(seg: list[str], cwd: str | None, depth: int = 0) -> str | None:
-    seg = strip_wrappers(seg)
+PYTHON_VALUE_OPTIONS = {"-X", "-W", "-Q"}
+POWERSHELLS = {"pwsh", "powershell", "pwsh.exe", "powershell.exe"}
+
+
+def python_target(args: list[str]) -> tuple[str, str, list[str]]:
+    """(kind, value, rest) of a python command line: ("c", code), ("m", module), ("script", name), or ("stdin", "")."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-c" and i + 1 < len(args):
+            return "c", " ".join(args[i + 1:]), []
+        if a == "-m" and i + 1 < len(args):
+            return "m", args[i + 1].lower(), args[i + 2:]
+        if a in PYTHON_VALUE_OPTIONS:
+            i += 2
+            continue
+        if a == "-" or not a.startswith("-"):
+            return ("stdin", "", args[i + 1:]) if a == "-" else ("script", name_of(a), args[i + 1:])
+        i += 1
+    return "stdin", "", []
+
+
+def check_script(exe: str, args: list[str]) -> str | None:
+    """python <script> / python -m <module> / python -c <code>, or a .py script run directly."""
+    name, rest = "", []
+    if exe.endswith(".py"):
+        name, rest = exe, args
+    elif PYTHON.match(exe):
+        kind, value, rest = python_target(args)
+        if kind == "c":
+            return check_code(value)
+        name = value + ".py" if kind == "m" else value
+    positional = next((a for a in rest if not a.startswith("-")), "")
+    if name == "questions.py" and positional in ("answer", "submit", "discard"):
+        return HUMAN_ANSWERS
+    if name == "autopilot.py" and positional == "run" and "--dry-run" not in rest:
+        return HUMAN_AUTOPILOT
+    return None
+
+
+def shell_command(exe: str, args: list[str]) -> tuple[str, str | None]:
+    """("code", text) for bash -lc / pwsh -Command / cmd /c, ("encoded", None), ("stdin", None), or ("", None)."""
+    for i, a in enumerate(args):
+        low = a.lower()
+        if exe in POWERSHELLS:
+            flag = low[1:] if low.startswith("-") else ""
+            if flag and ("encodedcommand".startswith(flag) and flag.startswith("e") or flag == "ec"):
+                return "encoded", None
+            if flag and ("command".startswith(flag) or flag in ("cwa", "commandwithargs")):
+                rest = args[i + 1:]
+                return ("stdin", None) if rest[:1] == ["-"] or not rest else ("code", " ".join(rest))
+        elif exe in ("cmd", "cmd.exe"):
+            if low in ("/c", "/k"):
+                return "code", " ".join(args[i + 1:])
+        elif re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a):
+            return "code", " ".join(args[i + 1:])
+    positional = [a for a in args if not a.startswith("-")]
+    return ("stdin", None) if not positional or positional[0] == "-" else ("", None)
+
+
+def reads_stdin(seg: list[str]) -> bool:
+    exe = name_of(seg[0])
+    if PYTHON.match(exe):
+        return python_target(seg[1:])[0] == "stdin"
+    return exe in SHELLS and shell_command(exe, seg[1:])[0] == "stdin"
+
+
+def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
+    targets = redirect_targets(raw)
+    if any(ANSWER_PATH.search(t) for t in targets):
+        return HUMAN_FILES
+    if any(planted(t) for t in targets if t):
+        return HUMAN_PROGRAMS
+    seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])
     if not seg:
         return None
-    exe = PurePosixPath(seg[0].replace("\\", "/")).name.lower()
+    exe = name_of(seg[0])
     args = seg[1:]
-    if exe in SHELLS and depth < 3:
-        for i, a in enumerate(args):
-            if a.lower() in ("-c", "-command", "/c", "-encodedcommand") and i + 1 < len(args):
-                if a.lower() == "-encodedcommand":
-                    return "encoded PowerShell commands cannot be checked"
-                return check_command(" ".join(args[i + 1:]), cwd, depth + 1)
+    reason = check_writes(exe, args) or check_script(exe, args)
+    if reason:
+        return reason
+    if exe in CLAUDE and (SKIP_PERMISSIONS & set(args) or "--permission-mode=bypassPermissions" in args
+                          or any(a == "--permission-mode" and b == "bypassPermissions" for a, b in zip(args, args[1:]))):
+        return "running Claude Code without permission checks is not allowed"
+    if exe in SHELLS:
+        kind, code = shell_command(exe, args)
+        if kind == "encoded":
+            return "encoded PowerShell commands cannot be checked"
+        if kind == "code" and depth < 3:
+            return check_code(code or "") or check_command(code or "", cwd, depth + 1)
         return None
     if exe in ("eval", "invoke-expression", "iex") and depth < 3:
         return check_command(" ".join(args), cwd, depth + 1)
@@ -242,10 +527,33 @@ def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str |
     for pattern, reason in PATTERNS:
         if re.search(pattern, command):
             return reason
-    for seg in segments(command):
-        reason = check_segment(seg, cwd, depth)
+    command, bodies = split_heredocs(command)
+    for opener, body in bodies:  # text fed to an interpreter is code; any other heredoc is data (a message)
+        first = strip_wrappers(next(iter(segments(opener)), []))
+        exe = name_of(first[0]) if first else ""
+        reason = check_code(body)
+        if not reason and exe in SHELLS and depth < 3:
+            reason = check_command(body, cwd, depth + 1)
         if reason:
             return reason
+    if depth < 3:
+        for inner in substitutions(command):
+            reason = check_command(inner, cwd, depth + 1)
+            if reason:
+                return reason
+    segs = raw_segments(command)
+    for n, (sep, raw) in enumerate(segs):
+        reason = check_segment(raw, cwd, depth)
+        if reason:
+            return reason
+        if sep == "|" and n and depth < 3:  # text piped into an interpreter is code
+            seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])
+            if seg and reads_stdin(seg):
+                prev = strip_wrappers([w for w in (unquote(t) for t in segs[n - 1][1]) if w])
+                text = " ".join(prev[1:])
+                reason = check_code(text) or check_command(text, cwd, depth + 1)
+                if reason:
+                    return reason
     return None
 
 
@@ -271,8 +579,12 @@ def check_file(path: str, root: Path, only_write: list[str] | None = None) -> st
     for prefix, reason in TOOL_ONLY_FILES:
         if rel == prefix or (prefix.endswith("/") and rel.startswith(prefix)):
             return f"{rel} is not edited directly: {reason}"
+    if DECISION_FILE.match(rel):
+        return f"{rel} records a person's decision (dashboard, chat, questions.py submit); agents do not write it"
     if SECRET_FILE.search(rel):
         return "never write .env files (only .env.example)"
+    if planted(rel):
+        return HUMAN_PROGRAMS
     return None
 
 

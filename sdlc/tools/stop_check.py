@@ -10,36 +10,79 @@ It never blocks when:
   - the session is already continuing because of this hook (`stop_hook_active`), so it cannot loop;
   - there is no project state, or the project mode is `supervised` (state.py project --mode);
   - the current phase ends with a gate whose package is ready and waits for a human;
-  - nothing open remains (tasks waiting for a person carry the `blocked` label).
+  - nothing open remains (tasks waiting for a person carry the `blocked` label);
+  - the open tasks have a spec in tasks/<ID>.yaml (runner.py executes them in fresh sessions);
+  - it already sent this session back MAX_CONTINUATIONS times (a fresh session is cheaper than a long one;
+    counted per session_id or sessionId, not applied when the payload has neither);
+  - the session is a runner task session (SDLC_RUNNER_TASK).
+Answers that people handed over in the dashboard (questions.py pending) always send the session back first,
+also at a gate, so they are applied before the session stops.
 """
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backlog_setup import GATE_AFTER, read_tasks  # noqa: E402
+from questions import ID, pending  # noqa: E402
 from paths import SDLC_DIR, TREE  # noqa: E402
 
 OPEN = {"To Do", "In Progress"}
 WAITING_LABELS = {"blocked", "needs-decision"}
+# Each forced continuation re-reads the whole, growing conversation; past this many the session should end
+# and the next one (or the runner) starts with a fresh context.
+MAX_CONTINUATIONS = 3
+COUNTER = SDLC_DIR / "usage" / "stop-continuations.json"
+
+
+def has_spec(task_id: str) -> bool:
+    """Tasks with a spec in tasks/<ID>.yaml are executed by runner.py in fresh sessions, not by this one."""
+    return (TREE / "tasks" / f"{task_id}.yaml").exists()
 
 
 def open_tasks(phase: str) -> list[dict]:
     return [t for t in read_tasks(TREE) if f"phase:{phase}" in t["labels"] and t["status"] in OPEN
-            and not WAITING_LABELS & set(t["labels"])]
+            and not WAITING_LABELS & set(t["labels"]) and not has_spec(t["id"])]
+
+
+def continuations(session: str) -> int:
+    """Count this hook's continuations per session (kept for the last 20 sessions)."""
+    try:
+        data = json.loads(COUNTER.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    count = int(data.pop(session, 0)) + 1
+    data[session] = count
+    data = dict(list(data.items())[-20:])
+    try:
+        COUNTER.parent.mkdir(parents=True, exist_ok=True)
+        COUNTER.write_text(json.dumps(data), encoding="utf-8")
+    except OSError:
+        pass
+    return count
 
 
 def decide(payload: dict) -> dict | None:
-    if payload.get("stop_hook_active"):
-        return None
+    if payload.get("stop_hook_active") or os.environ.get("SDLC_RUNNER_TASK"):
+        return None  # a runner session owns one task and ends when it is done
     try:
         state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if state.get("mode") == "supervised":
         return None
+    answers = pending()
+    if any(ID.match(str(a.get("id", ""))) for a in answers):
+        ids = ", ".join([a["id"] for a in answers if ID.match(str(a.get("id", "")))][:10])  # never free text
+        return {"decision": "block",
+                "reason": (f"People handed over answers to {ids} in the dashboard. Run "
+                           "`python sdlc/tools/questions.py pending`, apply each answer (Q-###: as in the "
+                           "orchestrator's Orient step; IQ-n.m: record it in docs/00-discovery/interview.md), then "
+                           "`python sdlc/tools/questions.py applied <IDs>` and continue.")}
     phase = state.get("phase", "")
     gate = GATE_AFTER.get(phase)
     if gate and state.get("gates", {}).get(gate, {}).get("status") == "pending" \
@@ -47,6 +90,10 @@ def decide(payload: dict) -> dict | None:
         return None
     tasks = open_tasks(phase)
     if not tasks:
+        return None
+    session = str(payload.get("session_id") or payload.get("sessionId") or "")[:36]
+    # Without a session id every session would share one counter, so the cap would stop unrelated sessions.
+    if session and continuations(session) > MAX_CONTINUATIONS:
         return None
     listed = ", ".join(f"{t['id']} ({t['status']})" for t in tasks[:8]) + (" …" if len(tasks) > 8 else "")
     return {"decision": "block",

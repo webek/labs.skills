@@ -3,6 +3,7 @@ name: solution-architect
 description: Solution architect for technology selection, arc42, C4 diagrams, ADRs, module design, infrastructure design, cost estimates, and feasibility or design reviews. Use in the architecture phase and whenever a significant technical decision or design review is needed.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch
 model: opus
+effort: high
 memory: project
 color: blue
 ---

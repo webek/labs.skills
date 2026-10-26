@@ -1,0 +1,239 @@
+"""Tests for the intent check (intent.py) and its use in the UserPromptSubmit hook (human_input.py).
+
+Run: python -m pytest sdlc/tools/tests/test_intent.py -q -p no:cacheprovider
+A fake CLI (a Python script) stands in for the model, through the "command" setting of sdlc/intent.json.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "sdlc" / "tools"))
+import intent  # noqa: E402
+
+FAKE = r'''
+import json, os, sys, time
+prompt = sys.stdin.read()
+marker = os.environ.get("FAKE_MARKER")
+if marker:
+    with open(marker, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"child": os.environ.get("SDLC_INTENT_CHILD"), "chars": len(prompt)}) + "\n")
+mode = os.environ.get("FAKE_MODE", "ok")
+if mode == "sleep":
+    time.sleep(30)
+elif mode == "garbage":
+    print("I think this is probably a feature request, sorry no JSON")
+elif mode == "error":
+    print(json.dumps({"type": "result", "is_error": True, "result": "You've hit your limit"}))
+    sys.exit(1)
+else:
+    answer = {"intent": "change-request", "summary": "Change the export format to CSV.", "confidence": 0.62,
+              "ambiguities": ["which report", "which columns"],
+              "questions": [{"q": "Which report should export CSV?", "options": ["Expenses", "Trips"]}],
+              "affects": ["UC-004", "not-an-id"], "scope": "medium"}
+    print(json.dumps({"type": "result", "is_error": False, "result": "Here: " + json.dumps(answer)}))
+'''
+
+LONG = "Please change the export of the expense report in UC-004 so that it produces CSV instead of PDF"
+
+
+class IntentTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.fake = self.tmp / "fake_cli.py"
+        self.fake.write_text(FAKE, encoding="utf-8")
+        self.marker = self.tmp / "calls.jsonl"
+        self._env = dict(os.environ)
+        for name in ("SDLC_INTENT_CHILD", "SDLC_RUNNER_TASK", "SDLC_INTENT"):
+            os.environ.pop(name, None)
+        os.environ["FAKE_MARKER"] = str(self.marker)
+
+    def tearDown(self) -> None:
+        # autopilot sets this process-wide on first import (intent imports it lazily); later tests rely on it
+        keep = {k: v for k, v in os.environ.items() if k == "NoDefaultCurrentDirectoryInExePath"}
+        os.environ.clear()
+        os.environ.update(self._env)
+        os.environ.update(keep)
+        self._tmp.cleanup()
+
+    def cfg(self, **overrides: object) -> dict:
+        return {**intent.DEFAULTS, "command": [sys.executable, str(self.fake)], "timeout_seconds": 10, **overrides}
+
+    def calls(self) -> int:
+        return len(self.marker.read_text(encoding="utf-8").splitlines()) if self.marker.exists() else 0
+
+
+class ClassifyTests(IntentTestCase):
+    def test_model_json_is_parsed_and_validated(self) -> None:
+        os.environ["FAKE_MODE"] = "ok"
+        result = intent.classify(LONG, "claude-code", self.cfg())
+        self.assertEqual(result["source"], "model")
+        self.assertEqual(result["intent"], "change-request")
+        self.assertEqual(result["confidence"], 0.62)
+        self.assertEqual(result["affects"], ["UC-004"])
+        self.assertEqual(result["questions"][0]["options"], ["Expenses", "Trips"])
+        self.assertEqual(self.calls(), 1)
+        call = json.loads(self.marker.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(call["child"], "1")
+        self.assertLess(call["chars"], 6000)  # instructions + hint + prompt stay small
+
+    def test_timeout_falls_back_to_rules(self) -> None:
+        os.environ["FAKE_MODE"] = "sleep"
+        started = time.monotonic()
+        result = intent.classify(LONG, "claude-code", self.cfg(timeout_seconds=1))
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertEqual(result["source"], "rules")
+        self.assertEqual(result["reason"], "timeout")
+        self.assertEqual(result["intent"], "change-request")
+
+    def test_garbage_and_error_fall_back_to_rules(self) -> None:
+        for mode in ("garbage", "error"):
+            os.environ["FAKE_MODE"] = mode
+            result = intent.classify("The login screen crashes with an error when I tap the button", "factory",
+                                     self.cfg())
+            self.assertEqual(result["source"], "rules", mode)
+            self.assertEqual(result["intent"], "bug-report", mode)
+
+    def test_missing_cli_falls_back_to_rules(self) -> None:
+        result = intent.classify("Czy możemy dodać logowanie przez Google do aplikacji?", "codex",
+                                 self.cfg(command=None, harness="no-such-harness"))
+        self.assertEqual(result["source"], "rules")
+        self.assertIn(result["intent"], ("new-requirement", "question"))
+
+    def test_rules_mark_vague_prompts_unclear(self) -> None:
+        result = intent.rules("zrób to tamto")
+        self.assertEqual(result["intent"], "unclear")
+        self.assertEqual(result["confidence"], 0.3)
+        self.assertTrue(result["questions"])
+
+    def test_validate_rejects_unknown_values(self) -> None:
+        result = intent.validate({"intent": "world-domination", "confidence": "high", "scope": "huge",
+                                  "questions": ["What?", {"q": ""}], "ambiguities": [None, "x"]}, "see REQ-012")
+        self.assertEqual(result["intent"], "unclear")
+        self.assertLessEqual(result["confidence"], 0.3)
+        self.assertEqual(result["scope"], "medium")
+        self.assertEqual(result["questions"], [{"q": "What?", "options": []}])
+        self.assertEqual(result["affects"], ["REQ-012"])
+
+    def test_skip_rules(self) -> None:
+        cfg = intent.load_config()
+        for prompt in ("continue", "dalej", "OK", "/sdlc-factory continue", "short one", ""):
+            self.assertIsNotNone(intent.skip_reason(prompt, cfg), prompt)
+        self.assertIsNone(intent.skip_reason(LONG, cfg))
+        os.environ["SDLC_INTENT_CHILD"] = "1"
+        self.assertEqual(intent.skip_reason(LONG, cfg), "child")
+        del os.environ["SDLC_INTENT_CHILD"]
+        os.environ["SDLC_RUNNER_TASK"] = "TASK-1"
+        self.assertEqual(intent.skip_reason(LONG, cfg), "child")
+
+    def test_block_stays_short(self) -> None:
+        result = intent.validate({"intent": "unclear", "summary": "s" * 500, "confidence": 0.2,
+                                  "ambiguities": ["a" * 300] * 6,
+                                  "questions": [{"q": "q" * 300, "options": ["o" * 100] * 6}] * 5,
+                                  "affects": [f"UC-{i:03d}" for i in range(20)]}, "")
+        result["source"] = "model"
+        block = intent.format_block(result)
+        self.assertLessEqual(len(block), intent.BLOCK_LIMIT)
+        self.assertIn("clarifying questions", block)
+        clear = intent.format_block({**result, "confidence": 0.9, "ambiguities": [], "intent": "instruction"})
+        self.assertIn("Then proceed.", clear)
+
+
+class HookTests(IntentTestCase):
+    """human_input.py end to end in a copy of the repository, so state and trace stay in the temporary folder."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.tmp / "repo"
+        shutil.copytree(REPO / "sdlc", self.root / "sdlc",
+                        ignore=shutil.ignore_patterns("__pycache__", "node_modules", ".venv", "dist"))
+        config = json.loads((REPO / "sdlc" / "intent.json").read_text(encoding="utf-8"))
+        config["command"] = [sys.executable, str(self.fake)]
+        (self.root / "sdlc" / "intent.json").write_text(json.dumps(config), encoding="utf-8")
+        os.environ["FAKE_MODE"] = "ok"
+        os.environ["SDLC_PLATFORM"] = "claude-code"
+
+    def run_py(self, tool: str, *args: str, stdin: str = "", env: dict | None = None) -> str:
+        p = subprocess.run([sys.executable, str(self.root / "sdlc" / "tools" / tool), *args], cwd=self.root,
+                           input=stdin, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                           env={**os.environ, **(env or {})})
+        return p.stdout + p.stderr
+
+    def prompt(self, text: str, env: dict | None = None) -> str:
+        return self.run_py("human_input.py", stdin=json.dumps({"prompt": text}), env=env)
+
+    def test_prompt_is_classified_and_traced_without_text(self) -> None:
+        out = self.prompt(LONG)
+        self.assertIn("Intent check (light model): change-request (confidence 0.62", out)
+        self.assertIn("1) Which report should export CSV? [Expenses / Trips]", out)
+        self.assertIn("sdlc-change-request", out)
+        trace = next((self.root / ".sdlc" / "intents").glob("*.jsonl")).read_text(encoding="utf-8")
+        entry = json.loads(trace.splitlines()[-1])
+        self.assertEqual((entry["intent"], entry["source"], entry["ambiguities"]), ("change-request", "model", 2))
+        self.assertEqual(entry["chars"], len(LONG))
+        self.assertNotIn("expense", trace.lower())
+
+    def test_recursion_and_runner_env_do_nothing(self) -> None:
+        for env in ({"SDLC_INTENT_CHILD": "1"}, {"SDLC_RUNNER_TASK": "TASK-007"}):
+            self.assertEqual(self.prompt(LONG, env=env).strip(), "")
+        self.assertEqual(self.calls(), 0)
+
+    def test_copilot_is_not_classified(self) -> None:
+        self.assertEqual(self.prompt(LONG, env={"SDLC_PLATFORM": "copilot"}).strip(), "")
+        self.assertEqual(self.calls(), 0)
+
+    def test_decision_lines_are_recorded_not_classified(self) -> None:
+        self.run_py("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration", "solo",
+                    "--skip-backlog")
+        out = self.prompt("Q-003: B, limit 50 per page in the export view")
+        self.assertIn("recorded answer to Q-003", out)
+        self.assertNotIn("Intent check", out)
+        self.assertEqual(self.calls(), 0)
+        out = self.prompt("Q-004: A\n" + LONG)
+        self.assertIn("recorded answer to Q-004", out)
+        self.assertNotIn("Intent check", out)  # a message that records a decision is not classified
+        self.assertEqual(self.calls(), 0)
+        self.assertIn("Intent check", self.prompt(LONG))
+        self.assertEqual(self.calls(), 1)
+
+    def test_failing_classifier_never_breaks_the_hook(self) -> None:
+        bad = self.root / "sdlc" / "intent.json"
+        bad.write_text(json.dumps({"command": ["no-such-program-xyz"], "platforms": ["claude-code"]}),
+                       encoding="utf-8")
+        out = self.prompt(LONG)
+        self.assertIn("Intent check (rules, no model answer): change-request", out)
+
+    def test_unreadable_config_uses_defaults(self) -> None:
+        bad = self.tmp / "intent.json"
+        bad.write_text("{not json", encoding="utf-8")
+        original = intent.CONFIG
+        intent.CONFIG = bad
+        try:
+            cfg = intent.load_config()
+        finally:
+            intent.CONFIG = original
+        self.assertEqual(cfg["timeout_seconds"], 15)
+        self.assertTrue(cfg["enabled"])
+
+
+class HarnessNoticeTests(unittest.TestCase):
+    def test_background_task_notices_are_not_classified(self) -> None:
+        cfg = {"enabled": True, "min_chars": 5}
+        notice = ("Background task completed.\ntask_id: 1aa0bcba-392d-4d90-ac96-42a89ea6ccb5\ntype: worker\n"
+                  "output: done, tests pass")
+        self.assertEqual(intent.skip_reason(notice, cfg), "harness")
+        self.assertEqual(intent.skip_reason("<system-reminder>x</system-reminder> plus text", cfg), "harness")
+        self.assertIsNone(intent.skip_reason("Dodaj eksport CSV do listy wydatków", cfg))
+
+
+if __name__ == "__main__":
+    unittest.main()

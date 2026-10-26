@@ -4,7 +4,7 @@
   platform_watch.py status [--max-age-days 90] [--strict]   print age per platform
   platform_watch.py touch <platform> [--note "..."]         record today as last-checked
 
-platform: claude-code | github-copilot | factory-droid
+platform: claude-code | openai-codex | github-copilot | factory-droid
 
 State lives in sdlc/platform-watch.json (tracked in git). This is factory-template metadata,
 not per-project runtime state, so it does not live under .sdlc/. The sdlc-platform-update
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "sdlc" / "platform-watch.json"
-PLATFORMS = ("claude-code", "github-copilot", "factory-droid")
+PLATFORMS = ("claude-code", "openai-codex", "github-copilot", "factory-droid")
 DEFAULT_MAX_AGE_DAYS = 90
 
 
@@ -36,7 +36,8 @@ def load() -> dict:
 
 def save(data: dict) -> None:
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    STATE.write_text(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8",
+                     newline="\n")
 
 
 def age_days(last_checked: str | None) -> int | None:

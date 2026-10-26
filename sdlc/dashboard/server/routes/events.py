@@ -1,4 +1,4 @@
-"""Agent activity from .sdlc/events/: sessions, running subagents, timeline, charts."""
+"""Agent activity from .sdlc/events/: sessions, running subagents, timeline, charts, harness switches."""
 from __future__ import annotations
 
 import datetime as dt
@@ -7,12 +7,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 
-from ..common import settings, tool
+from ..common import read_json, settings, tool
 from ..config import Settings
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 NO_SIGNAL_AFTER = dt.timedelta(minutes=30)
 STALE_AFTER = dt.timedelta(hours=4)
+AUTOPILOT_FRESH = dt.timedelta(hours=3)
 
 
 def parse_ts(ts: str) -> dt.datetime:
@@ -24,6 +25,27 @@ def parse_ts(ts: str) -> dt.datetime:
 
 def read(root: Path, since: str | None = None) -> list[dict]:
     return tool(root, "events").read_events(since)
+
+
+def harness(root: Path) -> dict:
+    """The harness working now or last and the switches between harnesses. Autopilot, when it runs, is the more
+    precise source for who works now; without it the events tell (manual switches, Droid, Codex, Copilot)."""
+    events = tool(root, "events")
+    log, malformed = events.scan_events()
+    try:
+        handoff = tool(root, "handoff").status()
+    except Exception:  # noqa: BLE001 - older projects have no handoff tool
+        handoff = {}
+    data = events.harness_activity(log, handoff)
+    pilot = read_json(root / ".sdlc" / "usage" / "autopilot.json")
+    pilot = pilot if isinstance(pilot, dict) else {}
+    name = events.normalize_platform(pilot.get("harness"))
+    running = pilot.get("state") == "running" and name in events.HARNESSES
+    if running and parse_ts(pilot.get("ts", "")) > dt.datetime.now(dt.timezone.utc) - AUTOPILOT_FRESH:
+        current = data["current"] or {"since": pilot["ts"]}
+        data["current"] = {**current, "platform": name, "label": events.HARNESS_LABELS[name], "state": "working",
+                           "last": max(pilot["ts"], current.get("last", "")), "source": "autopilot"}
+    return data | {"malformed": malformed, "handoff": handoff}
 
 
 def activity(events: list[dict], now: dt.datetime | None = None) -> dict:
@@ -107,4 +129,10 @@ def get_activity(s: Settings = Depends(settings)) -> dict:
 
 @router.get("/stats")
 def get_stats(days: int = 30, s: Settings = Depends(settings)) -> dict:
-    return stats(read(s.root), max(1, min(days, 365)))
+    log, malformed = tool(s.root, "events").scan_events()
+    return stats(log, max(1, min(days, 365))) | {"malformed": malformed}
+
+
+@router.get("/harness")
+def get_harness(s: Settings = Depends(settings)) -> dict:
+    return harness(s.root)

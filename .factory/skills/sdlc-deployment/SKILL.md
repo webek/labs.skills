@@ -24,7 +24,7 @@ Goal: a repeatable, automated path from `release/X.Y` to production in which the
 8. **Prove on TEST/staging**: a release candidate from `release/1.0` deployed by `build-release.yml`, smoke and MTS sample, rollback and backup restore tested once, data migration dry run; record results and the accepted commit SHA in the deployment plan. Run `python sdlc/tools/github_setup.py check`; drift → ask the admin to apply.
 9. **Review**: `security-auditor` (hardening, secrets, TLS, access, GitHub controls), `solution-architect` (matches architecture and cost).
 10. Run `sdlc-gate-review` for **G3**. Planned stop. Release tags, production approvals, and DNS changes are human actions.
-11. After G3 approval: the release manager runs the `release-tag` workflow with version `1.0.0` and the accepted SHA from `release/1.0`; it creates `v1.0.0` and the GitHub Release, and `deploy-production.yml` waits for the production approval. Verify smoke results, move `CHANGELOG.md` `[Unreleased]` to `[1.0.0]` through a PR to `main`, and update `docs/handover.md` and `releases.md`.
+11. After G3 approval: the release manager runs the `release-tag` workflow with version `1.0.0` and the accepted SHA from `release/1.0`; it creates `v1.0.0` and the GitHub Release, and `deploy-production.yml` waits for the production approval. Verify smoke results. Then, in a PR to `main` from a branch off `origin/main` after `git fetch --tags`, run `python sdlc/tools/changelog.py assemble --version 1.0.0 --ref v1.0.0` (moves the fragments that are in the tag's tree into `[1.0.0]`; fragments merged to `main` after the cut stay for the next release; step 6 of "Releases and tags" in `sdlc/standards/git.md`), and update `docs/handover.md` and `releases.md`.
 
 ## Done when
 

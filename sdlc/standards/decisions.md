@@ -41,4 +41,4 @@ File: `docs/03-architecture/adr/ADR-####-<slug>.md`, template in `.claude/skills
 - Asked: 2026-10-06 · Status: open | answered (<answer>, <who>, <date>)
 ```
 
-When answered, record the outcome as an ADR (if architectural) and remove the blocker from `.sdlc/state.json`.
+People answer in the chat (`Q-004: A`), in a decision file, or in the dashboard's Questions view, which saves drafts and hands them over together (`python sdlc/tools/questions.py`; drafts and hand-overs in `.sdlc/answers.json`). When answered, record the outcome as an ADR (if architectural), remove the blocker from `.sdlc/state.json`, and mark dashboard answers applied (`questions.py applied Q-004`).
