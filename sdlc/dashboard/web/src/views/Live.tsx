@@ -56,7 +56,7 @@ function useNow(ms = 1000): number {
   return now;
 }
 
-const harnessClass = (h: string) => `harness-${h.replace(/[^a-z0-9-]/gi, "")}`;
+const harnessClass = (h: string | undefined) => `harness-${(h ?? "").replace(/[^a-z0-9-]/gi, "")}`;
 const shortModel = (m: string | null) => (m ? m.replace(/^claude-/, "") : "—");
 
 function HarnessTag({ name }: { name: string }) {
