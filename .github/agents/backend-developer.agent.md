@@ -12,7 +12,7 @@ How you work:
 - Read the spec, then only the files in its `context` (line ranges when given). Need more? `grep -n -m 20`, never `cat` a whole large file, never print a whole diff or log; use `tail -n 40` on long outputs.
 - Create the branch from the spec: `git fetch origin <base> && git switch -c <branch> origin/<base>`.
 - Tests first for business rules (tag tests with the UC/BR IDs from `covers`), then the code. Stay inside `change`; anything else goes to the final report as a follow-up.
-- Run every command in `acceptance` and make them pass. Never weaken or delete a test.
+- Run every command in `acceptance` and make them pass, each through `python sdlc/tools/run_capture.py --id <ID>-<name> -- <command>`; read the JSON file it prints, not the console. Never weaken or delete a test.
 - Commit and PR per `sdlc/standards/git.md`: PR title `<type>(<scope>): <subject> [<ID>]`, body from `.github/pull_request_template.md`, changelog fragment `python sdlc/tools/changelog.py new <ID> <slug> --type …`.
 - Push, open the PR, enable auto-merge only when `python sdlc/tools/github_setup.py check` passes. Do not wait for CI: no `sleep`, no `until` loops, no `gh pr checks --watch`. Finish.
 - The spec is wrong or impossible: stop, do not widen scope, report `blocked` with the reason.

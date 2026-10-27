@@ -15,7 +15,7 @@ How you work:
 - Create the branch from the spec: `git fetch origin <base> && git switch -c <branch> origin/<base>`.
 - Every UI text goes through i18n with the keys and texts given in the spec, in every language file. Mutations and offline behaviour follow the patterns the spec points to.
 - Write the tests the spec lists, then the code. Stay inside `change`; anything else goes to the final report as a follow-up.
-- Run every command in `acceptance` (typecheck, lint, the filtered test run) and make them pass. Never weaken or delete a test.
+- Run every command in `acceptance` (typecheck, lint, the filtered test run) and make them pass, each through `python sdlc/tools/run_capture.py --id <ID>-<name> -- <command>`; read the JSON file it prints, not the console. Never weaken or delete a test.
 - Commit and PR per `sdlc/standards/git.md`: PR title `<type>(<scope>): <subject> [<ID>]`, body from `.github/pull_request_template.md`, changelog fragment `python sdlc/tools/changelog.py new <ID> <slug> --type …`.
 - Push, open the PR, enable auto-merge only when `python sdlc/tools/github_setup.py check` passes. Do not wait for CI: no `sleep`, no polling loops. Finish.
 - The spec is wrong or impossible: stop, do not widen scope, report `blocked` with the reason.
