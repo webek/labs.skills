@@ -290,6 +290,16 @@ Powstaje w projekcie klienta w checkpoincie `CP-001` (szablony w `.claude/skills
 
 Windows: `.\run.ps1 <komenda>`.
 
+### Przechwycone uruchomienia: `run_capture.py`
+
+Agenci nie strumieniują długich komend lokalnych (testy, lint, build) do sesji — każda tura ponownie je czyta i płaci tokenami. Odpalają je przez narzędzie i czytają mały plik-status JSON.
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `run_capture.py --id <nazwa> [--keep N] [--timeout SEK] -- <komenda...>` | A | Uruchamia komendę, całe wyjście pisze do logu, drukuje dokładnie dwie linie (status + plik wyniku). Status JSON: `success`, `status` (`ok`/`error`/`timeout`/`killed`), `exit`, liczniki testów sumowane po wszystkich rozpoznanych zestawach (pytest, unittest, Jest, Vitest, Maven/Surefire, dotnet, Go), `error_excerpt` (tylko przy błędzie: do 25 linii wyglądających na błąd, w formacie `L<linia>: <tekst>`), `summary_tail`, ścieżki `log`/`result_file` tego uruchomienia. Kod wyjścia: kod komendy; 124 po timeout, 127 gdy programu nie da się uruchomić. |
+
+Pliki (zawsze w głównym checkoucie, także z worktree subagenta): `.sdlc/runs/<id>-<UTC>.json` + `.log` — to uruchomienie; tę ścieżkę narzędzie drukuje i ten plik agent czyta zamiast konsoli (historia przycinana do `--keep` wpisów na id, domyślnie 20; rekordy runnera o pasującym ID pozostają nietknięte, a `spec.py`/`runner.py` pomijają rekordy `kind: capture`). Kopia najnowszego uruchomienia trafia do `.sdlc/runs/latest/<id>.json` + `.log` — dla ludzi i skryptów; równoległe sesje mogą ją podmienić. Pełny log agent otwiera tylko przy statusie innym niż `ok`, w ograniczonych zakresach wokół numerów z `error_excerpt`. Reguła dla agentów: [sdlc/standards/run-script.md](standards/run-script.md).
+
 ## 15. Workflowy GitHub Actions
 
 | Workflow | Kiedy | Co robi |

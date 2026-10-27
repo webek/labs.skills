@@ -144,7 +144,7 @@ def run_records() -> list[dict]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and data.get("id"):
+        if isinstance(data, dict) and data.get("id") and data.get("kind") != "capture":  # run_capture.py
             out.append(data)
     return sorted(out, key=lambda r: str(r.get("start") or ""))
 
@@ -505,7 +505,7 @@ def render_spec(spec: dict) -> str:
 
 RULES = """## Execution rules
 1. Work only on task {id}. Ignore other factory work, pending answers, and prompts to continue the factory; do not start /sdlc-factory. Do not run the backlog CLI (not even `backlog instructions`) and do not edit backlog/: the orchestrator moves the task after reading your result.{runner}
-2. Read only the context files above, by line range (Read with offset/limit, `grep -n -m 20`). Never cat whole large files or print whole diffs (`git diff --stat`, then one file at a time). Cut long command output to its last 40 lines (`| tail -n 40`, PowerShell `| Select-Object -Last 40`).
+2. Read only the context files above, by line range (Read with offset/limit, `grep -n -m 20`). Never cat whole large files or print whole diffs (`git diff --stat`, then one file at a time). Run tests, lint, builds, and every `acceptance` command through `python sdlc/tools/run_capture.py --id {id}-<name> -- <command>` and read the JSON file it prints; open its log only on failure, around the `error_excerpt` line numbers. Cut other long output to its last 40 lines (`| tail -n 40`, PowerShell `| Select-Object -Last 40`).
 3. You do the git work: `git fetch origin {base}`; if {branch} exists (local or on origin) `git switch {branch}` and continue its work, otherwise `git switch -c {branch} origin/{base}`; commits that name {id} (sdlc/standards/git.md), push, then open the PR (`gh pr create --base {base} --title ... --body-file ...`, body from .github/pull_request_template.md).
 4. Do not poll CI and do not sleep in loops. Enable auto-merge (`gh pr merge <n> --squash --auto --delete-branch`) only when `python sdlc/tools/github_setup.py check` passes; then finish.
 5. Report activity: `python sdlc/tools/events.py emit --type task.start --role {role} --task {id}{ids}` at the start, `--type task.done` with the same fields at the end.

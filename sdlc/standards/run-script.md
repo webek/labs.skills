@@ -28,3 +28,25 @@ Templates: `.claude/skills/sdlc-implementation/assets/run.sh` and `run.ps1`. The
 - Non-UI projects (libraries, CLIs, workers) implement the same commands; `dev` runs the CLI/worker with sample input.
 - Mobile: `dev` starts the backend and the bundler/emulator instructions; desktop: `dev` launches the app.
 - CI runs `./run.sh setup` and `./run.sh test` on a clean runner to prove the contract.
+
+## Captured runs for agents
+
+Agents never stream tests, lint, builds, or any other long local command into the conversation: every turn re-reads that output and burns tokens. They run it through `sdlc/tools/run_capture.py` and read a small JSON status instead:
+
+```bash
+python sdlc/tools/run_capture.py --id test -- ./run.sh test                    # Linux/macOS/Git Bash
+python sdlc/tools/run_capture.py --id lint -- pwsh -NoProfile -File run.ps1 lint   # Windows
+```
+
+The tool prints two lines (status and the result file) and writes:
+
+- `.sdlc/runs/<id>-<UTC yyyymmddTHHMMSS>.json` + `.log` — this run, the path the tool prints; history trimmed per id (`--keep`, default 20; `0` keeps all); next to the runner's records, so the dashboard lists these runs too (`spec.py` and `runner.py` skip them by `kind: capture`);
+- `.sdlc/runs/latest/<id>.json` + `.log` — a copy of the newest run of an id, for people and scripts. Parallel sessions (developer worktrees) share `.sdlc/runs/`, so another session may replace `latest/` between your run and your read.
+
+The JSON status carries `success`, `status` (`ok` | `error` | `timeout` | `killed`), `exit`, test counters summed over every recognized suite (pytest, unittest, Jest, Vitest, Maven/Surefire, dotnet, Go; `null` when none is recognized — then `success` and `summary_tail` decide), `error_excerpt` (only on failure: up to 25 lines that look like a failure, each `L<line>: <text>` with the log's line number), `summary_tail` (the last lines of the output), and the `log`/`result_file` paths of this run. Rules:
+
+- Run the command through `run_capture.py`, read the result file it printed, and decide from that file alone.
+- Open the full log only on failure, in bounded line ranges around the `error_excerpt` numbers — never whole-file.
+- The tool exits with the command's exit code (124 on timeout, 127 when the command cannot start), so plain exit-code checks keep working.
+- Use `--timeout SECONDS` for anything that must not run forever; on expiry the process tree is killed and the status says `timeout`.
+- Records always land in the main checkout's `.sdlc/runs/`, also when the tool is invoked from a subagent worktree.

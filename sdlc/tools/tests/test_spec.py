@@ -364,6 +364,16 @@ class SpecListReadyTests(ProjectCase):
             rows = {r["id"]: r for r in json.loads(self.tool("spec.py", "list", "--json")[1])}
             self.assertIn("runner.py run --retry --tasks TA-2", rows["TA-2"]["why"])
 
+    def test_captured_runs_are_not_runner_records(self) -> None:
+        self.backlog("TA-2")
+        self.spec("TA-2")
+        capture = {"id": "test-20260101T000000", "kind": "capture", "label": "test", "status": "ok",
+                   "start": "2026-01-01T00:00:00+00:00", "result_file": ".sdlc/runs/test-20260101T000000.json"}
+        self.write(".sdlc/runs/test-20260101T000000.json", json.dumps(capture))
+        code, out = self.tool("spec.py", "ready", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r["id"] for r in json.loads(out)], ["TA-2"])
+
 
 class BriefTests(ProjectCase):
     def test_brief_is_compact_and_complete(self) -> None:

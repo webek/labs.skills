@@ -1183,7 +1183,7 @@ class PresenceTests(ToolTestCase):
             for t in threads:
                 t.join()
             presence.save({"sessions": []})
-        self.assertEqual(len(sources), 5)
+        # Windows may refuse a concurrent replace once; save() retries with the same file, so count files, not calls
         self.assertEqual(len(set(sources)), 5, sources)
         self.assertTrue(all(name.startswith(f"active.{os.getpid()}.") for name in sources))
         with mock.patch.object(presence, "ACTIVE", self.root / "active.json"), \

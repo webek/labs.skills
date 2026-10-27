@@ -52,6 +52,7 @@ Everything else: decide, record an ADR, continue. When something is ready for a 
 Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **One task, one fresh session.** Implementation runs per task spec (`tasks/<ID>.yaml`, `sdlc/standards/task-spec.md`) in a new session (`sdlc/tools/runner.py`, started by a person, or a delegation with `spec.py brief <ID>` as the whole brief). Do not carry several items in one session.
 - **Read narrowly.** `grep -n -m 20` and line ranges instead of `cat`; never print whole files, diffs, or logs (`tail -n 40`); read `.sdlc/decisions-pending.md` by heading.
+- **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). It captures all output to `.sdlc/runs/` and prints the path of a compact JSON status (success, exit code, test counters, error excerpt with log line numbers). Read that printed file instead of console output; open the full log only on failure, in bounded ranges.
 - **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start.
 - **Small specs for cheap models.** `task-planner` (deep) does the thinking once; `light`/`standard` models implement. A spec that is too big or unclear goes back to the planner, not to a bigger model.
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
@@ -122,6 +123,7 @@ python sdlc/tools/flow.py show               # collaboration profile (team/solo)
 python sdlc/tools/github_setup.py check      # GitHub rulesets/environments match the profile (read-only)
 python sdlc/tools/sync_adapters.py           # regenerate .factory/ and .github/agents/ from .claude/ after editing skills/agents
 python sdlc/tools/platform_watch.py status   # how long since each platform (Claude/Copilot/Factory) was last audited
+python sdlc/tools/run_capture.py --id test -- ./run.sh test   # captured run: JSON status + full log in .sdlc/runs/, no console streaming
 ./run.sh setup | dev | test | lint | seed | reset | stop
 ```
 

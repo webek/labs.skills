@@ -165,7 +165,7 @@ class HookTests(IntentTestCase):
     def run_py(self, tool: str, *args: str, stdin: str = "", env: dict | None = None) -> str:
         p = subprocess.run([sys.executable, str(self.root / "sdlc" / "tools" / tool), *args], cwd=self.root,
                            input=stdin, capture_output=True, text=True, encoding="utf-8", timeout=60,
-                           env={**os.environ, **(env or {})})
+                           env={**os.environ, "PYTHONUTF8": "1", **(env or {})})  # as hook.sh/hook.ps1
         return p.stdout + p.stderr
 
     def prompt(self, text: str, env: dict | None = None) -> str:
