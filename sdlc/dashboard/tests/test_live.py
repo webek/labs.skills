@@ -30,6 +30,8 @@ def test_live_shows_presence_runs_and_events(client, repo) -> None:
         run_record(repo, "R-003", status="running", pid=2_000_000_000, start="2026-10-20T12:00:00+00:00", end=None)
         run_record(repo, "R-001")
         write(repo, ".sdlc/runs/not-json.json", "{")
+        write(repo, ".sdlc/runs/test-20261020T130000.json", json.dumps(
+            {"id": "test-20261020T130000", "kind": "capture", "status": "ok", "start": "2026-10-20T13:00:00+00:00"}))
         live = client.get("/api/live").json()
         assert [(p["harness"], p["session"], p["task"]) for p in live["presence"]] == [("codex", "c-1", "TASK-001")]
         assert [r["id"] for r in live["runs"]] == ["R-002"]

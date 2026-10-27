@@ -66,7 +66,7 @@ def load_run(root: Path, run_id: str) -> dict | None:
     if not RUN_ID.match(run_id):
         return None
     data = read_json(runs_dir(root) / f"{run_id}.json")
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("kind") == "capture":  # run_capture.py records are not harness runs
         return None
     return normalize_run({**data, "id": data.get("id") or run_id})
 
