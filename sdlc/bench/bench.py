@@ -157,6 +157,54 @@ def run_proc(cmd: list[str], cwd: Path, timeout_s: float, stdin: str | None = No
         return -9, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), True
 
 
+def usable_exe(path: str) -> bool:
+    """False for a Windows .exe that is not a real program (a broken npm install of Claude Code leaves a tiny
+    placeholder bin/claude.exe, which Windows reports as an "Unsupported 16-Bit Application")."""
+    p = Path(path)
+    if os.name != "nt":
+        return p.is_file()
+    if p.suffix.lower() == ".cmd":  # npm shim: check the program it starts
+        target = p.parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        return usable_exe(str(target)) if target.exists() else p.is_file()
+    if p.suffix.lower() != ".exe":
+        return p.is_file()
+    try:
+        with open(p, "rb") as f:
+            head = f.read(2)
+        return head == b"MZ" and p.stat().st_size > 1_000_000
+    except OSError:
+        return False
+
+
+_CLAUDE: list[str] = []
+
+
+def find_claude(cfg: dict) -> str:
+    """BENCH_CLAUDE, else the configured command on PATH, else the native installer's location; the first one that
+    is a real program and answers --version."""
+    if _CLAUDE:
+        return _CLAUDE[0]
+    command = cfg["claude"]["command"]
+    candidates = [os.environ.get("BENCH_CLAUDE"), command if Path(command).is_absolute() else shutil.which(command),
+                  str(Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude"))]
+    if os.name == "nt":
+        candidates += [shutil.which("claude.exe"), shutil.which("claude.cmd")]
+    tried = []
+    for c in dict.fromkeys(x for x in candidates if x):
+        if not usable_exe(c):
+            tried.append(f"{c} (not a usable program)")
+            continue
+        code, out, err, _ = run_proc([c, "--version"], Path.home(), 60)
+        if code == 0:
+            _CLAUDE.append(c)
+            return c
+        tried.append(f"{c} (--version exit {code})")
+    raise SystemExit("no working Claude Code found. Tried:\n  " + "\n  ".join(tried or ["nothing on PATH"])
+                     + "\nFix: reinstall Claude Code (native installer, or `npm install -g @anthropic-ai/claude-code` "
+                       "with scripts enabled), or set BENCH_CLAUDE / claude.command in bench.json to the full path "
+                       "of a working claude.exe.")
+
+
 def resolve(program: str) -> str:
     found = shutil.which(program)
     if not found:
@@ -245,7 +293,7 @@ class Rep:
         cfg_c = self.cfg["claude"]
         model = self.model(role) if role in ("planner", "coder") else self.cfg["models"][role]
         lim = self.cfg["limits"][limits_key]
-        exe = os.environ.get("BENCH_CLAUDE") or resolve(cfg_c["command"])
+        exe = find_claude(self.cfg)
         cmd = [exe, "-p", "--output-format", "json", "--model", model, "--max-turns", str(lim["max_turns"]),
                "--permission-mode", cfg_c["permission_mode"], *cfg_c.get("extra_args", [])]
         if cfg_c.get("disallowed_tools"):
@@ -847,7 +895,7 @@ def bench_dir(cfg: dict, name: str | None) -> Path:
 
 def preflight(cfg: dict) -> dict:
     env: dict = {"claude": None, "dotnet": None, "python": sys.version.split()[0], "factory_commit": None}
-    claude = os.environ.get("BENCH_CLAUDE") or shutil.which(cfg["claude"]["command"])
+    claude = find_claude(cfg)
     dotnet = os.environ.get("BENCH_DOTNET") or shutil.which(cfg["dotnet"]["command"])
     missing = [n for n, p in (("claude", claude), ("dotnet", dotnet), ("git", shutil.which("git"))) if not p]
     if missing:
