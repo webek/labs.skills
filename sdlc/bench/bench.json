@@ -1,0 +1,51 @@
+{
+  "$comment": "Model benchmark of the factory (sdlc/bench/README.md). Edit variants, reps, limits, and prices here. Prices are USD per million tokens and are used only to recompute cost from token counts; the cost reported by Claude Code itself is kept next to it. Models map short names to API model IDs passed to `claude --model`.",
+  "out_dir": "~/sdlc-bench",
+  "reps": 3,
+  "models": {
+    "fable": "claude-fable-5-2",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "haiku": "claude-haiku-5-5"
+  },
+  "prices": {
+    "claude-fable-5-2":  {"input": 8.0, "output": 40.0, "cache_write": 10.0,  "cache_read": 0.20},
+    "claude-opus-5-5":   {"input": 4.0, "output": 20.0, "cache_write": 5.0,   "cache_read": 0.20},
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_write": 2.5,   "cache_read": 0.20},
+    "claude-haiku-5-5":  {"input": 0.10, "output": 0.50, "cache_write": 0.125, "cache_read": 0.01}
+  },
+  "variants": [
+    {"name": "fable-opus",    "mode": "pipeline", "planner": "fable",  "coder": "opus",   "enabled": true,
+     "why": "Fable designs, plans and reviews; Opus 5.5 implements and fixes"},
+    {"name": "opus-opus",     "mode": "pipeline", "planner": "opus",   "coder": "opus",   "enabled": true,
+     "why": "Opus 5.5 everywhere: is Fable's planning worth its price?"},
+    {"name": "opus-sonnet",   "mode": "pipeline", "planner": "opus",   "coder": "sonnet", "enabled": true,
+     "why": "today's factory pattern: strong planner, cheaper implementer"},
+    {"name": "sonnet-sonnet", "mode": "pipeline", "planner": "sonnet", "coder": "sonnet", "enabled": false,
+     "why": "cheapest baseline; off: Sonnet is never used for analysis or planning"},
+    {"name": "opus-solo",     "mode": "solo",     "planner": "opus",   "coder": "opus",   "enabled": false,
+     "why": "no separate plan: one Opus session builds everything, then review and fix"}
+  ],
+  "claude": {
+    "command": "claude",
+    "permission_mode": "acceptEdits",
+    "allowed_tools": ["Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "TodoWrite",
+                      "Bash(dotnet:*)", "Bash(git:*)", "PowerShell(dotnet:*)", "PowerShell(git:*)"],
+    "review_tools": ["Read", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"],
+    "disallowed_tools": ["WebFetch", "WebSearch", "Task", "Agent"],
+    "extra_args": []
+  },
+  "limits": {
+    "design":     {"max_turns": 60,  "timeout_min": 30},
+    "implement":  {"max_turns": 90,  "timeout_min": 45},
+    "solo":       {"max_turns": 300, "timeout_min": 150},
+    "fix_build":  {"max_turns": 60,  "timeout_min": 30},
+    "review":     {"max_turns": 60,  "timeout_min": 30},
+    "fix_review": {"max_turns": 90,  "timeout_min": 45},
+    "judge":      {"max_turns": 50,  "timeout_min": 20}
+  },
+  "build_fix_attempts": 2,
+  "judge": {"enabled": true, "model": "fable"},
+  "dotnet": {"command": "dotnet", "timeout_min": 20, "startup_timeout_s": 90},
+  "allowed_packages": ["Microsoft.", "System.", "xunit", "coverlet.collector"]
+}
