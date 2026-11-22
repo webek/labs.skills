@@ -1,8 +1,18 @@
 # Benchmark modeli (Claude Code)
 
-Ta sama aplikacja budowana przez różne kombinacje modeli. Pytanie główne: czy **Fable 5.2 (analiza, projekt,
-review) + Opus 5.5 (kod)** wychodzi lepiej i taniej niż Opus wszędzie albo Opus (plan) + Sonnet (kod). Wariant
-Sonnet wszędzie jest w bench.json, ale wyłączony.
+Ta sama aplikacja budowana przez różne przydziały modeli do trzech ról: **plan** (analiza, projekt, zadania),
+**kod** (implementacja i poprawki), **review**. Punkt odniesienia to Opus 5.5 we wszystkich rolach; pozostałe warianty
+zmieniają jedną rolę naraz, więc każdy pokazuje, co daje (i ile kosztuje) inny model w tej roli:
+
+| Wariant | Plan | Kod | Review | Pytanie |
+|---|---|---|---|---|
+| `opus-opus` | Opus | Opus | Opus | punkt odniesienia |
+| `fable-plan` | Fable | Opus | Opus | czy Fable jako planista się opłaca? |
+| `fable-review` | Opus | Opus | Fable | czy Fable jako reviewer się opłaca? |
+| `fable-opus` | Fable | Opus | Fable | obie role naraz |
+| `opus-sonnet` | Opus | Sonnet | Opus | czy Sonnet wystarczy do kodu? |
+
+`sonnet-sonnet` i `opus-solo` są w bench.json, ale wyłączone.
 
 ## Zadania
 
@@ -20,8 +30,8 @@ Wymagania: Claude Code (natywny instalator), .NET 10 SDK, `git`, Python 3.10+.
 
 ```bash
 python sdlc/bench/bench.py selftest                                   # ~1 min, bez modeli: oba zestawy testów
-python sdlc/bench/bench.py run --name v2 --variants fable-opus,opus-opus --reps 1
-python sdlc/bench/bench.py run --name v2 --variants fable-opus,opus-opus --reps 3   # dobudowuje powtórzenia
+python sdlc/bench/bench.py run --name v2 --reps 1    # wszystkie włączone warianty, po jednym razie
+python sdlc/bench/bench.py run --name v2 --reps 3    # ta sama nazwa: dobudowuje powtórzenia 2 i 3
 python sdlc/bench/bench.py report v2                                  # raport (md + html)
 python sdlc/bench/bench.py report baseline v2                         # zestawienie z przebiegiem v1
 python sdlc/bench/bench.py status v2                                  # co gotowe, co zostało
@@ -51,13 +61,13 @@ compare-<a>-vs-<b>/report.*                 zestawienie przebiegów
 
 ## Przebieg jednego powtórzenia
 
-Wariant `pipeline` (planista / koder z bench.json):
+Wariant `pipeline` (role z bench.json):
 
 1. **design** (planista): `docs/design.md` + zadania `tasks/T0n.yaml` (v2: 4–10, v1: 3–8). Zły format: jedna
    sesja poprawkowa; dalej zły: koder buduje całość w jednej sesji (odnotowane w `notes`).
 2. **implement** (koder): każde zadanie w świeżej sesji. Po sesji benchmark sam uruchamia `dotnet build` i
    `dotnet test`; czerwone: sesja `fix_build` z końcówką błędów (maks. 2, liczone jako poprawki).
-3. **review** (planista, tylko odczyt): uwagi `blocker/major/minor` w JSON.
+3. **review** (reviewer, tylko odczyt): uwagi `blocker/major/minor` w JSON.
 4. **fix_review** (koder): gdy są blocker/major; potem znów build i testy.
 5. **ocena** (bez modeli): build Release, ukryte testy, własne testy i pokrycie, analizatory Roslyn, metryki kodu,
    pakiety, statystyki git.
@@ -84,7 +94,8 @@ którym wariancie. Różnica mniejsza niż rozrzut między powtórzeniami to szu
 
 Przebieg v1 (3 warianty × 3 powtórzenia) kosztował w przeliczeniu na API 69 USD budowy + 7,5 USD sędziego;
 aplikacja kosztowała 5–11,5 USD. Zadanie v2 jest kilka razy większe: licz się z 2–4 h i rzędem 15–40 USD na jedno
-powtórzenie. Dlatego najpierw `--reps 1` i tylko dwa warianty, o które pytasz (`fable-opus,opus-opus`).
+powtórzenie. Pięć wariantów to więc 10–20 h i rząd 100–200 USD na rundę powtórzeń; pełne 3 powtórzenia to
+30–60 h. Dlatego najpierw `--reps 1`.
 
 ## Zmiany
 

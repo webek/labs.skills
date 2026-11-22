@@ -132,6 +132,9 @@ class BenchEndToEnd(unittest.TestCase):
         self.assertEqual([s["stage"] for s in m["sessions"]][:2], ["design", "implement"])
         self.assertEqual(m["sessions"][0]["model"], "claude-fable-5-2")
         self.assertEqual(m["sessions"][1]["model"], "claude-opus-5-5")
+        review = [s for s in m["sessions"] if s["stage"] == "review"][0]
+        self.assertEqual(review["model"], "claude-fable-5-2")
+        self.assertEqual(m["reviewer"], "claude-fable-5-2")
         self.assertEqual(m["quality"]["own_tests"]["total"], 5)
         self.assertEqual(m["quality"]["warnings"]["complexity"]["CA1502"], 1)
         self.assertEqual(m["quality"]["warnings"]["important"], 1)
@@ -176,6 +179,20 @@ class BenchUnits(unittest.TestCase):
         self.assertEqual(self.bench.load_task("stayengine")["app_env"], {"APP_TEST_CLOCK": "1"})
         with self.assertRaises(SystemExit):
             self.bench.load_task("nope")
+
+    def test_reviewer_role(self):
+        cfg = json.loads((ROOT / "sdlc" / "bench" / "bench.json").read_text())
+        task = self.bench.load_task("stayengine")
+        variants = {v["name"]: v for v in cfg["variants"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            def models(name):
+                rep = self.bench.Rep(cfg, task, Path(tmp), variants[name], 1, judge=False)
+                return [rep.model(r) for r in ("planner", "coder", "reviewer")]
+            self.assertEqual(models("fable-plan"), ["claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-5"])
+            self.assertEqual(models("fable-review"), ["claude-opus-5-5", "claude-opus-5-5", "claude-fable-5-2"])
+            legacy = {k: v for k, v in variants["fable-opus"].items() if k != "reviewer"}
+            rep = self.bench.Rep(cfg, task, Path(tmp), legacy, 1, judge=False)
+            self.assertEqual(rep.model("reviewer"), "claude-fable-5-2")  # defaults to the planner
 
     def test_extract_json_from_fenced_reply(self):
         text = 'Sure.\n```json\n{"findings": [{"severity": "blocker", "file": "a"}]}\n```\nBye {x}'

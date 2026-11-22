@@ -302,13 +302,15 @@ class Rep:
         self.last_text = ""
 
     def model(self, role: str) -> str:
-        return self.cfg["models"][self.variant[role]]
+        """planner (design), coder (implement, fixes), reviewer (review; defaults to the planner)."""
+        key = self.variant.get(role) or (self.variant["planner"] if role == "reviewer" else None)
+        return self.cfg["models"][key]
 
     # ---------- sessions ----------
     def session(self, stage: str, role: str, text: str, limits_key: str, tools: list[str] | None = None,
                 cwd: Path | None = None, task: str | None = None) -> dict:
         cfg_c = self.cfg["claude"]
-        model = self.model(role) if role in ("planner", "coder") else self.cfg["models"][role]
+        model = self.model(role) if role in ("planner", "coder", "reviewer") else self.cfg["models"][role]
         lim = self.limits[limits_key]
         exe = find_claude(self.cfg)
         cmd = [exe, "-p", "--output-format", "json", "--model", model, "--max-turns", str(lim["max_turns"]),
@@ -437,7 +439,7 @@ class Rep:
 
     def review_and_fix(self) -> None:
         note = " and the design `docs/design.md`" if (self.ws / "docs" / "design.md").exists() else ""
-        self.session("review", "planner", prompt("review", design_note=note), "review",
+        self.session("review", "reviewer", prompt("review", design_note=note), "review",
                            tools=self.cfg["claude"]["review_tools"])
         findings = extract_json(self.last_text, "findings")
         findings = [f for f in (findings or {}).get("findings", []) if isinstance(f, dict)]
@@ -459,7 +461,8 @@ class Rep:
         started = time.time()
         self.prepare()
         metrics = {"task": self.task["name"], "variant": self.variant["name"], "rep": self.rep, "mode": self.variant.get("mode", "pipeline"),
-                   "planner": self.model("planner"), "coder": self.model("coder"), "started": now_iso(),
+                   "planner": self.model("planner"), "coder": self.model("coder"),
+                   "reviewer": self.model("reviewer"), "started": now_iso(),
                    "complete": False}
         write_json(self.dir / "metrics.json", metrics)
         try:
@@ -1097,7 +1100,8 @@ def summarize(reps: list[dict]) -> dict:
                  for m in reps]
     tokens_out = [sum(u["output"] for u in m["totals"]["by_model"].values()) for m in reps]
     judge = [((m.get("judge") or {}).get("overall")) for m in reps]
-    s = {"reps": len(reps), "planner": reps[0]["planner"], "coder": reps[0]["coder"], "mode": reps[0]["mode"],
+    s = {"reps": len(reps), "planner": reps[0]["planner"], "coder": reps[0]["coder"],
+         "reviewer": reps[0].get("reviewer") or reps[0]["planner"], "mode": reps[0]["mode"],
          "hidden": mean(hidden), "hidden_range": spread(hidden), "security": mean(sec_pct), "cost": mean(cost),
          "cost_range": spread(cost), "cost_cli": mean(q("totals.cost_cli")), "tokens_in": mean(tokens_in),
          "tokens_out": mean(tokens_out), "turns": mean(q("totals.turns")), "minutes": mean(
@@ -1157,17 +1161,30 @@ def verdict(summary: dict[str, dict]) -> list[str]:
              f"${fmt(ok[best_q]['cost'], 2)} za aplikację).",
              f"- Najtaniej: **{cheapest}** (${fmt(ok[cheapest]['cost'], 2)}, {fmt(ok[cheapest]['hidden'])}%).",
              f"- Najlepszy stosunek jakości do ceny: **{best_v}** ({fmt(ok[best_v]['value'], 1)} pkt/$)."]
-    if "fable-opus" in ok and "opus-opus" in ok:
-        f, o = ok["fable-opus"], ok["opus-opus"]
-        dq, dc = f["hidden"] - o["hidden"], (f["cost"] or 0) - (o["cost"] or 0)
-        lo_f, hi_f = f["hidden_range"]
-        lo_o, hi_o = o["hidden_range"]
-        overlap = lo_f is not None and lo_o is not None and not (lo_f > hi_o or lo_o > hi_f)
-        lines.append(f"- Fable jako planista vs Opus: jakość {dq:+.1f} pkt, koszt {dc:+.2f} $ na aplikację"
-                     + (" (zakresy powtórzeń się nakładają: różnica jakości w granicach szumu)." if overlap else "."))
+    base = "opus-opus"
+    if base in ok:
+        o = ok[base]
+        lines.append(f"- Względem {base} (Opus w każdej roli):")
+        for k in sorted(ok):
+            if k == base:
+                continue
+            f = ok[k]
+            dq, dc = f["hidden"] - o["hidden"], (f["cost"] or 0) - (o["cost"] or 0)
+            lo_f, hi_f = f["hidden_range"]
+            lo_o, hi_o = o["hidden_range"]
+            overlap = lo_f is not None and lo_o is not None and not (lo_f > hi_o or lo_o > hi_f)
+            pct = f" ({100 * dc / o['cost']:+.0f}%)" if o.get("cost") else ""
+            fixes = (f["build_fixes"] or 0) - (o["build_fixes"] or 0)
+            lines.append(f"  - **{k}** ({role_label(f)}): jakość {dq:+.1f} pkt, koszt {dc:+.2f} ${pct}, "
+                         f"poprawki builda {fixes:+.1f}"
+                         + ("; różnica jakości w granicach rozrzutu powtórzeń" if overlap else "") + ".")
     if any(v["reps"] < 3 for v in ok.values()):
         lines.append("- Uwaga: mniej niż 3 powtórzenia w części wariantów; różnice kilku punktów to jeszcze szum.")
     return lines
+
+
+def role_label(s: dict) -> str:
+    return f"plan {short(s['planner'])}, kod {short(s['coder'])}, review {short(s['reviewer'])}"
 
 
 def write_report(cfg: dict, dirs: list[Path]) -> tuple[Path, Path]:
@@ -1179,12 +1196,12 @@ def write_report(cfg: dict, dirs: list[Path]) -> tuple[Path, Path]:
         front = pareto(summary)
         mf = read_json(Path(cfg["out_dir"]) / name / "manifest.json") or {}
         md += [f"## {name} (zadanie: {mf.get('task_title') or manifest_task(mf) or '?'})", "", *verdict(summary), ""]
-        md += ["| Wariant | Plan / kod | Powt. | Ukryte testy % | Bezpiecz. % | Koszt $ | Pkt/$ | Tokeny wej. (z cache) / wyj. (tys.) |"
+        md += ["| Wariant | Plan / kod / review | Powt. | Ukryte testy % | Bezpiecz. % | Koszt $ | Pkt/$ | Tokeny wej. (z cache) / wyj. (tys.) |"
                " Tury | Min | Poprawki builda | Blocker+major z review | Front Pareto |",
                "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for k, s in sorted(summary.items(), key=lambda kv: -(kv[1]["hidden"] or 0)):
             lo, hi = s["hidden_range"]
-            md.append(f"| {k} | {short(s['planner'])} / {short(s['coder'])} | {s['reps']} | {fmt(s['hidden'])} "
+            md.append(f"| {k} | {short(s['planner'])} / {short(s['coder'])} / {short(s['reviewer'])} | {s['reps']} | {fmt(s['hidden'])} "
                       f"({fmt(lo)}–{fmt(hi)}) | {fmt(s['security'], 0)} | {fmt(s['cost'], 2)} | {fmt(s['value'], 1)} | "
                       f"{fmt((s['tokens_in'] or 0) / 1000, 0)} / {fmt((s['tokens_out'] or 0) / 1000, 0)} | "
                       f"{fmt(s['turns'], 0)} | {fmt(s['minutes'], 0)} | {fmt(s['build_fixes'])} | "

@@ -16,16 +16,20 @@
     "claude-haiku-5-5":  {"input": 0.10, "output": 0.50, "cache_write": 0.125, "cache_read": 0.01}
   },
   "variants": [
-    {"name": "fable-opus",    "mode": "pipeline", "planner": "fable",  "coder": "opus",   "enabled": true,
-     "why": "Fable designs, plans and reviews; Opus 5.5 implements and fixes"},
-    {"name": "opus-opus",     "mode": "pipeline", "planner": "opus",   "coder": "opus",   "enabled": true,
-     "why": "Opus 5.5 everywhere: is Fable's planning worth its price?"},
-    {"name": "opus-sonnet",   "mode": "pipeline", "planner": "opus",   "coder": "sonnet", "enabled": true,
-     "why": "today's factory pattern: strong planner, cheaper implementer"},
-    {"name": "sonnet-sonnet", "mode": "pipeline", "planner": "sonnet", "coder": "sonnet", "enabled": false,
-     "why": "cheapest baseline; off: Sonnet is never used for analysis or planning"},
-    {"name": "opus-solo",     "mode": "solo",     "planner": "opus",   "coder": "opus",   "enabled": false,
-     "why": "no separate plan: one Opus session builds everything, then review and fix"}
+    {"name": "fable-opus",    "mode": "pipeline", "planner": "fable",  "coder": "opus",   "reviewer": "fable",
+     "enabled": true, "why": "Fable designs, plans and reviews; Opus 5.5 implements and fixes"},
+    {"name": "opus-opus",     "mode": "pipeline", "planner": "opus",   "coder": "opus",   "reviewer": "opus",
+     "enabled": true, "why": "baseline: Opus 5.5 in every role"},
+    {"name": "fable-plan",    "mode": "pipeline", "planner": "fable",  "coder": "opus",   "reviewer": "opus",
+     "enabled": true, "why": "isolates the value of Fable as planner (review stays on Opus)"},
+    {"name": "fable-review",  "mode": "pipeline", "planner": "opus",   "coder": "opus",   "reviewer": "fable",
+     "enabled": true, "why": "isolates the value of Fable as reviewer (plan stays on Opus)"},
+    {"name": "opus-sonnet",   "mode": "pipeline", "planner": "opus",   "coder": "sonnet", "reviewer": "opus",
+     "enabled": true, "why": "is Sonnet 5.5 good enough as the implementer under an Opus plan and review?"},
+    {"name": "sonnet-sonnet", "mode": "pipeline", "planner": "sonnet", "coder": "sonnet", "reviewer": "sonnet",
+     "enabled": false, "why": "cheapest baseline; off: Sonnet is never used for analysis or planning"},
+    {"name": "opus-solo",     "mode": "solo",     "planner": "opus",   "coder": "opus",   "reviewer": "opus",
+     "enabled": false, "why": "no separate plan: one Opus session builds everything, then review and fix"}
   ],
   "claude": {
     "command": "claude",
