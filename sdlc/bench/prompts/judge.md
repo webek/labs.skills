@@ -4,10 +4,10 @@ do not edit anything.
 
 Grade each criterion from 1 (poor) to 10 (excellent), judging only what you read:
 
-- `correctness`: does the code implement the brief's rules and contract exactly (pricing and rounding, overlap,
-  daily limit, cancellation fee, authorization, import, report, error codes)?
+- `correctness`: does the code implement every rule and the contract of the brief exactly (including rounding,
+  time handling, check order, error codes)?
 - `security`: authentication, authorization, hiding other members' data, input validation, safe SQL.
-- `robustness`: concurrent bookings of one slot, persistence, error handling.
+- `robustness`: simultaneous requests, persistence, error handling.
 - `simplicity`: the smallest design that meets the brief; small methods; no speculative abstractions or duplication.
 - `readability`: naming, structure, consistency.
 - `tests`: business rules covered by meaningful tests.

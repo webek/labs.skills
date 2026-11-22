@@ -100,7 +100,7 @@ class BenchEndToEnd(unittest.TestCase):
         cfg["out_dir"] = str(tmp / "out")
         cfg["reps"] = 1
         (tmp / "bench.json").write_text(json.dumps(cfg))
-        ref = ROOT / "sdlc" / "bench" / "hidden" / "reference_app.py"
+        ref = ROOT / "sdlc" / "bench" / "tasks" / "deskbooking" / "hidden" / "reference_app.py"
         cls.env = {"BENCH_CONFIG": str(tmp / "bench.json"), "BENCH_CLAUDE": str(tmp / "claude"),
                    "BENCH_DOTNET": str(tmp / "dotnet"),
                    "BENCH_APP_CMD": "\x1f".join([sys.executable, str(ref), "--port", "{port}", "--db", "{db}"])}
@@ -122,7 +122,7 @@ class BenchEndToEnd(unittest.TestCase):
             os.environ.update(old)
 
     def test_run_resume_and_report(self):
-        bench, code = self.run_bench("run", "--name", "t1", "--variants", "fable-opus,opus-sonnet")
+        bench, code = self.run_bench("run", "--name", "t1", "--task", "deskbooking", "--variants", "fable-opus,opus-sonnet")
         self.assertEqual(code, 0)
         m = json.loads((self.out / "t1" / "fable-opus" / "rep-1" / "metrics.json").read_text())
         self.assertTrue(m["complete"])
@@ -134,15 +134,20 @@ class BenchEndToEnd(unittest.TestCase):
         self.assertEqual(m["sessions"][1]["model"], "claude-opus-5-5")
         self.assertEqual(m["quality"]["own_tests"]["total"], 5)
         self.assertEqual(m["quality"]["warnings"]["complexity"]["CA1502"], 1)
+        self.assertEqual(m["quality"]["warnings"]["important"], 1)
+        self.assertEqual(m["task"], "deskbooking")
         self.assertNotIn("judge", m["totals"]["by_stage"])
         self.assertGreater(m["totals"]["cost_calc"], 0)
         report = (self.out / "t1" / "report.md").read_text()
         self.assertIn("fable-opus", report)
         _, code = self.run_bench("run", "--name", "t1", "--variants", "fable-opus,opus-sonnet")
         self.assertEqual(code, 0)  # resume: nothing left to run
+        with self.assertRaises(SystemExit):  # a run keeps its task
+            self.run_bench("run", "--name", "t1", "--task", "stayengine", "--variants", "fable-opus")
 
     def test_usage_limit_stops_and_resumes(self):
-        _, code = self.run_bench("run", "--name", "t2", "--variants", "opus-opus", extra={"FAKE_LIMIT": "1"})
+        _, code = self.run_bench("run", "--name", "t2", "--task", "deskbooking", "--variants", "opus-opus",
+                                 extra={"FAKE_LIMIT": "1"})
         self.assertEqual(code, 1)
         m = json.loads((self.out / "t2" / "opus-opus" / "rep-1" / "metrics.json").read_text())
         self.assertFalse(m["complete"])
@@ -150,9 +155,27 @@ class BenchEndToEnd(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+class BenchSelftest(unittest.TestCase):
+    def test_hidden_suites_pass_reference_and_catch_seeded_bugs(self):
+        bench = load_bench()
+        for task in ("deskbooking", "stayengine"):
+            with self.subTest(task=task):
+                self.assertEqual(bench.main(["selftest", "--task", task]), 0)
+
+
 class BenchUnits(unittest.TestCase):
     def setUp(self):
         self.bench = load_bench()
+
+    def test_tasks_load(self):
+        for name in ("deskbooking", "stayengine"):
+            task = self.bench.load_task(name)
+            self.assertTrue(task["brief"].exists())
+            self.assertTrue((task["hidden"] / "acceptance.py").exists())
+            self.assertTrue(task["project"].startswith("src/"))
+        self.assertEqual(self.bench.load_task("stayengine")["app_env"], {"APP_TEST_CLOCK": "1"})
+        with self.assertRaises(SystemExit):
+            self.bench.load_task("nope")
 
     def test_extract_json_from_fenced_reply(self):
         text = 'Sure.\n```json\n{"findings": [{"severity": "blocker", "file": "a"}]}\n```\nBye {x}'

@@ -7,14 +7,13 @@ Produce the two outputs below, then stop. Do not write application code or tests
    - solution and project layout (the brief fixes the solution file, the web project path, and the test location);
    - components and their responsibilities;
    - data model and SQLite schema;
-   - how each business rule is enforced: pricing and rounding, overlap and the guarantee for simultaneous requests,
-     daily limit, cancellation and fee, authorization (including hiding other members' bookings), CSV import,
-     revenue report;
+   - how each business rule of the brief is enforced (list them all), including time and time-zone handling,
+     rounding, guarantees for simultaneous requests, and authorization;
    - error handling and the mapping to the brief's error codes;
    - test strategy.
    Prefer the simplest design that meets the brief and name what you deliberately leave out.
 
-2. `tasks/T01.yaml`, `tasks/T02.yaml`, ...: between 3 and 8 implementation tasks in execution order. Each task is one
+2. `tasks/T01.yaml`, `tasks/T02.yaml`, ...: between {tasks_min} and {tasks_max} implementation tasks in execution order. Each task is one
    coherent slice that leaves `dotnet build` and `dotnet test` green. Every rule and endpoint of the brief belongs to
    exactly one task. The first task creates the solution, the projects, `GET /health`, storage, and authentication.
    Each task file uses exactly this format:

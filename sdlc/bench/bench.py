@@ -37,15 +37,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 CONFIG = Path(os.environ.get("BENCH_CONFIG") or HERE / "bench.json")
 PROMPTS = HERE / "prompts"
-HIDDEN = HERE / "hidden"
+TASKS = HERE / "tasks"
 PRINT_LOCK = threading.Lock()
 LIMIT_RE = re.compile(r"usage limit|rate.?limit|limit reached|out of (extra )?usage|credit balance|quota",
                       re.IGNORECASE)
-PROJECT = "src/DeskBooking.Api"
 # no lingering MSBuild nodes or build servers that would lock files of a finished repetition
 DOTNET_ENV = {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "MSBUILDDISABLENODEREUSE": "1",
               "DOTNET_CLI_USE_MSBUILD_SERVER": "0", "UseSharedCompilation": "false"}
-DLL = "DeskBooking.Api.dll"
 
 try:
     sys.stdout.reconfigure(errors="replace")
@@ -157,6 +155,25 @@ def run_proc(cmd: list[str], cwd: Path, timeout_s: float, stdin: str | None = No
         return -9, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), True
 
 
+def load_task(name: str) -> dict:
+    """tasks/<name>/: brief.md (given to the agents), hidden/ (acceptance suite and reference), task.json."""
+    root = TASKS / name
+    if not (root / "task.json").exists():
+        known = ", ".join(sorted(p.name for p in TASKS.iterdir() if (p / "task.json").exists()))
+        raise SystemExit(f"unknown task '{name}' (known: {known})")
+    task = json.loads((root / "task.json").read_text(encoding="utf-8"))
+    task.update({"name": name, "dir": root, "brief": root / "brief.md", "hidden": root / "hidden"})
+    task.setdefault("app_env", {})
+    task.setdefault("limits", {})
+    task.setdefault("tasks_min", 3)
+    task.setdefault("tasks_max", 8)
+    return task
+
+
+def task_limits(cfg: dict, task: dict) -> dict:
+    return {**cfg["limits"], **task.get("limits", {})}
+
+
 def usable_exe(path: str) -> bool:
     """False for a Windows .exe that is not a real program (a broken npm install of Claude Code leaves a tiny
     placeholder bin/claude.exe, which Windows reports as an "Unsupported 16-Bit Application")."""
@@ -194,15 +211,14 @@ def find_claude(cfg: dict) -> str:
         if not usable_exe(c):
             tried.append(f"{c} (not a usable program)")
             continue
-        code, out, err, _ = run_proc([c, "--version"], Path.home(), 60)
+        code, _out, _err, _ = run_proc([c, "--version"], Path.home(), 60)
         if code == 0:
             _CLAUDE.append(c)
             return c
         tried.append(f"{c} (--version exit {code})")
     raise SystemExit("no working Claude Code found. Tried:\n  " + "\n  ".join(tried or ["nothing on PATH"])
-                     + "\nFix: reinstall Claude Code (native installer, or `npm install -g @anthropic-ai/claude-code` "
-                       "with scripts enabled), or set BENCH_CLAUDE / claude.command in bench.json to the full path "
-                       "of a working claude.exe.")
+                     + "\nFix: install Claude Code (irm https://claude.ai/install.ps1 | iex), or set BENCH_CLAUDE / "
+                       "claude.command in bench.json to the full path of a working claude.exe.")
 
 
 def resolve(program: str) -> str:
@@ -270,8 +286,9 @@ def parse_result(stdout: str) -> dict:
 class Rep:
     """One repetition of one variant: its folders, session log, and counters."""
 
-    def __init__(self, cfg: dict, bench_dir: Path, variant: dict, rep: int, judge: bool):
-        self.cfg, self.variant, self.rep, self.judge = cfg, variant, rep, judge
+    def __init__(self, cfg: dict, task: dict, bench_dir: Path, variant: dict, rep: int, judge: bool):
+        self.cfg, self.task, self.variant, self.rep, self.judge = cfg, task, variant, rep, judge
+        self.limits = task_limits(cfg, task)
         self.dir = bench_dir / variant["name"] / f"rep-{rep}"
         self.ws = self.dir / "workspace"
         self.sessions_dir = self.dir / "sessions"
@@ -292,7 +309,7 @@ class Rep:
                 cwd: Path | None = None, task: str | None = None) -> dict:
         cfg_c = self.cfg["claude"]
         model = self.model(role) if role in ("planner", "coder") else self.cfg["models"][role]
-        lim = self.cfg["limits"][limits_key]
+        lim = self.limits[limits_key]
         exe = find_claude(self.cfg)
         cmd = [exe, "-p", "--output-format", "json", "--model", model, "--max-turns", str(lim["max_turns"]),
                "--permission-mode", cfg_c["permission_mode"], *cfg_c.get("extra_args", [])]
@@ -362,7 +379,7 @@ class Rep:
     def prepare(self) -> None:
         remove_tree(self.dir)
         (self.ws / "docs").mkdir(parents=True)
-        shutil.copy(HERE / "brief.md", self.ws / "docs" / "brief.md")
+        shutil.copy(self.task["brief"], self.ws / "docs" / "brief.md")
         (self.ws / ".gitignore").write_text("bin/\nobj/\n*.db\n*.db-*\nTestResults/\n.vs/\n*.user\n", encoding="utf-8")
         (self.ws / "CLAUDE.md").write_text(
             "Client brief and contract: docs/brief.md. Code, identifiers, and commit messages in English.\n",
@@ -393,16 +410,17 @@ class Rep:
         self.review_and_fix()
 
     def design(self) -> list[tuple[Path, dict]]:
-        self.session("design", "planner", prompt("design"), "design")
-        tasks, errors = load_tasks(self.ws)
+        lo, hi = self.task["tasks_min"], self.task["tasks_max"]
+        self.session("design", "planner", prompt("design", tasks_min=lo, tasks_max=hi), "design")
+        tasks, errors = load_tasks(self.ws, lo, hi)
         if errors:
             self.corrections["design_fixes"] += 1
             self.session("design_fix", "planner",
                          "The task files under tasks/ do not follow the required format:\n- " + "\n- ".join(errors)
                          + "\n\nCorrect them (format in your previous instructions: id, title, goal, change, "
-                           "acceptance are required), keep 3 to 8 tasks, then `git add -A` and "
+                           f"acceptance are required), keep {lo} to {hi} tasks, then `git add -A` and "
                            "`git commit -m \"design: fix task specs\"`.", "design")
-            tasks, errors = load_tasks(self.ws)
+            tasks, errors = load_tasks(self.ws, lo, hi)
         if errors:
             self.notes.append("task plan still invalid: " + "; ".join(errors[:5]))
             return []
@@ -440,7 +458,7 @@ class Rep:
     def run(self) -> dict:
         started = time.time()
         self.prepare()
-        metrics = {"variant": self.variant["name"], "rep": self.rep, "mode": self.variant.get("mode", "pipeline"),
+        metrics = {"task": self.task["name"], "variant": self.variant["name"], "rep": self.rep, "mode": self.variant.get("mode", "pipeline"),
                    "planner": self.model("planner"), "coder": self.model("coder"), "started": now_iso(),
                    "complete": False}
         write_json(self.dir / "metrics.json", metrics)
@@ -451,7 +469,7 @@ class Rep:
             metrics["sessions"] = self.sessions
             metrics["corrections"] = self.corrections
             write_json(self.dir / "metrics.json", metrics)
-        metrics["quality"] = score(self.cfg, self.ws, self.score_dir)
+        metrics["quality"] = score(self.cfg, self.task, self.ws, self.score_dir)
         if self.judge and self.cfg.get("judge", {}).get("enabled", True):
             metrics["judge"] = self.run_judge()
         metrics.update({"sessions": self.sessions, "corrections": self.corrections, "notes": self.notes,
@@ -468,7 +486,7 @@ class Rep:
             if (self.ws / part).exists():
                 shutil.copytree(self.ws / part, target / part,
                                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults", "*.db"))
-        shutil.copy(HERE / "brief.md", target / "brief.md")
+        shutil.copy(self.task["brief"], target / "brief.md")
         before = len(self.sessions)
         self.session("judge", self.cfg["judge"]["model"], prompt("judge"), "judge", tools=["Read", "Glob", "Grep"],
                      cwd=target)
@@ -516,11 +534,11 @@ def extract_json(text: str, key: str):
     return None
 
 
-def load_tasks(ws: Path) -> tuple[list[tuple[Path, dict]], list[str]]:
+def load_tasks(ws: Path, lo: int = 3, hi: int = 8) -> tuple[list[tuple[Path, dict]], list[str]]:
     files = sorted((ws / "tasks").glob("*.yaml")) + sorted((ws / "tasks").glob("*.yml"))
     errors: list[str] = []
-    if not 3 <= len(files) <= 8:
-        errors.append(f"expected 3 to 8 task files in tasks/, found {len(files)}")
+    if not lo <= len(files) <= hi:
+        errors.append(f"expected {lo} to {hi} task files in tasks/, found {len(files)}")
     tasks = []
     for path in files:
         try:
@@ -590,11 +608,11 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def load_suite():
-    spec = importlib.util.spec_from_file_location("bench_acceptance", HIDDEN / "acceptance.py")
+def load_suite(task: dict):
+    spec = importlib.util.spec_from_file_location(f"bench_acceptance_{task['name']}", task["hidden"] / "acceptance.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader
-    sys.modules["bench_acceptance"] = module
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -602,14 +620,15 @@ def load_suite():
 class App:
     """The built application (or BENCH_APP_CMD in selftests) as a restartable process."""
 
-    def __init__(self, cmd: list[str], db: Path, port: int, startup_s: float, log_path: Path):
+    def __init__(self, cmd: list[str], db: Path, port: int, startup_s: float, log_path: Path, env: dict | None = None):
         self.cmd, self.db, self.port, self.startup_s, self.log_path = cmd, db, port, startup_s, log_path
+        self.extra_env = env or {}
         self.proc: subprocess.Popen | None = None
         self.url = f"http://127.0.0.1:{port}"
 
     def start(self) -> None:
         env = {**os.environ, "APP_DB_PATH": str(self.db), "ASPNETCORE_URLS": self.url,
-               "ASPNETCORE_ENVIRONMENT": "Production", "DOTNET_NOLOGO": "1"}
+               "ASPNETCORE_ENVIRONMENT": "Production", "DOTNET_NOLOGO": "1", **self.extra_env}
         self.log_file = open(self.log_path, "ab")
         kwargs: dict = {"stdout": self.log_file, "stderr": subprocess.STDOUT, "env": env, "cwd": str(self.db.parent)}
         if os.name != "nt":
@@ -645,7 +664,7 @@ class App:
         self.start()
 
 
-def score(cfg: dict, ws: Path, out: Path) -> dict:
+def score(cfg: dict, task: dict, ws: Path, out: Path) -> dict:
     remove_tree(out)
     out.mkdir(parents=True)
     q: dict = {"code": code_metrics(ws), "dependencies": dependencies(cfg, ws), "git": git_stats(ws)}
@@ -659,7 +678,7 @@ def score(cfg: dict, ws: Path, out: Path) -> dict:
         return (124 if to else code), so + "\n" + se
 
     app_dir = out / "app"
-    code, text = dn(["build", PROJECT, "-c", "Release", "-nologo", "-o", str(app_dir)], ws, "build-release")
+    code, text = dn(["build", task["project"], "-c", "Release", "-nologo", "-o", str(app_dir)], ws, "build-release")
     q["build_ok"] = code == 0
     results = out / "testresults"
     code, text = dn(["test", "-nologo", "--logger", "trx", "--results-directory", str(results),
@@ -674,12 +693,12 @@ def score(cfg: dict, ws: Path, out: Path) -> dict:
                     analysis, "analysis")
     q["warnings"] = warning_stats(text, q["code"]["loc"])
     remove_tree(analysis)
-    q["hidden"] = hidden_tests(cfg, ws, out, app_dir, dotnet, q["build_ok"])
+    q["hidden"] = hidden_tests(cfg, task, out, app_dir, dotnet, q["build_ok"])
     write_json(out / "quality.json", q)
     return q
 
 
-def hidden_tests(cfg: dict, ws: Path, out: Path, app_dir: Path, dotnet: str, build_ok: bool) -> dict:
+def hidden_tests(cfg: dict, task: dict, out: Path, app_dir: Path, dotnet: str, build_ok: bool) -> dict:
     override = os.environ.get("BENCH_APP_CMD")
     if not build_ok and not override:
         return {"score": 0.0, "passed": 0, "count": 0, "error": "release build failed", "tests": [],
@@ -688,9 +707,9 @@ def hidden_tests(cfg: dict, ws: Path, out: Path, app_dir: Path, dotnet: str, bui
     db_dir.mkdir(exist_ok=True)
     port = free_port()
     cmd = override.format(port=port, db=db_dir / "app.db").split("\x1f") if override else \
-        [dotnet, str(app_dir / DLL), "--urls", f"http://127.0.0.1:{port}"]
-    app = App(cmd, db_dir / "app.db", port, cfg["dotnet"]["startup_timeout_s"], out / "app.log")
-    suite = load_suite()
+        [dotnet, str(app_dir / task["dll"]), "--urls", f"http://127.0.0.1:{port}"]
+    app = App(cmd, db_dir / "app.db", port, cfg["dotnet"]["startup_timeout_s"], out / "app.log", task["app_env"])
+    suite = load_suite(task)
     try:
         app.start()
         result = suite.run_suite(app.url, app.restart)
@@ -731,6 +750,11 @@ def coverage(results: Path) -> float | None:
 WARN_RE = re.compile(r"(?P<file>[^\s(]+\.cs)\((?P<line>\d+),\d+\): warning (?P<code>[A-Z]+\d+)")
 
 
+# Signal rather than style: compiler warnings, reliability/security/usage rules (CA2xxx, CA3xxx, CA5xxx), and the
+# maintainability metrics. AnalysisMode=All also reports hundreds of style rules that say little about quality.
+IMPORTANT = {"CA1502", "CA1505", "CA1506", "CA1849", "CA1806", "CA1062"}
+
+
 def warning_stats(text: str, loc: int) -> dict:
     seen = set()
     by_code: dict[str, int] = {}
@@ -741,7 +765,9 @@ def warning_stats(text: str, loc: int) -> dict:
         seen.add(key)
         by_code[m.group("code")] = by_code.get(m.group("code"), 0) + 1
     total = sum(by_code.values())
+    important = sum(v for k, v in by_code.items() if k.startswith(("CS", "CA2", "CA3", "CA5")) or k in IMPORTANT)
     return {"total": total, "per_kloc": round(1000 * total / loc, 1) if loc else None,
+            "important": important, "important_per_kloc": round(1000 * important / loc, 1) if loc else None,
             "compiler": sum(v for k, v in by_code.items() if k.startswith("CS")),
             "complexity": {k: by_code.get(k, 0) for k in ("CA1502", "CA1505", "CA1506")},
             "top": dict(sorted(by_code.items(), key=lambda kv: -kv[1])[:12])}
@@ -919,18 +945,24 @@ def cmd_run(a) -> int:
     name = a.name or dt.datetime.now().strftime("%Y%m%d-%H%M")
     out = Path(cfg["out_dir"]) / name
     manifest = read_json(out / "manifest.json") or {}
+    previous = manifest_task(manifest)
+    task_name = a.task or previous or cfg.get("task", "stayengine")
+    if previous and previous != task_name:
+        raise SystemExit(f"run '{name}' was started with task '{previous}'; use another --name for '{task_name}'")
+    task = load_task(task_name)
     env = preflight(cfg)
-    manifest.update({"name": name, "created": manifest.get("created") or now_iso(), "updated": now_iso(),
+    manifest.update({"name": name, "task": task_name, "task_title": task.get("title"),
+                     "created": manifest.get("created") or now_iso(), "updated": now_iso(),
                      "environment": env, "reps": cfg["reps"], "variants": variants, "models": cfg["models"],
-                     "prices": cfg["prices"], "judge": cfg.get("judge"), "brief_sha": sha(HERE / "brief.md"),
-                     "suite_sha": sha(HIDDEN / "acceptance.py"),
+                     "prices": cfg["prices"], "judge": cfg.get("judge"), "brief_sha": sha(task["brief"]),
+                     "suite_sha": sha(task["hidden"] / "acceptance.py"),
                      "prompts_sha": {p.stem: sha(p) for p in sorted(PROMPTS.glob("*.md"))}})
     write_json(out / "manifest.json", manifest)
     jobs = [(v, r) for r in range(1, cfg["reps"] + 1) for v in variants]  # interleaved: rep 1 of all variants first
     todo = [(v, r) for v, r in jobs if not (read_json(out / v["name"] / f"rep-{r}" / "metrics.json") or {})
             .get("complete")]
     log(f"benchmark '{name}' in {out}: {len(jobs) - len(todo)} of {len(jobs)} repetitions already finished, "
-        f"{len(todo)} to run ({', '.join(v['name'] for v in variants)}; {cfg['reps']} reps)")
+        f"{len(todo)} to run ({', '.join(v['name'] for v in variants)}; {cfg['reps']} reps; task {task_name})")
     log(f"claude: {env['claude']}; dotnet: {env['dotnet']}")
     stop = threading.Event()
     failures: list[str] = []
@@ -938,7 +970,7 @@ def cmd_run(a) -> int:
     def job(v, r):
         if stop.is_set():
             return
-        rep = Rep(cfg, out, v, r, judge=not a.no_judge)
+        rep = Rep(cfg, task, out, v, r, judge=not a.no_judge)
         try:
             m = rep.run()
             h = m["quality"]["hidden"]
@@ -972,6 +1004,13 @@ def cmd_run(a) -> int:
     return 1 if failures else 0
 
 
+def manifest_task(manifest: dict) -> str | None:
+    """Task of an existing run; runs made before tasks existed used the DeskBooking brief."""
+    if not manifest:
+        return None
+    return manifest.get("task") or "deskbooking"
+
+
 def sha(path: Path) -> str:
     import hashlib
     return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
@@ -998,7 +1037,8 @@ def cmd_rescore(a) -> int:
     m = read_json(rep_dir / "metrics.json")
     if not m:
         raise SystemExit(f"no metrics in {rep_dir}")
-    m["quality"] = score(cfg, rep_dir / "workspace", rep_dir / "score")
+    task = load_task(manifest_task(read_json(out / "manifest.json") or {}) or cfg.get("task", "stayengine"))
+    m["quality"] = score(cfg, task, rep_dir / "workspace", rep_dir / "score")
     m["rescored"] = now_iso()
     write_json(rep_dir / "metrics.json", m)
     print(json.dumps({"hidden": m["quality"]["hidden"].get("score"), "build_ok": m["quality"]["build_ok"]}))
@@ -1069,7 +1109,7 @@ def summarize(reps: list[dict]) -> dict:
          "method_len_max": mean(q("quality.code.method_len_max")),
          "methods_over_40": mean(q("quality.code.methods_over_40_lines")),
          "complexity_max": mean(q("quality.code.complexity_max")),
-         "duplication": mean(q("quality.code.duplication_pct")), "warnings_kloc": mean(q("quality.warnings.per_kloc")),
+         "duplication": mean(q("quality.code.duplication_pct")), "warnings_kloc": mean(q("quality.warnings.important_per_kloc")),
          "bad_packages": mean([len(x or []) for x in q("quality.dependencies.not_allowed")]),
          "judge": mean(judge), "judge_cost": mean(q("totals.judge_cost_calc"))}
     s["value"] = (s["hidden"] / s["cost"]) if s["hidden"] is not None and s["cost"] else None
@@ -1137,7 +1177,8 @@ def write_report(cfg: dict, dirs: list[Path]) -> tuple[Path, Path]:
     md = [f"# Benchmark modeli: {', '.join(n for n, _ in runs)}", ""]
     for name, summary in runs:
         front = pareto(summary)
-        md += [f"## {name}", "", *verdict(summary), ""]
+        mf = read_json(Path(cfg["out_dir"]) / name / "manifest.json") or {}
+        md += [f"## {name} (zadanie: {mf.get('task_title') or manifest_task(mf) or '?'})", "", *verdict(summary), ""]
         md += ["| Wariant | Plan / kod | Powt. | Ukryte testy % | Bezpiecz. % | Koszt $ | Pkt/$ | Tokeny wej. (z cache) / wyj. (tys.) |"
                " Tury | Min | Poprawki builda | Blocker+major z review | Front Pareto |",
                "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -1150,7 +1191,7 @@ def write_report(cfg: dict, dirs: list[Path]) -> tuple[Path, Path]:
                       f"{fmt(s['review_blocker_major'])} | {'tak' if k in front else ''} |")
         md += ["", "### Jakość kodu (średnie z powtórzeń)", "",
                "| Wariant | LOC | Najdłuższa metoda | Metod > 40 linii | Maks. złożoność | Duplikacja % |"
-               " Ostrzeżenia / KLOC | Własne testy (nieudane) | Pokrycie % | Niedozwolone pakiety | Ocena sędziego |",
+               " Istotne ostrzeżenia / KLOC | Własne testy (nieudane) | Pokrycie % | Niedozwolone pakiety | Ocena sędziego |",
                "|---|---|---|---|---|---|---|---|---|---|---|"]
         for k, s in sorted(summary.items()):
             md.append(f"| {k} | {fmt(s['loc'], 0)} | {fmt(s['method_len_max'], 0)} | {fmt(s['methods_over_40'])} | "
@@ -1287,44 +1328,41 @@ def md_to_html(md: str) -> str:
 
 # ------------------------------------------------------------------ selftest
 
-MUTATIONS = {
-    "float money": ('price = Decimal(desk["rate"]) * billed', 'price = Decimal(float(desk["rate"]) * float(billed))'),
-    "IDOR leak": ('if not row or (role != "admin" and row["user_id"] != user):', "if not row:"),
-    "closed intervals": ("start<? AND end>?", "start<=? AND end>=?"),
-    "no daily limit": ("if count >= 3:", "if count >= 99:"),
-}
-
-
-def cmd_selftest(_a) -> int:
-    """The hidden suite must pass on the reference implementation and catch each seeded bug."""
+def cmd_selftest(a) -> int:
+    """For each task: the hidden suite must pass on the reference implementation and catch every seeded bug
+    (task.json "mutations")."""
     import tempfile
-    suite = load_suite()
-    ref = (HIDDEN / "reference_app.py").read_text(encoding="utf-8")
+    names = [a.task] if a.task else sorted(p.name for p in TASKS.iterdir() if (p / "task.json").exists())
     ok = True
-    with tempfile.TemporaryDirectory() as tmp:
-        cases = [("reference", ref)] + [(n, ref.replace(a, b)) for n, (a, b) in MUTATIONS.items()]
-        for name, source in cases:
-            if name != "reference" and source == ref:
-                print(f"FAIL {name}: mutation did not apply")
-                ok = False
-                continue
-            app_py = Path(tmp) / f"app_{len(name)}_{abs(hash(name))}.py"
-            app_py.write_text(source, encoding="utf-8")
-            db = Path(tmp) / f"{app_py.stem}.db"
-            port = free_port()
-            app = App([sys.executable, str(app_py), "--port", str(port), "--db", str(db)], db, port, 20,
-                      Path(tmp) / f"{app_py.stem}.log")
-            try:
-                app.start()
-                r = suite.run_suite(app.url, app.restart)
-            finally:
-                app.stop()
-            failed = [t["id"] for t in r["tests"] if not t["passed"]]
-            good = (not failed) if name == "reference" else bool(failed)
-            ok &= good
-            print(f"{'ok  ' if good else 'FAIL'} {name:<18} score {r['score']:>5}%  "
-                  + (f"caught by: {', '.join(failed)}" if name != "reference" else
-                     f"{r['passed']}/{r['count']} tests" + (f"; failed: {failed}" if failed else "")))
+    for name in names:
+        task = load_task(name)
+        print(f"== {name}: {task.get('title', '')}")
+        suite = load_suite(task)
+        ref = (task["hidden"] / "reference_app.py").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [("reference", ref)] + [(n, ref.replace(old, new)) for n, old, new in task.get("mutations", [])]
+            for i, (case, source) in enumerate(cases):
+                if case != "reference" and source == ref:
+                    print(f"FAIL {case}: mutation did not apply")
+                    ok = False
+                    continue
+                app_py = Path(tmp) / f"app_{i}.py"
+                app_py.write_text(source, encoding="utf-8")
+                db = Path(tmp) / f"app_{i}.db"
+                port = free_port()
+                app = App([sys.executable, str(app_py), "--port", str(port), "--db", str(db)], db, port, 20,
+                          Path(tmp) / f"app_{i}.log", task["app_env"])
+                try:
+                    app.start()
+                    r = suite.run_suite(app.url, app.restart)
+                finally:
+                    app.stop()
+                failed = [t["id"] for t in r["tests"] if not t["passed"]]
+                good = (not failed) if case == "reference" else bool(failed)
+                ok &= good
+                print(f"{'ok  ' if good else 'FAIL'} {case:<28} score {r['score']:>5}%  "
+                      + (f"caught by: {', '.join(failed)}" if case != "reference" else
+                         f"{r['passed']}/{r['count']} tests" + (f"; failed: {failed}" if failed else "")))
     return 0 if ok else 1
 
 
@@ -1333,6 +1371,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="build every enabled variant N times, then score and report")
     r.add_argument("--name", help="folder name of this benchmark run (default: date-time); same name resumes")
+    r.add_argument("--task", help="task under sdlc/bench/tasks (default: bench.json 'task'; a resumed run keeps its own)")
     r.add_argument("--variants", help="comma-separated variant names (default: enabled ones in bench.json)")
     r.add_argument("--reps", type=int, help="repetitions per variant (default: bench.json)")
     r.add_argument("--parallel", type=int, default=1, help="repetitions at the same time (default 1)")
@@ -1345,7 +1384,8 @@ def main(argv: list[str] | None = None) -> int:
     rs.add_argument("name")
     rs.add_argument("variant")
     rs.add_argument("rep", type=int)
-    sub.add_parser("selftest", help="check the hidden acceptance suite against the reference and seeded bugs")
+    sf = sub.add_parser("selftest", help="check the hidden acceptance suites against the references and seeded bugs")
+    sf.add_argument("--task", help="only this task (default: all)")
     a = p.parse_args(argv)
     return {"run": cmd_run, "report": cmd_report, "status": cmd_status, "rescore": cmd_rescore,
             "selftest": cmd_selftest}[a.cmd](a)

@@ -2,6 +2,7 @@
   "$comment": "Model benchmark of the factory (sdlc/bench/README.md). Edit variants, reps, limits, and prices here. Prices are USD per million tokens and are used only to recompute cost from token counts; the cost reported by Claude Code itself is kept next to it. Models map short names to API model IDs passed to `claude --model`.",
   "out_dir": "~/sdlc-bench",
   "reps": 3,
+  "task": "stayengine",
   "models": {
     "fable": "claude-fable-5-2",
     "opus": "claude-opus-5-5",

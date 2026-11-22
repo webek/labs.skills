@@ -1,0 +1,103 @@
+{
+  "$comment": "Benchmark task v2: hotel reservation engine with seasonal pricing, holds that expire, overbooking, time-zone and DST deadlines, changes, and per-night revenue allocation.",
+  "title": "StayEngine API (v2, hard)",
+  "project": "src/StayEngine.Api",
+  "dll": "StayEngine.Api.dll",
+  "app_env": {
+    "APP_TEST_CLOCK": "1"
+  },
+  "tasks_min": 4,
+  "tasks_max": 10,
+  "limits": {
+    "design": {
+      "max_turns": 80,
+      "timeout_min": 40
+    },
+    "implement": {
+      "max_turns": 120,
+      "timeout_min": 60
+    },
+    "solo": {
+      "max_turns": 400,
+      "timeout_min": 240
+    },
+    "fix_build": {
+      "max_turns": 80,
+      "timeout_min": 40
+    },
+    "review": {
+      "max_turns": 80,
+      "timeout_min": 40
+    },
+    "fix_review": {
+      "max_turns": 120,
+      "timeout_min": 60
+    },
+    "judge": {
+      "max_turns": 60,
+      "timeout_min": 25
+    }
+  },
+  "mutations": [
+    [
+      "fixed CET offset",
+      "    return 2 if start <= instant < end else 1",
+      "    return 1"
+    ],
+    [
+      "UTC today",
+      "        return local_date(self.now())",
+      "        return self.now().date()"
+    ],
+    [
+      "weekend = Sat+Sun",
+      "if d.weekday() in (4, 5) else",
+      "if d.weekday() in (5, 6) else"
+    ],
+    [
+      "no remainder to last night",
+      "            allocated.append(revenue - sum(allocated))",
+      "            allocated.append(rnd(entries[-1][2] * revenue / gross))"
+    ],
+    [
+      "hold active at expiresAt",
+      "if dt.datetime.fromisoformat(h[\"expires_at\"].replace(\"Z\", \"+00:00\")) > self.now()]",
+      "if dt.datetime.fromisoformat(h[\"expires_at\"].replace(\"Z\", \"+00:00\")) >= self.now()]"
+    ],
+    [
+      "overbooking rounded",
+      "sellable = rt[\"inventory\"] * (100 + rt[\"overbooking\"]) // 100",
+      "sellable = round(rt[\"inventory\"] * (100 + rt[\"overbooking\"]) / 100)"
+    ],
+    [
+      "promo ignores holds",
+      "holds = sum(1 for h in self.active_holds() if h[\"promo\"] == code)",
+      "holds = 0"
+    ],
+    [
+      "move counts itself",
+      "self.check_availability(ci, co, items, exclude_res=r[\"id\"])",
+      "self.check_availability(ci, co, items)"
+    ],
+    [
+      "IDOR",
+      "if not row or (role != \"admin\" and row[\"user_id\"] != user):",
+      "if not row:"
+    ],
+    [
+      "NONREF keeps tax",
+      "            fee = revenue\n",
+      "            fee = Decimal(str(q[\"total\"]))\n"
+    ],
+    [
+      "confirm reprices",
+      "        q = json.loads(h[\"quote\"])\n        pct = 0",
+      "        q0 = json.loads(h[\"quote\"])\n        q = self.quote(dt.date.fromisoformat(q0[\"checkIn\"]), dt.date.fromisoformat(q0[\"checkOut\"]), q0[\"ratePlan\"], [(self.db.execute(\"SELECT * FROM room_types WHERE code=?\", (i[\"roomType\"],)).fetchone(), i[\"guests\"]) for i in q0[\"items\"]], q0[\"promoCode\"], 0)\n        pct = 0"
+    ],
+    [
+      "promo on gross",
+      "        promo_disc = rnd(net * pct / 100)",
+      "        promo_disc = rnd((net + sum(Decimal(str(i['planDiscount'])) for i in out_items)) * pct / 100)"
+    ]
+  ]
+}
