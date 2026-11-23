@@ -2,12 +2,13 @@
 # Copy with: python sdlc/tools/spec.py new <BACKLOG-ID> --role <role> --branch <branch>
 # Then: python sdlc/tools/spec.py validate <BACKLOG-ID>
 # Keep it small: one use case, at most 6 files, about 200 changed lines. Split bigger work.
+# Before handing it over, check the Plan quality bar in sdlc/standards/task-spec.md.
 
 id: TASK-000                      # Backlog task ID; the file is tasks/<id>.yaml
 title: Short imperative title
 covers: [UC-000]                # UC/REQ/BR/NFR/CR/BUG IDs this task implements (one UC at most)
 role: developer                 # agent file in .claude/agents/ without .md
-# tier: standard                # light | standard | deep; default: the role's tier in sdlc/models.json
+# tier: standard                # frontier | deep | standard | light | fast; default: the role's tier (code: standard or deep)
 depends_on: []                  # Backlog IDs that must be Done first
 branch: feature/TASK-000-short-slug
 base: main
@@ -24,10 +25,11 @@ change:                         # at most 6 files: action create | modify | dele
     what: add the new endpoint to the endpoint list
 
 contract: |
-  # Exact signatures, endpoints, JSON shapes, i18n keys the change must provide.
+  # Exact signatures, endpoints, JSON shapes, error codes in check order, i18n keys the change must provide.
+  # Where a business rule lives and its formula (rounding, bounds, time zone) when this slice owns one.
   GET /api/example -> 200 {"items": [{"id": "string"}]}
 
-steps:                          # at most 8 short steps
+steps:                          # at most 8 short steps; name the test cases with inputs and expected results
   - Write the failing acceptance test for the scenario.
   - Implement the change until the test passes.
 
@@ -46,4 +48,4 @@ limits:
   timeout_minutes: 30
 
 review: quick                   # none | quick | deep (deep for auth, security, migrations, payments, personal data)
-notes: ""
+notes: ""                       # reuse (paths) and complexity budget, e.g. "reuse PriceCalculator; methods under 30 lines"

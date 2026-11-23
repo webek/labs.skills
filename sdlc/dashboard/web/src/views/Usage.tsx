@@ -30,7 +30,7 @@ const dict: Dict = {
     harness_note: "Gdy narzędzie trafi na limit, autopilot przekazuje pracę następnemu (plik .sdlc/handoff.md) i wraca do wcześniejszego po odnowieniu limitu. Kolejność i komendy: sdlc/harnesses.json. Start: python sdlc/tools/autopilot.py run",
     handoff: "Ostatnie przekazanie", handoff_from: "od {from} · {when}", handoff_taken: "przejął: {by}", handoff_open: "czeka na przejęcie",
     codex_limits: "Limity Codex", primary: "Okno krótkie", secondary: "Okno tygodniowe",
-    policy: "Polityka modeli (sdlc/models.json)", tier: "Poziom", "tier.deep": "głęboki", "tier.standard": "standard", "tier.light": "lekki",
+    policy: "Polityka modeli (sdlc/models.json)", tier: "Poziom", "tier.frontier": "frontier", "tier.deep": "głęboki", "tier.standard": "standard", "tier.light": "lekki", "tier.fast": "szybki",
     policy_note: "Rola ma domyślny poziom; orkiestrator może podnieść lub obniżyć poziom pojedynczego zlecenia. Zmiana: edytuj sdlc/models.json, potem models.py apply i sync_adapters.py.",
     orchestrator_mismatch: "Główna sesja (orkiestrator) używa {used}, a polityka zakłada {want}. W Claude Code zmień model sesji: /model {want}.",
     harness: "Narzędzie",
@@ -56,7 +56,7 @@ const dict: Dict = {
     harness_note: "When a harness hits a limit, autopilot hands the work to the next one (.sdlc/handoff.md) and returns to the earlier one after its reset. Order and commands: sdlc/harnesses.json. Start: python sdlc/tools/autopilot.py run",
     handoff: "Last handoff", handoff_from: "from {from} · {when}", handoff_taken: "taken by {by}", handoff_open: "waiting to be taken over",
     codex_limits: "Codex limits", primary: "Short window", secondary: "Weekly window",
-    policy: "Model policy (sdlc/models.json)", tier: "Tier", "tier.deep": "deep", "tier.standard": "standard", "tier.light": "light",
+    policy: "Model policy (sdlc/models.json)", tier: "Tier", "tier.frontier": "frontier", "tier.deep": "deep", "tier.standard": "standard", "tier.light": "light", "tier.fast": "fast",
     policy_note: "Each role has a default tier; the orchestrator may move a single delegation up or down a tier. To change: edit sdlc/models.json, then models.py apply and sync_adapters.py.",
     orchestrator_mismatch: "The main session (orchestrator) uses {used} while the policy expects {want}. In Claude Code switch the session model: /model {want}.",
     harness: "Harness",
@@ -224,7 +224,7 @@ function Policy({ data }: { data: UsageData }) {
   const used = data.roles.find((r) => r.role === "orchestrator")?.model ?? "";
   const want = p.roles.find((r) => r.role === "orchestrator")?.claude.model ?? "";
   const mismatch = used && want && !used.includes(want);
-  const tierTone = { deep: "accent", standard: "info", light: "ok" } as const;
+  const tierTone = { frontier: "accent", deep: "accent", standard: "info", light: "ok", fast: "neutral" } as const;
   return (
     <Card title={t("policy")}>
       <div className="stack">

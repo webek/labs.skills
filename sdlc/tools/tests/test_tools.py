@@ -630,7 +630,7 @@ class SyncAdaptersTests(ToolTestCase):
         droid = (self.root / ".factory" / "droids" / "code-reviewer.md").read_text(encoding="utf-8")
         self.assertIn('"Execute"', droid)
         self.assertNotIn('"Edit"', droid)
-        self.assertIn("model: inherit", droid)
+        self.assertIn("model: claude-opus-5-5", droid)  # full model IDs pass through; aliases become inherit
         self.assertNotIn("hooks:", droid)
         copilot_agent = (self.root / ".github" / "agents" / "code-reviewer.agent.md").read_text(encoding="utf-8")
         self.assertIn('"execute"', copilot_agent)
@@ -1303,7 +1303,7 @@ class UsageTests(ToolTestCase):
         (project / "s1" / "subagents" / "agent-a7.jsonl").write_text(
             transcript_line("m2", "claude-sonnet-5-5", ts, 100, 2000, write_1h=10_000), encoding="utf-8")
         self.write(".sdlc/events/2026-10.jsonl", json.dumps(
-            {"ts": ts, "type": "subagent.start", "agent": "a7", "role": "developer"}) + "\n")
+            {"ts": ts, "type": "subagent.start", "agent": "a7", "role": "technical-writer"}) + "\n")
         self.env = {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config)}
 
     def test_report_counts_models_roles_and_cost(self) -> None:
@@ -1313,17 +1313,18 @@ class UsageTests(ToolTestCase):
         roles = {row["role"]: row for row in r["roles"]}
         self.assertEqual(roles["orchestrator"]["calls"], 1)
         self.assertEqual(roles["orchestrator"]["model"], "claude-opus-5-5")
-        self.assertEqual(roles["developer"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(roles["technical-writer"]["model"], "claude-sonnet-5-5")
         import models
         policy = models.load(self.root / "sdlc" / "models.json")
-        self.assertEqual(roles["developer"]["configured"], models.for_role("developer", "claude", data=policy)["model"])
+        self.assertEqual(roles["technical-writer"]["configured"],
+                         models.for_role("technical-writer", "claude", data=policy)["model"])
         self.assertEqual(roles["code-reviewer"]["configured"],
                          models.for_role("code-reviewer", "claude", data=policy)["model"])
-        self.assertTrue(roles["developer"]["matches"])  # claude-sonnet-5-5 is a version of the configured family
+        self.assertTrue(roles["technical-writer"]["matches"])  # the light tier runs claude-sonnet-5-5
         # opus: 10 in x $4 + 1000 out x $20 + 1M cache read x $0.20 per MTok
         self.assertAlmostEqual(roles["orchestrator"]["cost"], 0.22004, places=5)
         # sonnet: 100 in x $2 + 2000 out x $10 + 10k 1-hour cache write x $4 per MTok
-        self.assertAlmostEqual(roles["developer"]["cost"], 0.0602, places=5)
+        self.assertAlmostEqual(roles["technical-writer"]["cost"], 0.0602, places=5)
         self.assertEqual(r["sessions"][0]["agents"], 1)
         self.assertEqual(r["limit_hits"][0]["kind"], "session")
 
@@ -1485,7 +1486,8 @@ class ModelsTests(ToolTestCase):
         self.assertNotEqual(self.run_tool("sync_adapters.py", "--check")[0], 0)  # drift blocks the adapters too
         self.assertEqual(self.run_tool("models.py", "apply")[0], 0)
         agent = (self.root / ".claude" / "agents" / "technical-writer.md").read_text(encoding="utf-8")
-        self.assertIn("model: opus\neffort: high\n", agent)
+        deep = policy["tiers"]["deep"]["claude"]
+        self.assertIn(f"model: {deep['model']}\neffort: {deep['effort']}\n", agent)
         self.assertEqual(json.loads(self.run_tool("models.py", "for", "technical-writer", "--platform", "codex")[1])
                          ["model"], policy["tiers"]["deep"]["codex"]["model"])
 

@@ -2,7 +2,7 @@
 name: ux-designer
 description: UX designer who writes the UX specification and builds the clickable static HTML prototype for use cases with a UI. Use in the ux phase or when screens for new or changed use cases are needed.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: claude-sonnet-5
+model: claude-opus-5-5
 effort: high
 color: purple
 ---

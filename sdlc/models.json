@@ -1,37 +1,79 @@
 {
-  "$comment": "Model policy of the factory: which model each role uses on each platform. Edit here, then run `python sdlc/tools/models.py apply` (updates model/effort in .claude/agents/*.md) and `python sdlc/tools/sync_adapters.py` (Codex, Factory, Copilot copies). The orchestrator may move one delegation up or down a tier (sdlc-factory, section 4).",
+  "$comment": "Model policy of the factory: which model each role uses on each platform. Edit here, then run `python sdlc/tools/models.py apply` (updates model/effort in .claude/agents/*.md) and `python sdlc/tools/sync_adapters.py` (Codex, Factory, Copilot copies). The orchestrator may move one delegation up or down a tier (sdlc-factory, section 4). Evidence for the Claude assignment: sdlc/bench (StayEngine, 3 repetitions per variant, Nov 2026): with Fable planning and Opus coding and reviewing, every variant passed all hidden tests, and Fable as planner cost +8% for the simplest code (max complexity 9 vs 27, no blocker/major review findings); Fable as reviewer cost +24% with no gain; Sonnet as coder was 40% cheaper but produced the most complex code.",
   "tiers": {
+    "frontier": {
+      "use": "Thinking that shapes all later work: architecture and ADRs, module design, requirements and use cases, splitting work into task specs, a root cause after two failed attempts.",
+      "claude": {
+        "model": "claude-fable-5-2",
+        "effort": "high"
+      },
+      "codex": {
+        "model": "gpt-6-astra",
+        "effort": "high"
+      }
+    },
     "deep": {
-      "use": "Hard reasoning where a mistake is expensive: architecture and ADRs, threat models and security audits, reviews of risky code, ambiguous requirements, root causes after two failed attempts.",
-      "claude": { "model": "opus", "effort": "high" },
-      "codex": { "model": "gpt-6-astra", "effort": "medium" }
+      "use": "Hard judgement on finished work where a miss is expensive: code review, security audits and threat models, risky changes (auth, migrations of existing data, concurrency, money).",
+      "claude": {
+        "model": "claude-opus-5-5",
+        "effort": "xhigh"
+      },
+      "codex": {
+        "model": "gpt-6-astra",
+        "effort": "medium"
+      }
     },
     "standard": {
-      "use": "Normal engineering and analysis: implementing a use case with tests, requirements and use cases, test plans, infrastructure, UX specs and prototypes, coordination.",
-      "claude": { "model": "claude-sonnet-5", "effort": "high" },
-      "codex": { "model": "gpt-6.1-sol", "effort": "medium" }
+      "use": "Normal engineering from a precise spec: implementing a task spec with tests, review of a small PR against its spec, test plans, infrastructure, UX specs and prototypes, coordination.",
+      "claude": {
+        "model": "claude-opus-5-5",
+        "effort": "high"
+      },
+      "codex": {
+        "model": "gpt-6.1-sol",
+        "effort": "medium"
+      }
     },
     "light": {
-      "use": "Clear, low-risk work: documentation updates, formatting, renames, regenerating indexes, simple CRUD screens or endpoints that follow an existing pattern, test data.",
-      "claude": { "model": "claude-sonnet-5", "effort": "low" },
-      "codex": { "model": "gpt-6-luna", "effort": "high" }
+      "use": "Clear, low-risk text work: documentation updates, formatting, changelog fragments, board bookkeeping. Never analysis, planning, or code with new logic.",
+      "claude": {
+        "model": "claude-sonnet-5-5",
+        "effort": "low"
+      },
+      "codex": {
+        "model": "gpt-6-luna",
+        "effort": "high"
+      }
+    },
+    "fast": {
+      "use": "Mechanical lookups: finding files, symbols, usages, and patterns in the code base; summarising a log excerpt; classifying a short message.",
+      "claude": {
+        "model": "claude-haiku-5-5",
+        "effort": ""
+      },
+      "codex": {
+        "model": "gpt-6-luna",
+        "effort": "low"
+      }
     }
   },
   "roles": {
     "orchestrator": "standard",
-    "solution-architect": "deep",
+    "solution-architect": "frontier",
+    "task-planner": "frontier",
+    "business-analyst": "frontier",
     "security-auditor": "deep",
     "code-reviewer": "deep",
+    "quick-reviewer": "standard",
     "developer": "standard",
-    "business-analyst": "standard",
+    "backend-developer": "standard",
+    "mobile-developer": "standard",
     "qa-engineer": "standard",
     "ux-designer": "standard",
     "devops-engineer": "standard",
     "technical-writer": "light",
-    "project-manager-backlog": "standard",
-    "task-planner": "deep",
-    "backend-developer": "standard",
-    "mobile-developer": "standard",
-    "quick-reviewer": "light"
+    "project-manager-backlog": "light",
+    "explorer": "fast",
+    "intent": "fast"
   }
 }

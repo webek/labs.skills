@@ -6,8 +6,9 @@
   models.py check                exit 1 when an agent's frontmatter differs from the policy (CI)
   models.py for ROLE [--platform claude|codex] [--tier deep|standard|light]   one role's model, as JSON
 
-Tiers: deep (hard reasoning, expensive mistakes), standard (normal engineering), light (clear, low-risk
-work). Roles get a default tier; the orchestrator moves a single delegation up or down a tier when the task
+Tiers, strongest first: frontier (thinking that shapes later work: architecture, requirements, task specs),
+deep (hard judgement: reviews, security, risky changes), standard (implementation from a precise spec), light
+(low-risk text work), fast (mechanical lookups). Roles get a default tier; the orchestrator moves a single delegation up or down a tier when the task
 is harder or simpler than usual (sdlc-factory, section 4). Codex and Factory files are generated from the
 same policy by sync_adapters.py.
 """
@@ -22,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = ROOT / "sdlc" / "models.json"
 AGENTS = ROOT / ".claude" / "agents"
-TIERS = ("deep", "standard", "light")
+TIERS = ("frontier", "deep", "standard", "light", "fast")  # strongest first
 PLATFORMS = ("claude", "codex")
 CLAUDE_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 

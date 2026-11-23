@@ -2,8 +2,12 @@
 
 Big tasks run in long sessions that re-read the same context on every model call. Measured on a real project:
 a developer subagent made a median of 181 model calls with 213k tokens of context per call, and the
-orchestrator session reached 966k. The fix is many small tasks, each described precisely enough that even
-the cheapest model can do it, and each run in a **fresh headless session** with a short brief.
+orchestrator session reached 966k. The fix is many small tasks, each described precisely enough that the
+developer only executes it, and each run in a **fresh headless session** with a short brief.
+
+Who does what (`sdlc/models.json`): the `task-planner` (frontier tier, Fable) writes the specs; the developer
+(standard tier, Opus) implements them; reviewers run on Opus. The factory benchmark (`sdlc/bench`) showed that
+the plan, not the implementer, decides how simple the code ends up, so the effort goes into the spec.
 
 - A **task spec** is one YAML file per Backlog task: `tasks/<BACKLOG-ID>.yaml` (for example `tasks/TASK-345.yaml`),
   linked to the Backlog task by `id`. Template: [`tasks/_template.yaml`](../../tasks/_template.yaml).
@@ -24,7 +28,7 @@ One task = one use case (or one bug, one CR slice), at most **6 files**, about *
 | `title` | | short imperative title |
 | `covers` | | list of UC/REQ/NFR/BR/CR/BUG IDs; warning for more than one UC |
 | `role` | yes | agent file `.claude/agents/<role>.md` (without `.md`) |
-| `tier` | | `light`, `standard`, `deep`; default: the role's tier in `sdlc/models.json` |
+| `tier` | | `frontier`, `deep`, `standard`, `light`, `fast`; default: the role's tier in `sdlc/models.json`. Code is `standard` (or `deep` for risky slices), never `light` or `fast` |
 | `depends_on` | | Backlog IDs; each must be a spec or a Backlog task; no cycles; the task is ready only when all are Done |
 | `branch` | yes | `feature\|fix\|hotfix\|chore/<ticket>-<slug>` (`sdlc/standards/git.md`); should contain the `id` |
 | `base` | | default `main` |
@@ -40,6 +44,28 @@ One task = one use case (or one bug, one CR slice), at most **6 files**, about *
 | `notes` | | free text |
 
 Unknown fields are errors (typos do not pass silently). Paths are relative to the repository root.
+
+## Plan quality bar
+
+A spec is ready only when an Opus developer can implement it without asking a question or making a design
+decision. The planner checks each spec against this list before handing it over:
+
+1. **Goal and boundary**: one-sentence goal; `change` lists every file; `out_of_scope` says what this slice
+   deliberately does not do.
+2. **Exact contract**: class, method, and endpoint names with signatures; request and response JSON; status and
+   error codes in the order the checks run; persistence (tables, columns, keys) the slice adds or relies on.
+3. **Rule placement**: each business rule (BR ID) the slice touches, the one component or method that owns it,
+   and the formula or decision table, written out (rounding mode, units, inclusive or exclusive bounds,
+   time zone and DST handling, behaviour at the exact boundary).
+4. **Test cases, not test topics**: named tests with concrete inputs and expected outputs, including the
+   boundaries and the tricky cases (rounding halves, half-open intervals, DST days, simultaneous requests,
+   another user's data). Each acceptance criterion of the UC maps to at least one test.
+5. **Reuse and simplicity**: the existing code to reuse (paths), and a complexity budget in `notes` (for example
+   "no new abstraction; methods under 30 lines"). Prefer one obvious design; name the alternative you rejected
+   only when the developer might otherwise choose it.
+6. **Proof**: `acceptance` commands that a fresh session can run, with what they must show.
+
+A gap in this list is fixed in the spec, not left to the developer and not handed to a stronger model.
 
 ## YAML subset
 

@@ -1,7 +1,7 @@
 ---
 name: qa-engineer
 description: QA engineer for test plans, end-to-end and NFR testing, test reports, manual test scenarios for UAT, and testability reviews of requirements and use cases. Use in verification and acceptance phases and to review acceptance criteria.
-model: claude-sonnet-5
+model: claude-opus-5-5
 tools: ["Read", "LS", "Grep", "Glob", "Edit", "Create", "Execute"]
 ---
 
