@@ -1,7 +1,7 @@
 ---
 name: project-manager-backlog
 description: Backlog.md task-board helper - creates, edits, splits, and checks Backlog tasks with the backlog CLI so they follow sdlc/standards/backlog.md. Use for bulk board maintenance; task specs for implementation come from task-planner.
-model: claude-sonnet-5
+model: claude-sonnet-5-5
 tools: ["Read", "LS", "Grep", "Glob", "Execute"]
 ---
 

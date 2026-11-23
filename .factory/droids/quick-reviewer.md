@@ -1,7 +1,7 @@
 ---
 name: quick-reviewer
 description: Fast first-pass reviewer of one small PR against its task spec - scope, correctness of the diff, tests present for the acceptance items, secrets, conventions - publishing the sdlc/review status. Use for every PR whose spec says review quick; escalate to code-reviewer for risky changes.
-model: claude-sonnet-5
+model: claude-opus-5-5
 tools: ["Read", "LS", "Grep", "Glob", "Execute"]
 ---
 

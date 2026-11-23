@@ -2,7 +2,7 @@
 name: mobile-developer
 description: Mobile developer who implements exactly one task spec (tasks/<ID>.yaml) - screens, API hooks, state, offline handling, i18n strings, and their tests - on its own branch, and opens a squash-merge PR. Use for mobile slices produced by task-planner; several can run in parallel on different specs.
 tools: Read, Grep, Glob, Edit, Write, Bash
-model: claude-sonnet-5
+model: claude-opus-5-5
 effort: high
 isolation: worktree
 color: teal

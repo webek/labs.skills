@@ -1,7 +1,7 @@
 ---
 name: backend-developer
 description: Backend developer who implements exactly one task spec (tasks/<ID>.yaml) - server code, persistence, migrations, and its tests - on its own branch, and opens a squash-merge PR. Use for backend slices produced by task-planner; several can run in parallel on different specs.
-model: claude-sonnet-5
+model: claude-opus-5-5
 tools: ["Read", "LS", "Grep", "Glob", "Edit", "Create", "Execute"]
 ---
 

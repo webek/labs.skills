@@ -82,7 +82,7 @@ class RunnerDryRunTests(RunnerCase):
         code, out = self.tool("runner.py", "run", "--dry-run", "--parallel", "1", "--tasks", "TA-7",
                               env=self.renv())
         self.assertEqual(code, 0, out)
-        self.assertIn("TA-7: harness fake, model claude-sonnet-5/high", out)
+        self.assertIn("TA-7: harness fake, model claude-opus-5-5/high", out)
         self.assertIn("(tier standard)", out)
         self.assertIn(f"cwd: {self.root}", out)
         self.assertRegex(out, r"<prompt: \d+ chars>")
@@ -143,7 +143,7 @@ class RunnerRunTests(RunnerCase):
         self.assertEqual(set(rec) - {"result"}, FIELDS)
         self.assertEqual(rec["status"], "ok")
         self.assertEqual((rec["task"], rec["role"], rec["harness"], rec["model"], rec["tier"]),
-                         ("TA-7", "developer", "fake", "claude-sonnet-5", "standard"))
+                         ("TA-7", "developer", "fake", "claude-opus-5-5", "standard"))
         self.assertEqual(rec["tokens"], {"input": 30, "output": 15, "cache_read": 300, "cache_write": 60})
         self.assertEqual((rec["cost_usd"], rec["calls"], rec["exit"]), (0.25, 3, 0))
         self.assertEqual(rec["result"], {"status": "blocked", "pr": None, "branch": "feature/TA-7-x",
@@ -237,7 +237,8 @@ class RunnerUnitTests(unittest.TestCase):
         self.assertEqual((cmd, stdin), (["C:/bin/droid.exe", "exec", "p"], None))
 
     def test_model_of_the_spec_tier(self) -> None:
-        self.assertEqual(runner.model_for({"models": "claude"}, "deep")[0], "opus")
+        self.assertEqual(runner.model_for({"models": "claude"}, "deep")[0], "claude-opus-5-5")
+        self.assertEqual(runner.model_for({"models": "claude"}, "frontier")[0], "claude-fable-5-2")
         self.assertEqual(runner.model_for({"task_models": "codex"}, "light")[0], "gpt-6-luna")
         self.assertEqual(runner.model_for({}, "deep"), ("", ""))
 

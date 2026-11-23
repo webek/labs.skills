@@ -147,12 +147,12 @@ def model_family(harness: str) -> str:
 
 
 def light_model(harness: str, cfg: dict) -> tuple[str, str]:
-    """(model, effort) for the harness: intent.json first, else the light tier of sdlc/models.json."""
+    """(model, effort) for the harness: intent.json first, else the fast tier of sdlc/models.json."""
     model, effort = cfg.get("model") or "", cfg.get("effort") or ""
     if not model or not effort:
         try:
             import models
-            spec = models.for_role("intent", model_family(harness), tier="light")
+            spec = models.for_role("intent", model_family(harness), tier="fast")
         except Exception:  # noqa: BLE001
             spec = {"model": "", "effort": ""}
         model, effort = model or spec["model"], effort or spec["effort"]

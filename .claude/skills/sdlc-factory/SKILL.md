@@ -30,7 +30,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 
 ### Human messages: intent first
 
-The prompt hook adds an **Intent check** (a light model classifies every human message: intent, summary, ambiguities, suggested questions). Before acting on a human message:
+The prompt hook adds an **Intent check** (a fast model classifies every human message: intent, summary, ambiguities, suggested questions). Before acting on a human message:
 1. Restate the intent in one sentence in the user's language.
 2. When the check says confidence below 0.75, lists ambiguities, or you see two plausible readings: ask the suggested questions (multiple choice; AskUser where the platform has it) and wait. Do not start work on a guess.
 3. Otherwise act: a new requirement or change after G1 goes through `sdlc-change-request`; a bug becomes `BUG-###`; a task from a person gets `source:human`.
@@ -94,6 +94,8 @@ Done when: <the DoD items for this deliverable>
 Return: list of files changed, IDs created or touched, open questions, anything you could not finish and why.
 ```
 
+- Before briefing or reviewing, delegate code-base questions ("where is X", "is there already Y", "which files use Z") to `explorer` (fast tier) instead of reading broadly yourself; pass its findings as paths in the brief.
+- Models follow `sdlc/models.json`: plans and specs on the frontier tier (`solution-architect`, `business-analyst`, `task-planner`), code and reviews on Opus. When a developer fails the same spec twice, send the failure to `task-planner` (frontier) for a root cause and a corrected spec; do not retry the same spec on the same model a third time.
 - Allocate new IDs yourself (`state.py next-id <PREFIX> [--count n]`) and pass them in; subagents must not allocate IDs.
 - Every delegated deliverable is a Backlog task. Move it to `In Progress` with the role as assignee before delegating. Document roles working in your checkout update notes, acceptance criteria, and the final summary themselves (`sdlc/standards/backlog.md`); for `developer` (own worktree, no board access), `business-analyst` (no shell), and reviewers you update the task from their result.
 - Developers work in their own worktrees from `origin/main` and open their own PRs; documentation roles work in your checkout on the phase branch and must not switch branches.

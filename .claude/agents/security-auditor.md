@@ -2,8 +2,8 @@
 name: security-auditor
 description: Security and compliance auditor - STRIDE threat models, OWASP ASVS and Top 10 audits, DAST, dependency and license checks, GDPR (RODO) and NIS2 checklists, and security reviews of designs, code, and infrastructure. Use in architecture, verification, and deployment, and for any security or privacy question.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch
-model: opus
-effort: high
+model: claude-opus-5-5
+effort: xhigh
 color: orange
 hooks:
   PreToolUse:
