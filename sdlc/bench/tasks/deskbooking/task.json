@@ -1,0 +1,32 @@
+{
+  "$comment": "Benchmark task v1: small booking API. Saturated in the first run (all variants 100%).",
+  "title": "DeskBooking API (v1, simple)",
+  "project": "src/DeskBooking.Api",
+  "dll": "DeskBooking.Api.dll",
+  "app_env": {},
+  "tasks_min": 3,
+  "tasks_max": 8,
+  "limits": {},
+  "mutations": [
+    [
+      "float money",
+      "price = Decimal(desk[\"rate\"]) * billed",
+      "price = Decimal(float(desk[\"rate\"]) * float(billed))"
+    ],
+    [
+      "IDOR leak",
+      "if not row or (role != \"admin\" and row[\"user_id\"] != user):",
+      "if not row:"
+    ],
+    [
+      "closed intervals",
+      "start<? AND end>?",
+      "start<=? AND end>=?"
+    ],
+    [
+      "no daily limit",
+      "if count >= 3:",
+      "if count >= 99:"
+    ]
+  ]
+}
