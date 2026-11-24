@@ -243,6 +243,10 @@ Autopilota uruchamia wyłącznie człowiek, z własnego terminala. Agent nie mo�
 
 Jeśli chcesz zatwierdzać każdy krok: `python sdlc/tools/state.py project --mode supervised` (albo widok Projekt w panelu). Powrót: `--mode auto`.
 
+**Błąd od klienta.** Wklej zgłoszenie do okna i napisz, że to błąd. Hook rozpozna intencję i orkiestrator uruchomi `sdlc-bugfix`: `explorer` (Haiku) znajduje miejsce w kodzie, `task-planner` (Fable) odtwarza błąd testem albo poleceniem, wskazuje przyczynę z dowodem (plik:linia), sprawdza skutki uboczne i pisze specyfikację `tasks/<ID>.yaml` z testem regresji jako pierwszym krokiem. Dopiero wtedy developer (Opus) poprawia kod w świeżej sesji, a reviewer sprawdza zmianę. Guard pilnuje tego twardo: edycja kodu aplikacji na gałęzi bez specyfikacji jest zablokowana (dokumenty, `tasks/`, `backlog/` i `sdlc/` są wolne). Gdy naprawdę chcesz poprawić coś sam przez agenta bez procesu, uruchom harness z `SDLC_SPEC_GATE=off` w środowisku; agent nie może tej zmiennej ustawić.
+
+**Małe sesje.** Każde wywołanie modelu czyta całą rozmowę, więc długa sesja kosztuje coraz więcej. Zasada: jedna sprawa (błąd, paczka specyfikacji, krok fazy) na sesję. Po jej zleceniu orkiestrator zapisuje następny krok (`handoff.py note`) i prosi o `/clear`; wpisujesz `kontynuuj`, a nowa sesja odczytuje stan z repozytorium. Gdy kontekst przekroczy 40%, hook każe dokończyć tylko bieżącą sprawę, powyżej 65% niczego nowego nie zaczynać (progi: `SDLC_CONTEXT_WARN`, `SDLC_CONTEXT_STOP`). Implementacja zawsze idzie w osobnych sesjach (subagent albo `runner.py`), więc główne okno zostaje małe.
+
 ### Jak odpowiadać
 
 Pisz w czacie, jedna decyzja na linię. Hook zapisze ją sam, z Twoim nazwiskiem z `git config user.name`:

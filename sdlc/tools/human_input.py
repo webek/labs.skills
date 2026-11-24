@@ -21,6 +21,11 @@ Short messages, slash commands, skip patterns, messages that recorded decisions,
 (SDLC_RUNNER_TASK), and the classifier's own session (SDLC_INTENT_CHILD) are not classified. The classifier
 gets at most what is left of a 25 s budget (the hook timeout is 30 s); nothing here may block or fail the
 human's message.
+
+Context budget: the status line records how full each session's context window is (.sdlc/usage/live.json).
+From CONTEXT_WARN percent (SDLC_CONTEXT_WARN, default 40) the hook tells the agent to finish only the item in
+progress and ask the person for /clear; from CONTEXT_STOP (SDLC_CONTEXT_STOP, default 65) to start nothing new.
+Small sessions are cheaper: every call re-reads the whole conversation, and the repository holds the state.
 """
 from __future__ import annotations
 
@@ -35,6 +40,8 @@ import time
 from pathlib import Path
 
 HOOK_START = time.monotonic()
+CONTEXT_WARN = 40
+CONTEXT_STOP = 65
 # The platforms give a UserPromptSubmit hook 30 s; the classifier gets what is left of this budget.
 HOOK_BUDGET_SECONDS = 25.0
 MIN_CLASSIFIER_SECONDS = 3.0
@@ -149,10 +156,46 @@ def record(prompt: str) -> list[str]:
     return out
 
 
+def threshold(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def context_notice(pct: float | None) -> str:
+    """Advice for the agent when the session's context window is filling up ('' while it is small)."""
+    if pct is None:
+        return ""
+    warn, stop = threshold("SDLC_CONTEXT_WARN", CONTEXT_WARN), threshold("SDLC_CONTEXT_STOP", CONTEXT_STOP)
+    if pct < warn:
+        return ""
+    clear = ("end your reply with one line asking the person to run /clear (or open a new session) and type "
+             "'continue' ('kontynuuj'); the next session re-orients from the repository")
+    if pct >= stop:
+        return (f"Context budget: this session uses {pct:.0f}% of its context window. Start nothing new here: "
+                f"commit or record the work in progress, save the next step with `python sdlc/tools/handoff.py "
+                f"note \"...\"`, and {clear}.")
+    return (f"Context budget: this session uses {pct:.0f}% of its context window. Finish only the item in progress "
+            f"(no new bug, spec batch, or phase step in this session), save the next step with "
+            f"`python sdlc/tools/handoff.py note \"...\"`, and {clear}.")
+
+
+def session_context_pct(payload: dict) -> float | None:
+    sid = str(payload.get("session_id") or payload.get("sessionId") or "")[:36]
+    if not sid:
+        return None
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import usage
+    value = ((usage.read_live().get("sessions") or {}).get(sid) or {}).get("context_pct")
+    return float(value) if isinstance(value, (int, float)) else None
+
+
 def main() -> None:
     if os.environ.get("SDLC_INTENT_CHILD") or os.environ.get("SDLC_RUNNER_TASK"):
         return  # the intent classifier's own session, or a non-interactive runner session
     prompt = ""
+    payload: dict = {}
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
@@ -169,6 +212,12 @@ def main() -> None:
         block = ""
     if block:
         print(block)
+    try:
+        notice = context_notice(session_context_pct(payload if isinstance(payload, dict) else {}))
+    except Exception:  # noqa: BLE001 - advisory, never block the human's message
+        notice = ""
+    if notice:
+        print(notice)
 
 
 if __name__ == "__main__":

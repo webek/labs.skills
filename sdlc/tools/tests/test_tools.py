@@ -460,6 +460,34 @@ class GuardTests(ToolTestCase):
         self.assertEqual(self.guard_file("src/app.py", "docs/06-quality/"), 2)
         self.assertEqual(self.guard_file("docs/06-quality/security-report.md", "docs/06-quality/"), 0)
 
+    def test_spec_gate_needs_a_task_spec_for_code(self) -> None:
+        git = lambda *a: subprocess.run(["git", *a], cwd=self.root, capture_output=True, check=True)  # noqa: E731
+        git("init", "-q", "-b", "main")
+        self.write("tasks/_template.yaml", "id: TASK-000\n")
+        for var in ("SDLC_SPEC_GATE", "SDLC_RUNNER_TASK"):
+            os.environ.pop(var, None)
+        self.assertEqual(self.guard_file("src/app.py"), 2)  # main is never edited
+        for path in ["docs/x.md", "tasks/TA-5.yaml", "backlog/notes.txt", "README.md", "changes/unreleased/a.md",
+                     "sdlc/tools/handoff.py", ".gitignore"]:
+            self.assertEqual(self.guard_file(path), 0, path)
+        git("switch", "-q", "-c", "fix/TA-5-totals")
+        self.assertEqual(self.guard_file("src/app.py"), 2)
+        self.write("tasks/TA-5.yaml", "id: TA-5\nbranch: fix/TA-5-totals\n")
+        self.assertEqual(self.guard_file("src/app.py"), 0)
+        git("switch", "-q", "-c", "fix/BUG-12-rounding")
+        self.assertEqual(self.guard_file("src/app.py"), 2)
+        self.write("tasks/TA-6.yaml", "id: TA-6\nbranch: fix/BUG-12-rounding   # bug branch\n")
+        self.assertEqual(self.guard_file("src/app.py"), 0)
+        git("switch", "-q", "-c", "feature/TA-7-other")
+        self.assertEqual(self.guard_file("mobile/App.tsx"), 2)
+        payload = {"tool_name": "Write", "tool_input": {"file_path": str(self.root / "src" / "app.py")}}
+        for env_add, code in [({"SDLC_RUNNER_TASK": "TA-7"}, 0), ({"SDLC_SPEC_GATE": "off"}, 0), ({}, 2)]:
+            env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), **env_add}
+            self.assertEqual(self.run_tool("guard_command.py", stdin=json.dumps(payload), env=env)[0], code, env_add)
+        self.assertEqual(self.guard("SDLC_SPEC_GATE=off claude"), 2)
+        (self.root / "tasks" / "_template.yaml").unlink()  # not a factory project: no gate
+        self.assertEqual(self.guard_file("src/app.py"), 0)
+
     def test_factory_and_copilot_payloads(self) -> None:
         (self.root / ".git").mkdir()
         env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
@@ -556,6 +584,29 @@ class HumanInputTests(ToolTestCase):
         self.assertIn("recorded CP-001 rejected", self.prompt("CP-001 rejected: login fails"))
         self.assertIn("recorded answer to Q-003", self.prompt("Q-003: B, limit 50"))
         self.assertEqual(self.prompt("please continue").strip(), "")
+
+
+class ContextBudgetTests(unittest.TestCase):
+    def test_notice_by_context_size(self) -> None:
+        import human_input
+        with mock.patch.dict(os.environ, {"SDLC_CONTEXT_WARN": "", "SDLC_CONTEXT_STOP": ""}):
+            os.environ.pop("SDLC_CONTEXT_WARN"); os.environ.pop("SDLC_CONTEXT_STOP")
+            self.assertEqual(human_input.context_notice(None), "")
+            self.assertEqual(human_input.context_notice(12), "")
+            self.assertIn("Finish only the item in progress", human_input.context_notice(45))
+            self.assertIn("/clear", human_input.context_notice(45))
+            self.assertIn("Start nothing new", human_input.context_notice(80))
+        with mock.patch.dict(os.environ, {"SDLC_CONTEXT_WARN": "20"}):
+            self.assertIn("Context budget", human_input.context_notice(25))
+
+    def test_reads_the_session_from_the_status_line_record(self) -> None:
+        import human_input
+        import usage
+        live = {"sessions": {"abc": {"context_pct": 57}}}
+        with mock.patch.object(usage, "read_live", return_value=live):
+            self.assertEqual(human_input.session_context_pct({"session_id": "abc"}), 57.0)
+            self.assertIsNone(human_input.session_context_pct({"session_id": "zzz"}))
+            self.assertIsNone(human_input.session_context_pct({}))
 
 
 class HumanInputBudgetTests(unittest.TestCase):

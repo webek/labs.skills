@@ -21,7 +21,7 @@ Goal: every fix reaches each supported version it affects and `main`, through th
 
 ## 2. Fix
 
-- Brief a `developer` with the scenario, the branch, the base, and the labels. Only the fix and its regression test: no refactoring, renames, or "while I am here" changes; the smaller the diff, the easier the copy.
+- Diagnose and plan through `sdlc-bugfix` steps 2–4 (explorer, reproduction, root cause, validated spec with the scenario's branch and base); then the spec's role implements it from `spec.py brief <ID>`. Only the fix and its regression test: no refactoring, renames, or "while I am here" changes; the smaller the diff, the easier the copy.
 - `code-reviewer` reviews; for a PR to `release/*` it checks that the PR contains nothing but the fix and that "On main:" names the PR on `main` or says why it does not apply. Team profile: `release/*` needs two human approvals.
 - Scenario 4: after the squash merge the `backport` workflow opens `backport/<PR>-to-release/X.Y`; get it reviewed and merged (checks must be green; with the default token, close and reopen that PR to start them).
 - Scenario 5: after the release merge, the same fix on `main`: `fix/BUG-###-<slug>` from `origin/main` with `git cherry-pick -x <sha>` or a rewrite, or "n/a: <reason>" in the release PR.

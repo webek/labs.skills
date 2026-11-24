@@ -55,6 +55,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). It captures all output to `.sdlc/runs/` and prints the path of a compact JSON status (success, exit code, test counters, error excerpt with log line numbers). Read that printed file instead of console output; open the full log only on failure, in bounded ranges.
 - **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start.
 - **Precise specs, then execution.** `task-planner` (frontier) does the thinking once and writes specs that pass the Plan quality bar (`sdlc/standards/task-spec.md`); the developer (standard) executes them. A spec that is too big or unclear goes back to the planner, not to a bigger model.
+- **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py note`), and asks the person for `/clear`. A **Context budget** line from the prompt hook (context window over 40%) means finish the current item only; over 65%, start nothing new.
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
 ## Models: right model for the task
 
@@ -94,6 +95,7 @@ The same factory hooks run in Claude Code (`.claude/settings.json`), OpenAI Code
 - Deploy to production before gate G3 is approved.
 - Start `autopilot.py run` or run any harness with `bypassPermissions` / `--dangerously-skip-permissions` (or another flag that turns permission checks off); a person starts autopilot from a terminal.
 - Add a paid service, change a license, or replace an accepted technology without asking (one-way doors).
+- Write application code without a task spec for the branch (`tasks/<ID>.yaml`). Bugs and ad-hoc requests go through `sdlc-bugfix` (or `sdlc-change-request`) first; the guard blocks code edits on a branch without a spec.
 - Ask the model to "think step by step" in prompts you write for subagents; give them context, goal, constraints, and the expected output instead.
 
 ## Languages
