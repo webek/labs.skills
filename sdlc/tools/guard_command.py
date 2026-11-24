@@ -3,7 +3,9 @@
 
 Claude Code PreToolUse hook (via sdlc/tools/hook.sh guard). Reads the hook payload from stdin:
   Bash / PowerShell          tool_input.command is parsed command by command
-  Edit / Write / MultiEdit   tool_input.file_path is checked against files only tools or humans write
+  Edit / Write / MultiEdit   tool_input.file_path is checked against files only tools or humans write, and
+                             code paths need a task spec for the current branch (spec gate, SDLC_SPEC_GATE=off
+                             in the harness environment switches it off for a person's own session)
 Manual test:  guard_command.py "<command>"
 Scoped write: guard_command.py --only-write <prefix>...  (frontmatter hook of a subagent that may
               write only some documents, e.g. the security-auditor)
@@ -88,6 +90,7 @@ PATTERNS: list[tuple[str, str]] = [
     (r"\b(npm|pnpm|yarn)\s+publish\b|\bdotnet\s+nuget\s+push\b|\btwine\s+upload\b|\bcargo\s+publish\b",
      "publishing packages is an external commitment"),
     (r"SDLC_ALLOW_MAIN_PUSH", "the main-push escape hatch is for humans only"),
+    (r"SDLC_SPEC_GATE", "the spec gate is switched off only by a person, when starting the harness"),
     (r"\bstate\.py\b.*\bgate\s+G[1-3]\s+(approved|approved-with-changes|rejected)\b",
      "gate decisions are recorded by humans: the dashboard, a 'G1 approved' chat message, or a decision file"),
     (r"\bflow\.py\b.*\bset\b|\bflow\.py\b.*\binit\b.*--force", "the collaboration profile (team/solo) is changed by humans"),
@@ -120,6 +123,15 @@ TOOL_ONLY_FILES = [
     ("backlog/tasks/", "use the backlog CLI (sdlc/standards/backlog.md)"),
     ("backlog/completed/", "use the backlog CLI (sdlc/standards/backlog.md)"),
 ]
+# Spec gate: in a factory project (tasks/_template.yaml exists) code is written only on a branch that has a
+# planned task spec, so every change, a client's bug included, is analysed and planned first (sdlc-bugfix).
+# Paths below are documents, specs, board, and factory files, which never need a spec.
+SPEC_FREE = ("docs/", "backlog/", "tasks/", "context/", "changes/", ".sdlc/", "sdlc/", ".claude/", ".agents/",
+             ".factory/", ".codex/", ".github/agents/", ".github/hooks/", ".github/ISSUE_TEMPLATE/")
+TICKET_IN_BRANCH = re.compile(r"[A-Z][A-Z0-9]*-\d+")
+SPEC_GATE = ("code is written only from a planned task spec ({detail}). A bug or an ad-hoc request goes through "
+             "sdlc-bugfix first: explorer locates, task-planner reproduces, finds the root cause and writes "
+             "tasks/<ID>.yaml (spec.py validate --strict), then the developer works on the spec's branch")
 SECRET_FILE = re.compile(r"(^|/)\.env(\.(?!example$)[^/]*)?$")
 
 
@@ -572,6 +584,72 @@ def relative(path: str, root: Path) -> str:
         return p.as_posix()
 
 
+def checkout_of(path: str, root: Path) -> Path | None:
+    """The checkout (project or worktree) that contains path, or None outside any repository."""
+    p = Path(path)
+    if not p.is_absolute():
+        p = root / p
+    for parent in p.resolve().parents:
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
+def branch_of(checkout: Path) -> str:
+    """Current branch (also before the first commit), "HEAD" when detached, "" when git cannot tell."""
+    try:
+        r = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=checkout, capture_output=True,
+                           text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else "HEAD" if r.returncode == 1 else ""
+
+
+def spec_names_branch(tasks: Path, branch: str) -> bool:
+    line = re.compile(rf"^branch:\s*['\"]?{re.escape(branch)}['\"]?\s*(?:#.*)?$", re.M)
+    for spec in tasks.glob("*.yaml"):
+        if spec.name.startswith("_"):
+            continue
+        try:
+            if line.search(spec.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def check_spec(path: str, root: Path) -> str | None:
+    """Block code edits on a branch without a task spec (documents and factory files are free)."""
+    if os.environ.get("SDLC_SPEC_GATE", "").lower() in ("off", "0", "false"):
+        return None  # set by a person when starting the harness; the guard blocks agents from setting it
+    checkout = checkout_of(path, root)
+    if checkout is None or not (checkout / "tasks" / "_template.yaml").is_file():
+        return None
+    p = Path(path) if Path(path).is_absolute() else root / path
+    try:
+        rel = p.resolve().relative_to(checkout).as_posix()
+    except ValueError:
+        return None
+    if rel.startswith(SPEC_FREE) or rel.lower().endswith(".md") or "/" not in rel and rel.startswith("."):
+        return None
+    tasks = checkout / "tasks"
+    if os.environ.get("SDLC_RUNNER_TASK"):
+        return None  # runner.py starts sessions only for valid, ready specs
+    branch = branch_of(checkout)
+    if not branch:
+        return None  # git unavailable: the PR rules still apply
+    if branch == "HEAD":
+        detail = "detached HEAD: switch to the spec's branch first"
+    elif PROTECTED_BRANCH.match(branch):
+        detail = f"{branch} is never edited directly; work on the spec's branch"
+    elif any((tasks / f"{t}.yaml").is_file() for t in TICKET_IN_BRANCH.findall(branch)) \
+            or spec_names_branch(tasks, branch):
+        return None
+    else:
+        detail = f"no tasks/<ID>.yaml for branch {branch}"
+    return SPEC_GATE.format(detail=detail)
+
+
 def check_file(path: str, root: Path, only_write: list[str] | None = None) -> str | None:
     rel = relative(path, root)
     if only_write is not None and not any(rel == w or rel.startswith(w.rstrip("/") + "/") for w in only_write):
@@ -585,7 +663,7 @@ def check_file(path: str, root: Path, only_write: list[str] | None = None) -> st
         return "never write .env files (only .env.example)"
     if planted(rel):
         return HUMAN_PROGRAMS
-    return None
+    return check_spec(path, root)
 
 
 def check(command: str) -> str | None:

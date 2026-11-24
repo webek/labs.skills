@@ -438,6 +438,9 @@ def format_block(result: dict, cfg: dict | None = None, limit: int = BLOCK_LIMIT
             parts.append("Then proceed.")
         if result["intent"] in ("new-requirement", "change-request"):
             parts.append("After G1, new-requirement/change-request goes through sdlc-change-request.")
+        if result["intent"] == "bug-report":
+            parts.append("Bug reports go through sdlc-bugfix: locate, reproduce, root cause, and a validated task spec "
+                         "before any code; never fix it in this session.")
         return " ".join(parts)
     for summary, items, text_len in ((200, 4, 140), (120, 3, 100), (80, 2, 70), (60, 1, 60), (0, 0, 40)):
         block = build(summary, items, text_len)

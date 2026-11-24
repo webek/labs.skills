@@ -33,11 +33,13 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 The prompt hook adds an **Intent check** (a fast model classifies every human message: intent, summary, ambiguities, suggested questions). Before acting on a human message:
 1. Restate the intent in one sentence in the user's language.
 2. When the check says confidence below 0.75, lists ambiguities, or you see two plausible readings: ask the suggested questions (multiple choice; AskUser where the platform has it) and wait. Do not start work on a guess.
-3. Otherwise act: a new requirement or change after G1 goes through `sdlc-change-request`; a bug becomes `BUG-###`; a task from a person gets `source:human`.
+3. Otherwise act: a new requirement or change after G1 goes through `sdlc-change-request`; a reported defect goes through `sdlc-bugfix` (locate, reproduce, root cause, spec, then code in a fresh session; never a direct fix here); a task from a person gets `source:human`.
 
 ### Session hygiene (tokens)
 
 - This session plans, routes, and verifies; it does not implement. Implementation runs in fresh sessions per task spec (`sdlc-implementation` → 3).
+- One work item per session: a bug (`sdlc-bugfix`), a batch of specs, or one phase step. When it is dispatched, save the next step with `handoff.py note "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". The prompt hook adds a **Context budget** line when the context window passes 40%: then finish only the current item; past 65% start nothing new.
+- Delegate reading: `explorer` (fast tier) searches the code and returns file:line lists; ask every subagent for a summary of at most 20 lines with paths, never pasted code or logs.
 - Keep it short: after planning a batch of specs or reaching a stop, end the turn. The next session starts from the repository state, not from this conversation. The `Stop` hook sends you back at most three times.
 - Read summaries, not dumps: `backlog task list --plain` filtered by label, `grep -n` and line ranges, `tail -n 40` on long outputs. Read `.sdlc/decisions-pending.md` by heading (`grep -n '^## Q-'`) and only the questions you act on.
 - Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`).
@@ -76,6 +78,7 @@ For the current phase, load its skill and follow it:
 | `documentation` | `sdlc-documentation` |
 | `acceptance` | `sdlc-manual-testing`, then `sdlc-gate-review` for G2 |
 | `deployment` | `sdlc-deployment`, then `sdlc-gate-review` for G3 |
+| any phase, a reported defect | `sdlc-bugfix` |
 | after go-live | `sdlc-maintenance` (fixes, backports, patch releases); `sdlc-retrospective` at the end |
 
 Apply the phase protocol from process.md for every phase: enter (set-phase, phase task, branch from `origin/main`) → plan as Backlog tasks (label `phase:<phase>`, phase milestone) → execute → review → `trace_check.py --write` → exit (complete-phase, phase PR to `main` with auto-merge, next phase from `main` after the merge, or stacked while a person reviews). Apps without a UI skip the prototype part of `ux` but still pass G1.

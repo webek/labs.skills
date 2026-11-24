@@ -14,6 +14,8 @@ the plan, not the implementer, decides how simple the code ends up, so the effor
 - `python sdlc/tools/spec.py` creates, validates, lists, and renders specs.
 - `python sdlc/tools/runner.py run` (human-only, like autopilot) starts one session per ready spec and records it.
 
+No spec, no code: the guard blocks edits of application code on a branch unless `tasks/<ID>.yaml` exists for the branch's ticket or names the branch in `branch:` (documents, `tasks/`, `backlog/`, `changes/`, and factory files are free; runner sessions are trusted). Defects reach a spec through `sdlc-bugfix`.
+
 ## Size rules
 
 One task = one use case (or one bug, one CR slice), at most **6 files**, about **200 changed lines**, at most
