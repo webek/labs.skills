@@ -53,6 +53,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" route pre",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -140,6 +150,30 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" usage",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" route post",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" route post",
             "timeout": 10
           }
         ]

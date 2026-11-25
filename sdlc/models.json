@@ -1,5 +1,13 @@
 {
   "$comment": "Model policy of the factory: which model each role uses on each platform. Edit here, then run `python sdlc/tools/models.py apply` (updates model/effort in .claude/agents/*.md) and `python sdlc/tools/sync_adapters.py` (Codex, Factory, Copilot copies). The orchestrator may move one delegation up or down a tier (sdlc-factory, section 4). Evidence for the Claude assignment: sdlc/bench (StayEngine, 3 repetitions per variant, Nov 2026): with Fable planning and Opus coding and reviewing, every variant passed all hidden tests, and Fable as planner cost +8% for the simplest code (max complexity 9 vs 27, no blocker/major review findings); Fable as reviewer cost +24% with no gain; Sonnet as coder was 40% cheaper but produced the most complex code.",
+  "fallback": {
+    "$comment": "When a tier's model is unavailable, its roles run on the tier named in that tier's \"fallback\" (frontier -> deep: Opus 5.5; in the benchmark Opus planning passed every hidden test too, at somewhat more complex code). A model counts as unavailable while sdlc/tools/models.py has it marked (a usage limit seen by the model router hook or runner.py, or `models.py fallback on`), and pre-emptively while a Claude rate-limit window from the status line is at or above usage_threshold percent, so the remaining budget goes to building. hold_hours: how long a limit holds when its message names no reset time.",
+    "usage_threshold": {
+      "seven_day": 85,
+      "five_hour": 90
+    },
+    "hold_hours": 5
+  },
   "tiers": {
     "frontier": {
       "use": "Thinking that shapes all later work: architecture and ADRs, module design, requirements and use cases, splitting work into task specs, a root cause after two failed attempts.",
@@ -10,7 +18,8 @@
       "codex": {
         "model": "gpt-6-astra",
         "effort": "high"
-      }
+      },
+      "fallback": "deep"
     },
     "deep": {
       "use": "Hard judgement on finished work where a miss is expensive: code review, security audits and threat models, risky changes (auth, migrations of existing data, concurrency, money).",

@@ -586,6 +586,90 @@ class HumanInputTests(ToolTestCase):
         self.assertEqual(self.prompt("please continue").strip(), "")
 
 
+class ModelFallbackTests(ToolTestCase):
+    def env(self, **extra: str) -> dict:
+        return {**os.environ, "SDLC_MODELS_STATE_DIR": str(self.root / "state"), "SDLC_PLATFORM": "claude-code",
+                **extra}
+
+    def route(self, mode: str, payload: dict) -> dict:
+        code, out = self.run_tool("model_route.py", mode, stdin=json.dumps(payload), env=self.env())
+        self.assertEqual(code, 0)
+        return json.loads(out) if out.strip() else {}
+
+    def live(self, windows: dict) -> None:
+        (self.root / "state").mkdir(exist_ok=True)
+        (self.root / "state" / "live.json").write_text(json.dumps({"rate_limits": windows}), encoding="utf-8")
+
+    def test_frontier_falls_back_to_deep_while_marked(self) -> None:
+        call = {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner", "prompt": "plan TA-1"}}
+        self.assertEqual(self.route("pre", call), {})
+        code, out = self.run_tool("models.py", "fallback", "on", "--hours", "1", env=self.env())
+        self.assertIn("-> deep claude-opus-5-5/xhigh", out)
+        out = self.route("pre", call)["hookSpecificOutput"]
+        self.assertEqual(out["updatedInput"], {**call["tool_input"], "model": "opus"})
+        self.assertEqual(out["permissionDecision"], "allow")
+        self.assertIn("task-planner runs on claude-opus-5-5", out["permissionDecisionReason"])
+        for role in ("developer", "code-reviewer", "explorer"):  # other tiers keep their models
+            self.assertEqual(self.route("pre", {"tool_name": "Agent", "tool_input": {"subagent_type": role}}), {})
+        explicit = {"tool_name": "Agent", "tool_input": {"subagent_type": "developer", "model": "fable"}}
+        self.assertEqual(self.route("pre", explicit)["hookSpecificOutput"]["updatedInput"]["model"], "opus")
+        role = json.loads(self.run_tool("models.py", "for", "solution-architect", "--live", env=self.env())[1])
+        self.assertEqual((role["model"], role["policy_tier"]), ("claude-opus-5-5", "frontier"))
+        self.run_tool("models.py", "fallback", "off", env=self.env())
+        self.assertEqual(self.route("pre", call), {})
+        self.assertEqual(self.run_tool("models.py", "check", env=self.env())[0], 0)  # agent files untouched
+
+    def test_usage_threshold_switches_before_the_limit(self) -> None:
+        call = {"tool_name": "Agent", "tool_input": {"subagent_type": "business-analyst"}}
+        self.live({"seven_day": {"used_percentage": 60}, "five_hour": {"used_percentage": 10}})
+        self.assertEqual(self.route("pre", call), {})
+        self.live({"seven_day": {"used_percentage": 91}})
+        self.assertIn("seven-day usage at 91%", self.route("pre", call)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_limit_error_marks_the_model(self) -> None:
+        failure = {"tool_name": "Agent", "hook_event_name": "PostToolUseFailure",
+                   "tool_input": {"subagent_type": "task-planner"},
+                   "error": "Claude AI usage limit reached for Fable. Your limit resets 5pm."}
+        note = self.route("post", failure)["hookSpecificOutput"]
+        self.assertEqual(note["hookEventName"], "PostToolUseFailure")
+        self.assertIn("Delegate the same brief to task-planner again", note["additionalContext"])
+        call = {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner"}}
+        self.assertEqual(self.route("pre", call)["hookSpecificOutput"]["updatedInput"]["model"], "opus")
+
+    def test_ordinary_answers_and_tiers_without_fallback_are_ignored(self) -> None:
+        long_plan = {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner"},
+                     "tool_response": {"content": [{"type": "text", "text": "Add a rate limit of 10/min to the "
+                                                    "login endpoint. " * 40}]}}
+        self.assertEqual(self.route("post", long_plan), {})
+        opus_limit = {"tool_name": "Agent", "tool_input": {"subagent_type": "developer"},
+                      "error": "usage limit reached"}
+        self.assertEqual(self.route("post", opus_limit), {})  # Opus has no cheaper equivalent configured
+        self.assertFalse((self.root / "state" / "model-fallback.json").exists())
+        other = self.run_tool("model_route.py", "pre", stdin=json.dumps(
+            {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner"}}),
+            env=self.env(SDLC_PLATFORM="factory"))
+        self.assertEqual(other, (0, ""))
+        self.assertEqual(self.run_tool("model_route.py", "pre", stdin="not json", env=self.env()), (0, ""))
+
+    def test_policy_rejects_a_stronger_fallback(self) -> None:
+        import models
+        data = json.loads((REPO / "sdlc" / "models.json").read_text(encoding="utf-8"))
+        data["tiers"]["deep"]["fallback"] = "frontier"
+        self.assertIn("tier deep: fallback 'frontier' must be a weaker tier", models.validate(data))
+
+    def test_runner_takes_the_fallback_model(self) -> None:
+        import models
+        import runner
+        cfg = {"models": "claude"}
+        with mock.patch.dict(os.environ, {"SDLC_MODELS_STATE_DIR": str(self.root / "state")}):
+            self.assertEqual(runner.model_for(cfg, "frontier"), ("claude-fable-5-2", "high"))
+            self.assertTrue(runner.model_fallback(cfg, "claude-fable-5-2"))
+            self.assertFalse(runner.model_fallback(cfg, "claude-opus-5-5"))
+            models.mark_unavailable("claude-fable-5-2", None, "test")
+            self.assertEqual(runner.model_for(cfg, "frontier"), ("claude-opus-5-5", "xhigh"))
+            self.assertEqual(runner.model_for(cfg, "standard"), ("claude-opus-5-5", "high"))
+
+
 class ContextBudgetTests(unittest.TestCase):
     def test_notice_by_context_size(self) -> None:
         import human_input
