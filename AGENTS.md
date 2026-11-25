@@ -68,6 +68,8 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 
 Do not use a frontier or deep model for light work, and never a light or fast model for planning, code, or review. When you delegate, keep the role's tier unless the task is clearly harder or simpler; then move that one delegation up or down a tier (Claude Code: the Agent tool's `model` and `effort` parameters) and say why in the brief. The role files carry the defaults; change models only in `sdlc/models.json`, then `models.py apply` and `sync_adapters.py`.
 
+**Fallback.** When the frontier model is unavailable (its usage limit, or the account's 7-day or 5-hour window above the threshold in `sdlc/models.json` → `fallback`), frontier roles run on the deep tier (Opus 5.5). In Claude Code the model router hook rewrites the delegation and, after a delegation fails on a limit, tells you to delegate the same brief again: do that, do not wait for the reset and do not do the work yourself. `runner.py` picks the fallback model for specs the same way. Status and manual switch: `python sdlc/tools/models.py fallback [status|on|off]`.
+
 ## Several harnesses, one factory
 
 Claude Code, Codex, Factory Droid, and Copilot can work on the same project one after another. Everything durable is in the repository; `.sdlc/handoff.md` adds what the previous session knew (its last message, work in progress, uncommitted worktrees, notes).

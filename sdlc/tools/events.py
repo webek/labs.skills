@@ -36,7 +36,7 @@ EVENT_TYPES = [
     "session.start", "session.end", "phase.change", "subagent.start", "subagent.end",
     "task.start", "task.done", "gate.ready", "gate.decided", "decision.requested", "decision.answered",
     "checkpoint.ready", "checkpoint.reviewed", "artifact.written", "feedback.created", "feedback.fixed",
-    "feedback.updated", "context.added", "task.created", "task.updated", "usage.limit", "usage.resumed", "harness.switch",
+    "feedback.updated", "context.added", "task.created", "task.updated", "usage.limit", "usage.resumed", "model.fallback", "harness.switch",
     "handoff.written", "note", "run.start", "run.end", "run.step", "intent.classified", "presence.claim",
     "presence.release", "harness.preferred",
 ]

@@ -124,6 +124,8 @@ def hook_files(errors: list[str]) -> dict[Path, bytes]:
                     errors.append(f"settings.json hook for {event} does not call sdlc/tools/hook.sh")
                     continue
                 args, timeout = m["args"], hook.get("timeout", 30)
+                if args.split()[0] == "route":
+                    continue  # the model router rewrites Claude Code Agent calls; other platforms have no equivalent
                 matcher = group.get("matcher")
                 if event in FACTORY_EVENTS:
                     entry = {"hooks": [{"type": "command", "timeout": timeout,

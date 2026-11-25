@@ -137,8 +137,19 @@ def model_for(cfg: dict, tier: str) -> tuple[str, str]:
     if family not in models.PLATFORMS:
         return "", ""
     data = models.load()
-    entry = data["tiers"].get(tier or "standard", {}).get(family) or {}
+    entry = models.effective(tier or "standard", family, data)  # the fallback tier while the model is limited
     return entry.get("model", ""), entry.get("effort", "")
+
+
+def model_fallback(cfg: dict, model: str) -> bool:
+    """True when the run's model has a fallback tier on this harness, so a limit of that model alone is
+    recorded for the model (the next run takes the fallback) instead of stopping the whole harness."""
+    family = cfg.get("task_models") or cfg.get("models")
+    if not model or family not in models.PLATFORMS:
+        return False
+    data = models.load()
+    return any((data["tiers"][t].get(family) or {}).get("model") == model and data["tiers"][t].get("fallback")
+               for t in models.TIERS)
 
 
 def build_command(cfg: dict, prompt: str, model: str, effort: str, max_turns: int) -> tuple[list[str], str | None]:
@@ -528,6 +539,11 @@ class Run(threading.Thread):
             autopilot.save_state(state)
             return "error"
         limited, until = autopilot.limit_of(self.harness, result)
+        if limited and model_fallback(self.cfg, getattr(self, "model", "")):
+            until = models.mark_unavailable(self.model, until, f"usage limit in run {self.run_id}")
+            note = f"{self.model} usage limit until {autopilot.stamp(until)}; its tier falls back"
+            emit("model.fallback", role=self.spec["role"], task=self.spec["id"], platform=self.harness, note=note)
+            return "limit"
         if limited:
             until = until or time.time() + self.cfg.get("cooldown_minutes", autopilot.DEFAULT_COOLDOWN // 60) * 60
             self.limit_until = until
