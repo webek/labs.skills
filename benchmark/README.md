@@ -4,7 +4,7 @@ Ta sama aplikacja budowana od zera przez całą fabrykę (intake, discovery, wym
 UX, implementacja, weryfikacja, dokumentacja, akceptacja, wdrożenie) raz przez GitHub Copilot CLI i raz przez Factory
 Droid. Każde narzędzie działa na swojej maszynie; wyniki łączy jeden raport.
 
-Benchmark modeli obok ([../README.md](../sdlc/bench/README.md)) porównuje modele w Claude Code na małym zadaniu. Ten porównuje
+Benchmark modeli obok ([sdlc/bench/README.md](../sdlc/bench/README.md)) porównuje modele w Claude Code na małym zadaniu. Ten porównuje
 narzędzia na całym SDLC.
 
 ## Co jest stałe, co się różni

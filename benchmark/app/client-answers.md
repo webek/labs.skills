@@ -17,7 +17,7 @@ down". The technical contract in the brief stays fixed.
 ## Scope details
 
 - Projects: up to 200 over the years, up to 5 000 tasks per project. Archiving instead of deleting; nothing is
-  ever hard-deleted by users except their own comments, work logs, and reminders.
+  ever hard-deleted by users except comments, work logs, and reminders, by the people the brief allows.
 - Board: drag and drop between columns and within a column; a column over its WIP limit is highlighted and refuses
   new tasks. Filters by assignee, priority, and text. No swimlanes, no sprints, no epics in this version.
 - Workflow: editable per project by its manager; the default one is in the brief. No conditions, validators, or

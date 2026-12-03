@@ -1,6 +1,6 @@
 """Hidden acceptance suite for the TeamBoard brief (black-box over HTTP, stdlib only).
 
-The agents never see this file: `e2e.py` removes `sdlc/bench` from the workspace it gives them. `e2e.py score`
+The agents never see this file: `e2e.py` removes `benchmark/` from the workspace it gives them. `e2e.py score`
 starts the application with `run dev` and APP_TEST_CLOCK=1, then calls `run_suite(api, keycloak)`. Tokens come from
 Keycloak (realm `teamboard`, client `teamboard-tests`, direct access grant) for the development users of the brief.
 Every test creates its own project with a random key, so one failure does not cascade into others.
@@ -20,9 +20,14 @@ USERS = ("admin1", "manager1", "manager2", "member1", "member2", "member3")
 PASSWORD = "Passw0rd!"  # development realm accounts from the brief, not a secret
 
 
-def test(category: str, weight: int = 1):
+def test(category: str, weight: int = 1, clock: bool = False):
     def register(fn):
-        TESTS.append((fn.__name__, category, weight, fn))
+        def with_clock_reset(c):
+            try:
+                fn(c)
+            finally:  # a failed test must not leave the application clock in 2031 for the tests after it
+                c.call("DELETE", "/test/clock")
+        TESTS.append((fn.__name__, category, weight, with_clock_reset if clock else fn))
         return fn
     return register
 
@@ -45,7 +50,8 @@ class Ctx:
                 self.tokens[user] = json.load(r)["access_token"]
         return self.tokens[user]
 
-    def call(self, method: str, path: str, user: str | None = None, body=None, token: str | None = None):
+    def call(self, method: str, path: str, user: str | None = None, body=None, token: str | None = None,
+             retried: bool = False):
         headers = {"Accept": "application/json"}
         if user or token:
             headers["Authorization"] = "Bearer " + (token or self.token(user))
@@ -58,6 +64,9 @@ class Ctx:
                 raw, status = r.read(), r.status
         except urllib.error.HTTPError as e:
             raw, status = e.read(), e.code
+        if status == 401 and user and not token and not retried:  # Keycloak tokens live 5 minutes by default
+            self.tokens.pop(user, None)
+            return self.call(method, path, user, body, retried=True)
         try:
             return status, json.loads(raw) if raw else None
         except ValueError:
@@ -352,7 +361,7 @@ def md_report(c: Ctx):
     r = c.ok("GET", f"/api/projects/{p['id']}/report/md", "manager1")
     eq(r["estimateMd"], 4.5, "estimate"); eq(r["loggedMd"], 1.75, "logged")
     eq(r["remainingMd"], 2, "remaining (done task counts 0)")
-    by_user = {u.get("username") or u.get("user"): u["loggedMd"] for u in r["byUser"]}
+    by_user = {u["username"]: u["loggedMd"] for u in r["byUser"]}
     eq(by_user.get("member2"), 0.75, "member2 logged")
 
 
@@ -381,7 +390,7 @@ def unread(c: Ctx, user: str, kind: str, task_id: str) -> list:
     return [n for n in items if n["type"] == kind and n.get("taskId") == task_id]
 
 
-@test("reminders", 5)
+@test("reminders", 5, clock=True)
 def reminder_fires_once(c: Ctx):
     p = c.project(members=("member1",))
     t = c.task(p)
@@ -396,10 +405,9 @@ def reminder_fires_once(c: Ctx):
     eq(len(unread(c, "manager1", "reminder", t["id"])), 0, "only for the owner")
     c.ok("POST", f"/api/notifications/{got[0]['id']}/read", "member1")
     eq(len(unread(c, "member1", "reminder", t["id"])), 0, "after read")
-    c._clock("DELETE")
 
 
-@test("reminders", 4)
+@test("reminders", 4, clock=True)
 def due_soon_once(c: Ctx):
     p = c.project(members=("member1",))
     c.clock("2031-04-01T08:00:00Z")
@@ -408,7 +416,6 @@ def due_soon_once(c: Ctx):
     eq(len(unread(c, "member1", "due-soon", t["id"])), 0, "more than 24 h before the end of the due date")
     c.clock("2031-04-03T00:30:00Z"); c.tick(); c.tick()
     eq(len(unread(c, "member1", "due-soon", t["id"])), 1, "one due-soon notification")
-    c._clock("DELETE")
 
 
 @test("reminders", 2)
@@ -421,7 +428,7 @@ def assigned_notification(c: Ctx):
 
 
 @test("reminders", 2)
-def test_routes_exist_only_in_test_mode(c: Ctx):
+def test_clock_routes_answer_204(c: Ctx):
     c._clock("PUT", {"now": "2031-05-01T00:00:00Z"}); c._clock("DELETE")
 
 

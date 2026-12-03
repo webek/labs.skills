@@ -23,20 +23,35 @@ context:
 
 change:
   - path: benchmark/e2e.py
-    action: modify
-    what: probe writes summary.json, the tool's help output, and one zip to hand over; the workspace copy drops factory task specs
+    action: create
+    what: commands check, probe, run, status, score, pack, report, selftest
   - path: benchmark/e2e.json
-    action: modify
-    what: requirements checked by `check`, measurement and workspace folders
+    action: create
+    what: tools, models, prices, limits, requirements checked by `check`, measurement and workspace folders
+  - path: benchmark/app/brief.md
+    action: create
+    what: the TeamBoard brief with the fixed technical contract
+  - path: benchmark/app/client-answers.md
+    action: create
+    what: the client's answers to the discovery interview, identical for every tool
+  - path: benchmark/app/hidden/acceptance.py
+    action: create
+    what: hidden black-box acceptance tests of the brief's contract
   - path: benchmark/README.md
-    action: modify
+    action: create
     what: method, measures, limits
   - path: benchmark/INSTRUKCJA.md
     action: create
     what: exact commands for both machines, and what to bring back after probe
   - path: sdlc/tools/tests/test_bench_e2e.py
+    action: create
+    what: runs the selftest in CI
+  - path: AGENTS.md
     action: modify
-    what: runs the selftest from benchmark/
+    what: benchmark/ row in the repository layout
+  - path: .gitignore
+    action: modify
+    what: ignore benchmark/runs/
 
 contract: |
   python benchmark/e2e.py check [--tool T]      exit 0 when every program is present in a supported version
@@ -46,9 +61,10 @@ contract: |
   The workspace given to agents contains neither benchmark/ nor sdlc/bench/ nor factory task specs.
 
 steps:
-  - Extend probe with summary.json, help output, and the zip.
-  - Remove non-template task specs from the prepared workspace and cover it in selftest.
-  - Write benchmark/INSTRUKCJA.md.
+  - Write the brief, the client's answers, and the hidden acceptance suite against the brief's contract.
+  - Write e2e.py with usage parsers for both tools, the round loop, the scripted person, score, pack, and report.
+  - Add check and probe, the selftest, and its unit test.
+  - Write README.md and INSTRUKCJA.md.
 
 acceptance:
   - run: python benchmark/e2e.py selftest
@@ -62,10 +78,10 @@ out_of_scope:
   - running a real Copilot or Droid session
 
 limits:
-  max_changed_lines: 200
-  max_files: 6
+  max_changed_lines: 2400   # one new stand-alone tool with its brief and tests; not split, the parts are useless alone
+  max_files: 12
   max_turns: 40
   timeout_minutes: 30
 
-review: quick
+review: deep
 notes: "reuse bench.run_proc, bench.code_metrics, bench.md_to_html; stdlib only"

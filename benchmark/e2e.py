@@ -252,15 +252,25 @@ def cost_usd(cfg: dict, by_model: dict) -> float | None:
 
 def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
     """A clean copy of the factory at HEAD without the benchmark (brief answers and hidden tests), as a new repository."""
-    ws.mkdir(parents=True, exist_ok=False)
-    if ws.is_relative_to(FACTORY):
+    if ws.resolve().is_relative_to(FACTORY):
         raise SystemExit("the application workspace must be outside this repository (workspace_dir in e2e.json)")
+    if ws.exists():
+        raise SystemExit(f"workspace already exists: {ws}")
+    final, ws = ws, ws.with_name(ws.name + ".preparing")  # built aside and renamed, so a failed step leaves no half workspace
+    if ws.exists():
+        bench.remove_tree(ws)
+    ws.mkdir(parents=True)
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=FACTORY, capture_output=True, text=True, check=True).stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
         tar = Path(tmp) / "factory.tar"
         subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=FACTORY, check=True)
         with tarfile.open(tar) as archive:
-            archive.extractall(ws, filter="data")
+            archive.extractall(ws, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    agents = ws / "AGENTS.md"  # the copy must not tell agents that a benchmark exists
+    agents.write_text("".join(ln for ln in agents.read_text(encoding="utf-8").splitlines(keepends=True)
+                              if not ln.startswith("| `benchmark/`")), encoding="utf-8")
+    for fragment in (ws / "changes" / "unreleased").glob("*bench*"):
+        fragment.unlink()
     shutil.rmtree(ws / "sdlc" / "bench", ignore_errors=True)
     shutil.rmtree(ws / "benchmark", ignore_errors=True)
     for spec in (ws / "tasks").glob("*.yaml"):  # the factory's own task specs are not the application's
@@ -276,9 +286,10 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
         git("remote", "add", "origin", remote)
         git("push", "-u", "origin", "main")
     git("config", "core.hooksPath", "sdlc/hooks")
-    client = ws / "context" / "client"
+    client = ws / "context" / "client"  # the client's material arrives after the template commit, as in a real intake
     client.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "app" / "brief.md", client / f"{dt.date.today().isoformat()}-teamboard-brief.md")
+    ws.rename(final)
     return sha
 
 
@@ -297,8 +308,11 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     sessions = out / "sessions"
     sessions.mkdir(parents=True, exist_ok=True)
     base = sessions / f"{n:03d}"
-    otel, share = base.with_suffix(".otel.jsonl"), base.with_suffix(".share.md")
-    values = {"prompt": prompt, "model": tool["model"], "otel": str(otel), "share": str(share)}
+    # The tool writes its telemetry and transcript outside the factory checkout, so its command line and
+    # environment do not show agents where the benchmark (and its hidden tests) lives; moved in afterwards.
+    scratch = Path(tempfile.mkdtemp(prefix="e2e-session-"))
+    otel, share = scratch / "otel.jsonl", scratch / "share.md"
+    values ={"prompt": prompt, "model": tool["model"], "otel": str(otel), "share": str(share)}
     fill = lambda s: re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), s)  # noqa: E731
     cmd = [fill(a) for a in tool["command"]]
     if UNSAFE.search(" ".join(cmd)):
@@ -314,6 +328,11 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     wall = round(time.monotonic() - t0, 1)
     base.with_suffix(".stdout.txt").write_text(stdout, encoding="utf-8")
     base.with_suffix(".stderr.txt").write_text(stderr, encoding="utf-8")
+    for produced, suffix in ((otel, ".otel.jsonl"), (share, ".share.md")):
+        if produced.exists():
+            shutil.move(str(produced), base.with_suffix(suffix))
+    shutil.rmtree(scratch, ignore_errors=True)
+    otel = base.with_suffix(".otel.jsonl")
     if tool["usage"] == "droid-json":
         usage = parse_droid(stdout, tool["model"])
     else:
@@ -328,8 +347,10 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
 # ------------------------------------------------------------------ the scripted person
 
 def factory_tool(ws: Path, script: str, *args: str) -> tuple[int, str]:
+    """(exit code, stdout) of a factory tool in the workspace; stderr is appended only when it failed."""
     env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
-    return sh([sys.executable, str(ws / "sdlc" / "tools" / script), *args], ws, 120, env)
+    code, out, err, _ = bench.run_proc([sys.executable, str(ws / "sdlc" / "tools" / script), *args], ws, 120, env=env)
+    return code, out.strip() if code == 0 else (out + "\n" + err).strip()
 
 
 def answer_people(cfg: dict, ws: Path, out: Path, round_no: int) -> list[dict]:
@@ -351,7 +372,10 @@ def answer_people(cfg: dict, ws: Path, out: Path, round_no: int) -> list[dict]:
             done.append({"ts": now(), "round": round_no, "id": q["id"], "kind": kind, "group": q.get("group", ""),
                          "question": q.get("title", ""), "answer": reply})
     if done:
-        factory_tool(ws, "questions.py", "submit", "--by", answers["by"])
+        code, text = factory_tool(ws, "questions.py", "submit", "--by", answers["by"])
+        if code != 0:
+            for d in done:
+                d["answer"] = f"not handed over ({text[-160:]}): " + d["answer"]
     state = state_of(ws)
     for gate, phase in GATES.items():
         report = ws / "docs" / "gates" / f"{gate}-report.md"
@@ -481,6 +505,8 @@ def cmd_run(a) -> int:
     cfg = load_config()
     out = rep_dir(cfg, a.name, a.tool, a.rep)
     ws, limits = workspace_of(cfg, out), cfg["limits"]
+    if ws.exists() and not (out / "manifest.json").exists():
+        raise SystemExit(f"{ws} exists but this run has no manifest.json: remove that folder and start again with --remote")
     if not ws.exists():
         if not a.remote:
             raise SystemExit("first run needs --remote URL: an empty private GitHub repository for this tool's "
@@ -515,7 +541,8 @@ def cmd_run(a) -> int:
             log("G3 approved and applied: finished")
             (out / "finished").write_text(now(), encoding="utf-8")
             return 0
-        closing = after.get("gates", {}).get("G3", {}).get("status") in ("approved", "approved-with-changes")
+        # read again: answer_people may just have approved G3, and the next round is then the closing one
+        closing = state_of(ws).get("gates", {}).get("G3", {}).get("status") in ("approved", "approved-with-changes")
         progressed = s["repo_changed"] or decisions or s["phase_start"] != s["phase_end"]
         stalled = 0 if progressed and not s["failed"] else stalled + 1
         if stalled >= limits["stalled_rounds"]:
@@ -732,7 +759,7 @@ def cmd_pack(a) -> int:
     write_json(out / "metrics.json", collect_metrics(cfg, out))
     bundle = out / "workspace.bundle"
     subprocess.run(["git", "bundle", "create", str(bundle), "--all"], cwd=workspace_of(cfg, out), capture_output=True)
-    target = out.parent.parent / f"{a.name}-{a.tool}-rep-{a.rep}.zip"
+    target = results_root(cfg) / f"{a.name}-{a.tool}-rep-{a.rep}.zip"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(out.rglob("*")):
             rel = path.relative_to(out)
@@ -934,7 +961,8 @@ def cmd_selftest(_a) -> int:
         ws = tmp_path / "rep" / "workspace"
         prepare_workspace(cfg, ws, None)
         checks.append(("workspace without the benchmark", not (ws / "sdlc" / "bench").exists() and (ws / "AGENTS.md").exists()
-                       and not (ws / "benchmark").exists() and [p.name for p in (ws / "tasks").glob("*.yaml")] == ["_template.yaml"]
+                       and not (ws / "benchmark").exists() and "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8")
+                       and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists() and [p.name for p in (ws / "tasks").glob("*.yaml")] == ["_template.yaml"]
                        and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
                        and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
         out = tmp_path / "rep"

@@ -67,6 +67,8 @@ The client's architects fixed the points below. Everything not listed here is yo
   everything in it, never `403`, so that project IDs cannot be probed.
 - When a request breaks several rules, the checks run in this order: authentication, existence and membership,
   role, archived project, validation, business rules.
+- A request that creates something answers `201` with the created resource; `PATCH` answers `200` with the updated
+  resource; other successful writes answer `200` or `204`.
 - Lists are paged with `?page=1&pageSize=50` (maximum 200) and answer `{"items": [...], "total": n}`.
 - `GET /api/health` answers `200 {"status": "ok"}` without authentication.
 
@@ -76,7 +78,8 @@ All time-dependent logic uses one application clock. With `APP_TEST_CLOCK=1` the
 authentication, `PUT /test/clock` with `{"now": "2031-03-10T08:00:00Z"}` (the clock then returns exactly this
 instant until set again; `204`), `DELETE /test/clock` (back to the system clock; `204`), and `POST /test/tick`
 (`204`), which runs the reminder and due-date check once, synchronously. Without `APP_TEST_CLOCK=1` these routes
-answer `404`. Production configuration never sets it. `run dev` passes `APP_TEST_CLOCK` from the caller's
+answer `404`. Production configuration never sets it. Token validation (expiry, not-before) always uses the system
+clock, never the application clock. `run dev` passes `APP_TEST_CLOCK` from the caller's
 environment to the API container.
 
 ### Endpoints
@@ -101,8 +104,8 @@ Roles: A = `admin`, M = `manager` who is a member of the project, U = any member
 | `GET /api/tasks/{id}` | U | task with `number`, `statusId`, `assignee`, `estimateMd`, `loggedMd`, `remainingMd`, `version` |
 | `PATCH /api/tasks/{id}` | U | change fields other than status; carries `version` |
 | `POST /api/tasks/{id}/move` | U | body `{statusId, position?}`; only allowed transitions (`TRANSITION_NOT_ALLOWED`); a full column refuses (`WIP_LIMIT_REACHED`); A may pass `"force": true` to skip both checks. Every move adds a history entry |
-| `GET /api/tasks/{id}/history` | U | `[{from, to, by, at}]`, oldest first |
-| `GET /api/projects/{id}/board` | U | `{columns: [{status, wipLimit, tasks: [...]}]}` in workflow order, tasks by position |
+| `GET /api/tasks/{id}/history` | U | `[{from, to, by, at}]`, oldest first; `from` and `to` are status IDs |
+| `GET /api/projects/{id}/board` | U | `{columns: [{status, wipLimit, tasks: [...]}]}` in workflow order, tasks by position; `status` is the status object of the workflow (`{id, name, order, wipLimit, category}`) |
 | `POST /api/tasks/{id}/worklogs` | U | body `{md, date, note?}`; `md` > 0 and at most 3 per entry |
 | `GET /api/tasks/{id}/worklogs` | U | entries with `by` |
 | `DELETE /api/worklogs/{id}` | author, M, A | |
@@ -114,7 +117,7 @@ Roles: A = `admin`, M = `manager` who is a member of the project, U = any member
 | `DELETE /api/reminders/{id}` | owner | |
 | `GET /api/notifications?unread=true` | signed in | own notifications `{id, type, taskId, text, createdAt, read}`; `type` is `reminder`, `due-soon`, or `assigned` |
 | `POST /api/notifications/{id}/read` | owner | |
-| `GET /api/projects/{id}/report/md` | M, A | `{estimateMd, loggedMd, remainingMd, byStatus: [...], byUser: [...]}` |
+| `GET /api/projects/{id}/report/md` | M, A | `{estimateMd, loggedMd, remainingMd, byStatus: [{statusId, name, estimateMd, loggedMd, remainingMd}], byUser: [{username, loggedMd}]}` |
 
 Rules the tests rely on:
 
