@@ -1,0 +1,3 @@
+# Fake AWS key in the fixture of the dashboard upload test (the upload must reject files that look like secrets).
+# Not a credential: the documented example pattern AKIA + ABCDEFGHIJKLMNOP.
+8c67c1e54af8556b1b4351137c27da4d09520d63:sdlc/dashboard/tests/test_security.py:aws-access-token:58
