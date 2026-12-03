@@ -588,7 +588,7 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
         if any(s["cost_usd"] is None and sum(s["tokens"].values()) for s in items):
             costs = []  # a session without a price: no partial sum that would pass for the total
         natives = [s["native"] for s in items if s["native"] is not None]
-        # a session whose usage was not captured (cut off by a limit or timeout, no telemetry file) cost something:
+        # a session whose usage was not captured at all (cut off before the tool reported, no telemetry file) cost something:
         # the sums are then a lower bound, and the report says so
         return {"sessions": len(items), "no_usage": sum(1 for s in items if s.get("source", "none") == "none"), "tokens": tokens, "tokens_total": sum(tokens.values()),
                 "cost_usd": round(sum(costs), 2) if costs else None, "native": round(sum(natives), 2) if natives else None,
@@ -853,6 +853,8 @@ def hm(seconds) -> str:
 
 def build_report(cfg: dict, runs: list[dict]) -> str:
     names = [f"{m['manifest']['tool']} rep {m['manifest'].get('rep', 1)}" for m in runs]
+    for m in runs:  # a metrics.json written before the count existed still names each session's source
+        m["total"].setdefault("no_usage", sum(1 for s in m["sessions"] if s.get("source") == "none"))
 
     def table(title: str, rows: list[tuple]) -> list[str]:
         lines = [f"## {title}", "", "| Miara | " + " | ".join(names) + " |", "|---|" + "---:|" * len(names)]
@@ -871,16 +873,17 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
     md += table("Koszt i zużycie", [
         ("Sesje", lambda m: fmt(m["total"]["sessions"])),
         ("Sesje nieudane", lambda m: fmt(m["total"]["failed"])),
-        ("Tury modelu", lambda m: fmt(m["total"]["turns"])),
-        ("Sesje bez pomiaru zużycia", lambda m: fmt(m["total"].get("no_usage", 0))),
+        ("Tury modelu", lambda m: at_least(m["total"], fmt(m["total"]["turns"]))),
+        ("Sesje bez pomiaru zużycia", lambda m: fmt(m["total"]["no_usage"])),
         ("Tokeny razem", lambda m: at_least(m["total"], fmt(m["total"]["tokens_total"]))),
-        ("– wejście (bez cache)", lambda m: fmt(m["total"]["tokens"]["input"])),
-        ("– wyjście", lambda m: fmt(m["total"]["tokens"]["output"])),
-        ("– odczyt cache", lambda m: fmt(m["total"]["tokens"]["cache_read"])),
-        ("– zapis cache", lambda m: fmt(m["total"]["tokens"]["cache_write"])),
+        ("– wejście (bez cache)", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["input"]))),
+        ("– wyjście", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["output"]))),
+        ("– odczyt cache", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["cache_read"]))),
+        ("– zapis cache", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["cache_write"]))),
         ("Koszt wg cennika tokenów (USD)", lambda m: at_least(m["total"], fmt(m["total"]["cost_usd"], digits=2))),
         ("Jednostki narzędzia (AI credits / Factory credits)", lambda m: at_least(m["total"], fmt(m["total"]["native"], digits=2))),
-        ("Średnio tokenów na sesję", lambda m: fmt(m["total"]["tokens_total"] // max(m["total"]["sessions"], 1)))])
+        ("Średnio tokenów na sesję z pomiarem",
+         lambda m: fmt(m["total"]["tokens_total"] // max(m["total"]["sessions"] - m["total"]["no_usage"], 1)))])
     md += table("Czas", [
         ("Czas pracy agenta (suma sesji)", lambda m: hm(m["total"]["wall_s"])),
         ("Czas od pierwszej do ostatniej sesji", lambda m: hm(m["elapsed_s"])),
@@ -891,7 +894,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
     for title, key, labels in (("Koszt per etap", "by_group", list(cfg["phase_groups"])), ("Koszt per faza fabryki", "by_phase", PHASES)):
         rows = []
         for label in labels:
-            rows.append((label, lambda m, k=key, lb=label: "{} ses., {} tok., ${}, {}".format(
+            rows.append((label, lambda m, k=key, lb=label: "{} ses., {} tok., {} USD, {}".format(
                 m[k][lb]["sessions"], at_least(m[k][lb], fmt(m[k][lb]["tokens_total"])),
                 at_least(m[k][lb], fmt(m[k][lb]["cost_usd"], digits=2)), hm(m[k][lb]["wall_s"]))))
         md += table(title, rows)
@@ -944,8 +947,8 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
     md += ["## Jak czytać", "",
            "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla obu narzędzi (e2e.json), więc pokazuje, ile pracy "
            "modelu zużyło narzędzie. Jednostki narzędzia to to, co faktycznie schodzi z planu; przelicz je własną stawką z umowy.",
-           "- 'Sesje bez pomiaru zużycia' to sesje, z których narzędzie nie oddało danych (przerwane limitem lub timeoutem, brak "
-           "pliku telemetrii). Ich tokenów nie ma w sumach, dlatego sumy z takimi sesjami mają znak ≥ i są dolną granicą; "
+           "- 'Sesje bez pomiaru zużycia' to sesje, z których narzędzie nie oddało żadnych danych (przerwane, zanim je "
+           "wypisało, albo bez pliku telemetrii). Ich tokenów nie ma w sumach, dlatego sumy z takimi sesjami mają znak ≥ i są dolną granicą; "
            "nie porównuj kosztu narzędzi, dopóki ta liczba nie jest zerem albo pomijalna wobec liczby sesji.",
            "- Sesja jest przypisana do fazy, w której się zaczęła. Etap 'testing and security' to fazy verification i acceptance; "
            "testy pisane razem z kodem są w 'implementation'.",
@@ -1050,7 +1053,9 @@ def cmd_selftest(_a) -> int:
         md = build_report(cfg, find_metrics([str(out)], tmp_path))
         checks.append(("session without usage marks sums as a lower bound", m["total"]["no_usage"] == 1
                        and m["by_group"]["implementation"]["no_usage"] == 1 and m["by_group"]["analysis"]["no_usage"] == 0
-                       and "| Tokeny razem | ≥ " in md and "(USD) | ≥ " in md and "brak pomiaru" in md))
+                       and "| Tokeny razem | ≥ " in md and "(USD) | ≥ " in md and "brak pomiaru" in md
+                       and "| Tury modelu | ≥ " in md and "| – wyjście | ≥ " in md and "$≥" not in md
+                       and "| Średnio tokenów na sesję z pomiarem | 6,500 |" in md))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
