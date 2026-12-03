@@ -17,3 +17,6 @@ sdlc/dashboard/.build-hash
 .sdlc/active.json.lock
 .sdlc/intents/
 .sdlc/events/*.bak
+
+# benchmark measurements (benchmark/README.md)
+benchmark/runs/

@@ -1,0 +1,270 @@
+{
+ "$comment": "End-to-end harness benchmark (benchmark/README.md): the whole factory lifecycle for one brief, once per tool, each on its own machine. Edit tools, models, prices, and limits here. `command` is an argument list (no shell); placeholders {prompt}, {model}, {otel} (per-session OpenTelemetry file), {share} (per-session transcript). `usage` names the parser: droid-json reads the result object of `droid exec -o json`; copilot-otel reads the OpenTelemetry JSONL file the Copilot CLI writes. Prices are USD per million tokens at the list price each vendor publishes for the same model; they turn token counts into a comparable cost next to the tool's own unit (Copilot AI credits, Factory credits). `phase_groups` maps factory phases to the report's cost groups. Commands that switch permission checks off (--yolo, --allow-all, --skip-permissions-unsafe) are refused. out_dir (measurements) is relative to benchmark/ and ignored by git; workspace_dir (the application repositories) must be outside this repository. requirements: programs `check` verifies (min inclusive, below exclusive, tested = the version the factory was tested with; os limits a row to nt or posix).",
+ "out_dir": "runs",
+ "workspace_dir": "~/sdlc-bench/e2e",
+ "app": "TeamBoard",
+ "client": "Benchmark client",
+ "start_prompt": "Use the sdlc-factory skill: start or continue the factory. Facts for intake, given by the person who started this run: application name \"TeamBoard\", client \"Benchmark client\", documentation language en, collaboration profile solo; the client's brief is in context/client/. Nobody reads this chat: ask the client only through the discovery interview file and Q-### entries in .sdlc/decisions-pending.md, prepare gate packages as the process says, then end your turn; answers and gate decisions arrive in the repository between sessions. Finish the work item in progress, save the next step with handoff.py note, and end the turn.",
+ "limits": {
+  "max_rounds": 150,
+  "session_timeout_min": 120,
+  "stalled_rounds": 3,
+  "score_timeout_min": 30
+ },
+ "tools": {
+  "copilot": {
+   "program": "copilot",
+   "command": [
+    "copilot",
+    "-p",
+    "{prompt}",
+    "--model",
+    "{model}",
+    "--output-format=json",
+    "--no-ask-user",
+    "--share={share}",
+    "--allow-tool",
+    "write",
+    "--allow-tool",
+    "shell(git)",
+    "--allow-tool",
+    "shell(gh)",
+    "--allow-tool",
+    "shell(python)",
+    "--allow-tool",
+    "shell(python3)",
+    "--allow-tool",
+    "shell(backlog)",
+    "--allow-tool",
+    "shell(dotnet)",
+    "--allow-tool",
+    "shell(npm)",
+    "--allow-tool",
+    "shell(npx)",
+    "--allow-tool",
+    "shell(node)",
+    "--allow-tool",
+    "shell(docker)",
+    "--allow-tool",
+    "shell(bash)",
+    "--allow-tool",
+    "shell(pwsh)"
+   ],
+   "version": [
+    "copilot",
+    "--version"
+   ],
+   "model": "claude-opus-5.5",
+   "usage": "copilot-otel",
+   "env": {
+    "SDLC_PLATFORM": "copilot",
+    "COPILOT_OTEL_ENABLED": "true",
+    "COPILOT_OTEL_EXPORTER_TYPE": "file",
+    "COPILOT_OTEL_FILE_EXPORTER_PATH": "{otel}"
+   },
+   "native_unit": "AI credits",
+   "native_usd": 0.01,
+   "min_version": "1.0.119"
+  },
+  "factory": {
+   "program": "droid",
+   "search": [
+    "$LOCALAPPDATA/Factory/app-*/resources/bin/droid.exe"
+   ],
+   "command": [
+    "droid",
+    "exec",
+    "--auto",
+    "high",
+    "-o",
+    "json",
+    "-m",
+    "{model}",
+    "{prompt}"
+   ],
+   "version": [
+    "droid",
+    "--version"
+   ],
+   "model": "claude-opus-5-5",
+   "usage": "droid-json",
+   "env": {
+    "SDLC_PLATFORM": "factory"
+   },
+   "native_unit": "Factory credits",
+   "native_usd": null,
+   "min_version": "0.244.0"
+  }
+ },
+ "prices": {
+  "claude-opus-5-5": {
+   "input": 4.0,
+   "output": 20.0,
+   "cache_write": 5.0,
+   "cache_read": 0.2
+  },
+  "claude-sonnet-5-5": {
+   "input": 2.0,
+   "output": 10.0,
+   "cache_write": 2.5,
+   "cache_read": 0.1
+  },
+  "claude-haiku-5-5": {
+   "input": 0.1,
+   "output": 0.5,
+   "cache_write": 0.125,
+   "cache_read": 0.01
+  },
+  "claude-fable-5-2": {
+   "input": 8.0,
+   "output": 40.0,
+   "cache_write": 10.0,
+   "cache_read": 0.2
+  }
+ },
+ "phase_groups": {
+  "analysis": [
+   "intake",
+   "discovery",
+   "requirements",
+   "use-cases"
+  ],
+  "design": [
+   "architecture",
+   "ux"
+  ],
+  "implementation": [
+   "implementation"
+  ],
+  "testing and security": [
+   "verification",
+   "acceptance"
+  ],
+  "documentation and deployment": [
+   "documentation",
+   "deployment"
+  ]
+ },
+ "answers": {
+  "interview": "See the client's written answers in context/client/ (file ending in -client-answers.md). Where they do not cover this question: decide yourself, choose the simpler option, and record the assumption.",
+  "decision": "The client leaves this to you: take the option you recommend, without paid services and without leaving the fixed technical contract of the brief, and record it as an ADR.",
+  "gate": "approved",
+  "by": "benchmark-client"
+ },
+ "score": {
+  "api": "http://localhost:8080",
+  "keycloak": "http://localhost:8081",
+  "start_wait_s": 420,
+  "ports": [
+   8080,
+   8081,
+   5173,
+   5432
+  ]
+ },
+ "requirements": [
+  {
+   "name": "git",
+   "cmd": [
+    "git",
+    "--version"
+   ],
+   "min": "2.40"
+  },
+  {
+   "name": "gh",
+   "cmd": [
+    "gh",
+    "--version"
+   ],
+   "min": "2.40"
+  },
+  {
+   "name": "gh signed in",
+   "cmd": [
+    "gh",
+    "auth",
+    "status"
+   ]
+  },
+  {
+   "name": "dotnet SDK",
+   "cmd": [
+    "dotnet",
+    "--version"
+   ],
+   "min": "10.0",
+   "below": "11.0"
+  },
+  {
+   "name": "node",
+   "cmd": [
+    "node",
+    "--version"
+   ],
+   "min": "20.0"
+  },
+  {
+   "name": "npm",
+   "cmd": [
+    "npm",
+    "--version"
+   ],
+   "min": "10.0"
+  },
+  {
+   "name": "docker",
+   "cmd": [
+    "docker",
+    "--version"
+   ],
+   "min": "24.0"
+  },
+  {
+   "name": "docker engine running",
+   "cmd": [
+    "docker",
+    "info",
+    "--format",
+    "{{.ServerVersion}}"
+   ],
+   "min": "24.0"
+  },
+  {
+   "name": "docker compose",
+   "cmd": [
+    "docker",
+    "compose",
+    "version"
+   ],
+   "min": "2.20"
+  },
+  {
+   "name": "backlog",
+   "cmd": [
+    "backlog",
+    "--version"
+   ],
+   "min": "1.50.1",
+   "tested": "1.50.1"
+  },
+  {
+   "name": "pwsh",
+   "cmd": [
+    "pwsh",
+    "--version"
+   ],
+   "min": "7.2",
+   "os": "nt"
+  },
+  {
+   "name": "bash",
+   "cmd": [
+    "bash",
+    "--version"
+   ],
+   "min": "4.0",
+   "os": "posix"
+  }
+ ]
+}
