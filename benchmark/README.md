@@ -98,6 +98,9 @@ podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
 - **Droid `-o json` podaje sumę sesji bez podziału na modele.** Gdy role (subagenci) używają innych modeli niż sesja
   główna, koszt porównawczy liczony jest ceną modelu sesji. Przed przebiegiem ustaw w `sdlc/models.json` tę samą
   rodzinę modeli dla obu narzędzi (`models.py show`, `models.py apply`, `sync_adapters.py`).
+- **Sesja bez pomiaru nie jest darmowa.** Gdy narzędzie nie odda zużycia (sesja przerwana limitem lub timeoutem, brak
+  pliku telemetrii), raport liczy ją w wierszu „Sesje bez pomiaru zużycia”, a sumy tokenów i kosztu dostają znak ≥
+  (dolna granica). `status` wypisuje to samo ostrzeżenie w trakcie przebiegu.
 - **Identyfikatory modeli** różnią się zapisem (`claude-opus-5.5` w Copilocie, `claude-opus-5-5` w Factory); sprawdź
   je przez `copilot --model` i `droid exec -m` i popraw `e2e.json`.
 - **Jednostek narzędzi nie przeliczam na pieniądze** poza AI credits. Stawkę za Factory credits weź z własnej umowy.
