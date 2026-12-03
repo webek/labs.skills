@@ -150,6 +150,7 @@ Use `python3` where `python` is not available. Install git hooks once per clone:
 | `.factory/` | Generated copies for Factory Droid (skills, droids, `hooks.json`) — do not edit, run `sync_adapters.py` |
 | `.github/hooks/` | Generated factory hooks for GitHub Copilot — do not edit, run `sync_adapters.py` |
 | `.github/agents/` | Generated copies of the role subagents as GitHub Copilot custom agents (`*.agent.md`, Copilot tool aliases) — do not edit, run `sync_adapters.py` |
+| `benchmark/` | End-to-end harness benchmark of the factory (GitHub Copilot vs Factory Droid): a person runs `python benchmark/e2e.py`, steps in `benchmark/INSTRUKCJA.md`; measurements go to `benchmark/runs/` (not committed). Not part of a client project |
 | `context/` | Inbox for source material from the client and the team; read it, never edit processed files |
 | `.sdlc/` | Project runtime state: `state.json`, `flow.json` (collaboration profile), pending decisions, answers, context index, activity log `events/`; local only: `handoff.md`, `usage/` (limits, harness state). Always in the main checkout, also for subagents in worktrees |
 | `backlog/` | Task board (Backlog.md); change only through the `backlog` CLI or the dashboard |
