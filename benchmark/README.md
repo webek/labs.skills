@@ -108,7 +108,7 @@ podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
 
 ## Wyniki
 
-Pomiary: `benchmark/runs/<nazwa>/<narzędzie>/rep-<n>/` (ignorowane przez git), raport i zipy w `benchmark/runs/`. Repozytorium budowanej aplikacji leży poza tym repo, w `~/sdlc-bench/e2e/<nazwa>/<narzędzie>/rep-<n>/workspace` (`workspace_dir`), żeby agent nie mógł sięgnąć do ukrytych testów:
+Pomiary: `benchmark/runs/<nazwa>/<narzędzie>/rep-<n>/` (ignorowane przez git), raport i zipy w `benchmark/runs/`. Repozytorium budowanej aplikacji leży poza tym repo, w `~/sdlc-bench/e2e/<nazwa>/<narzędzie>/rep-<n>/workspace` (`workspace_dir`), żeby ukryte testy nie leżały w katalogu nadrzędnym workspace'u:
 
 ```text
 manifest.json     narzędzie, model, commit fabryki, hashe briefu i odpowiedzi, maszyna i wersje

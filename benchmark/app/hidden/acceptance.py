@@ -19,8 +19,8 @@ from typing import Callable
 TESTS: list[tuple[str, str, int, Callable]] = []
 USERS = ("admin1", "manager1", "manager2", "member1", "member2", "member3")
 PASSWORD = "Passw0rd!"  # development realm accounts from the brief, not a secret
-_TODAY = dt.datetime.now(dt.timezone.utc).date()  # work logs are dated on real days: the brief leaves future dates open
-DAY0, DAY1, DAY2 = ((_TODAY - dt.timedelta(days=n)).isoformat() for n in (2, 1, 0))
+# Work logs are dated today (UTC): the brief leaves dates in the future, and before the task existed, open.
+DAY0 = DAY1 = DAY2 = dt.datetime.now(dt.timezone.utc).date().isoformat()
 
 
 def items(data) -> list:

@@ -585,6 +585,8 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
         for s in items:
             add_tokens(tokens, s["tokens"])
         costs = [s["cost_usd"] for s in items if s["cost_usd"] is not None]
+        if any(s["cost_usd"] is None and sum(s["tokens"].values()) for s in items):
+            costs = []  # a session without a price: no partial sum that would pass for the total
         natives = [s["native"] for s in items if s["native"] is not None]
         return {"sessions": len(items), "tokens": tokens, "tokens_total": sum(tokens.values()),
                 "cost_usd": round(sum(costs), 2) if costs else None, "native": round(sum(natives), 2) if natives else None,
