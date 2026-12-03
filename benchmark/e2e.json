@@ -42,8 +42,6 @@
     "--allow-tool",
     "shell(npx)",
     "--allow-tool",
-    "shell(node)",
-    "--allow-tool",
     "shell(docker)",
     "--allow-tool",
     "shell(bash)",

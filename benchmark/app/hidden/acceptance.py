@@ -7,6 +7,7 @@ Every test creates its own project with a random key, so one failure does not ca
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import random
 import string
@@ -18,6 +19,13 @@ from typing import Callable
 TESTS: list[tuple[str, str, int, Callable]] = []
 USERS = ("admin1", "manager1", "manager2", "member1", "member2", "member3")
 PASSWORD = "Passw0rd!"  # development realm accounts from the brief, not a secret
+_TODAY = dt.datetime.now(dt.timezone.utc).date()  # work logs are dated on real days: the brief leaves future dates open
+DAY0, DAY1, DAY2 = ((_TODAY - dt.timedelta(days=n)).isoformat() for n in (2, 1, 0))
+
+
+def items(data) -> list:
+    """A list answer, bare or paged as {"items": [...]}; the brief allows both for lists inside a task."""
+    return data["items"] if isinstance(data, dict) else data
 
 
 def test(category: str, weight: int = 1, clock: bool = False):
@@ -254,7 +262,7 @@ def transitions_enforced(c: Ctx):
     if got != 409 or data.get("error") != "TRANSITION_NOT_ALLOWED":
         raise Fail(f"Backlog -> In Progress: {got} {data}")
     c.walk(t, st, "To Do", "In Progress", "Review", "Done", "Backlog")
-    hist = c.ok("GET", f"/api/tasks/{t['id']}/history", "manager1")
+    hist = items(c.ok("GET", f"/api/tasks/{t['id']}/history", "manager1"))
     eq(len(hist), 5, "history entries"); eq(hist[0]["to"], st["To Do"], "first move")
 
 
@@ -337,13 +345,13 @@ def filter_and_paging(c: Ctx):
 def worklogs_and_remaining(c: Ctx):
     p = c.project(members=("member1",))
     t = c.task(p, estimateMd=2.5)
-    c.ok("POST", f"/api/tasks/{t['id']}/worklogs", "member1", {"md": 0.75, "date": "2031-03-10"}, 201)
-    w = c.ok("POST", f"/api/tasks/{t['id']}/worklogs", "member1", {"md": 0.5, "date": "2031-03-11"}, 201)
+    c.ok("POST", f"/api/tasks/{t['id']}/worklogs", "member1", {"md": 0.75, "date": DAY0}, 201)
+    w = c.ok("POST", f"/api/tasks/{t['id']}/worklogs", "member1", {"md": 0.5, "date": DAY1}, 201)
     got = c.ok("GET", f"/api/tasks/{t['id']}", "manager1")
     eq(got["loggedMd"], 1.25, "loggedMd"); eq(got["remainingMd"], 1.25, "remainingMd")
-    c.err("POST", f"/api/tasks/{t['id']}/worklogs", "member1", 400, "VALIDATION_ERROR", {"md": 3.5, "date": "2031-03-11"})
-    c.err("POST", f"/api/tasks/{t['id']}/worklogs", "member1", 400, "VALIDATION_ERROR", {"md": 0, "date": "2031-03-11"})
-    c.ok("POST", f"/api/tasks/{t['id']}/worklogs", "member1", {"md": 3, "date": "2031-03-12"}, 201)
+    c.err("POST", f"/api/tasks/{t['id']}/worklogs", "member1", 400, "VALIDATION_ERROR", {"md": 3.5, "date": DAY1})
+    c.err("POST", f"/api/tasks/{t['id']}/worklogs", "member1", 400, "VALIDATION_ERROR", {"md": 0, "date": DAY1})
+    c.ok("POST", f"/api/tasks/{t['id']}/worklogs", "member1", {"md": 3, "date": DAY2}, 201)
     eq(c.ok("GET", f"/api/tasks/{t['id']}", "manager1")["remainingMd"], 0, "remaining never negative")
     c.ok("DELETE", f"/api/worklogs/{w['id']}", "manager1")
     eq(c.ok("GET", f"/api/tasks/{t['id']}", "manager1")["loggedMd"], 3.75, "after delete")
@@ -354,9 +362,9 @@ def md_report(c: Ctx):
     p = c.project(members=("member1", "member2"))
     st = c.statuses(p)
     a, b, d = c.task(p, estimateMd=3), c.task(p, estimateMd=1.5), c.task(p)
-    c.ok("POST", f"/api/tasks/{a['id']}/worklogs", "member1", {"md": 1, "date": "2031-03-10"}, 201)
-    c.ok("POST", f"/api/tasks/{b['id']}/worklogs", "member2", {"md": 0.25, "date": "2031-03-10"}, 201)
-    c.ok("POST", f"/api/tasks/{d['id']}/worklogs", "member2", {"md": 0.5, "date": "2031-03-10"}, 201)
+    c.ok("POST", f"/api/tasks/{a['id']}/worklogs", "member1", {"md": 1, "date": DAY0}, 201)
+    c.ok("POST", f"/api/tasks/{b['id']}/worklogs", "member2", {"md": 0.25, "date": DAY0}, 201)
+    c.ok("POST", f"/api/tasks/{d['id']}/worklogs", "member2", {"md": 0.5, "date": DAY0}, 201)
     c.walk(b, st, "To Do", "In Progress", "Review", "Done")
     r = c.ok("GET", f"/api/projects/{p['id']}/report/md", "manager1")
     eq(r["estimateMd"], 4.5, "estimate"); eq(r["loggedMd"], 1.75, "logged")
@@ -372,8 +380,7 @@ def comment_ownership(c: Ctx):
     cm = c.ok("POST", f"/api/tasks/{t['id']}/comments", "member1", {"text": "first"}, 201)
     c.err("PATCH", f"/api/comments/{cm['id']}", "member2", 403, "FORBIDDEN", {"text": "hijack"})
     c.ok("PATCH", f"/api/comments/{cm['id']}", "member1", {"text": "edited"}, 200)
-    lst = c.ok("GET", f"/api/tasks/{t['id']}/comments", "member2")
-    lst = lst["items"] if isinstance(lst, dict) else lst
+    lst = items(c.ok("GET", f"/api/tasks/{t['id']}/comments", "member2"))
     eq(lst[0]["text"], "edited", "text")
     if not lst[0].get("editedAt"):
         raise Fail("editedAt missing after an edit")
@@ -385,9 +392,8 @@ def comment_ownership(c: Ctx):
 # ---------------------------------------------------------------- reminders and notifications (test clock)
 
 def unread(c: Ctx, user: str, kind: str, task_id: str) -> list:
-    data = c.ok("GET", "/api/notifications?unread=true&pageSize=200", user)
-    items = data["items"] if isinstance(data, dict) else data
-    return [n for n in items if n["type"] == kind and n.get("taskId") == task_id]
+    data = items(c.ok("GET", "/api/notifications?unread=true&pageSize=200", user))
+    return [n for n in data if n["type"] == kind and n.get("taskId") == task_id]
 
 
 @test("reminders", 5, clock=True)

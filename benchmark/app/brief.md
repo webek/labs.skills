@@ -42,7 +42,8 @@ The client's architects fixed the points below. Everything not listed here is yo
   never sees passwords and stores no credentials.
 - `infra/keycloak/teamboard-realm.json` is a realm export imported on `dev` start. It defines the realm roles
   `admin`, `manager`, `member`; the public clients `teamboard-web` and `teamboard-tests` (the second with direct
-  access grants enabled, used by automated tests only, never in production configuration); and these development
+  access grants enabled, used by automated tests only, never in production configuration; its tokens carry the
+  audience `teamboard-api` like those of `teamboard-web`); and these development
   users, all with password `Passw0rd!`: `admin1` (admin), `manager1`, `manager2` (manager), `member1`, `member2`,
   `member3` (member). These are test accounts for local runs, not secrets.
 - `./run.sh dev` and `.\run.ps1 dev` start PostgreSQL, Keycloak with the realm, the API, and the web application
@@ -98,13 +99,13 @@ Roles: A = `admin`, M = `manager` who is a member of the project, U = any member
 | `PUT /api/projects/{id}/members/{username}` | M, A | add a known user; idempotent |
 | `DELETE /api/projects/{id}/members/{username}` | M, A | remove; their tasks become unassigned |
 | `GET /api/projects/{id}/workflow` | U | `{statuses: [{id, name, order, wipLimit, category}], transitions: [{from, to}]}`; `category` is `todo`, `doing`, or `done` |
-| `PUT /api/projects/{id}/workflow` | M, A | replace statuses and transitions in one call. Removing a status that still has tasks gives `STATUS_IN_USE`; a workflow needs at least one status of each category (`LAST_STATUS`) |
+| `PUT /api/projects/{id}/workflow` | M, A | replace statuses and transitions in one call; the body has the shape `GET` returns (a status without `id` is new). Removing a status that still has tasks gives `STATUS_IN_USE`; a workflow needs at least one status of each category (`LAST_STATUS`) |
 | `POST /api/projects/{id}/tasks` | U | body `{title, description?, priority?, dueDate?, assignee?, estimateMd?}`; `priority` is `low`, `normal`, `high`, `urgent` (default `normal`); the task starts in the first `todo` status and gets a number `KEY-n` unique in the project. `assignee` must be a member (`NOT_A_MEMBER`) |
 | `GET /api/projects/{id}/tasks?status=&assignee=&q=` | U | filtered, paged list |
 | `GET /api/tasks/{id}` | U | task with `number`, `statusId`, `assignee`, `estimateMd`, `loggedMd`, `remainingMd`, `version` |
 | `PATCH /api/tasks/{id}` | U | change fields other than status; carries `version` |
 | `POST /api/tasks/{id}/move` | U | body `{statusId, position?}`; only allowed transitions (`TRANSITION_NOT_ALLOWED`); a full column refuses (`WIP_LIMIT_REACHED`); A may pass `"force": true` to skip both checks. Every move adds a history entry |
-| `GET /api/tasks/{id}/history` | U | `[{from, to, by, at}]`, oldest first; `from` and `to` are status IDs |
+| `GET /api/tasks/{id}/history` | U | `[{from, to, by, at}]`, oldest first; one entry per move (creating a task adds none); `from` and `to` are status IDs |
 | `GET /api/projects/{id}/board` | U | `{columns: [{status, wipLimit, tasks: [...]}]}` in workflow order, tasks by position; `status` is the status object of the workflow (`{id, name, order, wipLimit, category}`) |
 | `POST /api/tasks/{id}/worklogs` | U | body `{md, date, note?}`; `md` > 0 and at most 3 per entry |
 | `GET /api/tasks/{id}/worklogs` | U | entries with `by` |

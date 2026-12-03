@@ -18,8 +18,11 @@ narzędzia na całym SDLC.
 | prompt startowy każdej sesji | |
 | ocena: te same ukryte testy, te same metryki | |
 
-Agenci nie widzą katalogów `benchmark` i `sdlc/bench` (brief trafia do `context/client/`, odpowiedzi dopiero po pytaniach wywiadu,
-ukryte testy nigdy).
+Kopia fabryki, w której pracują agenci, nie zawiera katalogów `benchmark` i `sdlc/bench` ani wzmianek o nich (brief
+trafia do `context/client/`, odpowiedzi dopiero po pytaniach wywiadu, ukryte testy nigdy). To ochrona przez
+położenie, nie izolacja: agent ma powłokę i może czytać dysk maszyny. `score` przeszukuje zapisy sesji pod kątem
+śladów materiałów benchmarku (wiersz „Sesje ze śladem materiałów benchmarku” w raporcie). Dla pełnej pewności
+uruchamiaj narzędzie jako osobny użytkownik systemu albo w maszynie wirtualnej bez dostępu do tego repozytorium.
 
 ## Aplikacja
 
@@ -43,7 +46,7 @@ python benchmark/e2e.py run --tool copilot --name v1 --remote https://github.com
 python benchmark/e2e.py status --name v1
 python benchmark/e2e.py score --tool copilot --name v1  # build, testy, metryki, bezpieczeństwo, ukryte testy
 python benchmark/e2e.py pack --tool copilot --name v1   # zip z pomiarami do przeniesienia
-python benchmark/e2e.py report v1-copilot-rep-1.zip v1-factory-rep-1.zip
+python benchmark/e2e.py report benchmark/runs/v1-copilot-rep-1.zip benchmark/runs/v1-factory-rep-1.zip
 ```
 
 Na drugiej maszynie to samo z `--tool factory`. `run` uruchamia człowiek z terminala (odmawia w sesji agenta, bo

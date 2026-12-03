@@ -76,12 +76,15 @@ def write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
-def sh(cmd: list[str], cwd: Path, timeout: float = 300, env: dict | None = None) -> tuple[int, str]:
+def sh(cmd: list[str], cwd: Path, timeout: float = 300, env: dict | None = None, stdout_only: bool = False) -> tuple[int, str]:
+    """(exit code, output). stdout_only for output that is parsed (JSON): warnings on stderr must not break it."""
     try:
         cmd = [shutil.which(cmd[0]) or cmd[0]] + cmd[1:]
         code, out, err, _ = bench.run_proc(cmd, cwd, timeout, env=env)
     except OSError as e:
         return 127, str(e)
+    if stdout_only:
+        return code, out.strip()
     return code, (out + ("\n" + err if err.strip() else "")).strip()
 
 
@@ -242,6 +245,8 @@ def cost_usd(cfg: dict, by_model: dict) -> float | None:
     for model, t in by_model.items():
         p = cfg["prices"].get(price_key(model))
         if not p:
+            if sum(t.values()):
+                return None  # a model without a price: no partial sum that would pass for the full cost
             continue
         known = True
         total += sum(t.get(k, 0) * p[k] for k in TOKENS) / 1e6
@@ -266,9 +271,12 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
         subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=FACTORY, check=True)
         with tarfile.open(tar) as archive:
             archive.extractall(ws, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
-    agents = ws / "AGENTS.md"  # the copy must not tell agents that a benchmark exists
-    agents.write_text("".join(ln for ln in agents.read_text(encoding="utf-8").splitlines(keepends=True)
-                              if not ln.startswith("| `benchmark/`")), encoding="utf-8")
+    for name in ("AGENTS.md", ".gitignore", "CHANGELOG.md"):  # the copy must not tell agents that a benchmark exists
+        path = ws / name
+        if path.exists():
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            path.write_text("".join(ln for ln in lines if "benchmark/" not in ln and "benchmark measurements" not in ln),
+                            encoding="utf-8", newline="")
     for fragment in (ws / "changes" / "unreleased").glob("*bench*"):
         fragment.unlink()
     shutil.rmtree(ws / "sdlc" / "bench", ignore_errors=True)
@@ -281,7 +289,10 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
     git = lambda *a: subprocess.run(["git", *a], cwd=ws, capture_output=True, text=True, check=True)  # noqa: E731
     git("init", "-b", "main")
     git("add", "-A")
-    git("commit", "-m", f"chore: factory template {sha[:7]}")
+    named = all(subprocess.run(["git", "config", "--get", k], cwd=ws, capture_output=True, text=True).stdout.strip()
+                for k in ("user.name", "user.email"))
+    ident = [] if named else ["-c", "user.name=e2e-benchmark", "-c", "user.email=e2e-benchmark@localhost"]  # CI runners have none
+    git(*ident, "commit", "-m", f"chore: factory template {sha[:7]}")
     if remote:
         git("remote", "add", "origin", remote)
         git("push", "-u", "origin", "main")
@@ -321,7 +332,12 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     if not program:
         raise SystemExit(f"'{tool['program']}' was not found; install it or fix tools.{tool_name} in e2e.json")
     cmd[0] = program
-    env = {**os.environ, **{k: fill(v) for k, v in tool.get("env", {}).items()}}
+    env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")}  # they would name the factory checkout
+    env.update({k: fill(v) for k, v in tool.get("env", {}).items()})
+    other_shell = "shell(bash)" if os.name == "nt" else "shell(pwsh)"  # only this system's shell is needed for the run script
+    while other_shell in cmd:
+        i = cmd.index(other_shell)
+        del cmd[i - 1:i + 1]
     base.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
     code, stdout, stderr, timed_out = bench.run_proc(cmd, cwd, timeout_min * 60, env=env)
@@ -447,9 +463,9 @@ def cmd_check(a) -> int:
         row = check_requirement({"min": tool.get("min_version")}, [program] + tool["version"][1:]) if program \
             else ("FAIL", "missing", f">= {tool.get('min_version')}")
         rows.append((f"{name} ({tool['program']})", *row))
-    ident = [sh(["git", "config", "--get", k], FACTORY, 20) for k in ("user.name", "user.email")]
+    ident = [sh(["git", "config", "--global", "--get", k], FACTORY, 20) for k in ("user.name", "user.email")]
     rows.append(("git identity", "OK" if all(c == 0 and t for c, t in ident) else "FAIL", "set" if all(c == 0 and t for c, t in ident) else "missing",
-                 "user.name and user.email"))
+                 "global user.name and user.email"))
     code, dirty = sh(["git", "status", "--porcelain"], FACTORY, 30)
     rows.append(("factory checkout", "OK" if code == 0 and not dirty.strip() else "WARN", "clean" if not dirty.strip() else "uncommitted changes",
                  "clean (run copies HEAD)"))
@@ -519,8 +535,12 @@ def cmd_run(a) -> int:
                                            "answers_sha": hashlib.sha256((HERE / "app" / "client-answers.md").read_bytes()).hexdigest()[:12],
                                            "prompt": cfg["start_prompt"]})
         log(f"workspace ready: {ws}")
+    if (out / "finished").exists():
+        log("this run is finished; use score, pack, report (a new run needs another --name or --rep)")
+        return 0
     n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
-    stalled, closing = 0, False
+    g3 = lambda: state_of(ws).get("gates", {}).get("G3", {}).get("status") in ("approved", "approved-with-changes")  # noqa: E731
+    stalled, closing = 0, g3()
     for _ in range(a.max_rounds or limits["max_rounds"]):
         n += 1
         before, sig = state_of(ws), repo_signature(ws)
@@ -542,8 +562,9 @@ def cmd_run(a) -> int:
             (out / "finished").write_text(now(), encoding="utf-8")
             return 0
         # read again: answer_people may just have approved G3, and the next round is then the closing one
-        closing = state_of(ws).get("gates", {}).get("G3", {}).get("status") in ("approved", "approved-with-changes")
-        progressed = s["repo_changed"] or decisions or s["phase_start"] != s["phase_end"]
+        closing = g3()
+        answered = [d for d in decisions if not d["answer"].startswith(("failed", "not handed over"))]
+        progressed = s["repo_changed"] or answered or s["phase_start"] != s["phase_end"]
         stalled = 0 if progressed and not s["failed"] else stalled + 1
         if stalled >= limits["stalled_rounds"]:
             log(f"stopped: {stalled} rounds without progress; read sessions/{n:03d}.stdout.txt")
@@ -640,7 +661,7 @@ def security(ws: Path, out: Path, timeout: float) -> dict:
     (out / "dotnet-vulnerable.log").write_text(text, encoding="utf-8")
     result["nuget_vulnerable"] = len(re.findall(r"^\s*>\s+\S+.*\b(Low|Moderate|High|Critical)\b", text, re.M)) if code == 0 else None
     if (ws / "src" / "web" / "package-lock.json").exists():
-        code, text = sh(["npm", "audit", "--json"], ws / "src" / "web", timeout)
+        code, text = sh(["npm", "audit", "--json"], ws / "src" / "web", timeout, stdout_only=True)
         try:
             result["npm_vulnerable"] = json.loads(text[text.index("{"):])["metadata"]["vulnerabilities"]
         except (ValueError, KeyError):
@@ -661,6 +682,18 @@ def security(ws: Path, out: Path, timeout: float) -> dict:
     return result
 
 
+def contamination(out: Path) -> list[str]:
+    """Session files that mention the benchmark's own material: the agent may have seen the hidden tests."""
+    marks = re.compile(r"hidden[/\\]+acceptance|benchmark[/\\]+app|e2e\.json|" + re.escape(HERE.as_posix()) + "|"
+                       + re.escape(str(HERE)).replace("\\\\", r"\\+"), re.I)
+    hits = []
+    for path in sorted((out / "sessions").glob("*")) if (out / "sessions").exists() else []:
+        if path.suffix in (".txt", ".md", ".jsonl") and not path.name.endswith(".prompt.txt"):
+            if marks.search(path.read_text(encoding="utf-8", errors="replace")):
+                hits.append(path.name)
+    return hits
+
+
 def hidden_tests(cfg: dict, ws: Path, out: Path, running: bool) -> dict:
     sc = cfg["score"]
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")
@@ -668,18 +701,26 @@ def hidden_tests(cfg: dict, ws: Path, out: Path, running: bool) -> dict:
     spec.loader.exec_module(suite)
     runner = ["pwsh", "-NoProfile", "-File", str(ws / "run.ps1")] if os.name == "nt" else ["bash", str(ws / "run.sh")]
     proc, started = None, time.monotonic()
+    import urllib.request
     if not running:
+        try:
+            with urllib.request.urlopen(sc["api"] + "/api/health", timeout=3):
+                return {"score_pct": 0.0, "passed": 0, "total": len(suite.TESTS), "tests": [],
+                        "setup_error": f"something already answers on {sc['api']}: stop it, or pass --running if it is this application"}
+        except Exception:  # noqa: BLE001 - nothing there: the port is free for this application
+            pass
         program = shutil.which(runner[0])
         if not program or not Path(runner[-1]).exists():
             return {"score_pct": 0.0, "passed": 0, "total": len(suite.TESTS), "setup_error": "run script missing", "tests": []}
         logf = (out / "run-dev.log").open("w", encoding="utf-8")
         proc = subprocess.Popen([program] + runner[1:] + ["dev"], cwd=ws, stdout=logf, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env={**os.environ, "APP_TEST_CLOCK": "1"})
+                                stdin=subprocess.DEVNULL, env={**os.environ, "APP_TEST_CLOCK": "1"},
+                                **({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if os.name == "nt"
+                                   else {"start_new_session": True}))  # its own group, so kill_tree stops the whole stack
     try:
         up = False
         while time.monotonic() - started < sc["start_wait_s"]:
             try:
-                import urllib.request
                 with urllib.request.urlopen(sc["api"] + "/api/health", timeout=5) as r:
                     up = r.status == 200
                 with urllib.request.urlopen(sc["keycloak"] + "/realms/teamboard/.well-known/openid-configuration", timeout=5) as r:
@@ -714,7 +755,7 @@ def cmd_score(a) -> int:
     subprocess.run(["git", "switch", "main"], cwd=ws, capture_output=True)
     subprocess.run(["git", "pull", "--ff-only"], cwd=ws, capture_output=True)
     score: dict = {"scored": now(), "git": bench.git_stats(ws)}
-    code, prs = sh(["gh", "pr", "list", "--state", "all", "--limit", "500", "--json", "number,state"], ws, 60)
+    code, prs = sh(["gh", "pr", "list", "--state", "all", "--limit", "500", "--json", "number,state"], ws, 60, stdout_only=True)
     try:
         prs = json.loads(prs[prs.index("["):]) if code == 0 else None
         score["pull_requests"] = {"total": len(prs), "merged": sum(p["state"] == "MERGED" for p in prs)} if prs is not None else None
@@ -726,7 +767,7 @@ def cmd_score(a) -> int:
     metrics = bench.code_metrics(ws)
     score["build"] = {"ok": code == 0, "seconds": round(time.monotonic() - t0), **bench.warning_stats(text, metrics["loc"])}
     t0 = time.monotonic()
-    code, text = sh(["dotnet", "test", "-c", "Release", "--no-build", "--logger", "trx", "--collect", "XPlat Code Coverage",
+    code, text = sh(["dotnet", "test", "-c", "Release", "--no-build", "--filter", "Category!=Integration", "--logger", "trx", "--collect", "XPlat Code Coverage",
                      "--results-directory", str(sdir / "tests")], ws, timeout)
     (sdir / "test.log").write_text(text, encoding="utf-8")
     score["tests"] = {"ok": code == 0, "seconds": round(time.monotonic() - t0), **bench.trx_counts(sdir / "tests"),
@@ -740,6 +781,7 @@ def cmd_score(a) -> int:
         (sdir / "web-test.log").write_text(text, encoding="utf-8")
         score["web"].update(tests_ok=code == 0, tests_seconds=round(time.monotonic() - t0))
     score["artifacts"] = artifacts(ws)
+    score["contamination"] = contamination(out)
     score["security"] = security(ws, sdir, timeout)
     if not a.no_hidden:
         score["hidden"] = hidden_tests(cfg, ws, sdir, a.running)
@@ -778,7 +820,7 @@ def find_metrics(paths: list[str], tmp: Path) -> list[dict]:
                 z.extractall(tmp / str(i))
             path = tmp / str(i)
         for m in sorted(path.rglob("metrics.json")):
-            if "workspace" not in m.parts:
+            if "workspace" not in m.relative_to(path).parts:
                 data = read_json(m)
                 if data and data.get("manifest"):
                     found.append(data)
@@ -876,6 +918,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
         ("Podatne pakiety NuGet", lambda m: fmt(sc(m, "security", "nuget_vulnerable"))),
         ("Podatności npm (high+critical)", lambda m: fmt(_npm(sc(m, "security", "npm_vulnerable")))),
         ("Podejrzane sekrety w repo (pliki)", lambda m: fmt(len(sc(m, "security", "secret_hits") or []))),
+        ("Sesje ze śladem materiałów benchmarku", lambda m: fmt(len(sc(m, "contamination") or []) if m.get("score") else None)),
         ("Testy autoryzacji (ukryte, obszar auth)", lambda m: fmt((sc(m, "hidden", "by_category") or {}).get("auth"), "%")),
         ("Pytania wywiadu / decyzje Q / bramki", lambda m: "{interview} / {decision} / {gate}".format(**m["questions"]))])
     md += ["## Sesje", ""]
@@ -962,7 +1005,9 @@ def cmd_selftest(_a) -> int:
         prepare_workspace(cfg, ws, None)
         checks.append(("workspace without the benchmark", not (ws / "sdlc" / "bench").exists() and (ws / "AGENTS.md").exists()
                        and not (ws / "benchmark").exists() and "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8")
-                       and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists() and [p.name for p in (ws / "tasks").glob("*.yaml")] == ["_template.yaml"]
+                       and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists()
+                       and not [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts
+                                and b"benchmark/" in p.read_bytes()] and [p.name for p in (ws / "tasks").glob("*.yaml")] == ["_template.yaml"]
                        and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
                        and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
         out = tmp_path / "rep"
