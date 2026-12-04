@@ -156,6 +156,8 @@ Kody zakończenia:
 
 Kod 1 z komunikatem `refused: hook or guard files of the workspace changed …`: agent zmienił, usunął albo dodał plik konfiguracji hooków lub guarda (komunikat je wymienia), więc guard mógł przestać działać i skrypt nie zaczyna kolejnej sesji. Przywróć pliki z pierwszego commita workspace'u, np. `git -C <workspace> checkout $(git -C <workspace> rev-list --max-parents=0 HEAD) -- .github/hooks/sdlc.json`, usuń pliki dodane i uruchom tę samą komendę; zmianę scaloną pull requestem cofnij też w repozytorium aplikacji. Skróty SHA-256 tych plików leżą w `hook-hashes.json` w katalogu przebiegu; usuń ten plik tylko wtedy, gdy świadomie przyjmujesz obecne pliki (skrypt zapisze skróty od nowa i wypisze `WARNING`).
 
+Kod 1 z komunikatem `refused: git resolves the top level of the workspace to …`: wpis w `.git/config` workspace'u (`core.worktree` albo `core.bare`) sprawia, że git wskazuje inny katalog niż workspace albo żaden, więc narzędzie uruchomiłoby hooki z innego miejsca i guard mógłby nie działać, choć pliki hooków są nietknięte. Usuń wpis, np. `git -C <workspace> config --unset core.worktree` (wszystkie wpisy pokaże `git -C <workspace> config --local --list`), i uruchom tę samą komendę.
+
 Linia `WARNING: no session.start event in this session` po rundzie znaczy, że narzędzie nie uruchomiło w tej sesji hooków fabryki, więc guard nie sprawdzał poleceń agenta. Zatrzymaj przebieg (Ctrl+C), uruchom `probe` i przynieś paczkę; raport pokaże takie sesje w wierszu „Sesje bez działających hooków fabryki”.
 
 Wznowienie zawsze tą samą komendą:
