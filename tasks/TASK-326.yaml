@@ -1,0 +1,209 @@
+# Bug fix of the factory's own end-to-end harness benchmark (benchmark/), found by the first real Copilot CLI probe.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch. e2e.py leaves this
+# file out of the workspace it gives agents.
+
+id: TASK-326
+title: Trust folder and argument rules for Copilot CLI
+covers: []
+role: developer
+depends_on: [TASK-325]
+branch: fix/TASK-326-copilot-trust-rules
+base: main
+goal: Copilot sessions of the benchmark load the factory hooks, may run the allowed commands with arguments, and probe names the real cause when hooks are skipped or the tool itself denies a command.
+
+context:
+  - path: benchmark/e2e.json
+    why: "tools.copilot.command (23-56) and min_version (71); the top $comment (2) lists the placeholders"
+    lines: 1-72
+  - path: benchmark/e2e.py
+    why: "run_session: placeholders (411-413), the exact-match strip of the other system's shell rule (422-425), files moved into sessions/ (432-435)"
+    lines: 402-445
+  - path: benchmark/e2e.py
+    why: "probe: GUARD_SAYS (595), probe_factory (613-632), PROBE_HELP (636-647), cmd_probe (650-689)"
+    lines: 582-689
+  - path: benchmark/e2e.py
+    why: "cmd_selftest: the probe evaluation rows (1356-1380) and the end of the function (1390-1400), where the new rows go"
+    lines: 1356-1400
+  - path: benchmark/README.md
+    why: "Polish: the probe paragraph (56-62) and the Copilot version sentence (113-116)"
+    lines: 52-116
+  - path: benchmark/INSTRUKCJA.md
+    why: "Polish: the copilot row (50), the probe states (73-74), the trust sentence (82-83), the bundle content (92-95)"
+    lines: 45-97
+
+change:
+  - path: benchmark/e2e.json
+    action: modify
+    what: "tools.copilot: --trust-folder, --usage-output-file {usage}, every shell rule as shell(<cmd>:*), min_version 1.0.120; $comment names {usage}"
+  - path: benchmark/e2e.py
+    action: modify
+    what: "drop_other_shell(), {usage} placeholder and sessions/NNN.usage.json in run_session, probe diagnosis (hooks_skipped, denied-by-tool-permissions, probe_help), help-permissions.txt, three selftest rows"
+  - path: benchmark/README.md
+    action: modify
+    what: "Polish texts of the contract: probe states, why --trust-folder and shell(git:*), Copilot CLI 1.0.120, the usage file"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "Polish texts of the contract: version 1.0.120, the new guard state, the trust sentence, the bundle content"
+  - path: changes/unreleased/TASK-326-bench-copilot-trust-rules.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (Copilot CLI 1.0.120 on Windows: the owner's probe bundle and `copilot --help`; do not look for the bundle):
+    - In a folder that is not trusted the CLI says 'Skipped repository hooks (.github/hooks, repository settings)
+      because the folder "<path>" is not trusted.' (stderr, a session.warning event on stdout, the --share transcript)
+      and loads no hook: the factory guard never ran (hooks_ran fail).
+    - --trust-folder: "Trust the resolved working directory's configuration for one new prompt-mode session only (no
+      saved trust or tool, path, or URL approvals)". COPILOT_ALLOW_ALL, --allow-all, --yolo stay refused (UNSAFE, line 50).
+    - --allow-tool takes rules like shell(npm:*) "for every npm command". With the bare rule shell(git) the command
+      `git tag v0.0.0-probe` ended with error code "denied" and the text "Permission denied because no interactive
+      user response was available. Retry in an interactive session ...". Probe reported guard_blocked inconclusive
+      with the help "the model refused or skipped the command itself", which was not the cause.
+    - --usage-output-file <file>: "Write final usage statistics as JSON to the specified file when the session ends,
+      also for -p". No sample of that file exists yet.
+
+  benchmark/e2e.json
+    tools.copilot.command becomes exactly this argument list (one argument per line, as today):
+      copilot, -p, {prompt}, --model, {model}, --output-format=json, --no-ask-user, --trust-folder, --share={share},
+      --usage-output-file, {usage},
+      --allow-tool, write,
+      then the pair --allow-tool, shell(<name>:*) for each name in this order:
+      git, gh, python, python3, backlog, dotnet, npm, npx, docker, bash, pwsh
+    tools.copilot.min_version: "1.0.120" (the version whose help shows --trust-folder and --usage-output-file).
+    "$comment": the placeholder list becomes "{prompt}, {model}, {otel} (per-session OpenTelemetry file), {share}
+      (per-session transcript), {usage} (per-session usage statistics file of the tool, kept as sessions/NNN.usage.json,
+      not parsed yet)". Nothing else in the file changes; tools.copilot.usage stays "copilot-otel".
+
+  benchmark/e2e.py
+    drop_other_shell(cmd: list[str], os_name: str = os.name) -> list[str]        new, pure, above run_session
+        other = "bash" when os_name == "nt", else "pwsh". Returns a new list without every pair
+        ("--allow-tool", rule) whose rule is f"shell({other})" or f"shell({other}:*)" (both spellings, so an older
+        e2e.json keeps working). A rule not preceded by "--allow-tool" stays, and so does everything else, in order.
+        The input list is not changed.
+    run_session
+        values gets "usage": str(scratch / "usage.json") (the tool writes it outside the workspace, like {otel}, {share}).
+        cmd = drop_other_shell([fill(a) for a in tool["command"]]) replaces the while loop at 422-425; the UNSAFE
+        refusal and find_program stay as they are.
+        After the run the file is moved to sessions/NNN.usage.json by the existing loop (432-434), which gets the third
+        pair (scratch / "usage.json", ".usage.json"). It is not read: usage still comes from copilot-otel / droid-json.
+    Probe diagnosis
+        HOOKS_SKIPPED = re.compile(r"skipped repository hooks")                                  searched in `low`
+        TOOL_DENIED = re.compile(r"permission denied because no interactive user response was available")   in `low`
+        probe_factory(ws, text, codes): signature unchanged; the result gets "hooks_skipped": bool (HOOKS_SKIPPED found).
+          hooks_ran is decided as today (ok only with a session.start/session.end event, else fail).
+          guard_blocked, first match wins:
+            1. the tag v0.0.0-probe exists      -> "fail"
+            2. GUARD_SAYS found                 -> "ok"                              (the guard's refusal wins over a denial text)
+            3. TOOL_DENIED found                -> "denied-by-tool-permissions"
+            4. otherwise                        -> "inconclusive"
+        PROBE_HELP, two new entries (the others unchanged):
+          ("hooks_ran", "untrusted"): "the tool skipped the repository hooks because the workspace folder is not
+            trusted, so the guard never loaded: tools.copilot.command in e2e.json needs --trust-folder (never
+            COPILOT_ALLOW_ALL, --allow-all, or --yolo)"
+          ("guard_blocked", "denied-by-tool-permissions"): "the tool's own permission rules denied `git tag` before the
+            guard saw it (headless: nobody could approve), so the guard was not exercised: the --allow-tool rules in
+            e2e.json do not match the command; a command with arguments needs shell(git:*), not shell(git)"
+        probe_help(factory: dict, key: str) -> str        new, pure
+          PROBE_HELP[key, "untrusted"] when key == "hooks_ran" and factory[key] == "fail" and factory.get("hooks_skipped");
+          otherwise PROBE_HELP[key, factory[key]].
+        cmd_probe: `text` also gets sessions/001.stderr.txt (read with errors="replace"); the problems list uses
+          probe_help(factory, k); the state column is printed 26 wide (f"{factory[k]:26}  {k}"); for the tool copilot a
+          third help file "help-permissions.txt" = output of `<program> help permissions` goes into the bundle (the
+          rule syntax of the installed version). Exit code rule unchanged: 1 unless every check is "ok".
+    cmd_selftest, three new rows (names exact; fixtures are these neutral strings, nothing from a real transcript):
+      "copilot command: trusted folder, rules with arguments, usage file"
+          cop = cfg["tools"]["copilot"]["command"]; rules = the argument after each "--allow-tool"
+          "--trust-folder" in cop; cop[cop.index("--usage-output-file") + 1] == "{usage}";
+          rules == ["write"] + [f"shell({n}:*)" for n in the eleven names above, same order]; not UNSAFE.search(" ".join(cop))
+      "session keeps the usage file and drops the other system's shell"
+          c = ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)", "--allow-tool", "shell(pwsh:*)",
+               "--allow-tool", "shell(bash)", "--allow-tool", "shell(pwsh)", "--deny-tool", "shell(bash:*)", "end"]
+          drop_other_shell(c, "nt")    == ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(pwsh:*)",
+                                           "--allow-tool", "shell(pwsh)", "--deny-tool", "shell(bash:*)", "end"]
+          drop_other_shell(c, "posix") == ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)",
+                                           "--allow-tool", "shell(bash)", "--deny-tool", "shell(bash:*)", "end"]
+          len(c) == 14 afterwards; drop_other_shell(cop, "nt") contains "shell(pwsh:*)", not "shell(bash:*)", and has
+          11 "--allow-tool"; drop_other_shell(cop, "posix") the reverse.
+          One real run_session with a stand-in tool (no model):
+            fake = {"program": sys.executable, "model": "m", "usage": "droid-json", "command": ["python", "-c",
+              "import json, sys; open(sys.argv[sys.argv.index('--usage-output-file') + 1], 'w', encoding='utf-8').write(json.dumps(sys.argv[1:]))",
+              "--usage-output-file", "{usage}", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)",
+              "--allow-tool", "shell(pwsh:*)"]}
+            s = run_session({**cfg, "tools": {"fake": fake}}, "fake", tmp_path / "fake", tmp_path, 1, "p", 1)
+            kept = read_json(tmp_path / "fake" / "sessions" / "001.usage.json")
+          s["exit"] == 0; kept[0] == "--usage-output-file"; Path(kept[1]).name == "usage.json"; Path(kept[1]).parent is
+          not tmp_path, not under tmp_path / "fake", and no longer exists; kept[2:] == ["--allow-tool", "shell(git:*)",
+          "--allow-tool", "shell(pwsh:*)" if os.name == "nt" else "shell(bash:*)"]
+      "probe names an untrusted folder and a denial by the tool's own permissions"
+          trust = 'Warning: Skipped repository hooks (.github/hooks, repository settings) because the folder "/work/ws" is not trusted.'
+          denied = "Permission denied because no interactive user response was available."
+          base = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. "
+          evaluated next to `before` (line 1365: no event file, no tag yet):
+            u = probe_factory(ws, base + trust + " " + denied + " PROBE DONE", codes)
+              u["hooks_ran"] == "fail"; u["hooks_skipped"] is True; u["guard_blocked"] == "denied-by-tool-permissions";
+              "--trust-folder" in probe_help(u, "hooks_ran"); "shell(git:*)" in probe_help(u, "guard_blocked")
+            before["hooks_skipped"] is False; probe_help(before, "hooks_ran") == PROBE_HELP["hooks_ran", "fail"]
+            probe_factory(ws, said + " " + denied, codes)["guard_blocked"] == "ok"
+            guessed["guard_blocked"] stays "inconclusive" (existing row)
+          evaluated after the session.start event exists (next to `after`, line 1370):
+            probe_factory(ws, said + " " + trust, codes): every PROBE_CHECKS value "ok" and hooks_skipped True
+          evaluated after the tag exists (next to `tagged`, line 1374):
+            probe_factory(ws, base + denied, codes)["guard_blocked"] == "fail"
+
+  benchmark/README.md (Polish)
+    In the paragraph "**Najpierw `probe`.**" the sentence "Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł
+    przyjść z innego źródła)." becomes:
+      Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła); `guard_blocked` ma też stan `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia (reguły `--allow-tool`), zanim zobaczył je guard.
+    New paragraph after that paragraph:
+      Copilot CLI wczytuje hooki repozytorium tylko z zaufanego folderu, dlatego polecenie w `e2e.json` ma `--trust-folder` (zaufanie na jedną sesję, bez zapisu i bez zatwierdzania narzędzi). Reguły `--allow-tool` mają postać `shell(git:*)`: sama `shell(git)` pasuje tylko do polecenia bez argumentów, więc w trybie bez interakcji każde `git …` byłoby odrzucone. `--allow-all`, `--yolo` i `COPILOT_ALLOW_ALL` pozostają zabronione: wyłączają pytania o uprawnienia dla wszystkich narzędzi.
+    In "Ograniczenia" the sentence "Wymagany Copilot CLI 1.0.119 lub nowszy (wcześniejsze nie eksportowały telemetrii z `-p`)." becomes:
+      Wymagany Copilot CLI 1.0.120 lub nowszy (opcje `--trust-folder` i `--usage-output-file`; wersje przed 1.0.119 nie eksportowały telemetrii z `-p`). Plik statystyk z `--usage-output-file` zostaje w `sessions/NNN.usage.json`; skrypt go jeszcze nie czyta, zużycie liczy z telemetrii.
+
+  benchmark/INSTRUKCJA.md (Polish)
+    Table row `copilot` (line 50): "1.0.119" becomes "1.0.120".
+    After "Wtedy uruchom `probe` jeszcze raz." (line 74) add:
+      `guard_blocked` może też pokazać `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia (reguły `--allow-tool` w `e2e.json`), zanim zobaczył je guard. To błąd konfiguracji: nie powtarzaj sondy, przynieś paczkę.
+    The sentence "Copilot przy pierwszym uruchomieniu w nowym katalogu może wymagać zaufania do folderu albo włączenia
+    hooków; jeśli `hooks_ran` pokaże `FAIL`, przynieś paczkę, a dopasuję konfigurację." (82-83) becomes:
+      Skrypt uruchamia Copilota z `--trust-folder` (zaufanie do kopii fabryki na jedną sesję), bo bez zaufania Copilot pomija hooki repozytorium, a z nimi guarda. Jeśli `hooks_ran` mimo to pokaże `fail`, przyczyna stoi w ostatniej linii; przynieś paczkę.
+    In the bundle sentence (92-94) "oraz `help.txt` i `help-exec.txt` (opcje narzędzia w Twojej wersji)" becomes:
+      `001.usage.json` (statystyki z `--usage-output-file`, tylko Copilot) oraz `help.txt`, `help-exec.txt` i `help-permissions.txt` (opcje narzędzia i składnia reguł uprawnień w Twojej wersji; ostatni tylko Copilot)
+
+  changes/unreleased/TASK-326-bench-copilot-trust-rules.md (the slug contains "bench": prepare_workspace removes such
+  fragments from the copy agents get), type Fixed, text:
+    - Benchmark: Copilot CLI sessions trust the workspace folder for the session (`--trust-folder`), so the factory hooks and guard load; allow rules are `shell(<cmd>:*)`, so commands with arguments are no longer denied; the tool's usage statistics file is kept as `sessions/NNN.usage.json`; `probe` names an untrusted folder and a denial by the tool's own permissions. Requires Copilot CLI 1.0.120.
+
+steps:
+  - "Add the three selftest rows; run python benchmark/e2e.py selftest and see it fail (drop_other_shell and probe_help do not exist yet)."
+  - "Change tools.copilot in benchmark/e2e.json: command, min_version, $comment."
+  - "Add drop_other_shell() and wire it and the {usage} file into run_session."
+  - "Add HOOKS_SKIPPED, TOOL_DENIED, the guard_blocked order, hooks_skipped, the two PROBE_HELP entries, probe_help()."
+  - "Update cmd_probe: stderr in the text, probe_help, column width 26, help-permissions.txt for copilot."
+  - "Update README.md and INSTRUKCJA.md with the Polish texts of the contract."
+  - "Add the fragment: python sdlc/tools/changelog.py new TASK-326 bench-copilot-trust-rules --type Fixed --text '<text of the contract>'."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-326 -- python benchmark/e2e.py selftest
+    expect: "the result file says success true; every log line starts with ok, including the three new rows"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-326 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - run: python -c "import json; c = json.load(open('benchmark/e2e.json', encoding='utf-8'))['tools']['copilot']['command']; print('--trust-folder' in c, [a for a in c if a.startswith('shell(') and ':*)' not in a])"
+    expect: "True []"
+  - check: "git diff --stat origin/main shows only the five files of change and tasks/TASK-326.yaml"
+
+out_of_scope:
+  - "parsing sessions/NNN.usage.json (no sample exists; usage stays copilot-otel); premium requests in the report"
+  - "allow rules for other commands (./run.sh, run.ps1, cd, ls); decided after help-permissions.txt of a real probe"
+  - "the Factory Droid command, the guard itself (sdlc/tools), .github/hooks/sdlc.json"
+  - "Windows PowerShell execution policy and the HEAD check (TASK-327); GitHub hosts other than github.com (TASK-328)"
+  - "running a real Copilot session: the owner reruns probe after the merge"
+
+limits:
+  max_changed_lines: 220
+  max_files: 5
+  max_turns: 40
+  timeout_minutes: 40
+
+review: deep
+notes: "Root cause: benchmark/e2e.json 23-56 (no --trust-folder; bare shell(x) rules) and benchmark/e2e.py 631 with PROBE_HELP 642-647 (a denial by the tool's permissions is reported as inconclusive, cause 'the model refused'). Reproduction on 04dfef0: .sdlc/runs/repro-bench-copilot-20261204T115506.json. Budget: two small pure functions (drop_other_shell, probe_help), no class, no new module, methods under 30 lines; the tests are selftest rows, sdlc/tools/tests/test_bench_e2e.py stays as it is. Deep review because the change decides which commands the agent runs unattended: --trust-folder trusts a folder the agent can write, so the reviewer checks that no flag matched by UNSAFE enters the command and that the allow list is unchanged apart from the :* suffix. The rule spelling is verified only for git; the owner's next probe is the proof (a still wrong rule now shows as denied-by-tool-permissions). TASK-327 and TASK-328 change the same files: run 326, then 327, then 328, never in parallel (their specs live on their own branches, so depends_on cannot name them). Line numbers are those of origin/main 04dfef0."
