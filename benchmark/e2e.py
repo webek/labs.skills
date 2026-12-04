@@ -809,7 +809,7 @@ def tool_calls(stdout: str) -> str:
     """What a Copilot session itself ran or read (its JSONL stream): the tool.execution_start lines of stdout. The
     stream's loader events (session.skills_loaded, warnings about agent files) name the skill and agent files without any read."""
     calls = []
-    for ln in stdout.splitlines():
+    for ln in stdout.split("\n"):  # not splitlines(): Node's JSON leaves U+2028, U+2029, U+0085 raw inside a line
         try:
             if isinstance(event := json.loads(ln), dict) and event.get("type") == "tool.execution_start":
                 calls.append(ln)
@@ -1723,6 +1723,8 @@ def loader_events_parts(ws: Path, codes: dict, said: str) -> dict:
     read = event("tool.execution_start", toolName="view", arguments={"path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"})
     stream = "\n".join([loaded, warned, ran, event("assistant.message", content=said)])
     both = stream + "\n" + read
+    odd = stream + "\n" + json.dumps({"type": "tool.execution_start", "data": {"toolName": "view", "arguments": {  # raw U+2028, as Node writes it
+        "description": "read\u2028the skill", "path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"}}}, ensure_ascii=False)
     seen = lambda text, opened_in=None: tuple(probe_factory(ws, text, codes, opened_in)[k]  # noqa: E731
                                               for k in ("skills_seen", "agents_seen"))
     return {"tool_calls keeps only tool.execution_start lines":
@@ -1732,7 +1734,8 @@ def loader_events_parts(ws: Path, codes: dict, said: str) -> dict:
             "a tool call that reads the skill file is inconclusive": seen(both, tool_calls(both)) == ("inconclusive", "ok"),
             "the transcript counts": seen(stream, tool_calls(stream) + "\nview .github/agents/code-reviewer.agent.md")
                 == ("ok", "inconclusive"),
-            "codes come from the full text": seen(tool_calls(stream), "") == ("fail", "fail"),
+            "a tool call with a line separator stays whole": seen(odd, tool_calls(odd))[0] == "inconclusive",
+            "codes come from the full text": seen(tool_calls(stream), said) == ("fail", "fail"),
             "an empty opened_in is not the default": seen(said + " read .claude/skills/sdlc-factory/SKILL.md", "") == ("ok", "ok")}
 
 
