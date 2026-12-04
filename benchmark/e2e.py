@@ -293,7 +293,7 @@ def toplevel_refusal(ws: Path) -> str | None:
     """None when `git rev-parse --show-toplevel` in ws names ws itself, else the refusal text. The hook commands of
     the tools find sdlc/tools/hook.sh through that answer, so another folder or none would run other hooks or none."""
     done = subprocess.run(["git", "-C", str(ws), "rev-parse", "--show-toplevel"], capture_output=True)
-    top = os.fsdecode(done.stdout).strip() if done.returncode == 0 else ""
+    top = os.fsdecode(done.stdout).rstrip("\n") if done.returncode == 0 else ""
     if top and Path(top).resolve() == ws.resolve():
         return None
     found = Path(top).resolve() if top else "no folder"
@@ -1605,8 +1605,10 @@ def toplevel_is_verified(cfg: dict, tmp_path: Path) -> bool:
     """Selftest: toplevel_refusal and run_session refusing a workspace whose git top level is elsewhere or missing."""
     o = tmp_path / "tl"
     t, other, plain, named = o / "workspace", o / "other", o / "plain", o / "zażółć gęślą"
-    for d in (t / "src", other, plain, named):
+    nbsp = o / ("workspace" + chr(0xA0))  # t's name plus a trailing no-break space, which str.strip() cuts
+    for d in (t / "src", other, plain, named, nbsp / "sdlc" / "tools"):
         d.mkdir(parents=True)
+    (nbsp / "sdlc" / "tools" / "hook.sh").write_text("exit 0\n", encoding="utf-8")  # what the hook command would run
     for repo in (t, named):
         git_in(repo, "init", "-q", "-b", "main")
     record_hooks(t, o)  # no watched file in t: the record is {"files": {}} and exists
@@ -1614,13 +1616,14 @@ def toplevel_is_verified(cfg: dict, tmp_path: Path) -> bool:
            "`git rev-parse --show-toplevel`, so they would run the hooks of another folder or none and the factory guard may "
            "be off. Remove core.worktree or core.bare from {} and run the same command.")
     moved = msg.format(other.resolve(), t.resolve(), t.resolve() / ".git" / "config")
-    none = msg.format("no folder", t.resolve(), t.resolve() / ".git" / "config")
+    near = msg.format(nbsp.resolve(), t.resolve(), t.resolve() / ".git" / "config")
+    none =msg.format("no folder", t.resolve(), t.resolve() / ".git" / "config")
     ok = (toplevel_refusal(t) is None and toplevel_refusal(t / "src" / "..") is None and toplevel_refusal(named) is None
           and hooks_refusal(o, t) is None
           and (toplevel_refusal(plain) or "").startswith("refused: git resolves the top level of the workspace to "))
     tools = {**cfg, "tools": {"echo": stand_in("print('ran')")}}
     for key, value, expected in (("core.worktree", other.as_posix(), moved), ("core.worktree", "../../other", moved),
-                                 ("core.worktree", t.as_posix(), None), ("core.worktree", "..", None),
+                                 ("core.worktree", nbsp.as_posix(), near), ("core.worktree", t.as_posix(), None), ("core.worktree", "..", None),
                                  ("core.bare", "true", none)):
         git_in(t, "config", key, value)
         try:
