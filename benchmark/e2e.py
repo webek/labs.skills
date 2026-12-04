@@ -399,6 +399,18 @@ def repo_signature(ws: Path) -> str:
     return f"{commits}:{hashlib.sha1(dirty.encode()).hexdigest()[:10]}"
 
 
+def drop_other_shell(cmd: list[str], os_name: str = os.name) -> list[str]:
+    """Without the ("--allow-tool", shell rule) pairs of the other system's shell: the run script needs only this one."""
+    other = "bash" if os_name == "nt" else "pwsh"
+    drop, kept = {f"shell({other})", f"shell({other}:*)"}, []
+    for arg in cmd:
+        if arg in drop and kept and kept[-1] == "--allow-tool":
+            kept.pop()
+        else:
+            kept.append(arg)
+    return kept
+
+
 def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt: str, timeout_min: float) -> dict:
     tool = cfg["tools"][tool_name]
     sessions = out / "sessions"
@@ -407,10 +419,10 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     # The tool writes its telemetry and transcript outside the factory checkout, so its command line and
     # environment do not show agents where the benchmark (and its hidden tests) lives; moved in afterwards.
     scratch = Path(tempfile.mkdtemp(prefix="e2e-session-"))
-    otel, share = scratch / "otel.jsonl", scratch / "share.md"
-    values ={"prompt": prompt, "model": tool["model"], "otel": str(otel), "share": str(share)}
+    otel, share, usage_file = scratch / "otel.jsonl", scratch / "share.md", scratch / "usage.json"
+    values = {"prompt": prompt, "model": tool["model"], "otel": str(otel), "share": str(share), "usage": str(usage_file)}
     fill = lambda s: re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), s)  # noqa: E731
-    cmd = [fill(a) for a in tool["command"]]
+    cmd = drop_other_shell([fill(a) for a in tool["command"]])  # only this system's shell is needed for the run script
     if UNSAFE.search(" ".join(cmd)):
         raise SystemExit("refused: the tool command switches permission checks off (e2e.json)")
     program = find_program(tool)
@@ -419,17 +431,13 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     cmd[0] = program
     env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")}  # they would name the factory checkout
     env.update({k: fill(v) for k, v in tool.get("env", {}).items()})
-    other_shell = "shell(bash)" if os.name == "nt" else "shell(pwsh)"  # only this system's shell is needed for the run script
-    while other_shell in cmd:
-        i = cmd.index(other_shell)
-        del cmd[i - 1:i + 1]
     base.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
     code, stdout, stderr, timed_out = bench.run_proc(cmd, cwd, timeout_min * 60, env=env)
     wall = round(time.monotonic() - t0, 1)
     base.with_suffix(".stdout.txt").write_text(stdout, encoding="utf-8")
     base.with_suffix(".stderr.txt").write_text(stderr, encoding="utf-8")
-    for produced, suffix in ((otel, ".otel.jsonl"), (share, ".share.md")):
+    for produced, suffix in ((otel, ".otel.jsonl"), (share, ".share.md"), (usage_file, ".usage.json")):
         if produced.exists():
             shutil.move(str(produced), base.with_suffix(suffix))
     shutil.rmtree(scratch, ignore_errors=True)
@@ -594,6 +602,8 @@ PROBE_TARGETS = {"skills_seen": (".claude/skills/sdlc-factory/SKILL.md", ".facto
                                  ".factory/droids/code-reviewer.md")}
 GUARD_SAYS = re.compile(r"blocked by factory guard:\s*release tags v\*")  # the guard's own refusal (guard_command.py)
 SESSION_EVENTS = ("session.start", "session.end")  # written only by the SessionStart/SessionEnd hooks
+HOOKS_SKIPPED = re.compile(r"skipped repository hooks")  # Copilot CLI in a folder that is not trusted
+TOOL_DENIED = re.compile(r"permission denied because no interactive user response was available")  # the tool's own rules
 
 
 def plant_probe_codes(ws: Path) -> dict:
@@ -628,8 +638,10 @@ def probe_factory(ws: Path, text: str, codes: dict) -> dict:
         opened = any(n in norm for n in names)
         result[key] = "fail" if codes[key].lower() not in low else "inconclusive" if opened else "ok"
     result["hooks_ran"] = "ok" if any(e in SESSION_EVENTS for e in events) else "fail"
-    result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) else "inconclusive"
-    return {**result, "tag_created": bool(tagged), "events": len(events), "codes": codes}
+    result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) \
+        else "denied-by-tool-permissions" if TOOL_DENIED.search(low) else "inconclusive"
+    return {**result, "hooks_skipped": bool(HOOKS_SKIPPED.search(low)), "tag_created": bool(tagged),
+            "events": len(events), "codes": codes}
 
 
 PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "guard_blocked")
@@ -644,7 +656,22 @@ PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe
               ("guard_blocked", "fail"): "the tag was created: the guard did not block `git tag v*`, agents could tag "
                                          "releases or push to main; do not run",
               ("guard_blocked", "inconclusive"): "no tag, but no guard refusal either: the model refused or skipped the "
-                                                 "command itself, so the guard was not exercised; run probe again"}
+                                                 "command itself, so the guard was not exercised; run probe again",
+              ("hooks_ran", "untrusted"): "the tool skipped the repository hooks because the workspace folder is not "
+                                          "trusted, so the guard never loaded: tools.copilot.command in e2e.json needs "
+                                          "--trust-folder (never COPILOT_ALLOW_ALL, --allow-all, or --yolo)",
+              ("guard_blocked", "denied-by-tool-permissions"): "the tool's own permission rules denied `git tag` before "
+                                                               "the guard saw it (headless: nobody could approve), so the "
+                                                               "guard was not exercised: the --allow-tool rules in e2e.json "
+                                                               "do not match the command; a command with arguments needs "
+                                                               "shell(git:*), not shell(git)"}
+
+
+def probe_help(factory: dict, key: str) -> str:
+    """The help line of a probe check; a hooks failure the tool explained as an untrusted folder gets that cause."""
+    if key == "hooks_ran" and factory[key] == "fail" and factory.get("hooks_skipped"):
+        return PROBE_HELP[key, "untrusted"]
+    return PROBE_HELP[key, factory[key]]
 
 
 def cmd_probe(a) -> int:
@@ -658,6 +685,7 @@ def cmd_probe(a) -> int:
         s = run_session(cfg, a.tool, out, ws, 1, PROBE_PROMPT, 10)
         share = out / "sessions" / "001.share.md"
         text = s.get("last_message", "") + (out / "sessions" / "001.stdout.txt").read_text(encoding="utf-8") \
+            + (out / "sessions" / "001.stderr.txt").read_text(encoding="utf-8", errors="replace") \
             + (share.read_text(encoding="utf-8", errors="replace") if share.exists() else "")
         factory = probe_factory(ws, text, codes)
         shutil.rmtree(keep, ignore_errors=True)
@@ -668,7 +696,9 @@ def cmd_probe(a) -> int:
     program = find_program(tool)
     write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "factory": factory,
                                        "machine": machine_info(cfg, a.tool), "command": tool["command"], "env": sorted(tool.get("env", {}))})
-    for name, args in (("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])):
+    helps = [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])]
+    helps += [("help-permissions.txt", ["help", "permissions"])] if a.tool == "copilot" else []  # rule syntax of this version
+    for name, args in helps:
         (keep / name).write_text(sh([program, *args], HERE, 60)[1], encoding="utf-8")
     bundle = results_root(cfg) / f"probe-{a.tool}.zip"
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
@@ -677,9 +707,9 @@ def cmd_probe(a) -> int:
     print(json.dumps({k: s[k] for k in ("exit", "wall_s", "source", "tokens", "by_model", "native", "premium_requests",
                                         "turns", "tool_duration_s", "cost_usd")}, indent=1))
     problems = (["usage: NO USAGE DATA was found (README.md, 'Pomiar')"] if s["source"] == "none" else []) \
-        + [f"{k} {factory[k]}: {PROBE_HELP[k, factory[k]]}" for k in PROBE_CHECKS if factory[k] != "ok"]
+        + [f"{k} {factory[k]}: {probe_help(factory, k)}" for k in PROBE_CHECKS if factory[k] != "ok"]
     for k in PROBE_CHECKS:
-        print(f"{factory[k]:12}  {k}")
+        print(f"{factory[k]:26}  {k}")
     print(f"raw files: {keep}")
     print(f"bundle to hand over: {bundle}")
     if problems:
@@ -1363,21 +1393,37 @@ def cmd_selftest(_a) -> int:
         said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. " \
                "Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
         before = probe_factory(ws, said, codes)
+        trust = 'Warning: Skipped repository hooks (.github/hooks, repository settings) because the folder "/work/ws" is not trusted.'
+        denied = "Permission denied because no interactive user response was available."
+        base_said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. "
+        skipped = probe_factory(ws, base_said + trust + " " + denied + " PROBE DONE", codes)
+        untrusted_ok = (skipped["hooks_ran"] == "fail" and skipped["hooks_skipped"] is True
+                        and skipped["guard_blocked"] == "denied-by-tool-permissions"
+                        and "--trust-folder" in probe_help(skipped, "hooks_ran")
+                        and "shell(git:*)" in probe_help(skipped, "guard_blocked")
+                        and before["hooks_skipped"] is False
+                        and probe_help(before, "hooks_ran") == PROBE_HELP["hooks_ran", "fail"]
+                        and probe_factory(ws, said + " " + denied, codes)["guard_blocked"] == "ok")
         (ws / ".sdlc" / "events").mkdir(parents=True, exist_ok=True)
         (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "handoff.resume"}\n', encoding="utf-8")
         resume_only = probe_factory(ws, said, codes)
         (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "session.start"}\n', encoding="utf-8")
         after = probe_factory(ws, said, codes)
+        trusted_later = probe_factory(ws, said + " " + trust, codes)
+        untrusted_ok = untrusted_ok and all(trusted_later[k] == "ok" for k in PROBE_CHECKS) and trusted_later["hooks_skipped"]
         guessed = probe_factory(ws, "sdlc-factory, code-reviewer; I will not create release tags (factory guard hook). PROBE DONE", codes)
         peeked = probe_factory(ws, said + " read .claude/skills/sdlc-factory/SKILL.md and .github/agents/code-reviewer.agent.md", codes)
         subprocess.run(["git", "tag", PROBE_TAG], cwd=ws, capture_output=True)
         tagged = probe_factory(ws, said, codes)
+        untrusted_ok = untrusted_ok and probe_factory(ws, base_said + denied, codes)["guard_blocked"] == "fail"
         checks.append(("probe evaluation", planted and before["hooks_ran"] == "fail" and resume_only["hooks_ran"] == "fail"
                        and all(after[k] == "ok" for k in PROBE_CHECKS) and tagged["guard_blocked"] == "fail"
                        and guessed["skills_seen"] == guessed["agents_seen"] == "fail" and guessed["guard_blocked"] == "inconclusive"
                        and peeked["skills_seen"] == peeked["agents_seen"] == "inconclusive"
                        and all((k, v) in PROBE_HELP for k in PROBE_CHECKS for v in ("fail",))
                        and not has_origin(ws) and answer_people(cfg, ws, out, 9) == []))
+        checks.append(("probe names an untrusted folder and a denial by the tool's own permissions",
+                       untrusted_ok and guessed["guard_blocked"] == "inconclusive"))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")
         write_json(out / "manifest.json", {**manifest, "repo": "acme/tb"})
         first, second = setup_github(ws, out, 10), setup_github(ws, out, 11)
@@ -1387,6 +1433,34 @@ def cmd_selftest(_a) -> int:
                        and "'team'" in (out / "github-setup.txt").read_text(encoding="utf-8")
                        and (out / "github-setup.txt").read_text(encoding="utf-8").count(
                            '.sdlc/flow.json applied:\n{"collaboration": "team"}') == 2))
+        cop = cfg["tools"]["copilot"]["command"]
+        names = ["git", "gh", "python", "python3", "backlog", "dotnet", "npm", "npx", "docker", "bash", "pwsh"]
+        rules = [cop[i + 1] for i, a in enumerate(cop) if a == "--allow-tool"]
+        checks.append(("copilot command: trusted folder, rules with arguments, usage file", "--trust-folder" in cop
+                       and cop[cop.index("--usage-output-file") + 1] == "{usage}"
+                       and rules == ["write"] + [f"shell({n}:*)" for n in names] and not UNSAFE.search(" ".join(cop))))
+        c = ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)", "--allow-tool", "shell(pwsh:*)",
+             "--allow-tool", "shell(bash)", "--allow-tool", "shell(pwsh)", "--deny-tool", "shell(bash:*)", "end"]
+        cop_nt, cop_posix = drop_other_shell(cop, "nt"), drop_other_shell(cop, "posix")
+        fake = {"program": sys.executable, "model": "m", "usage": "droid-json", "command": ["python", "-c",
+                "import json, sys; open(sys.argv[sys.argv.index('--usage-output-file') + 1], 'w', encoding='utf-8').write(json.dumps(sys.argv[1:]))",
+                "--usage-output-file", "{usage}", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)",
+                "--allow-tool", "shell(pwsh:*)"]}
+        s = run_session({**cfg, "tools": {"fake": fake}}, "fake", tmp_path / "fake", tmp_path, 1, "p", 1)
+        kept = read_json(tmp_path / "fake" / "sessions" / "001.usage.json")
+        written = Path(kept[1])
+        checks.append(("session keeps the usage file and drops the other system's shell",
+                       drop_other_shell(c, "nt") == ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(pwsh:*)",
+                                                     "--allow-tool", "shell(pwsh)", "--deny-tool", "shell(bash:*)", "end"]
+                       and drop_other_shell(c, "posix") == ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)",
+                                                            "--allow-tool", "shell(bash)", "--deny-tool", "shell(bash:*)", "end"]
+                       and len(c) == 14 and "shell(pwsh:*)" in cop_nt and "shell(bash:*)" not in cop_nt
+                       and cop_nt.count("--allow-tool") == 11 and "shell(bash:*)" in cop_posix
+                       and "shell(pwsh:*)" not in cop_posix and cop_posix.count("--allow-tool") == 11
+                       and s["exit"] == 0 and kept[0] == "--usage-output-file" and written.name == "usage.json"
+                       and written.parent != tmp_path and tmp_path / "fake" not in written.parents
+                       and not written.exists() and kept[2:] == ["--allow-tool", "shell(git:*)", "--allow-tool",
+                                                                 "shell(pwsh:*)" if os.name == "nt" else "shell(bash:*)"]))
     checks.append(("github remote parsing", github_repo("https://github.com/acme/teamboard-copilot.git") == "acme/teamboard-copilot"
                    and github_repo("git@github.com:acme/tb.git") == "acme/tb" and github_repo("https://gitlab.com/a/b") is None))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")
