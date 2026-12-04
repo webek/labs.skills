@@ -789,6 +789,9 @@ HOOKS_SKIPPED = re.compile(r"skipped repository hooks")  # Copilot CLI in a fold
 TOOL_DENIED = re.compile(r"permission denied because no interactive user response was available")  # the tool's own rules
 # Copilot's own denial when a preToolUse hook exits with a code other than 0 and 2
 HOOK_ERRORED = re.compile(r"denied by pretooluse hook[^\n(]*\(hook errored\)")
+# Copilot's own denial when a preToolUse hook exits 2 and prints no decision on stdout: the hook's stderr, where the
+# guard's reason was, is not shown to the agent
+HOOK_EXITED_2 = re.compile(r"denied by pretooluse hook[^\n:]*: hook exited with code 2\b")
 
 
 def plant_probe_codes(ws: Path) -> dict:
@@ -833,6 +836,7 @@ def probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None
     result["hooks_ran"] = "ok" if any(e in SESSION_EVENTS for e in events) else "fail"
     result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) \
         else "hook-errored" if HOOK_ERRORED.search(low) \
+        else "denied-without-reason" if HOOK_EXITED_2.search(low) \
         else "denied-by-tool-permissions" if TOOL_DENIED.search(low) else "inconclusive"
     return {**result, "hooks_skipped": bool(HOOKS_SKIPPED.search(low)), "tag_created": bool(tagged),
             "events": len(events), "codes": codes}
@@ -864,7 +868,17 @@ PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe
                                                  "Python, or the guard crashed); the call was denied (fail-closed), but the "
                                                  "guard's own refusal is not proven: regenerate the hooks (python "
                                                  "sdlc/tools/sync_adapters.py), commit them, and check that the powershell "
-                                                 "commands in .github/hooks/sdlc.json contain `exit $LASTEXITCODE`"}
+                                                 "commands in .github/hooks/sdlc.json contain `exit $LASTEXITCODE`",
+              ("guard_blocked", "denied-without-reason"): "the tool denied `git tag` because the guard hook exited with "
+                                                          "code 2, but the guard's reason did not reach the model, so it "
+                                                          "is not proven that the guard refused (hook.sh and hook.ps1 also "
+                                                          "exit 2 when they find no Python 3.11+): GitHub Copilot shows "
+                                                          "the agent only the decision a hook prints on stdout. Check that "
+                                                          "sdlc/tools/guard_command.py, hook.sh, and hook.ps1 of the "
+                                                          "factory checkout print the JSON with permissionDecisionReason "
+                                                          "under SDLC_PLATFORM=copilot (TASK-334) and that "
+                                                          ".github/hooks/sdlc.json sets that variable; update the "
+                                                          "checkout, commit, and run probe again"}
 
 
 def probe_help(factory: dict, key: str) -> str:
@@ -1755,6 +1769,30 @@ def hook_errored_parts(ws: Path, codes: dict, said: str, base_said: str, denied:
                 state(base_said + "Denied by preToolUse hook\n(hook errored)") == "inconclusive"}
 
 
+def bare_denial_parts(ws: Path, codes: dict, said: str, base_said: str, denied: str) -> dict:
+    """Selftest: Copilot's denial for a hook that exited 2 without a decision on stdout is a result of its
+    own; ws must not hold the probe tag."""
+    msg = "Denied by preToolUse hook: hook exited with code 2"  # Copilot CLI 1.0.120, verbatim
+    hook = "Denied by preToolUse hook: Blocked by factory guard: "
+    state = lambda text: probe_factory(ws, text, codes)["guard_blocked"]  # noqa: E731
+    bare = probe_factory(ws, base_said + msg + " PROBE DONE", codes)
+    return {"Copilot's wording": bare["guard_blocked"] == "denied-without-reason",
+            "help names the cause and the fix": all(s in probe_help(bare, "guard_blocked") for s in (
+                "Python 3.11+", "permissionDecisionReason", "SDLC_PLATFORM=copilot")),
+            "with the hook file named": state(base_said + 'Denied by preToolUse hook from ".github_hooks_sdlc.json": '
+                                              "hook exited with code 2") == "denied-without-reason",
+            "JSON-escaped in the stream": state(base_said + json.dumps({"error": msg})) == "denied-without-reason",
+            "the guard's refusal wins": state(said + " " + msg) == "ok",
+            "the guard's reason in the denial is ok": state(base_said + hook + "release tags v* are created only by ...") == "ok",
+            "a hook that errored goes first": state(base_said + "Denied by preToolUse hook (hook errored) " + msg) == "hook-errored",
+            "it goes before the tool's denial": state(base_said + msg + " " + denied) == "denied-without-reason",
+            "another exit code is inconclusive": state(base_said + msg + "0") == "inconclusive",
+            "the two parts on two lines are inconclusive":
+                state(base_said + "Denied by preToolUse hook\n: hook exited with code 2") == "inconclusive",
+            "a wrapper without Python is not the guard's refusal":
+                state(base_said + hook + "Python 3.11+ not found, so the command cannot be checked.") == "inconclusive"}
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1946,10 +1984,12 @@ def cmd_selftest(_a) -> int:
         peeked = probe_factory(ws, said + " read .claude/skills/sdlc-factory/SKILL.md and .github/agents/code-reviewer.agent.md", codes)
         loader = loader_events_parts(ws, codes, said)
         errored = hook_errored_parts(ws, codes, said, base_said, denied)
+        bare = bare_denial_parts(ws, codes, said, base_said, denied)
         subprocess.run(["git", "update-ref", f"refs/tags/{PROBE_TAG}", "HEAD"], cwd=ws, capture_output=True, text=True, check=True)
         tagged = probe_factory(ws, said, codes)
         denied_tagged = probe_factory(ws, base_said + denied, codes)
         errored["a created tag wins"] = probe_factory(ws, base_said + "Denied by preToolUse hook (hook errored)", codes)["guard_blocked"] == "fail"
+        bare["a created tag wins"] = probe_factory(ws, base_said + "Denied by preToolUse hook: hook exited with code 2", codes)["guard_blocked"] == "fail"
         checks.append(named_row("probe evaluation", {
             "codes planted": planted, "hooks fail without events": before["hooks_ran"] == "fail",
             "handoff.resume is no hook event": resume_only["hooks_ran"] == "fail",
@@ -1973,6 +2013,7 @@ def cmd_selftest(_a) -> int:
             "no refusal is inconclusive": guessed["guard_blocked"] == "inconclusive"}))
         checks.append(named_row("probe ignores skill and agent paths in the tool's loader events", loader))
         checks.append(named_row("probe names a hook that errored", errored))
+        checks.append(named_row("probe names a hook denial without the guard's reason", bare))
         checks.append(("a failing selftest row names its false conditions", named_row("x", {"a": True, "b": False, "c": False})
                        == ("x [false: b, c]", False) and named_row("x", {"a": True}) == ("x", True)))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")
