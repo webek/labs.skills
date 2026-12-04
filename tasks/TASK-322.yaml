@@ -24,8 +24,8 @@ context:
     why: cmd_selftest (1256-1400) and main() argument parsers (1403-1440)
     lines: 1256-1440
   - path: benchmark/e2e.json
-    why: top-level keys and the requirements list (the gh rows get modes, gitleaks is added)
-    lines: 1-20
+    why: the requirements list (the gh rows at 179-193 get modes, gitleaks is added after them); the top-level key "collaboration" goes after "client" (line 6)
+    lines: 169-273
   - path: benchmark/INSTRUKCJA.md
     why: steps 0, 2, 4 and the table Gdzie co leży (Polish)
 
@@ -73,7 +73,12 @@ contract: |
                 "--forge", MODES[mode][0], "--checks", MODES[mode][1]); exit != 0 -> SystemExit("flow.py init failed: <last 300 characters>")
         In mode "github" nothing new happens: no flow.json is written (the agent creates it at intake, as today).
     cmd_run: mode = resolve_mode(a.mode, <manifest mode or None when there is no manifest>, a.remote) before anything is
-        created; prepare_workspace(cfg, ws, a.remote, mode); the manifest gets "mode": mode.
+        created; check_github_remote(a.remote, mode) only when a.remote is given; prepare_workspace(cfg, ws, a.remote,
+        mode); the manifest gets "mode": mode, and its existing keys become "remote": a.remote and
+        "repo": github_repo(a.remote) if a.remote else None (github_repo(None) would raise in mode local).
+    The "first run needs --remote URL" message in resolve_mode says: "first run needs --remote URL: an empty GitHub
+        repository for this tool's application (mode github: with rulesets and admin rights; mode github-local-checks:
+        push rights), or --mode local".
     GitHub admin step (TASK-324, already merged) depends on the mode:
       check_github_remote(remote, mode: str = "github"):
           always: --remote is a GitHub URL, `gh api repos/<repo>` answers, the repository is empty (branches call ok and 0)
@@ -92,7 +97,7 @@ contract: |
     main(): run gets --mode (choices list(MODES), default None, help "hosting mode, first run only (default github)");
         check gets --mode (choices list(MODES), default "github"). The module docstring lines of check and run show --mode,
         and --remote is marked "(github modes)".
-    selftest, four new rows (workspaces under the existing temporary directory, remote None):
+    selftest, five new rows (workspaces under the existing temporary directory, remote None):
       "mode rules"                 resolve_mode(None, None, "u") == "github"; resolve_mode("local", None, None) == "local";
                                    resolve_mode(None, "local", None) == "local"; resolve_mode("local", "local", None) == "local";
                                    SystemExit for ("local", None, "u"), ("github-local-checks", None, None), ("github", "local", None)
@@ -140,7 +145,7 @@ contract: |
     table "Gdzie co leży", new row:  | Repozytorium `origin` w trybie `local` | `~/sdlc-bench/e2e/v1/<narzędzie>/rep-1/origin.git` |
 
 steps:
-  - "Add the four selftest rows and resolve_mode(); run python benchmark/e2e.py selftest and see the new rows fail."
+  - "Add the first four selftest rows and resolve_mode(); run python benchmark/e2e.py selftest and see the new rows fail."
   - "Add MODES and the mode parameter of prepare_workspace (precondition, bare origin, flow.py init)."
   - "Wire --mode into run (resolve_mode, manifest) and check (modes filter, last line), and gitleaks into machine_info."
   - "Make check_github_remote and the two setup_github calls depend on the mode; add the selftest row admin step only in github mode."
