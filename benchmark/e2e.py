@@ -712,6 +712,19 @@ def policy_row(code: int, text: str) -> tuple[str, str, str, str]:
     return name, "FAIL" if policy.lower() in POLICY_BLOCKS else "OK", policy, wanted
 
 
+def winps_env(base: dict | None = None) -> dict:
+    """The environment for Windows PowerShell 5.1: base (os.environ when None) without PSModulePath in any spelling.
+
+    Without PSModulePath 5.1 builds its own default. Inherited from PowerShell 7 the variable puts 7's modules first,
+    and 5.1 cannot load Microsoft.PowerShell.Security (Get-ExecutionPolicy). Neither base nor os.environ is changed."""
+    return {k: v for k, v in (os.environ if base is None else base).items() if k.upper() != "PSMODULEPATH"}
+
+
+def read_policy(base: dict | None = None) -> tuple[int, str]:
+    """(exit code, output) of Get-ExecutionPolicy in Windows PowerShell 5.1, as policy_row takes them."""
+    return sh(["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"], HERE, 60, env=winps_env(base))
+
+
 def cmd_check(a) -> int:
     """Is everything this benchmark needs installed here, in a supported version, and signed in?"""
     import socket
@@ -731,7 +744,7 @@ def cmd_check(a) -> int:
             else ("FAIL", "missing", f">= {tool.get('min_version')}")
         rows.append((f"{name} ({tool['program']})", *row))
     if os.name == "nt" and "copilot" in names:
-        rows.append(policy_row(*sh(["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"], HERE, 60)))
+        rows.append(policy_row(*read_policy()))
     ident = [sh(["git", "config", "--global", "--get", k], FACTORY, 20) for k in ("user.name", "user.email")]
     rows.append(("git identity", "OK" if all(c == 0 and t for c, t in ident) else "FAIL", "set" if all(c == 0 and t for c, t in ident) else "missing",
                  "global user.name and user.email"))
@@ -1637,6 +1650,18 @@ def toplevel_is_verified(cfg: dict, tmp_path: Path) -> bool:
     return ok and run_session(tools, "echo", o, t, 2, "p", 1)["exit"] == 0 and (o / "sessions" / "002.stdout.txt").exists()
 
 
+def policy_readable_under_pwsh7() -> bool:
+    """Selftest: read_policy reads the policy when PowerShell 7's modules come first in PSModulePath."""
+    pwsh = shutil.which("pwsh")
+    modules = Path(pwsh).parent / "Modules" if pwsh else None
+    if os.name != "nt" or shutil.which("powershell") is None or modules is None \
+            or not (modules / "Microsoft.PowerShell.Security").is_dir():
+        return True  # nothing to reproduce (no Windows PowerShell, or a Store or shim install of PowerShell 7)
+    base = {**os.environ, "PSMODULEPATH": f"{modules};{os.environ.get('PSMODULEPATH', '')}"}  # replaces os.environ's key
+    code, text = read_policy(base)
+    return code == 0 and policy_row(code, text)[2] not in ("unreadable", "missing")
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1718,6 +1743,16 @@ def cmd_selftest(_a) -> int:
                        and policy_row(0, "Restricted")[0] == "Windows PowerShell policy (copilot hooks)"
                        and policy_row(0, "Restricted")[3].endswith(POLICY_FIX) and POLICY_FIX == 'powershell -NoProfile -Command '
                        '"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'))
+        src = {"PSModulePath": "a", "K": "v"}
+        checks.append(("Windows PowerShell gets an environment without PSModulePath",
+                       winps_env({"PSModulePath": "a;b", "Path": "x"}) == {"Path": "x"}
+                       and winps_env({"PSMODULEPATH": "a", "psmodulepath": "b", "HOME": "h"}) == {"HOME": "h"}
+                       and winps_env({}) == {}
+                       and winps_env({"PSModulePathX": "1", "XPSModulePath": "2"}) == {"PSModulePathX": "1", "XPSModulePath": "2"}
+                       and winps_env(src) == {"K": "v"} and src == {"PSModulePath": "a", "K": "v"}
+                       and not any(k.upper() == "PSMODULEPATH" for k in winps_env())
+                       and winps_env().get("PATH") == os.environ.get("PATH")))
+        checks.append(("Windows PowerShell policy is readable under a PowerShell 7 module path", policy_readable_under_pwsh7()))
         out = tmp_path / "rep"
         for n, phase in ((1, "intake"), (2, "implementation")):
             write_json(out / "sessions" / f"{n:03d}.json", {
