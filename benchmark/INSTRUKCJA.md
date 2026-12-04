@@ -127,7 +127,7 @@ Na maszynie B:
 python benchmark/e2e.py run --tool factory --name v1 --remote https://github.com/<org>/teamboard-factory.git --budget-usd 150
 ```
 
-Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-copilot.git`.
+Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-factory.git`.
 
 Uruchamiasz to sam, w zwykłym terminalu (nie przez agenta). Przebieg trwa wiele godzin; nie zamykaj terminala i
 wyłącz usypianie komputera. Skrypt sam odpowiada na pytania agenta, zatwierdza bramki i po intake zakłada rulesety
@@ -153,6 +153,10 @@ Kody zakończenia:
 | 4 | limit rund | ta sama komenda |
 | 5 | budżet wyczerpany | ta sama komenda z wyższym `--budget-usd` / `--budget-native` |
 | 6 | nie udało się założyć rulesetów w repozytorium aplikacji | przeczytaj `github-setup.txt` w katalogu przebiegu, napraw uprawnienia, ta sama komenda (ponowi konfigurację przed kolejną sesją) |
+
+Kod 1 z komunikatem `refused: hook or guard files of the workspace changed …`: agent zmienił, usunął albo dodał plik konfiguracji hooków lub guarda (komunikat je wymienia), więc guard mógł przestać działać i skrypt nie zaczyna kolejnej sesji. Przywróć pliki z pierwszego commita workspace'u, np. `git -C <workspace> checkout $(git -C <workspace> rev-list --max-parents=0 HEAD) -- .github/hooks/sdlc.json`, usuń pliki dodane i uruchom tę samą komendę; zmianę scaloną pull requestem cofnij też w repozytorium aplikacji. Skróty SHA-256 tych plików leżą w `hook-hashes.json` w katalogu przebiegu; usuń ten plik tylko wtedy, gdy świadomie przyjmujesz obecne pliki (skrypt zapisze skróty od nowa i wypisze `WARNING`).
+
+Linia `WARNING: no session.start event in this session` po rundzie znaczy, że narzędzie nie uruchomiło w tej sesji hooków fabryki, więc guard nie sprawdzał poleceń agenta. Zatrzymaj przebieg (Ctrl+C), uruchom `probe` i przynieś paczkę; raport pokaże takie sesje w wierszu „Sesje bez działających hooków fabryki”.
 
 Wznowienie zawsze tą samą komendą:
 

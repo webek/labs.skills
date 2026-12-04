@@ -1,0 +1,269 @@
+# Follow-ups of the factory's own end-to-end harness benchmark (benchmark/) from the deep reviews of TASK-326
+# (PR #38/#39, finding 2) and TASK-328 (PR #41): hook and guard files of the workspace are verified before every
+# session, sessions without hooks show in the results, and two minor items (owner/name of --remote, one example in
+# INSTRUKCJA.md). The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch.
+# e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-329
+title: Verify hook and guard files before each session
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-328]
+branch: fix/TASK-329-bench-hook-integrity
+base: main
+goal: A benchmark session starts only while the workspace's hook/guard files match the hashes recorded at preparation; sessions in which the factory hooks did not run show in the results.
+
+context:
+  - path: benchmark/e2e.py
+    why: "prepare_workspace (268-318) gets the keyword out; the new constants and hook functions go between head_lacks (262-265) and it; GITHUB_URL and github_remote (321-329) change"
+    lines: 259-335
+  - path: benchmark/e2e.py
+    why: "allow_all_refusal (458-465) is the pattern for hooks_refusal; run_session (468-513): refusal at 470-472, the tool starts at 495-496, the result dict at 511-513. Also read 711-732 (probe_factory: the event loop 715-721 moves into event_types) and 765-773 (cmd_probe: out is defined after prepare_workspace)"
+    lines: 458-514
+  - path: benchmark/e2e.py
+    why: "cmd_run: prepare_workspace call (825), n (846), the round's log line (870-871); collect_metrics: total() (906-922), the session keys (939-940). Also read build_report 1257-1262 (rows), 1323-1330 (session table), 1331-1340 (Jak czytac)"
+    lines: 810-945
+  - path: benchmark/e2e.py
+    why: "selftest: helper pattern gh_calls_target_host / sessions_get_host (1400-1447); prepare calls at 1482 and 1498; manifest restored at 1590; the with-block ends after the row at 1686-1698; github remote parsing 1699-1713"
+    lines: 1428-1722
+  - path: benchmark/README.md
+    why: "Polish: the section Jak dziala run; the new paragraph goes after the paragraph that ends at 103"
+    lines: 82-104
+  - path: benchmark/INSTRUKCJA.md
+    why: "Polish: the wrong example at 130 (machine B), the exit code table (146-155), after which the two new paragraphs go"
+    lines: 124-158
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "HOOK_HASHES, HOOK_FILES, hook_hashes(), hooks_changed(), record_hooks(), hooks_refusal(), event_types(), session_starts(); wiring in prepare_workspace, run_session, probe_factory, cmd_probe, cmd_run, collect_metrics, build_report; GITHUB_URL and github_remote(); selftest rows"
+  - path: benchmark/README.md
+    action: modify
+    what: "Polish paragraph of the contract: the check before every session, hook-hashes.json, session_starts"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "Polish texts of the contract: teamboard-factory in the example of machine B, the refusal (code 1), the WARNING line"
+  - path: changes/unreleased/TASK-329-bench-hook-integrity.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (verified on origin/main 2c7827a; do not derive them again)
+    - tools.copilot.command has --trust-folder next to shell(python:*) and shell(bash:*) / shell(pwsh:*): Copilot loads
+      the hook configuration of the workspace, and the agent can rewrite it through a script. The guard blocks only
+      direct edits of those files (TOOL_ONLY_FILES, sdlc/tools/guard_command.py 103-123) and says itself that a shell
+      gets around it (14-19). The same holds for .claude/settings.json (Claude Code), .factory/hooks.json (Factory
+      Droid), and .codex/hooks.json (Codex). A changed file switches the guard off for every later session of the
+      run, and nothing in e2e.py notices.
+    - Every harness reaches the guard through one chain: its hook configuration -> sdlc/tools/hook.sh | hook.ps1 |
+      hook.py -> sdlc/tools/guard_command.py (it imports the standard library only). These files decide whether a
+      tool call is blocked. sdlc/intent.json is read by the prompt hook and blocks no tool call: not watched.
+    - In a workspace made by prepare_workspace the patterns of HOOK_FILES match exactly the nine files of selftest
+      row 1. plant_probe_codes and a run of `python sdlc/tools/sync_adapters.py` in that workspace leave all nine
+      byte-identical (the generator writes bytes from .claude/settings.json; .gitattributes pins the line ends), and
+      no other factory tool writes them. So the raw bytes are hashed: regenerating the adapters is not a change.
+    - session.start is written only by the SessionStart hook (sdlc/tools/events.py); probe already reads it.
+
+  benchmark/e2e.py: hook and guard files (new, between head_lacks and prepare_workspace)
+    HOOK_HASHES = "hook-hashes.json"      file name in the results folder of a run (`out`), never in the workspace
+    HOOK_FILES = (".claude/settings*.json", ".codex/*.json", ".codex/*.toml", ".factory/*.json", ".github/hooks/*.json",
+                  ".github/copilot/*.json", "sdlc/tools/hook.*", "sdlc/tools/guard_command.py")
+        Glob patterns relative to the workspace, not recursive. The wildcards exist so that a file added next to a
+        hook configuration (settings.local.json, a second .github/hooks file, a settings file of the tool) shows.
+    hook_hashes(ws: Path) -> dict[str, str]
+        {p.relative_to(ws).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()} for every p of ws.glob(pattern), for
+        each pattern of HOOK_FILES, with p.is_file(). Full 64 hex digits; no change of line ends; a folder that does
+        not exist gives nothing.
+    hooks_changed(before: dict, after: dict) -> str        pure
+        "" when nothing differs. Otherwise the kinds in this order, joined by "; ", a kind without paths left out, the
+        paths of a kind sorted and joined by ", ":
+          changed: in both, hash differs      missing: only in before      added: only in after
+        Example: "changed: b; missing: c; added: d".
+    record_hooks(ws: Path, out: Path, sessions_before: int = 0) -> None
+        write_json(out / HOOK_HASHES, {"recorded": now(), "sessions_before": sessions_before, "files": hook_hashes(ws)})
+    hooks_refusal(out: Path, ws: Path) -> str | None, in this order:
+        1. record = out / HOOK_HASHES does not exist -> None (selftest stand-ins; cmd_run and cmd_probe always have one)
+        2. data = read_json(record); before = data["files"] when data is a dict whose "files" is a dict, else {}
+           (an unreadable record compares as empty: every watched file then shows as added, it never passes)
+        3. detail = hooks_changed(before, hook_hashes(ws)); "" -> None
+        4. otherwise exactly:
+           f"refused: hook or guard files of the workspace changed since it was prepared ({detail}); the factory guard "
+           f"may be off. Restore them from the workspace's first commit, or delete {record} to accept the present files, "
+           "and run the same command."
+    prepare_workspace(cfg, ws, remote, *, factory: Path = FACTORY, out: Path | None = None) -> str
+        After ws.rename(final), as the last statement before return: `if out is not None: record_hooks(final, out)`.
+        A preparation that fails records nothing.
+
+  benchmark/e2e.py: session.start count (new, above run_session)
+    event_types(ws: Path) -> list
+        The loop of probe_factory (715-721) moved here unchanged, except read_text(encoding="utf-8", errors="replace"):
+        the "type" of every JSON object line of ws/.sdlc/events/*.jsonl in sorted file order; lines that are not JSON
+        objects are skipped; [] without the folder. probe_factory then starts with `events = event_types(ws)`.
+    session_starts(ws: Path) -> int        event_types(ws).count("session.start")
+    run_session (signature unchanged)
+        refusal = allow_all_refusal(tool_name, tool, os.environ) or hooks_refusal(out, cwd)      (470; still before
+          sessions.mkdir: a refused session writes nothing and starts no tool; it applies to every tool)
+        starts = session_starts(cwd) directly before `started, t0 = now(), time.monotonic()`
+        the returned dict gets "session_starts": max(session_starts(cwd) - starts, 0)   (0 = no SessionStart hook ran)
+    cmd_probe: `out = Path(tmp) / "out"` moves above the prepare call, which becomes prepare_workspace(cfg, ws, None, out=out).
+        summary.json gets session_starts through the existing **s.
+    cmd_run
+        825: prepare_workspace(cfg, ws, a.remote, out=out)
+        directly after `n = ...` (846):
+          if not (out / HOOK_HASHES).exists():   # a run started before this check, or a person deleted the record
+              record_hooks(ws, out, n)
+              log(f"WARNING: {HOOK_HASHES} was missing and is recorded now, after {n} session(s): hook and guard "
+                  "files are verified only from here on")
+        directly after the round's log line (870-871):
+          if s["session_starts"] == 0:
+              log("  WARNING: no session.start event in this session: the tool did not run the factory hooks, so the "
+                  "guard did not check its commands")
+        The run goes on after that warning (it is a measurement, see out_of_scope). A refusal of run_session ends
+        `run` with exit code 1 and the text on stderr, like the COPILOT_ALLOW_ALL refusal.
+    collect_metrics
+        total(): "no_hooks": the number of items with s.get("session_starts") == 0 when any item has the key
+          "session_starts", else None (sessions recorded before this change: not measured, never reported as 0)
+        the key tuple of "sessions" (939-940) gets "session_starts"
+    build_report
+        table "Koszt i zużycie", new row after "Sesje nieudane":
+          ("Sesje bez działających hooków fabryki", lambda m: fmt(m["total"].get("no_hooks")))      (None prints "–")
+        session table, last column: after the " (nieudana)" part add
+          + (" (bez hooków)" if s.get("session_starts") == 0 else "")
+        "Jak czytać", new bullet after the bullet 'Sesje bez pomiaru zużycia':
+          - 'Sesje bez działających hooków fabryki' to sesje bez zdarzenia `session.start`: narzędzie nie uruchomiło hooków fabryki, więc guard nie sprawdzał poleceń agenta (w tabeli sesji dopisek „bez hooków”). Taki przebieg nie mierzy pracy fabryki z jej zabezpieczeniami; '–' oznacza przebieg sprzed tego pomiaru.
+
+  benchmark/e2e.py: --remote owner and name
+    GITHUB_URL = re.compile(r"^(?:https://(?:[^@/\s]+@)?|ssh://(?:[^@/\s]+@)?|[^@/\s:]+@)([A-Za-z0-9][A-Za-z0-9.-]*)[:/]"
+                            r"([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9_.][A-Za-z0-9_.-]*?)(?:\.git)?/?$")
+        Only the owner group changes: it starts with a letter or digit and has no dot (GitHub logins; "_" stays for
+        managed-user logins such as name_shortcode).
+    github_remote(remote: str) -> tuple[str, str] | None
+        m = GITHUB_URL.match(remote.strip()); None when there is no match or m[3] in (".", "..") (the name after the
+        optional ".git" is removed, so "..git" and "...git" are refused too); else (m[1].lower(), f"{m[2]}/{m[3]}").
+        Names that start with a dot stay valid (.github). check_github_remote and its messages do not change.
+
+  cmd_selftest (names exact; neutral fixtures only). New module-level helpers after sessions_get_host:
+    stand_in(code: str) -> dict
+        {"program": sys.executable, "model": "m", "usage": "droid-json", "command": ["python", "-c", code]}
+    Existing calls that change: 1482 becomes prepare_workspace(cfg, ws, None, out=tmp_path / "rep");
+      1498 becomes prepare_workspace(cfg, nf, None, factory=nofactory, out=tmp_path / "nf").
+    Row 1 "hook and guard files are recorded when the workspace is prepared"
+        (inside the with-block, after the row "copilot never runs with COPILOT_ALLOW_ALL"; out is tmp_path / "rep")
+        base = read_json(out / HOOK_HASHES)
+        sorted(base["files"]) == [".claude/settings.json", ".codex/config.toml", ".codex/hooks.json", ".factory/hooks.json",
+            ".github/hooks/sdlc.json", "sdlc/tools/guard_command.py", "sdlc/tools/hook.ps1", "sdlc/tools/hook.py",
+            "sdlc/tools/hook.sh"]
+        base["sessions_before"] == 0; base["files"] == hook_hashes(ws)   (probe codes, events, the tag, and flow.json of
+            the earlier rows touch no watched file)
+        base["files"]["sdlc/tools/hook.sh"] == hashlib.sha256((ws / "sdlc" / "tools" / "hook.sh").read_bytes()).hexdigest()
+        hooks_refusal(out, ws) is None; not (tmp_path / "nf").exists()   (the failed preparation recorded nothing)
+    Row 2 "a session is refused when hook or guard files changed" = hooks_are_verified(cfg, tmp_path) -> bool
+        pure: hooks_changed({"a": "1", "b": "2", "c": "3"}, {"a": "1", "b": "9", "d": "4"}) == "changed: b; missing: c; added: d"
+              hooks_changed({"b": "1", "a": "1"}, {}) == "missing: a, b"; hooks_changed({}, {"x": "1", "b": "2"}) == "added: b, x"
+              hooks_changed({"a": "1"}, {"a": "1"}) == ""
+        o = tmp_path / "hk"; t = o / "workspace"; every file is written with write_bytes (parents made first):
+          watched:   ".github/hooks/sdlc.json" b"{}\n", "sdlc/tools/hook.sh" b"x\n", "sdlc/tools/guard_command.py" b"x\n"
+          unwatched: "sdlc/tools/state.py", "sdlc/tools/tests/hook.py", ".github/workflows/ci.json", "src/app.txt", each b"x\n"
+        record_hooks(t, o, 3); base = read_json(o / HOOK_HASHES):
+          sorted(base["files"]) == [".github/hooks/sdlc.json", "sdlc/tools/guard_command.py", "sdlc/tools/hook.sh"]
+          base["files"]["sdlc/tools/hook.sh"] == hashlib.sha256(b"x\n").hexdigest(); base["sessions_before"] == 3; "recorded" in base
+        hooks_refusal(o, t) is None; hooks_refusal(tmp_path / "no-record", t) is None
+        the four unwatched files rewritten to b"y\n" and hook.sh rewritten with the same b"x\n" -> hooks_refusal(o, t) is None
+        tamper: sdlc.json = b'{"hooks": {}}\n'; hook.sh deleted; new ".claude/settings.local.json" and ".github/hooks/extra.json" (b"{}\n")
+          detail = "changed: .github/hooks/sdlc.json; missing: sdlc/tools/hook.sh; added: .claude/settings.local.json, .github/hooks/extra.json"
+          msg = ("refused: hook or guard files of the workspace changed since it was prepared ({}); the factory guard may be off. "
+                 "Restore them from the workspace's first commit, or delete {} to accept the present files, and run the same command.")
+          hooks_refusal(o, t) == msg.format(detail, o / HOOK_HASHES)
+          tools = {**cfg, "tools": {"echo": stand_in("print('ran')")}}
+          run_session(tools, "echo", o, t, 4, "p", 1) raises SystemExit whose str is that same text; not (o / "sessions").exists()
+        restore: sdlc.json = b"{}\n", hook.sh = b"x\n", the two added files unlinked ->
+          run_session(tools, "echo", o, t, 4, "p", 1)["exit"] == 0 and (o / "sessions" / "004.stdout.txt").exists()
+        unreadable record: (o / HOOK_HASHES).write_text("not json", encoding="utf-8") -> hooks_refusal(o, t) contains
+          "(added: .github/hooks/sdlc.json, sdlc/tools/guard_command.py, sdlc/tools/hook.sh)"
+    Row 3 "sessions count their session.start events" = sessions_count_starts(cfg, tmp_path) -> bool
+        t = tmp_path / "ev" (made empty); o = tmp_path / "ev-out" (no record: no hook check)
+        event_types(t) == [] and session_starts(t) == 0 before t/.sdlc/events exists
+        t/.sdlc/events/2031-01.jsonl = '{"type": "session.start"}\nnot json\n{"type": "handoff.resume"}\n["list"]\n{"type": "session.end"}\n'
+          event_types(t) == ["session.start", "handoff.resume", "session.end"]; session_starts(t) == 1
+        tools = {**cfg, "tools": {"starter": stand_in(START), "echo": stand_in("print('ran')"), "wiper": stand_in("import shutil; shutil.rmtree('.sdlc/events')")}}
+          START = ("import json, pathlib; d = pathlib.Path('.sdlc/events'); d.mkdir(parents=True, exist_ok=True); "
+                   "(d / '2031-02.jsonl').open('a', encoding='utf-8').write(json.dumps({'type': 'session.start'}) + chr(10))")
+        run_session(tools, "starter", o, t, 1, "p", 1)["session_starts"] == 1; then session_starts(t) == 2
+        run_session(tools, "echo", o, t, 2, "p", 1)["session_starts"] == 0
+        run_session(tools, "wiper", o, t, 3, "p", 1)["session_starts"] == 0   (the log shrank by 2: clamped, not -2)
+    Row 4 "a session without hooks shows in the metrics and the report"
+        (directly after `write_json(out / "manifest.json", manifest)` at 1590; md is the report of 1552, whose three
+        sessions have no session_starts key)
+        for n, starts in ((5, 0), (6, 2)): write_json(out / "sessions" / f"{n:03d}.json", {"n": n,
+            "started": "2031-01-01T14:00:00+00:00", "ended": "2031-01-01T15:00:00+00:00", "wall_s": 600.0, "failed": False,
+            "phase_start": "verification", "phase_end": "verification", "decisions": [], **u,
+            "cost_usd": cost_usd(cfg, u["by_model"]), "session_starts": starts})
+        m6 = collect_metrics(cfg, out); write_json(out / "metrics.json", m6); md6 = build_report(cfg, find_metrics([str(out)], tmp_path))
+        m6["total"]["no_hooks"] == 1; m6["by_phase"]["verification"]["no_hooks"] == 1; m6["by_phase"]["implementation"]["no_hooks"] is None
+        [s["session_starts"] for s in m6["sessions"]] == [None, None, None, None, 0, 2]
+        "| Sesje bez działających hooków fabryki | 1 |" in md6; md6.count("(bez hooków)") == 1
+        "| Sesje bez działających hooków fabryki | – |" in md
+        old = {**m6, "total": {k: v for k, v in m6["total"].items() if k != "no_hooks"}}   (a metrics.json of before)
+        "| Sesje bez działających hooków fabryki | – |" in build_report(cfg, [old])
+    Row 5 "github remote parsing" (existing row, 1699-1713)
+        parsed gets:   "https://github.com/dev_acme/tb.git" -> (gh_com, "dev_acme/tb"); "https://github.com/acme/.github" -> (gh_com, "acme/.github")
+        rejected gets: "https://github.com/../x", "https://github.com/./x", "git@github.com:../x.git", "https://github.com/a.b/x",
+                       "https://github.com/_a/x", "https://github.com/acme/..", "https://github.com/acme/.", "https://github.com/acme/..git",
+                       "https://github.com/acme/...git", "https://github.com/acme/../", "ssh://git@acme.ghe.com/./tb.git"
+        every existing case of the row stays and still holds
+
+  benchmark/README.md (Polish), new paragraph at the end of the section "Jak działa `run`", after the paragraph that
+  ends "Każdy przypadek wznawia ta sama komenda.":
+    Przed każdą sesją skrypt sprawdza, czy pliki, od których zależy guard, są takie jak w chwili utworzenia workspace'u: konfiguracja hooków każdego narzędzia (`.claude/settings*.json`, `.codex/*.json`, `.codex/*.toml`, `.factory/*.json`, `.github/hooks/*.json`, `.github/copilot/*.json`), `sdlc/tools/hook.*` i `sdlc/tools/guard_command.py`. Ich skróty SHA-256 leżą w `hook-hashes.json` w katalogu wyników, poza workspace'em. Agent ma powłokę, więc mógłby zmienić te pliki skryptem i wyłączyć guarda dla kolejnych sesji; gdy plik się zmienił, zniknął albo przybył nowy, sesja nie startuje, a komunikat `refused: hook or guard files of the workspace changed …` wymienia pliki (kod 1). Przywróć je z pierwszego commita workspace'u i uruchom tę samą komendę. Usunięcie `hook-hashes.json` to świadome przyjęcie obecnych plików: skrypt zapisze skróty od nowa i wypisze ostrzeżenie. Każda sesja ma też licznik zdarzeń `session.start` (`session_starts` w `sessions/NNN.json`): zero znaczy, że narzędzie nie uruchomiło hooków fabryki; terminal pokazuje wtedy `WARNING`, a raport liczy takie sesje w wierszu „Sesje bez działających hooków fabryki”.
+
+  benchmark/INSTRUKCJA.md (Polish)
+    Line 130 (under the command of machine B) becomes:
+      Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-factory.git`.
+    Two new paragraphs after the exit code table (after the row of code 6), before "Wznowienie zawsze tą samą komendą:":
+      Kod 1 z komunikatem `refused: hook or guard files of the workspace changed …`: agent zmienił, usunął albo dodał plik konfiguracji hooków lub guarda (komunikat je wymienia), więc guard mógł przestać działać i skrypt nie zaczyna kolejnej sesji. Przywróć pliki z pierwszego commita workspace'u, np. `git -C <workspace> checkout $(git -C <workspace> rev-list --max-parents=0 HEAD) -- .github/hooks/sdlc.json`, usuń pliki dodane i uruchom tę samą komendę; zmianę scaloną pull requestem cofnij też w repozytorium aplikacji. Skróty SHA-256 tych plików leżą w `hook-hashes.json` w katalogu przebiegu; usuń ten plik tylko wtedy, gdy świadomie przyjmujesz obecne pliki (skrypt zapisze skróty od nowa i wypisze `WARNING`).
+
+      Linia `WARNING: no session.start event in this session` po rundzie znaczy, że narzędzie nie uruchomiło w tej sesji hooków fabryki, więc guard nie sprawdzał poleceń agenta. Zatrzymaj przebieg (Ctrl+C), uruchom `probe` i przynieś paczkę; raport pokaże takie sesje w wierszu „Sesje bez działających hooków fabryki”.
+
+  changes/unreleased/TASK-329-bench-hook-integrity.md (the slug contains "bench": prepare_workspace removes such
+  fragments from the copy agents get), type Fixed, text:
+    - Benchmark: before every session `run` and `probe` compare the workspace's hook and guard files (hook configuration of every harness, `sdlc/tools/hook.*`, `sdlc/tools/guard_command.py`) with the SHA-256 recorded when the workspace was prepared (`hook-hashes.json` in the results folder) and refuse to start when one changed, disappeared, or was added; every session records its `session.start` events (`session_starts`), and the report counts the sessions in which the factory hooks did not run; `--remote` no longer accepts `.` or `..` as owner or repository name.
+
+steps:
+  - "Add selftest rows 1 to 4 with their helpers and extend github remote parsing; run python benchmark/e2e.py selftest and see it fail (hook_hashes, session_starts do not exist yet)."
+  - "Add HOOK_HASHES, HOOK_FILES, hook_hashes(), hooks_changed(), record_hooks(), hooks_refusal(); give prepare_workspace the keyword out."
+  - "Add event_types() and session_starts(); use event_types in probe_factory; put the refusal and the session_starts count into run_session."
+  - "cmd_probe and cmd_run pass out to prepare_workspace; cmd_run records a missing hook-hashes.json with its WARNING and logs the WARNING for a session without session.start."
+  - "collect_metrics: no_hooks in total() and session_starts in the session rows; build_report: the row, the marker in the session table, the Jak czytać bullet."
+  - "Change the owner group of GITHUB_URL and refuse the names . and .. in github_remote()."
+  - "Update README.md and INSTRUKCJA.md with the Polish texts; add the fragment: python sdlc/tools/changelog.py new TASK-329 bench-hook-integrity --type Fixed --text '<text of the contract>'."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-329 -- python benchmark/e2e.py selftest
+    expect: "the result file says success true; every log line starts with ok, including the four new rows and github remote parsing"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-329 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - run: git diff --stat origin/main...HEAD -- sdlc .claude .codex .factory .github benchmark/e2e.json
+    expect: "empty (after the commit): the guard, the hook scripts, the hook configuration of every harness, and the tool commands are unchanged"
+  - run: git diff --stat origin/main...HEAD
+    expect: "only benchmark/e2e.py, benchmark/README.md, benchmark/INSTRUKCJA.md, changes/unreleased/TASK-329-bench-hook-integrity.md, and tasks/TASK-329.yaml"
+  - check: "run_session is still the only place that starts a tool, and hooks_refusal runs there before sessions.mkdir; no code path writes hook-hashes.json into the workspace"
+
+out_of_scope:
+  - "the guard and the hooks themselves: sdlc/tools (guard_command.py, hook.sh, hook.ps1, hook.py, events.py), .claude/settings.json, and the generated hook files stay unchanged"
+  - "stopping the run when a session has no session.start event: it is counted, logged, and reported only (the owner decides after the first real run whether the count is reliable for both tools)"
+  - "files that are not part of the chain from hook configuration to guard: tasks/_template.yaml (its absence switches the spec gate off), sdlc/hooks and core.hooksPath (git hooks), hooks in the frontmatter of .claude/agents, sdlc/intent.json, events.py, stop_check.py, human_input.py"
+  - "a module planted next to guard_command.py that shadows a standard-library import, stale __pycache__ files, and the tool's user-level configuration outside the workspace (~/.copilot, ~/.factory, ~/.claude)"
+  - "protecting hook-hashes.json from a process of the same user that finds the results folder; checking during a session; restoring files automatically; a command-line flag that accepts changes (deleting the record is the way)"
+  - "verifying a run that started before this change against its factory commit; a column in status; counting session.end"
+  - "running a real Copilot or Droid session: the owner reruns probe after the merge"
+
+limits:
+  max_changed_lines: 260
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 40
+
+review: deep
+notes: "Root cause: benchmark/e2e.py 468-513 starts every session with whatever hook and guard files the agent-writable workspace holds at that moment, and benchmark/e2e.json 23-56 trusts that folder (--trust-folder) while allowing python and a shell; found by the deep review of PR #38 (finding 2, listed in out_of_scope of TASK-326). Design: one record per run in the results folder, written by prepare_workspace, compared by run_session, which is the only place that starts a tool (probe and run). Budget: six small pure or near-pure functions (each under 15 lines), no class, no new module, no new command-line option; the two selftest helpers under 40 lines each; reuse read_json, write_json, now, allow_all_refusal's pattern, and the event loop of probe_factory. Decisions the developer must not reopen: raw bytes are hashed (sync_adapters regenerates identical bytes, so no allowance for regeneration is needed); a run without a record gets one at its next start with a WARNING (trust on first use, sessions_before says how many sessions ran unverified), and the same path is the person's way to accept a change (delete the record); an unreadable record compares as empty and therefore refuses; a session without session.start does not stop the run; no_hooks is None, not 0, when no session carries the count. Rejected: hashing all of sdlc/tools (an agent may patch a factory tool for a good reason, and the run would stop), comparing against git show of the factory commit (line-end conversion of git archive differs from the blob), checking in cmd_run instead of run_session (probe would skip it). The owner pattern keeps the underscore on purpose: managed-user logins have one, and the finding is about dots. Deep review because this is the control that keeps the guard on during unattended runs: the reviewer checks that the record never lives in the workspace, that the refusal precedes every write and the tool start, and that HOOK_FILES covers the hook configuration of all four harnesses. Line numbers are those of origin/main 2c7827a. The contract was tried as a throwaway patch on 2c7827a: all rows of the selftest passed with these exact assertions, at about 200 changed lines in e2e.py (hence max_changed_lines 260 with docstrings, the two documents, and the fragment). TASK-322 (hosting modes, not started) changes prepare_workspace (a mode parameter) and cmd_run too: whichever lands second keeps both, and the out keyword and the record stay in every mode."
