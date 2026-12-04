@@ -171,3 +171,6 @@ Guard nie pozwala agentom zmieniać `sdlc/tools/guard_command.py` ani `sdlc/hook
   nikt nie wymusi. Jeśli dodasz krok do workflow, test zgodności (TASK-311) wymusi to samo lokalnie.
 - `forge: local` działa tylko z profilem `solo` (lokalny magazyn nie ma wiarygodnego zapisu zgody innej osoby).
 - Wyniki benchmarku są porównywalne tylko między przebiegami w tym samym trybie.
+- Plany TASK-322 i TASK-323 odświeżone 2026-12-04 po TASK-324 i TASK-325: nowe zakresy linii w `e2e.py`, a w trybie
+  `github-local-checks` `run` nie wymaga rulesetów ani praw admina (wystarczą prawa push) i nie zakłada konfiguracji
+  GitHuba; krok administratora działa tylko w trybie `github`. Budżet, checkpointy i `probe` zostają bez zmian.

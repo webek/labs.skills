@@ -13,26 +13,26 @@ goal: e2e.py run --mode prepares the workspace for one of the three hosting mode
 context:
   - path: benchmark/README.md
     why: the section Uruchomienie (Polish) gets the mode table
-    lines: 35-57
+    lines: 35-68
   - path: benchmark/e2e.py
-    why: prepare_workspace; the origin and flow.json steps go here (MODES goes next to GATES, line 45)
-    lines: 258-305
+    why: prepare_workspace (259-305), where the origin and flow.json steps go (MODES goes next to GATES, line 46); check_github_remote (314-333) and setup_github (359-390), the GitHub admin step added by TASK-324
+    lines: 259-390
   - path: benchmark/e2e.py
-    why: factory_tool (365-369), machine_info (413-422), cmd_check (449-487), cmd_run start (518-537)
-    lines: 365-537
+    why: factory_tool (454-458), answer_people (461-502, its setup_github call), machine_info (505-514), cmd_check (541-580), cmd_run start (692-736)
+    lines: 454-736
   - path: benchmark/e2e.py
-    why: cmd_selftest workspace part and main() argument parsers
-    lines: 1013-1101
+    why: cmd_selftest (1256-1400) and main() argument parsers (1403-1440)
+    lines: 1256-1440
   - path: benchmark/e2e.json
     why: top-level keys and the requirements list (the gh rows get modes, gitleaks is added)
-    lines: 155-190
+    lines: 1-20
   - path: benchmark/INSTRUKCJA.md
     why: steps 0, 2, 4 and the table Gdzie co leży (Polish)
 
 change:
   - path: benchmark/e2e.py
     action: modify
-    what: "MODES, resolve_mode(), prepare_workspace(mode), run --mode, check --mode, manifest mode, selftest rows"
+    what: "MODES, resolve_mode(), prepare_workspace(mode), run --mode, check --mode, manifest mode, check_github_remote(mode), setup_github only in mode github, selftest rows"
   - path: benchmark/e2e.json
     action: modify
     what: "key collaboration; modes on the two gh requirements; requirement gitleaks"
@@ -74,6 +74,18 @@ contract: |
         In mode "github" nothing new happens: no flow.json is written (the agent creates it at intake, as today).
     cmd_run: mode = resolve_mode(a.mode, <manifest mode or None when there is no manifest>, a.remote) before anything is
         created; prepare_workspace(cfg, ws, a.remote, mode); the manifest gets "mode": mode.
+    GitHub admin step (TASK-324, already merged) depends on the mode:
+      check_github_remote(remote, mode: str = "github"):
+          always: --remote is a GitHub URL, `gh api repos/<repo>` answers, the repository is empty (branches call ok and 0)
+          mode "github" only (as today): .permissions.admin is true and `repos/<repo>/rulesets` answers
+          mode "github-local-checks": .permissions.push is true instead ("<repo>: your gh account needs push rights");
+              no rulesets call, no admin requirement (rulesets are not used; pr.py merge is the merge gate)
+          cmd_run calls it with the resolved mode; mode "local" never calls it (no remote)
+      setup_github runs only in mode "github": answer_people and the call before the first session in cmd_run add
+          `and <manifest mode or "github"> == "github"` to their existing condition (manifest has "repo"); in the other
+          modes github-setup.txt and github-setup.ok are never written and no "admin" decision is logged.
+      The profile check in setup_github stays (collaboration must be solo); flow.json written by prepare_workspace in
+          the other modes has collaboration solo as well.
     cmd_check: requirement rows whose "modes" list does not contain a.mode are skipped; the last line ends with
         ", mode <mode>".
     machine_info: adds "gitleaks": version(["gitleaks", "version"]).
@@ -91,6 +103,10 @@ contract: |
       "github-local-checks workspace"  prepare_workspace(cfg, tmp/"glc"/"workspace", None, "github-local-checks"): flow.json parses
                                    to {"collaboration": "solo", "forge": "github", "checks": "local"}; `git remote` prints nothing
       "default mode writes no profile"  the existing workspace of the selftest has no .sdlc/flow.json
+      "admin step only in github mode"  with a manifest {"repo": "acme/tb", "mode": "github-local-checks", ...} and a
+                                   flow.json in the workspace, answer_people logs no "admin" decision and out/github-setup.txt
+                                   does not exist; the existing row "github set-up refuses another profile and is retried"
+                                   (manifest without "mode") still passes
 
   benchmark/e2e.json
     "collaboration": "solo"            after "client"
@@ -104,7 +120,7 @@ contract: |
     | `--mode` | Repozytorium aplikacji | Checki | Czego wymaga |
     |---|---|---|---|
     | `github` | GitHub (`--remote`) | GitHub Actions i rulesety | `gh` zalogowany, Actions włączone, rulesety dostępne w planie konta |
-    | `github-local-checks` | GitHub (`--remote`) | lokalnie (`pr.py run-checks`), scala bramka `pr.py merge` | `gh` zalogowany, `gitleaks` |
+    | `github-local-checks` | GitHub (`--remote`) | lokalnie (`pr.py run-checks`), scala bramka `pr.py merge` | `gh` zalogowany, prawa push, `gitleaks`; Actions i rulesety niepotrzebne |
     | `local` | `origin.git` (bare) obok workspace, bez `--remote` | lokalnie, scala bramka `pr.py merge` | `gitleaks`; `gh` niepotrzebny |
 
     Wyniki są porównywalne tylko w obrębie jednego trybu: z checkami lokalnymi agent uruchamia checki w swojej sesji i sam scala, więc czas, liczba sesji i tokeny rozkładają się inaczej niż z GitHub Actions.
@@ -112,7 +128,7 @@ contract: |
     python benchmark/e2e.py run --tool copilot --name v1 --mode local    # bez GitHuba: origin.git obok workspace
 
   benchmark/INSTRUKCJA.md (Polish)
-    step 0, first line:  Tylko tryby `github` i `github-local-checks`; w trybie `local` pomiń ten krok (repozytorium `origin.git` powstaje obok workspace).
+    step 0, first line:  Tylko tryby `github` i `github-local-checks`; w trybie `local` pomiń ten krok (repozytorium `origin.git` powstaje obok workspace). W trybie `github-local-checks` repozytorium musi być puste i dawać Ci prawa push; rulesety, prawa admina i Actions nie są potrzebne (skrypt nie zakłada wtedy rulesetów).
     step 2, after the first paragraph:  Dla innego trybu dodaj `--mode github-local-checks` albo `--mode local`: tryby z checkami lokalnymi wymagają `gitleaks`, tryb `local` nie sprawdza `gh`.
     step 2, table row:  | `gitleaks` | zainstaluj gitleaks 8.18 lub nowszy (tryby `github-local-checks` i `local`) |
     step 4, after the two commands:
@@ -127,6 +143,7 @@ steps:
   - "Add the four selftest rows and resolve_mode(); run python benchmark/e2e.py selftest and see the new rows fail."
   - "Add MODES and the mode parameter of prepare_workspace (precondition, bare origin, flow.py init)."
   - "Wire --mode into run (resolve_mode, manifest) and check (modes filter, last line), and gitleaks into machine_info."
+  - "Make check_github_remote and the two setup_github calls depend on the mode; add the selftest row admin step only in github mode."
   - "Update benchmark/e2e.json: collaboration, modes on the gh rows, the gitleaks requirement, the comment."
   - "Update README.md and INSTRUKCJA.md with the Polish texts."
   - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-322 bench-hosting-mode --type Added."
@@ -134,7 +151,7 @@ steps:
 
 acceptance:
   - run: python benchmark/e2e.py selftest
-    expect: every line starts with ok, including mode rules, local workspace, github-local-checks workspace, default mode writes no profile
+    expect: every line starts with ok, including mode rules, local workspace, github-local-checks workspace, default mode writes no profile, admin step only in github mode
   - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
     expect: OK
   - run: python benchmark/e2e.py check --mode local
@@ -149,10 +166,10 @@ out_of_scope:
   - "the start prompt and the scripted answers"
 
 limits:
-  max_changed_lines: 220
+  max_changed_lines: 260
   max_files: 6
   max_turns: 45
   timeout_minutes: 40
 
 review: quick
-notes: "resolve_mode() is the one place for the mode and --remote rules; cmd_run only calls it. prepare_workspace grows by about 15 lines; no new class. The selftest runs inside the unit tests and in CI without a git identity: prepare_workspace already commits with a fallback identity, keep using it. e2e.py run itself cannot be exercised by an agent (it refuses agent sessions); the selftest rows are the proof."
+notes: "resolve_mode() is the one place for the mode and --remote rules; cmd_run only calls it. prepare_workspace grows by about 15 lines; no new class. The selftest runs inside the unit tests and in CI without a git identity: prepare_workspace already commits with a fallback identity, keep using it. e2e.py run itself cannot be exercised by an agent (it refuses agent sessions); the selftest rows are the proof. Refreshed on 2026-12-04 after TASK-324 and TASK-325 (line ranges; the GitHub admin step, rulesets check, and budget/probe code that now exist in e2e.py): leave the budget, checkpoint, and probe code unchanged."
