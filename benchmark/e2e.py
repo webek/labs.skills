@@ -47,7 +47,7 @@ GATES = {"G1": "ux", "G2": "acceptance", "G3": "deployment"}
 TOKENS = ("input", "output", "cache_read", "cache_write")
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "FACTORY_SESSION_ID",
                "SDLC_RUNNER_TASK", "COPILOT_AGENT_SESSION_ID")
-UNSAFE = re.compile(r"--yolo|--allow-all\b|skip-permissions|bypassPermissions|danger-full-access", re.I)
+UNSAFE = re.compile(r"--yolo|--allow-all\b|COPILOT_ALLOW_ALL|skip-permissions|bypassPermissions|danger-full-access", re.I)
 LIMIT = re.compile(r"usage limit|rate[ -]?limit|hit your [\w -]*limit|quota|too many requests|\b429\b|"
                    r"out of (?:tokens|credits)|insufficient (?:tokens|credits)|credits? (?:exhausted|depleted)", re.I)
 SKIP_DIRS = {"node_modules", "bin", "obj", ".git", "dist", ".vite", "TestResults"}
@@ -411,8 +411,21 @@ def drop_other_shell(cmd: list[str], os_name: str = os.name) -> list[str]:
     return kept
 
 
+def allow_all_refusal(tool_name: str, tool: dict, environ) -> str | None:
+    """Refusal text when COPILOT_ALLOW_ALL is set (any value) in tools.<tool>.env or the inherited environment."""
+    for names, where in ((tool.get("env", {}), f"tools.{tool_name}.env (e2e.json)"),
+                         (environ, "the environment of this terminal")):
+        if any(name.upper() == "COPILOT_ALLOW_ALL" for name in names):
+            return (f"refused: COPILOT_ALLOW_ALL is set in {where}; it switches every permission check "
+                    "of Copilot CLI off. Remove it and start again.")
+    return None
+
+
 def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt: str, timeout_min: float) -> dict:
     tool = cfg["tools"][tool_name]
+    refusal = allow_all_refusal(tool_name, tool, os.environ)
+    if refusal:
+        raise SystemExit(refusal)
     sessions = out / "sessions"
     sessions.mkdir(parents=True, exist_ok=True)
     base = sessions / f"{n:03d}"
@@ -1461,6 +1474,34 @@ def cmd_selftest(_a) -> int:
                        and written.parent != tmp_path and tmp_path / "fake" not in written.parents
                        and not written.exists() and kept[2:] == ["--allow-tool", "shell(git:*)", "--allow-tool",
                                                                  "shell(pwsh:*)" if os.name == "nt" else "shell(bash:*)"]))
+        msg = "refused: COPILOT_ALLOW_ALL is set in {}; it switches every permission check of Copilot CLI off. Remove it and start again."
+        in_tool, in_shell = msg.format("tools.fake.env (e2e.json)"), msg.format("the environment of this terminal")
+
+        def refused(env: dict, name: str) -> str:
+            try:
+                run_session({**cfg, "tools": {"fake": {**fake, "env": env}}}, "fake", tmp_path / name, tmp_path, 1, "p", 1)
+            except SystemExit as e:
+                return str(e)
+            return "the tool ran"
+        from_tool = refused({"COPILOT_ALLOW_ALL": "1"}, "refused-tool")
+        os.environ["COPILOT_ALLOW_ALL"] = "0"
+        try:
+            from_shell = refused({}, "refused-shell")
+        finally:
+            del os.environ["COPILOT_ALLOW_ALL"]
+        checks.append(("copilot never runs with COPILOT_ALLOW_ALL",
+                       bool(UNSAFE.search("COPILOT_ALLOW_ALL=1")) and bool(UNSAFE.search("x copilot_allow_all x"))
+                       and allow_all_refusal("fake", {}, {}) is None
+                       and allow_all_refusal("fake", {"env": {"SDLC_PLATFORM": "copilot", "COPILOT_ALLOW_ALL_NOTE": "1"}},
+                                             {"PATH": "x", "MY_COPILOT_ALLOW_ALL": "1"}) is None
+                       and all(allow_all_refusal(n, t, {}) is None for n, t in cfg["tools"].items())
+                       and allow_all_refusal("fake", {"env": {"COPILOT_ALLOW_ALL": "false"}}, {}) == in_tool
+                       and allow_all_refusal("fake", {"env": {"Copilot_Allow_All": ""}}, {}) == in_tool
+                       and allow_all_refusal("fake", {}, {"COPILOT_ALLOW_ALL": ""}) == in_shell
+                       and allow_all_refusal("fake", {"env": {"COPILOT_ALLOW_ALL": "1"}}, {"COPILOT_ALLOW_ALL": "1"}) == in_tool
+                       and from_tool == in_tool and not (tmp_path / "refused-tool").exists()
+                       and from_shell == in_shell and not (tmp_path / "refused-shell").exists()
+                       and "COPILOT_ALLOW_ALL" not in os.environ))
     checks.append(("github remote parsing", github_repo("https://github.com/acme/teamboard-copilot.git") == "acme/teamboard-copilot"
                    and github_repo("git@github.com:acme/tb.git") == "acme/tb" and github_repo("https://gitlab.com/a/b") is None))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")
