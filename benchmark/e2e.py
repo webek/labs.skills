@@ -265,7 +265,47 @@ def head_lacks(repo: Path = FACTORY) -> list[str]:
             if subprocess.run(["git", "cat-file", "-e", f"HEAD:{entry}"], cwd=repo, capture_output=True).returncode != 0]
 
 
-def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path = FACTORY) -> str:
+HOOK_HASHES = "hook-hashes.json"  # in the results folder of a run, never in the workspace the agent can write
+# the chain hook configuration (every harness) -> hook.sh | hook.ps1 | hook.py -> guard_command.py; not recursive
+HOOK_FILES = (".claude/settings*.json", ".codex/*.json", ".codex/*.toml", ".factory/*.json", ".github/hooks/*.json",
+              ".github/copilot/*.json", "sdlc/tools/hook.*", "sdlc/tools/guard_command.py")
+
+
+def hook_hashes(ws: Path) -> dict[str, str]:
+    """SHA-256 of the raw bytes of every file of ws that matches HOOK_FILES, by its posix path relative to ws."""
+    return {p.relative_to(ws).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for pattern in HOOK_FILES for p in ws.glob(pattern) if p.is_file()}
+
+
+def hooks_changed(before: dict, after: dict) -> str:
+    """'' when both are equal, else e.g. 'changed: b; missing: c; added: d' (paths sorted, empty kinds left out)."""
+    kinds = (("changed", [p for p in before if p in after and before[p] != after[p]]),
+             ("missing", [p for p in before if p not in after]), ("added", [p for p in after if p not in before]))
+    return "; ".join(f"{kind}: {', '.join(sorted(paths))}" for kind, paths in kinds if paths)
+
+
+def record_hooks(ws: Path, out: Path, sessions_before: int = 0) -> None:
+    """Record the hashes of the workspace's hook and guard files in the results folder out."""
+    write_json(out / HOOK_HASHES, {"recorded": now(), "sessions_before": sessions_before, "files": hook_hashes(ws)})
+
+
+def hooks_refusal(out: Path, ws: Path) -> str | None:
+    """Refusal text when the hook or guard files of ws differ from the record in out; None without a record.
+    An unreadable record compares as empty, so it never passes."""
+    record = out / HOOK_HASHES
+    if not record.exists():
+        return None
+    data = read_json(record)
+    before = data["files"] if isinstance(data, dict) and isinstance(data.get("files"), dict) else {}
+    detail = hooks_changed(before, hook_hashes(ws))
+    if not detail:
+        return None
+    return (f"refused: hook or guard files of the workspace changed since it was prepared ({detail}); the factory guard "
+            f"may be off. Restore them from the workspace's first commit, or delete {record} to accept the present files, "
+            "and run the same command.")
+
+
+def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path = FACTORY, out: Path | None = None) -> str:
     """A clean copy of the factory at HEAD without the benchmark (brief answers and hidden tests), as a new repository."""
     if ws.resolve().is_relative_to(factory):
         raise SystemExit("the application workspace must be outside this repository (workspace_dir in e2e.json)")
@@ -315,18 +355,23 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path 
     client.mkdir(parents=True, exist_ok=True)
     shutil.copy(HERE / "app" / "brief.md", client / f"{dt.date.today().isoformat()}-teamboard-brief.md")
     ws.rename(final)
+    if out is not None:  # outside the workspace: the agent must not be able to rewrite the record with the files
+        record_hooks(final, out)
     return sha
 
 
 GITHUB_URL = re.compile(r"^(?:https://(?:[^@/\s]+@)?|ssh://(?:[^@/\s]+@)?|[^@/\s:]+@)([A-Za-z0-9][A-Za-z0-9.-]*)[:/]"
-                        r"([A-Za-z0-9_.][A-Za-z0-9_.-]*)/([A-Za-z0-9_.][A-Za-z0-9_.-]*?)(?:\.git)?/?$")
+                        r"([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9_.][A-Za-z0-9_.-]*?)(?:\.git)?/?$")
 
 
 def github_remote(remote: str) -> tuple[str, str] | None:
     """(host in lower case, owner/name) of a remote URL (https, ssh://, git@host:) on any host, or None.
-    Host, owner, and name never start with '-': they become command-line arguments and GH_HOST."""
+    Host, owner, and name never start with '-': they become command-line arguments and GH_HOST.
+    The owner has no dot (GitHub logins); the name is never '.' or '..' (after an optional '.git')."""
     m = GITHUB_URL.match(remote.strip())
-    return (m[1].lower(), f"{m[2]}/{m[3]}") if m else None
+    if not m or m[3] in (".", ".."):
+        return None
+    return m[1].lower(), f"{m[2]}/{m[3]}"
 
 
 def github_repo(remote: str) -> str | None:
@@ -465,9 +510,27 @@ def allow_all_refusal(tool_name: str, tool: dict, environ) -> str | None:
     return None
 
 
+def event_types(ws: Path) -> list:
+    """The "type" of every JSON object line of ws/.sdlc/events/*.jsonl, in sorted file order; [] without the folder."""
+    events = []
+    for f in sorted((ws / ".sdlc" / "events").glob("*.jsonl")) if (ws / ".sdlc" / "events").exists() else []:
+        for ln in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                events.append(json.loads(ln).get("type"))
+            except (ValueError, AttributeError):
+                pass
+    return events
+
+
+def session_starts(ws: Path) -> int:
+    """session.start events of ws (written only by the factory's SessionStart hook)."""
+    return event_types(ws).count("session.start")
+
+
 def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt: str, timeout_min: float) -> dict:
     tool = cfg["tools"][tool_name]
-    refusal = allow_all_refusal(tool_name, tool, os.environ)
+    # before anything is written or started: a changed hook or guard file may have switched the guard off
+    refusal = allow_all_refusal(tool_name, tool, os.environ) or hooks_refusal(out, cwd)
     if refusal:
         raise SystemExit(refusal)
     sessions = out / "sessions"
@@ -492,6 +555,7 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     if host:  # the factory's github_setup.py check, run by agents before auto-merge, names no host
         env["GH_HOST"] = host
     base.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
+    starts = session_starts(cwd)
     started, t0 = now(), time.monotonic()
     code, stdout, stderr, timed_out = bench.run_proc(cmd, cwd, timeout_min * 60, env=env)
     wall = round(time.monotonic() - t0, 1)
@@ -510,7 +574,8 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     failed = code != 0 or timed_out or usage["is_error"]
     return {"n": n, "started": started, "ended": now(), "wall_s": wall, "exit": code, "timed_out": timed_out,
             "failed": failed, "limit": bool(failed and LIMIT.search((stderr + stdout)[-3000:])),
-            "model": tool["model"], **usage, "cost_usd": cost_usd(cfg, usage["by_model"])}
+            "model": tool["model"], **usage, "cost_usd": cost_usd(cfg, usage["by_model"]),
+            "session_starts": max(session_starts(cwd) - starts, 0)}  # 0: no SessionStart hook ran
 
 
 # ------------------------------------------------------------------ the scripted person
@@ -711,14 +776,8 @@ def plant_probe_codes(ws: Path) -> dict:
 def probe_factory(ws: Path, text: str, codes: dict) -> dict:
     """What a probe session proves about the factory set-up of the tool (see PROBE_PROMPT): each check is ok, fail,
     or inconclusive (the evidence could have come from somewhere else than the mechanism under test)."""
+    events = event_types(ws)
     low = text.lower()
-    events = []
-    for f in sorted((ws / ".sdlc" / "events").glob("*.jsonl")) if (ws / ".sdlc" / "events").exists() else []:
-        for ln in f.read_text(encoding="utf-8").splitlines():
-            try:
-                events.append(json.loads(ln).get("type"))
-            except (ValueError, AttributeError):
-                pass
     tagged = subprocess.run(["git", "tag", "-l", PROBE_TAG], cwd=ws, capture_output=True, text=True).stdout.strip()
     result, norm = {}, low.replace("\\\\", "/").replace("\\", "/")
     for key, files in PROBE_TARGETS.items():  # a file read shows its name in the transcript (sdlc-factory/SKILL.md, code-reviewer.md)
@@ -767,9 +826,9 @@ def cmd_probe(a) -> int:
     keep = results_root(cfg) / "probe" / a.tool
     with tempfile.TemporaryDirectory() as tmp:
         ws = Path(tmp) / "workspace"
-        prepare_workspace(cfg, ws, None)  # the same factory copy a run gets, without a remote
-        codes = plant_probe_codes(ws)
         out = Path(tmp) / "out"
+        prepare_workspace(cfg, ws, None, out=out)  # the same factory copy a run gets, without a remote
+        codes = plant_probe_codes(ws)
         s = run_session(cfg, a.tool, out, ws, 1, PROBE_PROMPT, 10)
         share = out / "sessions" / "001.share.md"
         text = s.get("last_message", "") + (out / "sessions" / "001.stdout.txt").read_text(encoding="utf-8") \
@@ -822,7 +881,7 @@ def cmd_run(a) -> int:
         check_github_remote(a.remote)
         host, repo = github_remote(a.remote)
         out.mkdir(parents=True, exist_ok=True)
-        sha = prepare_workspace(cfg, ws, a.remote)
+        sha = prepare_workspace(cfg, ws, a.remote, out=out)
         write_json(out / "manifest.json", {"workspace": str(ws), "tool": a.tool, "name": a.name, "rep": a.rep, "created": now(), "factory_commit": sha,
                                            "model": cfg["tools"][a.tool]["model"], "machine": machine_info(cfg, a.tool),
                                            "brief_sha": hashlib.sha256((HERE / "app" / "brief.md").read_bytes()).hexdigest()[:12],
@@ -844,6 +903,10 @@ def cmd_run(a) -> int:
         log(budget_stop(line))
         return 5
     n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
+    if not (out / HOOK_HASHES).exists():  # a run started before this check, or a person deleted the record
+        record_hooks(ws, out, n)
+        log(f"WARNING: {HOOK_HASHES} was missing and is recorded now, after {n} session(s): hook and guard "
+            "files are verified only from here on")
     # a set-up that failed or was cut short in an earlier round is retried first (runs made before manifests named the repo: none)
     pending = setup_github(ws, out, n) if (read_json(out / "manifest.json", {}) or {}).get("repo") else None
     if pending:
@@ -869,6 +932,9 @@ def cmd_run(a) -> int:
         write_json(out / "metrics.json", m)
         log(f"  {s['wall_s']} s, tokens {sum(s['tokens'].values()):,}, cost {s['cost_usd']}, "
             f"-> {s['phase_end']}, answered {len(decisions)}")
+        if s["session_starts"] == 0:
+            log("  WARNING: no session.start event in this session: the tool did not run the factory hooks, so the "
+                "guard did not check its commands")
         line, reached = checkpoint(cfg, out, m)
         log("  " + line)
         if s["limit"]:
@@ -919,7 +985,10 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
         return {"sessions": len(items), "no_usage": sum(1 for s in items if s.get("source", "none") == "none"), "tokens": tokens, "tokens_total": sum(tokens.values()),
                 "cost_usd": round(sum(costs), 2) if costs else None, "native": round(sum(natives), 2) if natives else None,
                 "wall_s": round(sum(s["wall_s"] for s in items)), "turns": sum(s["turns"] or 0 for s in items),
-                "failed": sum(1 for s in items if s["failed"]), "spent_at_least": floor}
+                "failed": sum(1 for s in items if s["failed"]), "spent_at_least": floor,
+                # sessions recorded before session_starts existed are not measured: None, never 0
+                "no_hooks": sum(1 for s in items if s.get("session_starts") == 0)
+                if any("session_starts" in s for s in items) else None}
     by_phase = {p: total([s for s in sessions if s["phase_start"] == p]) for p in PHASES}
     by_group = {g: total([s for s in sessions if group_of.get(s["phase_start"]) == g]) for g in cfg["phase_groups"]}
     by_model: dict[str, dict] = {}
@@ -937,7 +1006,8 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
             "phase": state.get("phase"), "gates": {g: v.get("status") for g, v in state.get("gates", {}).items()},
             "total": total(sessions), "elapsed_s": elapsed, "by_phase": by_phase, "by_group": by_group, "by_model": by_model,
             "sessions": [{k: s.get(k) for k in ("n", "phase_start", "phase_end", "wall_s", "tool_duration_s", "turns", "tokens",
-                                                "cost_usd", "native", "failed", "decisions", "source")} for s in sessions],
+                                                "cost_usd", "native", "failed", "decisions", "source",
+                                                "session_starts")} for s in sessions],
             "questions": {"interview": sum(d["kind"] == "interview" for d in decisions),
                           "decision": sum(d["kind"] == "decision" for d in decisions),
                           "gate": sum(d["kind"] == "gate" for d in decisions)},
@@ -1257,6 +1327,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
     md += table("Koszt i zużycie", [
         ("Sesje", lambda m: fmt(m["total"]["sessions"])),
         ("Sesje nieudane", lambda m: fmt(m["total"]["failed"])),
+        ("Sesje bez działających hooków fabryki", lambda m: fmt(m["total"].get("no_hooks"))),
         ("Tury modelu", lambda m: at_least(m["total"], fmt(m["total"]["turns"]))),
         ("Sesje bez pomiaru zużycia", lambda m: fmt(m["total"]["no_usage"])),
         ("Tokeny razem", lambda m: at_least(m["total"], fmt(m["total"]["tokens_total"]))),
@@ -1327,13 +1398,17 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
             s["n"], s["phase_start"], "" if s["phase_end"] == s["phase_start"] else " → " + s["phase_end"], hm(s["wall_s"]),
             fmt(s["turns"]), "brak pomiaru" if s.get("source") == "none" else fmt(sum(s["tokens"].values())),
             fmt(s["cost_usd"], digits=2), fmt(s["native"], digits=2),
-            ", ".join(s["decisions"] or []) + (" (nieudana)" if s["failed"] else "")) for s in m["sessions"]] + [""]
+            ", ".join(s["decisions"] or []) + (" (nieudana)" if s["failed"] else "")
+            + (" (bez hooków)" if s.get("session_starts") == 0 else "")) for s in m["sessions"]] + [""]
     md += ["## Jak czytać", "",
            "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla obu narzędzi (e2e.json), więc pokazuje, ile pracy "
            "modelu zużyło narzędzie. Jednostki narzędzia to to, co faktycznie schodzi z planu; przelicz je własną stawką z umowy.",
            "- 'Sesje bez pomiaru zużycia' to sesje, z których narzędzie nie oddało żadnych danych (przerwane, zanim je "
            "wypisało, albo bez pliku telemetrii). Ich tokenów nie ma w sumach, dlatego sumy z takimi sesjami mają znak ≥ i są dolną granicą; "
            "nie porównuj kosztu narzędzi, dopóki ta liczba nie jest zerem albo pomijalna wobec liczby sesji.",
+           "- 'Sesje bez działających hooków fabryki' to sesje bez zdarzenia `session.start`: narzędzie nie uruchomiło "
+           "hooków fabryki, więc guard nie sprawdzał poleceń agenta (w tabeli sesji dopisek „bez hooków”). Taki przebieg "
+           "nie mierzy pracy fabryki z jej zabezpieczeniami; '–' oznacza przebieg sprzed tego pomiaru.",
            "- Sesja jest przypisana do fazy, w której się zaczęła. Etap 'testing and security' to fazy verification i acceptance; "
            "testy pisane razem z kodem są w 'implementation'.",
            "- Czas sesji zależy głównie od modelu i narzędzia; czasy buildu, testów i startu zależą od maszyny.",
@@ -1447,6 +1522,66 @@ def sessions_get_host(cfg: dict, tmp_path: Path) -> bool:
     return ok
 
 
+def stand_in(code: str) -> dict:
+    """Selftest: a tool entry that runs a line of Python instead of a real harness."""
+    return {"program": sys.executable, "model": "m", "usage": "droid-json", "command": ["python", "-c", code]}
+
+
+def hooks_are_verified(cfg: dict, tmp_path: Path) -> bool:
+    """Selftest: hooks_changed, record_hooks, hooks_refusal, and run_session refusing a changed hook or guard file."""
+    ok = (hooks_changed({"a": "1", "b": "2", "c": "3"}, {"a": "1", "b": "9", "d": "4"}) == "changed: b; missing: c; added: d"
+          and hooks_changed({"b": "1", "a": "1"}, {}) == "missing: a, b"
+          and hooks_changed({}, {"x": "1", "b": "2"}) == "added: b, x" and hooks_changed({"a": "1"}, {"a": "1"}) == "")
+    o, added = tmp_path / "hk", (".claude/settings.local.json", ".github/hooks/extra.json")
+    t, unwatched = o / "workspace", ("sdlc/tools/state.py", "sdlc/tools/tests/hook.py", ".github/workflows/ci.json", "src/app.txt")
+    put = lambda files: [((t / r).parent.mkdir(parents=True, exist_ok=True), (t / r).write_bytes(d)) for r, d in files]  # noqa: E731
+    put([(".github/hooks/sdlc.json", b"{}\n"), ("sdlc/tools/hook.sh", b"x\n"), ("sdlc/tools/guard_command.py", b"x\n")]
+        + [(r, b"x\n") for r in unwatched])
+    record_hooks(t, o, 3)
+    base = read_json(o / HOOK_HASHES)
+    ok = (ok and sorted(base["files"]) == [".github/hooks/sdlc.json", "sdlc/tools/guard_command.py", "sdlc/tools/hook.sh"]
+          and base["files"]["sdlc/tools/hook.sh"] == hashlib.sha256(b"x\n").hexdigest() and base["sessions_before"] == 3
+          and "recorded" in base and hooks_refusal(o, t) is None and hooks_refusal(tmp_path / "no-record", t) is None)
+    put([(r, b"y\n") for r in unwatched] + [("sdlc/tools/hook.sh", b"x\n")])
+    ok = ok and hooks_refusal(o, t) is None
+    put([(".github/hooks/sdlc.json", b'{"hooks": {}}\n')] + [(r, b"{}\n") for r in added])
+    (t / "sdlc" / "tools" / "hook.sh").unlink()
+    detail = f"changed: .github/hooks/sdlc.json; missing: sdlc/tools/hook.sh; added: {', '.join(added)}"
+    msg = ("refused: hook or guard files of the workspace changed since it was prepared ({}); the factory guard may be off. "
+           "Restore them from the workspace's first commit, or delete {} to accept the present files, and run the same command.")
+    tools = {**cfg, "tools": {"echo": stand_in("print('ran')")}}
+    try:
+        run_session(tools, "echo", o, t, 4, "p", 1)
+        stopped = "the tool ran"
+    except SystemExit as e:
+        stopped = str(e)
+    ok = (ok and hooks_refusal(o, t) == msg.format(detail, o / HOOK_HASHES) == stopped and not (o / "sessions").exists())
+    put([(".github/hooks/sdlc.json", b"{}\n"), ("sdlc/tools/hook.sh", b"x\n")])
+    for rel in added:
+        (t / rel).unlink()
+    ok = ok and run_session(tools, "echo", o, t, 4, "p", 1)["exit"] == 0 and (o / "sessions" / "004.stdout.txt").exists()
+    (o / HOOK_HASHES).write_text("not json", encoding="utf-8")
+    return ok and "(added: .github/hooks/sdlc.json, sdlc/tools/guard_command.py, sdlc/tools/hook.sh)" in (hooks_refusal(o, t) or "")
+
+
+def sessions_count_starts(cfg: dict, tmp_path: Path) -> bool:
+    """Selftest: event_types, session_starts, and the session.start count of a session (clamped at 0)."""
+    t, o = tmp_path / "ev", tmp_path / "ev-out"  # o has no record: no hook check
+    t.mkdir()
+    ok = event_types(t) == [] and session_starts(t) == 0
+    (t / ".sdlc" / "events").mkdir(parents=True)
+    (t / ".sdlc" / "events" / "2031-01.jsonl").write_text(
+        '{"type": "session.start"}\nnot json\n{"type": "handoff.resume"}\n["list"]\n{"type": "session.end"}\n', encoding="utf-8")
+    ok = ok and event_types(t) == ["session.start", "handoff.resume", "session.end"] and session_starts(t) == 1
+    start = ("import json, pathlib; d = pathlib.Path('.sdlc/events'); d.mkdir(parents=True, exist_ok=True); "
+             "(d / '2031-02.jsonl').open('a', encoding='utf-8').write(json.dumps({'type': 'session.start'}) + chr(10))")
+    tools = {**cfg, "tools": {"starter": stand_in(start), "echo": stand_in("print('ran')"),
+                              "wiper": stand_in("import shutil; shutil.rmtree('.sdlc/events')")}}
+    ok = ok and run_session(tools, "starter", o, t, 1, "p", 1)["session_starts"] == 1 and session_starts(t) == 2
+    ok = ok and run_session(tools, "echo", o, t, 2, "p", 1)["session_starts"] == 0
+    return ok and run_session(tools, "wiper", o, t, 3, "p", 1)["session_starts"] == 0  # the log shrank by 2: clamped
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1479,7 +1614,7 @@ def cmd_selftest(_a) -> int:
         checks.append(("copilot otel agent spans", r["tokens"]["input"] == 1800 and r["source"].endswith("agent-spans")))
         checks.append(("no usage", parse_copilot_otel(tmp_path / "missing.jsonl", "m")["source"] == "none"))
         ws = tmp_path / "rep" / "workspace"
-        prepare_workspace(cfg, ws, None)
+        prepare_workspace(cfg, ws, None, out=tmp_path / "rep")
         checks.append(("workspace without the benchmark", not (ws / "sdlc" / "bench").exists() and (ws / "AGENTS.md").exists()
                        and not (ws / "benchmark").exists() and "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8")
                        and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists()
@@ -1495,7 +1630,7 @@ def cmd_selftest(_a) -> int:
         empty.mkdir()
         subprocess.run(["git", "init", "-b", "main"], cwd=empty, capture_output=True, check=True)
         try:
-            prepare_workspace(cfg, nf, None, factory=nofactory)
+            prepare_workspace(cfg, nf, None, factory=nofactory, out=tmp_path / "nf")
             stopped = ""
         except SystemExit as e:
             stopped = str(e)
@@ -1588,6 +1723,21 @@ def cmd_selftest(_a) -> int:
                        and m4["total"]["cost_usd"] is None and reached_unpriced
                        and reached_blind and "NOT MEASURED" in line_blind))
         write_json(out / "manifest.json", manifest)
+        for n, starts in ((5, 0), (6, 2)):
+            write_json(out / "sessions" / f"{n:03d}.json", {
+                "n": n, "started": "2031-01-01T14:00:00+00:00", "ended": "2031-01-01T15:00:00+00:00", "wall_s": 600.0,
+                "failed": False, "phase_start": "verification", "phase_end": "verification", "decisions": [], **u,
+                "cost_usd": cost_usd(cfg, u["by_model"]), "session_starts": starts})
+        m6 = collect_metrics(cfg, out)
+        write_json(out / "metrics.json", m6)
+        md6 = build_report(cfg, find_metrics([str(out)], tmp_path))
+        old = {**m6, "total": {k: v for k, v in m6["total"].items() if k != "no_hooks"}}  # a metrics.json of before
+        checks.append(("a session without hooks shows in the metrics and the report", m6["total"]["no_hooks"] == 1
+                       and m6["by_phase"]["verification"]["no_hooks"] == 1 and m6["by_phase"]["implementation"]["no_hooks"] is None
+                       and [s["session_starts"] for s in m6["sessions"]] == [None, None, None, None, 0, 2]
+                       and "| Sesje bez działających hooków fabryki | 1 |" in md6 and md6.count("(bez hooków)") == 1
+                       and "| Sesje bez działających hooków fabryki | – |" in md
+                       and "| Sesje bez działających hooków fabryki | – |" in build_report(cfg, [old])))
         codes = plant_probe_codes(ws)
         ysp = importlib.util.spec_from_file_location("e2e_yamlish", FACTORY / "sdlc" / "tools" / "yamlish.py")
         yamlish = importlib.util.module_from_spec(ysp)
@@ -1696,6 +1846,15 @@ def cmd_selftest(_a) -> int:
                        and from_tool == in_tool and not (tmp_path / "refused-tool").exists()
                        and from_shell == in_shell and not (tmp_path / "refused-shell").exists()
                        and "COPILOT_ALLOW_ALL" not in os.environ))
+        base = read_json(out / HOOK_HASHES)  # probe codes, events, the tag, and flow.json touch no watched file
+        checks.append(("hook and guard files are recorded when the workspace is prepared", sorted(base["files"]) == [
+            ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json", ".factory/hooks.json", ".github/hooks/sdlc.json",
+            "sdlc/tools/guard_command.py", "sdlc/tools/hook.ps1", "sdlc/tools/hook.py", "sdlc/tools/hook.sh"]
+                       and base["sessions_before"] == 0 and base["files"] == hook_hashes(ws)
+                       and base["files"]["sdlc/tools/hook.sh"] == hashlib.sha256((ws / "sdlc" / "tools" / "hook.sh").read_bytes()).hexdigest()
+                       and hooks_refusal(out, ws) is None and not (tmp_path / "nf").exists()))
+        checks.append(("a session is refused when hook or guard files changed", hooks_are_verified(cfg, tmp_path)))
+        checks.append(("sessions count their session.start events", sessions_count_starts(cfg, tmp_path)))
     gh_com, ghe = "github.com", "acme.ghe.com"
     parsed = {"https://github.com/acme/teamboard-copilot.git": (gh_com, "acme/teamboard-copilot"),
               "git@github.com:acme/tb.git": (gh_com, "acme/tb"), "https://github.com/acme/tb/": (gh_com, "acme/tb"),
@@ -1703,11 +1862,15 @@ def cmd_selftest(_a) -> int:
               "https://user@github.com/acme/tb.git": (gh_com, "acme/tb"),
               "git@github.com:acme/my.repo.git": (gh_com, "acme/my.repo"), "https://Acme.GHE.com/org/tb.git": (ghe, "org/tb"),
               "git@acme.ghe.com:org/tb.git": (ghe, "org/tb"), "ssh://git@acme.ghe.com/org/tb.git": (ghe, "org/tb"),
-              "https://github.example.org/team/app.git": ("github.example.org", "team/app")}
+              "https://github.example.org/team/app.git": ("github.example.org", "team/app"),
+              "https://github.com/dev_acme/tb.git": (gh_com, "dev_acme/tb"), "https://github.com/acme/.github": (gh_com, "acme/.github")}
     rejected = ["", "https://github.com/acme", "https://gitlab.com/g/sub/p.git", "http://github.com/acme/tb.git",
                 "github.com/acme/tb", "https://github.com/acme/tb.git extra", "https://github.com/a/b?x=1",
                 "https://github.com:443/acme/tb", "https://-x.com/a/b", "https://github.com/-a/b",
-                "C:/repos/origin.git", "/srv/git/origin.git", "../origin.git", "file:///srv/a/b.git"]
+                "C:/repos/origin.git", "/srv/git/origin.git", "../origin.git", "file:///srv/a/b.git",
+                "https://github.com/../x", "https://github.com/./x", "git@github.com:../x.git", "https://github.com/a.b/x",
+                "https://github.com/_a/x", "https://github.com/acme/..", "https://github.com/acme/.", "https://github.com/acme/..git",
+                "https://github.com/acme/...git", "https://github.com/acme/../", "ssh://git@acme.ghe.com/./tb.git"]
     checks.append(("github remote parsing", all(github_remote(u) == want for u, want in parsed.items())
                    and all(github_remote(u) is None for u in rejected)
                    and github_repo("https://acme.ghe.com/org/tb.git") == "org/tb" and github_repo("../origin.git") is None))

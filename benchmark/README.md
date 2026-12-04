@@ -102,6 +102,8 @@ Koniec: G3 zatwierdzone i jedna runda domykająca (ta runda kończy się nawet p
 limit rund (kod 4), budżet wyczerpany (kod 5), nieudana konfiguracja GitHuba repozytorium aplikacji (kod 6).
 Każdy przypadek wznawia ta sama komenda.
 
+Przed każdą sesją skrypt sprawdza, czy pliki, od których zależy guard, są takie jak w chwili utworzenia workspace'u: konfiguracja hooków każdego narzędzia (`.claude/settings*.json`, `.codex/*.json`, `.codex/*.toml`, `.factory/*.json`, `.github/hooks/*.json`, `.github/copilot/*.json`), `sdlc/tools/hook.*` i `sdlc/tools/guard_command.py`. Ich skróty SHA-256 leżą w `hook-hashes.json` w katalogu wyników, poza workspace'em. Agent ma powłokę, więc mógłby zmienić te pliki skryptem i wyłączyć guarda dla kolejnych sesji; gdy plik się zmienił, zniknął albo przybył nowy, sesja nie startuje, a komunikat `refused: hook or guard files of the workspace changed …` wymienia pliki (kod 1). Przywróć je z pierwszego commita workspace'u i uruchom tę samą komendę. Usunięcie `hook-hashes.json` to świadome przyjęcie obecnych plików: skrypt zapisze skróty od nowa i wypisze ostrzeżenie. Każda sesja ma też licznik zdarzeń `session.start` (`session_starts` w `sessions/NNN.json`): zero znaczy, że narzędzie nie uruchomiło hooków fabryki; terminal pokazuje wtedy `WARNING`, a raport liczy takie sesje w wierszu „Sesje bez działających hooków fabryki”.
+
 ## Pomiar
 
 | Co | Copilot CLI | Factory Droid |
