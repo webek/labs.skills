@@ -1,0 +1,133 @@
+# Bug fix of the factory's own end-to-end harness benchmark (benchmark/), found on the owner's Copilot machine:
+# `python benchmark/e2e.py check --tool copilot`, started from PowerShell 7, printed
+# `FAIL Windows PowerShell policy (copilot hooks) unreadable` although the policy was RemoteSigned.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch.
+# e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-332
+title: Policy check survives PowerShell 7 module path
+covers: []
+role: developer
+depends_on: []
+branch: fix/TASK-332-bench-policy-psmodulepath
+base: main
+goal: On Windows, check --tool copilot reads the Windows PowerShell policy with an environment without PSModulePath, so a start from PowerShell 7 no longer shows it as unreadable.
+
+context:
+  - path: benchmark/e2e.py
+    why: "sh(cmd, cwd, timeout, env, stdout_only): env=None inherits, a dict is the whole environment of the child"
+    lines: 80-89
+  - path: benchmark/e2e.py
+    why: "POLICY_FIX, POLICY_BLOCKS, policy_row() (699-712) and the call to replace in cmd_check (733-734)"
+    lines: 699-735
+  - path: benchmark/e2e.py
+    why: "selftest helpers that return bool end with toplevel_is_verified (1604); the new helper goes between it and cmd_selftest (1640)"
+    lines: 1600-1642
+  - path: benchmark/e2e.py
+    why: "the row 'Windows PowerShell policy row' (1712-1720); the two new rows follow it, inside the same with-block"
+    lines: 1708-1721
+  - path: sdlc/bench/bench.py
+    why: "run_proc hands env to subprocess.Popen unchanged (143), so the dict must hold every variable the child needs"
+    lines: 139-148
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "winps_env(), read_policy(), the cmd_check call, the selftest helper policy_readable_under_pwsh7() and two selftest rows"
+  - path: changes/unreleased/TASK-332-bench-policy-psmodulepath.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (measured on origin/main 68d252b; Windows 11, PowerShell 7.6.10, Windows PowerShell 5.1.26100, Python 3.14)
+    - PowerShell 7 sets PSModulePath of its own process to
+        <Documents>\PowerShell\Modules;C:\Program Files\PowerShell\Modules;c:\program files\powershell\7\Modules;
+        C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules
+      and every child inherits it. When pwsh itself starts powershell.exe it cleans the variable, which is why the
+      command works when typed in pwsh. python passes it on unchanged.
+    - With that value Windows PowerShell 5.1 finds PowerShell 7's module Microsoft.PowerShell.Security first and
+      cannot load it: `powershell -NoProfile -Command Get-ExecutionPolicy` prints nothing on stdout, exits 1, stderr
+      "CommandNotFoundException ... CouldNotAutoloadMatchingModule". policy_row(1, ...) turns that into "unreadable".
+    - Started with an environment that has no PSModulePath at all, Windows PowerShell 5.1 builds its default
+      (<Documents>\WindowsPowerShell\Modules;C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\
+      WindowsPowerShell\v1.0\Modules); the same command prints the policy and exits 0.
+    - The failure needs no pwsh parent: python started from any shell, with `<folder of pwsh.exe>\Modules;` put in
+      front of PSModulePath, gets exit 1 too (0.4 s per call). The selftest reproduces it this way.
+    - On Windows os.environ holds every key in upper case ("PSMODULEPATH") and looks keys up without regard to case;
+      a plain dict does not. A dict with two spellings of one name gives the child two entries, so the name is
+      compared in upper case, never by exact spelling.
+
+  benchmark/e2e.py
+    winps_env(base: dict | None = None) -> dict                                   directly below policy_row
+        A new dict with every item of base (os.environ when base is None) whose key.upper() != "PSMODULEPATH".
+        Neither base nor os.environ is changed. Docstring: the environment for Windows PowerShell 5.1; without
+        PSModulePath it builds its own default; inherited from PowerShell 7 the variable puts 7's modules first and
+        5.1 cannot load Microsoft.PowerShell.Security (Get-ExecutionPolicy).
+    read_policy(base: dict | None = None) -> tuple[int, str]                      below winps_env
+        return sh(["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"], HERE, 60, env=winps_env(base))
+        (code, text) as policy_row takes them. base is passed only by the selftest.
+    cmd_check
+        line 734 becomes: rows.append(policy_row(*read_policy()))
+        The condition above it (os.name == "nt" and "copilot" in names) and policy_row itself do not change.
+    policy_readable_under_pwsh7() -> bool                 selftest helper, between toplevel_is_verified and cmd_selftest
+        pwsh = shutil.which("pwsh"); modules = Path(pwsh).parent / "Modules" if pwsh else None     (no .resolve())
+        Return True (nothing to reproduce) when any of these holds:
+            os.name != "nt"; shutil.which("powershell") is None; modules is None;
+            not (modules / "Microsoft.PowerShell.Security").is_dir()      (Store or shim installs of PowerShell 7)
+        base = {**os.environ, "PSMODULEPATH": f"{modules};{os.environ.get('PSMODULEPATH', '')}"}
+            The key is upper case on purpose: it replaces os.environ's own key instead of adding a second spelling.
+        code, text = read_policy(base)
+        return code == 0 and policy_row(code, text)[2] not in ("unreadable", "missing")
+        It must not ask for status OK: the policy of the machine may be AllSigned or Restricted (row FAIL, found
+        "AllSigned"), which is a correct reading.
+    cmd_selftest, two new rows (names exact) directly after the row "Windows PowerShell policy row":
+      "Windows PowerShell gets an environment without PSModulePath"          pure, runs on every system
+          winps_env({"PSModulePath": "a;b", "Path": "x"}) == {"Path": "x"}
+          winps_env({"PSMODULEPATH": "a", "psmodulepath": "b", "HOME": "h"}) == {"HOME": "h"}      (every spelling goes)
+          winps_env({}) == {}
+          winps_env({"PSModulePathX": "1", "XPSModulePath": "2"}) == {"PSModulePathX": "1", "XPSModulePath": "2"}
+              (only the exact name, no prefix or suffix match)
+          src = {"PSModulePath": "a", "K": "v"}: winps_env(src) == {"K": "v"} and afterwards src is unchanged
+          not any(k.upper() == "PSMODULEPATH" for k in winps_env())
+          winps_env().get("PATH") == os.environ.get("PATH")                   (the rest of the environment is kept)
+      "Windows PowerShell policy is readable under a PowerShell 7 module path"
+          policy_readable_under_pwsh7()
+          Before the fix on Windows with PowerShell 7 installed: read_policy(base) is (1, "<error text>"), found
+          "unreadable", row FAIL. After the fix: (0, "<policy>"), row ok. On Linux, macOS, and Windows without
+          PowerShell 7 or without powershell.exe the row is ok before and after.
+
+  changes/unreleased/TASK-332-bench-policy-psmodulepath.md (the slug contains "bench": prepare_workspace removes such
+  fragments from the copy agents get), type Fixed, text:
+    - Benchmark: on Windows `check --tool copilot` no longer shows the Windows PowerShell policy as `unreadable` when it is started from PowerShell 7: it reads the policy with an environment without the inherited `PSModulePath`, with which Windows PowerShell 5.1 could not load `Get-ExecutionPolicy`.
+
+steps:
+  - "Add read_policy(base=None) that for now passes env=base unchanged, call it in cmd_check (line 734), add policy_readable_under_pwsh7() and its selftest row."
+  - "Run python benchmark/e2e.py selftest on Windows with PowerShell 7 installed: the new row prints FAIL (the bug, reproduced); every other row stays ok."
+  - "Add winps_env() and its pure selftest row; make read_policy pass env=winps_env(base)."
+  - "Add the fragment: python sdlc/tools/changelog.py new TASK-332 bench-policy-psmodulepath --type Fixed --text '<text of the contract>'."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-332 -- python benchmark/e2e.py selftest
+    expect: "the result file says success true; every log line starts with ok, including the two new rows and the unchanged row 'Windows PowerShell policy row'"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-332 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - run: python sdlc/tools/run_capture.py --id check-pwsh-TASK-332 -- pwsh -NoProfile -Command "python benchmark/e2e.py check --tool copilot"
+    expect: "Windows with PowerShell 7 only: the log row Windows PowerShell policy (copilot hooks) shows a policy name (RemoteSigned with OK, or AllSigned or Restricted with FAIL), never unreadable (on origin/main it shows unreadable); the exit code may be 1 for this and other rows of the machine"
+  - check: "git diff --stat origin/main...HEAD shows only benchmark/e2e.py, the fragment, and tasks/TASK-332.yaml"
+
+out_of_scope:
+  - "sdlc/tools/hook.ps1, .github/hooks/sdlc.json, sync_adapters.py: measured as not affected (see notes), and guard-protected"
+  - "the environment of the harness sessions that run and probe start (Copilot inherits PSModulePath from the terminal): no factory hook needs the affected module; what an agent types into Windows PowerShell inside a session is not the benchmark's matter"
+  - "benchmark/INSTRUKCJA.md: its row Windows PowerShell policy stays correct; no step for the person changes"
+  - "showing powershell's error text in the row for other causes of unreadable; changing the execution policy from the script"
+  - "a general env clean-up inside sh() or bench.run_proc: only the one powershell.exe call needs it"
+
+limits:
+  max_changed_lines: 60
+  max_files: 3
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "Root cause: benchmark/e2e.py 734 starts powershell.exe with the environment python inherited. Started from PowerShell 7, that environment carries 7's PSModulePath, and Windows PowerShell 5.1 then cannot autoload Microsoft.PowerShell.Security, so Get-ExecutionPolicy exits 1 and policy_row reports unreadable. Reproduced on 68d252b: `pwsh -NoProfile -Command \"python benchmark/e2e.py check --tool copilot\"` prints the row with unreadable; a prototype of winps_env/read_policy against the same e2e.py gave (1, unreadable) with env=base and (0, AllSigned) with env=winps_env(base), both when python was started from bash and from pwsh 7. Budget: two functions of one statement each, one selftest helper under 12 lines, no class, no constant, no change of sh() or policy_row(). Finding for the owner, no change planned: hook.ps1 is not affected. The statements of hook.ps1 lines 10-31 (Get-Command, Select-Object, Join-Path, the python call with the payload on stdin), typed inline into Windows PowerShell 5.1 with the inherited PowerShell 7 PSModulePath, ran with exit 0 and passed the payload on; Microsoft.PowerShell.Utility and Management load from Windows PowerShell's own folder, only cmdlets of Microsoft.PowerShell.Security fail (Get-ExecutionPolicy, Get-Acl). The engine decides on its own whether a .ps1 may load: the verdict for hook.ps1 was the same with and without the variable. Not measured: hook.ps1 loaded as a file under RemoteSigned with the inherited variable, because this machine's policy is AllSigned and was left as it is; the probe row hooks_ran on the owner's machine is that proof."
