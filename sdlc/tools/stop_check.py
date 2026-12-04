@@ -105,7 +105,8 @@ def decide(payload: dict) -> dict | None:
 
 def main() -> None:
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         result = decide(payload if isinstance(payload, dict) else {})
     except Exception:  # noqa: BLE001 - a helper hook must never break the session
         result = None

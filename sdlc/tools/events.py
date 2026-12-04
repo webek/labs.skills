@@ -553,7 +553,8 @@ def cmd_harness(_: argparse.Namespace) -> None:
 
 def cmd_hook(_: argparse.Namespace) -> None:
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         if isinstance(payload, dict):
             from_hook(payload)
     except Exception:  # noqa: BLE001 - a logging hook must never block the agent

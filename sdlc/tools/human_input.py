@@ -197,7 +197,8 @@ def main() -> None:
     prompt = ""
     payload: dict = {}
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
         results = record(prompt)
     except Exception:  # noqa: BLE001 - never block the human's message

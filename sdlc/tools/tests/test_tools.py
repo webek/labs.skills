@@ -5,6 +5,7 @@ the repository root from their own location.
 """
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import shutil
@@ -767,7 +768,7 @@ class HumanInputBudgetTests(unittest.TestCase):
 
     def test_recorded_decisions_skip_the_intent_check(self) -> None:
         import human_input
-        stdin = io.StringIO(json.dumps({"prompt": "Q-004: A\n" + self.LONG}))
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps({"prompt": "Q-004: A\n" + self.LONG}).encode()))
         out = io.StringIO()
         env = {k: v for k, v in os.environ.items() if k not in ("SDLC_INTENT_CHILD", "SDLC_RUNNER_TASK")}
         with mock.patch.object(human_input, "record", return_value=["recorded answer to Q-004"]), \
@@ -779,10 +780,46 @@ class HumanInputBudgetTests(unittest.TestCase):
         self.assertIn("recorded answer to Q-004", out.getvalue())
         with mock.patch.object(human_input, "record", return_value=[]), \
                 mock.patch.object(human_input, "intent_check", return_value="") as check, \
-                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"prompt": self.LONG}))), \
+                mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"prompt": self.LONG}).encode()))), \
                 mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()):
             human_input.main()
         check.assert_called_once()
+
+
+class HookPayloadTests(ToolTestCase):
+    """Windows PowerShell 5.1 pipes a hook's payload with a leading UTF-8 byte order mark when the console code page
+    is 65001: the scripts hook.ps1 starts read it like the same payload without the mark."""
+
+    def hook(self, tool: str, *args: str, payload: dict, env: dict | None = None) -> str:
+        p = subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / tool), *args],
+                           input=codecs.BOM_UTF8 + json.dumps(payload).encode(), cwd=self.root, env=env,
+                           capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.decode("utf-8", "replace")
+
+    def test_events_hook_records_the_event(self) -> None:
+        self.hook("events.py", "hook", payload={"hook_event_name": "SubagentStart", "session_id": "abc123",
+                                                "agent_id": "a1", "agent_type": "developer"})
+        events = [json.loads(line) for line in self.run_tool("events.py", "tail")[1].splitlines()]
+        self.assertEqual([(e["type"], e["agent"]) for e in events], [("subagent.start", "a1")])
+
+    def test_stop_hook_blocks_on_open_tasks(self) -> None:
+        self.init()
+        self.run_tool("state.py", "set-phase", "requirements")
+        self.task(1, "To Do", ["phase:requirements"])
+        self.assertEqual(json.loads(self.hook("stop_check.py", payload={}))["decision"], "block")
+        self.assertEqual(self.hook("stop_check.py", payload={"stop_hook_active": True}), "")
+
+    def test_prompt_hook_records_the_decision(self) -> None:
+        self.init()
+        self.run_tool("state.py", "set-phase", "ux")
+        env = {k: v for k, v in os.environ.items() if k not in ("SDLC_INTENT_CHILD", "SDLC_RUNNER_TASK")}
+        self.assertIn("recorded G1 approved", self.hook("human_input.py", payload={"prompt": "G1 approved"}, env=env))
+
+    def test_usage_hook_records_the_limit(self) -> None:
+        self.hook("usage.py", "hook", payload={"hook_event_name": "StopFailure", "error": "rate_limit",
+                                               "session_id": "s1"})
+        self.assertIn("usage.limit", self.run_tool("events.py", "tail")[1])
 
 
 class PathsTests(ToolTestCase):
