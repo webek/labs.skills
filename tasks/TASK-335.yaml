@@ -1,0 +1,137 @@
+# Bug fix of the factory's dashboard server dependencies (sdlc/dashboard/requirements.txt).
+# The CI job `dashboard`, step "Server tests", is red on PR #47 and will be red on main: a new install resolves
+# opentelemetry-api 1.46.0 (a dependency of fastapi that the factory does not pin), and fastapi 0.165.0 calls
+# get_logger() with the signature that 1.46.0 removed. Every request to the server fails with a TypeError, so
+# `python sdlc/tools/dashboard.py up` on a new machine is broken as well, not only the tests.
+# Reproduced locally (Windows, Python 3.15, new venv): .sdlc/runs/dash-red-20261204T191556.json and
+# .sdlc/runs/dash-green-20261204T191630.json in the main checkout.
+
+id: TASK-335
+title: "Pin opentelemetry-api for the dashboard server"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-335-dashboard-otel-pin
+base: main
+goal: A new install of the dashboard requirements gets opentelemetry-api 1.45.3, so the server answers requests and all 31 server tests pass again.
+
+context:
+  - path: sdlc/dashboard/requirements.txt
+    why: "the four pinned runtime dependencies; the new comment and pin go directly below fastapi (line 1). LF line endings, the file ends with a newline"
+    lines: 1-4
+  - path: sdlc/dashboard/requirements-dev.txt
+    why: "line 1 includes requirements.txt, so a pin in requirements.txt also reaches the test install; this file does not change"
+    lines: 1-3
+  - path: sdlc/tools/dashboard.py
+    why: "ensure_python: `up` installs requirements.txt, `dev` installs requirements-dev.txt, both into sdlc/dashboard/.venv, and both reinstall when the hash of the requirement files changes; read only, no change"
+    lines: 55-70
+  - path: .github/workflows/sdlc-checks.yml
+    why: "job dashboard (74), step Server tests (87-90): the install and the pytest command the acceptance repeats; read only, no change"
+    lines: 74-90
+  - path: changes/unreleased/TASK-331-hook-safe-path.md
+    why: "model of a changelog fragment: front matter with type and ids, then one bullet on one line"
+    lines: 1-5
+
+change:
+  - path: sdlc/dashboard/requirements.txt
+    action: modify
+    what: "two new lines directly below fastapi==0.165.0: one comment line and opentelemetry-api==1.45.3"
+  - path: changes/unreleased/TASK-335-dashboard-otel-pin.md
+    action: create
+    what: "changelog fragment, type Fixed, one bullet"
+
+contract: |
+  Facts (reproduced on origin/main c343e06; Windows 11, Python 3.15, a new venv; do not derive them again)
+    - opentelemetry-api is a dependency of fastapi (`pip show opentelemetry-api`: Required-by: fastapi). Neither
+      requirement file names it, so every new install takes the newest release.
+    - main's last green CI run (c343e06) installed opentelemetry-api 1.45.3. Version 1.46.0 was released afterwards.
+    - fastapi 0.165.0, fastapi/telemetry/_asgi.py line 332, runs for every request:
+          logger=_logs.get_logger("fastapi", __version__, config["logger_provider"], schema_url=_SCHEMA_URL)
+      opentelemetry-api 1.46.0 accepts one positional argument there:
+          TypeError: get_logger() takes 1 positional argument but 3 positional arguments (and 1 keyword-only argument) were given
+    - With 1.46.0: `pytest -q sdlc/dashboard/tests` -> 5 passed, 3 failed, 23 errors of 31 (every test that sends a
+      request through TestClient). After `pip install opentelemetry-api==1.45.3` in the same venv -> 31 passed.
+    - Who installs the dashboard's Python dependencies (the whole list; nothing else in the repository does):
+          sdlc/tools/dashboard.py up     -> requirements.txt        (ensure_python(dev=False), line 159)
+          sdlc/tools/dashboard.py dev    -> requirements-dev.txt    (ensure_python(dev=True), line 171)
+          CI job dashboard, line 89      -> requirements-dev.txt
+      requirements-dev.txt starts with `-r requirements.txt`, so one pin in requirements.txt covers all three.
+      ensure_python compares a hash of the requirement files with sdlc/dashboard/.venv/.requirements-hash; the changed
+      file gives a new hash, so an existing .venv is reinstalled on the next `up` or `dev`, and pip (or uv) moves an
+      installed 1.46.0 down to the pinned 1.45.3. No change in dashboard.py is needed for that.
+
+  sdlc/dashboard/requirements.txt, the whole file after the change (six lines, LF, newline at the end):
+      fastapi==0.165.0
+      # dependency of fastapi, pinned: fastapi 0.165.0 telemetry calls the pre-1.46 get_logger signature; drop the pin when fastapi supports opentelemetry-api 1.46 [TASK-335]
+      opentelemetry-api==1.45.3
+      uvicorn==0.54.0
+      watchfiles==1.3.0
+      python-multipart==0.0.34
+    Exact pin with `==`, as every other line of the file. The comment is one line and stands on its own line (pip
+    and Dependabot both read that form). The four existing lines do not change.
+
+  changes/unreleased/TASK-335-dashboard-otel-pin.md, type Fixed, ids TASK-335, one bullet on one line:
+    - Dashboard: `opentelemetry-api` is pinned to 1.45.3 in `sdlc/dashboard/requirements.txt`. It is a dependency of FastAPI that was not pinned, and FastAPI 0.165.0 calls `get_logger` in a way that opentelemetry-api 1.46.0 no longer accepts, so on a new install every request to the dashboard server failed with `TypeError: get_logger() takes 1 positional argument ...` and the `dashboard` check was red. An existing dashboard environment is reinstalled on the next `python sdlc/tools/dashboard.py up`.
+
+  Proof environment (used by steps and acceptance)
+    <V>  = a folder named venv-TASK-335 in the system temp directory, outside the repository
+           (PowerShell: $env:TEMP\venv-TASK-335; bash: /tmp/venv-TASK-335)
+    <PY> = <V>/Scripts/python.exe on Windows, <V>/bin/python on Linux and macOS
+    `python -m venv --clear <V>` creates it, and empties it first when it exists: every install below starts from an
+    empty environment. Do not use sdlc/dashboard/.venv (a running dashboard may hold its files).
+    Run pytest from the repository root, as CI does.
+    Red run (step 1, before the change): the same install and test commands as in acceptance, with the ids
+    dash-install-red-TASK-335 and dash-red-TASK-335 instead of dash-install-TASK-335 and dash-TASK-335.
+
+  Tests: no new test and no changed test. The regression evidence is the existing 31 server tests
+  (sdlc/dashboard/tests: test_api.py 18, test_live.py 4, test_security.py 9) run after a new install:
+      requirements.txt as on origin/main  -> 5 passed, 3 failed, 23 errors, each with the TypeError above
+      requirements.txt of this spec       -> 31 passed, 0 failed, 0 errors
+
+  When reality differs from the facts
+    - the first run (step 1) already shows 31 passed: upstream changed since the reproduction. Make the change
+      anyway (the file's rule is exact pins, and 1.45.3 is the version of the last green run), and write the version
+      that `<PY> -m pip show opentelemetry-api` printed before the change into the PR description.
+    - the first run fails with another error than the TypeError above, or pip refuses opentelemetry-api==1.45.3
+      (a conflict with another distribution), or the second run is not 31 passed: stop, report `blocked` with the
+      result file of run_capture and pip's message. Do not pin or upgrade any other package.
+
+steps:
+  - "Reproduce on the unchanged file: create <V>, then the install and test commands of the acceptance with the ids of the contract (red run): 5 passed, 3 failed, 23 errors."
+  - "Edit sdlc/dashboard/requirements.txt to the six lines of the contract."
+  - "Prove: python -m venv --clear <V> again, then the acceptance commands in their order; read the result files run_capture prints, not the console."
+  - "Create the fragment with python sdlc/tools/changelog.py new TASK-335 dashboard-otel-pin --type Fixed, then replace its placeholder bullet with the bullet of the contract."
+  - "Commit both files, push, open the PR with the title fix(dashboard): pin opentelemetry-api to 1.45.3 [TASK-335]; name both run_capture results (red and green) in the description. Do not wait for CI."
+
+acceptance:
+  - run: "python -m venv --clear <V>"
+    expect: "exit 0; <V> holds a new, empty environment"
+  - run: "python sdlc/tools/run_capture.py --id dash-install-TASK-335 -- <PY> -m pip install --disable-pip-version-check -r sdlc/dashboard/requirements-dev.txt"
+    expect: "success true, exit 0"
+  - run: "<PY> -m pip show opentelemetry-api"
+    expect: "Version: 1.45.3, and Required-by lists fastapi"
+  - run: "<PY> -m pip check"
+    expect: "No broken requirements found."
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-335 -- <PY> -m pytest sdlc/dashboard/tests -q"
+    expect: "success true; tests: 31 passed, 0 failed, 0 errors (5 passed, 3 failed, 23 errors before the change)"
+  - check: "git diff origin/main -- sdlc/dashboard/requirements.txt shows exactly two added lines below fastapi==0.165.0 and no removed line"
+  - check: "git diff --stat origin/main...HEAD shows only the two files of change and tasks/TASK-335.yaml"
+
+out_of_scope:
+  - "sdlc/dashboard/requirements-dev.txt, sdlc/tools/dashboard.py, .github/workflows/sdlc-checks.yml: a pin in the dev file or in the workflow would repair CI only and leave dashboard.py up broken"
+  - "a version range (opentelemetry-api<1.46): the file pins exact versions (sdlc/dashboard/DESIGN.md line 82)"
+  - "upgrading fastapi or any other package, and any change to server code or tests; the pin goes when a fastapi release supports opentelemetry-api 1.46 (a Dependabot PR)"
+  - ".github/dependabot.yml: no ignore rule. A Dependabot PR that raises the pin too early turns the dashboard check red, and that is the wanted signal"
+  - "pinning the other dependencies of fastapi and uvicorn that are not pinned either (starlette, pydantic, anyio, h11, ...) or adding a lock file: the same class of risk, but a tooling decision for the orchestrator; say so in the final notes"
+  - "sdlc/dashboard/DESIGN.md: it already says that the versions are pinned in requirements.txt; nothing to add"
+  - "a new test (see Tests in the contract and notes)"
+
+limits:
+  max_changed_lines: 20
+  max_files: 2
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Root cause: sdlc/dashboard/requirements.txt pins fastapi but not its dependency opentelemetry-api, so the release of opentelemetry-api 1.46.0 changed what a new install gets, and fastapi 0.165.0 (fastapi/telemetry/_asgi.py line 332) is not compatible with it. Placement, decided here: requirements.txt, not requirements-dev.txt, because the failure is in the request path of the server itself and requirements.txt is the one file all three install paths read (see the list in the contract). Budget: two added lines in one requirements file plus the fragment; no code, no test, no workflow, no tool change. Why no new test: the defect is in the resolved dependency set, not in repository code. 26 of the 31 existing server tests fail with the wrong version, and the CI job dashboard installs from the requirement files on every run, so it is the regression test, also for a later Dependabot PR that raises the pin. A test that asserts the version string would repeat the pin; a test of get_logger would test upstream. Rejected: a range instead of an exact pin, a pin in the workflow or in the dev file, a Dependabot ignore rule, a try/except or monkeypatch around fastapi's telemetry in server code. The comment line names the reason and the condition for removing the pin, because Dependabot (pip, /sdlc/dashboard, weekly) will propose 1.46.x for the now explicit line. The PR's dashboard check repeats the proof on Linux with Python 3.12; the orchestrator reads it, the developer does not wait for it. Line numbers are those of origin/main c343e06."
