@@ -1,0 +1,195 @@
+# Bug fix of the factory's own end-to-end harness benchmark (benchmark/): the owner's gh is signed in to a GitHub
+# Enterprise Cloud host with data residency (<tenant>.ghe.com), which the benchmark refused or sent to github.com.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch. e2e.py leaves this
+# file out of the workspace it gives agents.
+
+id: TASK-328
+title: Benchmark targets the remote's GitHub host
+covers: []
+role: developer
+depends_on: [TASK-325]
+branch: fix/TASK-328-bench-ghe-host
+base: main
+goal: Every gh call of the benchmark and of its tool sessions targets the host of --remote, so the application repository may live on github.com, a ghe.com tenant, or GitHub Enterprise Server.
+
+context:
+  - path: benchmark/e2e.py
+    why: "github_repo (308-311, github.com only), check_github_remote (314-332, gh api without a host), admin_tool (339-356), setup_github (359-389), run_session environment (420-421); sh() with its env parameter is at 80-89"
+    lines: 308-445
+  - path: benchmark/e2e.py
+    why: "cmd_run: check_github_remote and the manifest keys remote and repo (704-712); the gh pr list call of cmd_score is at 1027, the --remote help of main() at 1421"
+    lines: 692-713
+  - path: benchmark/e2e.py
+    why: "cmd_selftest: ws/.sdlc/flow.json exists from 1381 on (admin_tool needs it); the row github remote parsing (1390-1391) is rewritten; new rows go next to it inside or after the with-block as needed"
+    lines: 1381-1400
+  - path: sdlc/tools/github_setup.py
+    why: "read only: gh() (66-79) and detect_repo() (86-91) name no host, so they follow GH_HOST of the environment"
+    lines: 60-92
+  - path: benchmark/README.md
+    why: "Polish: requirements sentence (37-39) and the --remote paragraph (64-67)"
+    lines: 36-68
+  - path: benchmark/INSTRUKCJA.md
+    why: "Polish: step 0 (14-22) and the row gh signed in (48); the run commands of step 4 are at 108-116"
+    lines: 14-52
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "GITHUB_URL, github_remote(), gh_env(), manifest_host(); host in check_github_remote, admin_tool, setup_github, run_session, cmd_run manifest, cmd_score; --remote help; selftest rows"
+  - path: benchmark/README.md
+    action: modify
+    what: "Polish texts of the contract: hosts and GH_HOST"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "Polish texts of the contract: step 0 paragraph, the row gh signed in, the example in step 4"
+  - path: changes/unreleased/TASK-328-bench-ghe-host.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts
+    - github_repo() matches only "github.com", so a --remote on <tenant>.ghe.com ends in "--remote must be a GitHub
+      repository URL"; every `gh api` call of e2e.py and of github_setup.py names no host and goes to github.com.
+    - gh: `gh api --hostname <host>` exists, and the environment variable GH_HOST sets the host "for commands where a
+      hostname has not been provided, or cannot be inferred from the context of a local Git repository".
+      `gh auth status --hostname <host>` exits non-zero when gh has no account on that host.
+    - One mechanism everywhere: GH_HOST in the environment of the process (no --hostname on the api calls), because
+      github_setup.py and the agents' own gh calls can only be reached through the environment.
+
+  benchmark/e2e.py
+    GITHUB_URL = re.compile(r"^(?:https://(?:[^@/\s]+@)?|ssh://(?:[^@/\s]+@)?|[^@/\s:]+@)([A-Za-z0-9][A-Za-z0-9.-]*)[:/]"
+                            r"([A-Za-z0-9_.][A-Za-z0-9_.-]*)/([A-Za-z0-9_.][A-Za-z0-9_.-]*?)(?:\.git)?/?$")
+    github_remote(remote: str) -> tuple[str, str] | None
+        m = GITHUB_URL.match(remote.strip()); (m[1].lower(), f"{m[2]}/{m[3]}") or None. Any host is accepted (gh decides
+        in check_github_remote whether it is a GitHub it is signed in to); exactly two path segments; https, ssh://, and
+        git@host:owner/name; host, owner, and name cannot start with "-" (they become argument and environment values).
+    github_repo(remote: str) -> str | None        kept (TASK-322 calls it): the owner/name of github_remote(), else None
+    gh_env(host: str | None, base: dict | None = None) -> dict
+        A copy of base (os.environ when base is None) with GH_HOST = host when host is truthy; base is not changed;
+        with host None the copy is returned as it is (an inherited GH_HOST stays).
+    manifest_host(manifest: dict) -> str | None
+        manifest.get("host"), else "github.com" when manifest.get("repo") (runs started before this change were all on
+        github.com), else None (probe; TASK-322's mode local).
+    check_github_remote(remote: str) -> None, checks in this order (3 to 6 are today's calls, each with env=env):
+        1. github_remote(remote) is None -> SystemExit(f"--remote must be a GitHub repository URL "
+           f"(https://<host>/<owner>/<name>.git or git@<host>:<owner>/<name>.git): {remote}"); no gh call
+        2. host, repo = ...; env = gh_env(host); sh(["gh", "auth", "status", "--hostname", host], HERE, 60, env=env)
+           exit != 0 -> SystemExit(f"gh is not signed in to {host}: run `gh auth login --hostname {host}` (--remote must "
+           "be on GitHub: github.com, <tenant>.ghe.com, or GitHub Enterprise Server)")
+        3. gh api repos/<repo> --jq .permissions.admin; exit != 0 -> SystemExit(f"gh cannot read {repo} on {host} "
+           f"({text[-200:]}); create the empty repository first")
+        4. answer != "true" -> the existing admin rights message
+        5. gh api repos/<repo>/rulesets -> the existing message
+        6. gh api repos/<repo>/branches --jq length -> the two existing messages
+    admin_tool(ws, sha, repo, *args, host: str | None = None): env = gh_env(host, <today's environment without SESSION_ENV>).
+    setup_github: host = manifest_host(manifest); both admin_tool calls pass host=host; the header line of
+        github-setup.txt says f"repo {repo} on {host}" (it still starts with "== ").
+    run_session: after the tool's env is applied: host = manifest_host(read_json(out / "manifest.json", {}) or {});
+        when host: env["GH_HOST"] = host (the factory's github_setup.py check, which agents run before auto-merge, names no host).
+    cmd_run: after check_github_remote(a.remote): host, repo = github_remote(a.remote); the manifest gets "repo": repo
+        and the new key "host": host.
+    cmd_score (line 1027): the gh pr list call gets env=gh_env(manifest_host(read_json(out / "manifest.json", {}) or {})).
+    main(): --remote help becomes "empty GitHub repository (github.com, <tenant>.ghe.com, or GitHub Enterprise Server) with
+        rulesets, gh signed in to its host as admin, for this tool's application (first run only)".
+    cmd_selftest (names exact; neutral fixtures only: acme, org, tb, acme.ghe.com). The two new rows use ws and
+    tmp_path, so they go inside the with-block, after the row "github set-up refuses another profile and is retried".
+      "github remote parsing" (replaces the row at 1390-1391)
+          github_remote(...) ==
+            "https://github.com/acme/teamboard-copilot.git" -> ("github.com", "acme/teamboard-copilot")
+            "git@github.com:acme/tb.git"                    -> ("github.com", "acme/tb")
+            "https://github.com/acme/tb/"                   -> ("github.com", "acme/tb")
+            "  https://github.com/acme/tb.git\n"            -> ("github.com", "acme/tb")
+            "https://user@github.com/acme/tb.git"           -> ("github.com", "acme/tb")
+            "git@github.com:acme/my.repo.git"               -> ("github.com", "acme/my.repo")
+            "https://Acme.GHE.com/org/tb.git"               -> ("acme.ghe.com", "org/tb")       host in lower case
+            "git@acme.ghe.com:org/tb.git"                   -> ("acme.ghe.com", "org/tb")
+            "ssh://git@acme.ghe.com/org/tb.git"             -> ("acme.ghe.com", "org/tb")
+            "https://github.example.org/team/app.git"       -> ("github.example.org", "team/app")
+          None for each of: "", "https://github.com/acme", "https://gitlab.com/g/sub/p.git", "http://github.com/acme/tb.git",
+            "github.com/acme/tb", "https://github.com/acme/tb.git extra", "https://github.com/a/b?x=1",
+            "https://github.com:443/acme/tb", "https://-x.com/a/b", "https://github.com/-a/b",
+            "C:/repos/origin.git", "/srv/git/origin.git", "../origin.git", "file:///srv/a/b.git"
+          github_repo("https://acme.ghe.com/org/tb.git") == "org/tb"; github_repo("../origin.git") is None
+      "gh calls target the remote's host"
+          bench.run_proc is replaced by a recorder for this row and restored in a finally block:
+            recorder(cmd, cwd, timeout_s, stdin=None, env=None) appends (cmd, env) to calls and returns
+            (auth_exit, "", "", False) when "auth" in cmd, (0, "true", "", False) when ".permissions.admin" in cmd,
+            else (0, "0", "", False)
+          auth_exit 0: check_github_remote("https://acme.ghe.com/org/tb.git") returns; len(calls) == 4;
+            calls[0] cmd[1:] == ["auth", "status", "--hostname", "acme.ghe.com"]; calls[1] cmd[1:3] == ["api", "repos/org/tb"];
+            env["GH_HOST"] == "acme.ghe.com" in all four
+          sha = `git rev-parse HEAD` of FACTORY: admin_tool(ws, sha, "org/tb", "check", host="acme.ghe.com") -> the last
+            call has env["GH_HOST"] == "acme.ghe.com", no SESSION_ENV key in env, cmd[-2:] == ["--repo", "org/tb"];
+            admin_tool(ws, sha, "acme/tb", "check") -> env.get("GH_HOST") == os.environ.get("GH_HOST")
+          auth_exit 1: check_github_remote("https://gitlab.com/a/b") raises SystemExit containing
+            "gh auth login --hostname gitlab.com" after exactly one call
+          check_github_remote("../origin.git") raises SystemExit containing "--remote must be a GitHub repository URL"
+            with no call
+      "sessions and old manifests get the host"
+          manifest_host({}) is None; manifest_host({"repo": "acme/tb"}) == "github.com";
+          manifest_host({"repo": "org/tb", "host": "acme.ghe.com"}) == "acme.ghe.com"; manifest_host({"repo": None, "host": None}) is None
+          b = {"A": "1"}: gh_env("acme.ghe.com", b) == {"A": "1", "GH_HOST": "acme.ghe.com"} and b == {"A": "1"};
+          gh_env(None, {"A": "1", "GH_HOST": "x"}) == {"A": "1", "GH_HOST": "x"}; gh_env("github.com")["GH_HOST"] == "github.com"
+          Real run_session calls with a stand-in tool (no model, with the real bench.run_proc):
+            echo = {"program": sys.executable, "model": "m", "usage": "droid-json",
+                    "command": ["python", "-c", "import os; print(os.environ.get('GH_HOST', 'unset'))"]}
+            for (folder, manifest, expected) in ("h1", {"repo": "org/tb", "host": "acme.ghe.com"}, "acme.ghe.com"),
+                ("h2", {"repo": "acme/tb"}, "github.com"), ("h3", no manifest file, os.environ.get("GH_HOST", "unset")):
+              o = tmp_path / folder; write_json(o / "manifest.json", manifest) unless h3;
+              run_session({**cfg, "tools": {"echo": echo}}, "echo", o, tmp_path, 1, "p", 1);
+              (o / "sessions" / "001.stdout.txt").read_text(encoding="utf-8").strip() == expected
+
+  benchmark/README.md (Polish)
+    After the sentence "Dla każdego narzędzia załóż puste repozytorium na GitHubie z rulesetami (fabryka pracuje przez
+    pull requesty)." add:
+      Może leżeć na github.com albo na firmowym hoście GitHuba (`<firma>.ghe.com`, GitHub Enterprise Server); `gh` musi być zalogowany na tym hoście (`gh auth login --hostname <host>`).
+    In the paragraph "Repozytorium aplikacji (`--remote`) musi być puste, ...", after "`run` sprawdza to przed utworzeniem
+    workspace'u." add:
+      Host bierze z adresu `--remote` (https albo ssh), zapisuje w `manifest.json` (`host`) i ustawia jako `GH_HOST` dla własnych wywołań `gh`, kroku administratora i sesji narzędzia, więc żadne wywołanie nie trafia domyślnie na github.com.
+
+  benchmark/INSTRUKCJA.md (Polish)
+    Step 0, new paragraph after the three bullets:
+      Repozytoria mogą leżeć na github.com albo na firmowym hoście GitHuba (GitHub Enterprise Cloud z rezydencją danych, czyli `<firma>.ghe.com`, albo GitHub Enterprise Server). Skrypt bierze host z adresu `--remote` i ustawia go dla `gh` (`GH_HOST`) we własnych wywołaniach i w sesjach narzędzia; `gh` musi być zalogowany na tym hoście: `gh auth login --hostname <host>`.
+    Table row `gh signed in` becomes:
+      | `gh signed in` | `gh auth login` (host firmowy: `gh auth login --hostname <host>`) |
+    Step 4, new line after the code block of machine B (the factory command):
+      Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-copilot.git`.
+
+  changes/unreleased/TASK-328-bench-ghe-host.md (the slug contains "bench": prepare_workspace removes such fragments
+  from the copy agents get), type Fixed, text:
+    - Benchmark: `run --remote` accepts repositories on GitHub Enterprise hosts (`<tenant>.ghe.com`, GitHub Enterprise Server) as well as github.com; the host is stored in `manifest.json` and set as `GH_HOST` for the benchmark's `gh` calls, the scripted admin step, and the tool sessions, so no call falls back to github.com.
+
+steps:
+  - "Rewrite the row github remote parsing and add the two new rows; run python benchmark/e2e.py selftest and see it fail."
+  - "Add GITHUB_URL, github_remote(), github_repo() as its wrapper, gh_env(), manifest_host()."
+  - "Rework check_github_remote: parse, gh auth status for the host, env=gh_env(host) on the three api calls, host in the message."
+  - "Pass the host through setup_github into admin_tool (keyword host) and into the github-setup.txt header."
+  - "Set GH_HOST in run_session from the manifest; store host in the manifest in cmd_run; pass env to gh pr list in cmd_score; update the --remote help."
+  - "Update README.md and INSTRUKCJA.md with the Polish texts of the contract."
+  - "Add the fragment: python sdlc/tools/changelog.py new TASK-328 bench-ghe-host --type Fixed --text '<text of the contract>'."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-328 -- python benchmark/e2e.py selftest
+    expect: "the result file says success true; every log line starts with ok, including github remote parsing, gh calls target the remote's host, sessions and old manifests get the host"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-328 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - run: git diff --stat origin/main -- sdlc
+    expect: "empty: sdlc/tools/github_setup.py and the other factory tools are unchanged"
+  - check: "no call in benchmark/e2e.py starts gh or github_setup.py without env built by gh_env (check_github_remote, admin_tool, cmd_score)"
+
+out_of_scope:
+  - "sdlc/tools/github_setup.py: it names no host and follows GH_HOST, which this change sets; a factory project on another host outside the benchmark must export GH_HOST itself (factory tooling, own task)"
+  - "GITHUB_ACTIONS_APP_ID 15368 in github_setup.py (protect-tags bypass, used only for a solo profile on a user-owned repository without release_app_id) is the github.com app id; not verified for other hosts"
+  - "a --remote option of check; git credentials for pushing to the host (the person's git set-up)"
+  - "hosting modes without GitHub (TASK-322); the Copilot command line (TASK-326); preflight (TASK-327)"
+  - "calling a real GitHub host from the selftest"
+
+limits:
+  max_changed_lines: 200
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 40
+
+review: deep
+notes: "Root cause: benchmark/e2e.py 310 (the pattern accepts only github.com) and 319-328, 354, 1027 (gh and github_setup.py are started without a host). Reproduction on 04dfef0: .sdlc/runs/repro-bench-ghe-20261204T115508.json. Budget: one pattern and three small pure functions, no class; GH_HOST is the only mechanism (do not mix in --hostname on api calls); methods under 30 lines. Deep review because the scripted admin step changes repository settings: the host and repository come only from --remote through the manifest in the results folder, never from the agent-writable workspace, and the pattern keeps values that start with '-' out of arguments. Old manifests have repo without host: manifest_host answers github.com for them. Interaction with TASK-322 (check_github_remote(remote, mode), manifest mode): whichever lands second keeps both; steps 1 and 2 of check_github_remote run in every mode with a remote, the mode decides only steps 3 to 6, every gh call keeps env=gh_env(host), and the manifest line becomes host, repo = github_remote(a.remote) if a.remote else (None, None). TASK-326 and TASK-327 change the same files: run 326, then 327, then 328, never in parallel (their specs live on their own branches, so depends_on cannot name them). Line numbers are those of origin/main 04dfef0; after the other two they move, so find the places by function name. GitHub Enterprise Server is accepted but untested; the owner's host is a ghe.com tenant."
