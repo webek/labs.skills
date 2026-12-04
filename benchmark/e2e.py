@@ -47,7 +47,7 @@ GATES = {"G1": "ux", "G2": "acceptance", "G3": "deployment"}
 TOKENS = ("input", "output", "cache_read", "cache_write")
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "FACTORY_SESSION_ID",
                "SDLC_RUNNER_TASK", "COPILOT_AGENT_SESSION_ID")
-UNSAFE = re.compile(r"--yolo|--allow-all\b|skip-permissions|bypassPermissions|danger-full-access", re.I)
+UNSAFE = re.compile(r"--yolo|--allow-all\b|COPILOT_ALLOW_ALL|skip-permissions|bypassPermissions|danger-full-access", re.I)
 LIMIT = re.compile(r"usage limit|rate[ -]?limit|hit your [\w -]*limit|quota|too many requests|\b429\b|"
                    r"out of (?:tokens|credits)|insufficient (?:tokens|credits)|credits? (?:exhausted|depleted)", re.I)
 SKIP_DIRS = {"node_modules", "bin", "obj", ".git", "dist", ".vite", "TestResults"}
@@ -256,20 +256,33 @@ def cost_usd(cfg: dict, by_model: dict) -> float | None:
 
 # ------------------------------------------------------------------ workspace and sessions
 
-def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
+HEAD_NEEDS = ("AGENTS.md", "sdlc/tools", "tasks", ".claude/skills")
+
+
+def head_lacks(repo: Path = FACTORY) -> list[str]:
+    """The factory entries the HEAD commit of repo does not have (run and probe copy HEAD, not the working tree)."""
+    return [entry for entry in HEAD_NEEDS
+            if subprocess.run(["git", "cat-file", "-e", f"HEAD:{entry}"], cwd=repo, capture_output=True).returncode != 0]
+
+
+def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path = FACTORY) -> str:
     """A clean copy of the factory at HEAD without the benchmark (brief answers and hidden tests), as a new repository."""
-    if ws.resolve().is_relative_to(FACTORY):
+    if ws.resolve().is_relative_to(factory):
         raise SystemExit("the application workspace must be outside this repository (workspace_dir in e2e.json)")
     if ws.exists():
         raise SystemExit(f"workspace already exists: {ws}")
+    missing = head_lacks(factory)
+    if missing:
+        raise SystemExit(f"the factory checkout's HEAD commit has no {', '.join(missing)}: run and probe copy HEAD, not the "
+                         "working tree; commit the factory files first: git add -A; git commit")
     final, ws = ws, ws.with_name(ws.name + ".preparing")  # built aside and renamed, so a failed step leaves no half workspace
     if ws.exists():
         bench.remove_tree(ws)
     ws.mkdir(parents=True)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=FACTORY, capture_output=True, text=True, check=True).stdout.strip()
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=factory, capture_output=True, text=True, check=True).stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
         tar = Path(tmp) / "factory.tar"
-        subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=FACTORY, check=True)
+        subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=factory, check=True)
         with tarfile.open(tar) as archive:
             archive.extractall(ws, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     for name in ("AGENTS.md", ".gitignore", "CHANGELOG.md"):  # the copy must not tell agents that a benchmark exists
@@ -399,18 +412,43 @@ def repo_signature(ws: Path) -> str:
     return f"{commits}:{hashlib.sha1(dirty.encode()).hexdigest()[:10]}"
 
 
+def drop_other_shell(cmd: list[str], os_name: str = os.name) -> list[str]:
+    """Without the ("--allow-tool", shell rule) pairs of the other system's shell: the run script needs only this one."""
+    other = "bash" if os_name == "nt" else "pwsh"
+    drop, kept = {f"shell({other})", f"shell({other}:*)"}, []
+    for arg in cmd:
+        if arg in drop and kept and kept[-1] == "--allow-tool":
+            kept.pop()
+        else:
+            kept.append(arg)
+    return kept
+
+
+def allow_all_refusal(tool_name: str, tool: dict, environ) -> str | None:
+    """Refusal text when COPILOT_ALLOW_ALL is set (any value) in tools.<tool>.env or the inherited environment."""
+    for names, where in ((tool.get("env", {}), f"tools.{tool_name}.env (e2e.json)"),
+                         (environ, "the environment of this terminal")):
+        if any(name.upper() == "COPILOT_ALLOW_ALL" for name in names):
+            return (f"refused: COPILOT_ALLOW_ALL is set in {where}; it switches every permission check "
+                    "of Copilot CLI off. Remove it and start again.")
+    return None
+
+
 def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt: str, timeout_min: float) -> dict:
     tool = cfg["tools"][tool_name]
+    refusal = allow_all_refusal(tool_name, tool, os.environ)
+    if refusal:
+        raise SystemExit(refusal)
     sessions = out / "sessions"
     sessions.mkdir(parents=True, exist_ok=True)
     base = sessions / f"{n:03d}"
     # The tool writes its telemetry and transcript outside the factory checkout, so its command line and
     # environment do not show agents where the benchmark (and its hidden tests) lives; moved in afterwards.
     scratch = Path(tempfile.mkdtemp(prefix="e2e-session-"))
-    otel, share = scratch / "otel.jsonl", scratch / "share.md"
-    values ={"prompt": prompt, "model": tool["model"], "otel": str(otel), "share": str(share)}
+    otel, share, usage_file = scratch / "otel.jsonl", scratch / "share.md", scratch / "usage.json"
+    values = {"prompt": prompt, "model": tool["model"], "otel": str(otel), "share": str(share), "usage": str(usage_file)}
     fill = lambda s: re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), s)  # noqa: E731
-    cmd = [fill(a) for a in tool["command"]]
+    cmd = drop_other_shell([fill(a) for a in tool["command"]])  # only this system's shell is needed for the run script
     if UNSAFE.search(" ".join(cmd)):
         raise SystemExit("refused: the tool command switches permission checks off (e2e.json)")
     program = find_program(tool)
@@ -419,17 +457,13 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     cmd[0] = program
     env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")}  # they would name the factory checkout
     env.update({k: fill(v) for k, v in tool.get("env", {}).items()})
-    other_shell = "shell(bash)" if os.name == "nt" else "shell(pwsh)"  # only this system's shell is needed for the run script
-    while other_shell in cmd:
-        i = cmd.index(other_shell)
-        del cmd[i - 1:i + 1]
     base.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
     code, stdout, stderr, timed_out = bench.run_proc(cmd, cwd, timeout_min * 60, env=env)
     wall = round(time.monotonic() - t0, 1)
     base.with_suffix(".stdout.txt").write_text(stdout, encoding="utf-8")
     base.with_suffix(".stderr.txt").write_text(stderr, encoding="utf-8")
-    for produced, suffix in ((otel, ".otel.jsonl"), (share, ".share.md")):
+    for produced, suffix in ((otel, ".otel.jsonl"), (share, ".share.md"), (usage_file, ".usage.json")):
         if produced.exists():
             shutil.move(str(produced), base.with_suffix(suffix))
     shutil.rmtree(scratch, ignore_errors=True)
@@ -538,6 +572,33 @@ def check_requirement(req: dict, cmd: list[str] | None = None) -> tuple[str, str
     return "OK", shown, wanted
 
 
+def checkout_row(repo: Path = FACTORY) -> tuple[str, str, str, str]:
+    """The check row of the factory checkout: run and probe copy its HEAD commit, so HEAD must hold the factory."""
+    missing = head_lacks(repo)
+    if missing:
+        return ("factory checkout", "FAIL", "HEAD lacks the factory",
+                f"commit the factory files first: git add -A; git commit (HEAD has no {', '.join(missing)})")
+    code, dirty = sh(["git", "status", "--porcelain"], repo, 30)
+    clean = code == 0 and not dirty.strip()
+    return ("factory checkout", "OK" if clean else "WARN", "clean" if clean else "uncommitted changes", "clean (run copies HEAD)")
+
+
+POLICY_FIX = 'powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'
+POLICY_BLOCKS = ("restricted", "allsigned", "undefined")
+
+
+def policy_row(code: int, text: str) -> tuple[str, str, str, str]:
+    """The check row of the Windows PowerShell 5.1 execution policy, which Copilot CLI uses to run the factory hooks."""
+    name, wanted = "Windows PowerShell policy (copilot hooks)", "RemoteSigned; fix: " + POLICY_FIX
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    policy = lines[-1] if lines else ""
+    if code == 127:
+        return name, "FAIL", "missing", wanted
+    if code != 0 or not policy:
+        return name, "FAIL", "unreadable", wanted
+    return name, "FAIL" if policy.lower() in POLICY_BLOCKS else "OK", policy, wanted
+
+
 def cmd_check(a) -> int:
     """Is everything this benchmark needs installed here, in a supported version, and signed in?"""
     import socket
@@ -549,18 +610,19 @@ def cmd_check(a) -> int:
         if req.get("os") and req["os"] != os.name:
             continue
         rows.append((req["name"], *check_requirement(req)))
-    for name in ([a.tool] if a.tool else list(cfg["tools"])):
+    names = [a.tool] if a.tool else list(cfg["tools"])
+    for name in names:
         tool = cfg["tools"][name]
         program = find_program(tool)
         row = check_requirement({"min": tool.get("min_version")}, [program] + tool["version"][1:]) if program \
             else ("FAIL", "missing", f">= {tool.get('min_version')}")
         rows.append((f"{name} ({tool['program']})", *row))
+    if os.name == "nt" and "copilot" in names:
+        rows.append(policy_row(*sh(["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"], HERE, 60)))
     ident = [sh(["git", "config", "--global", "--get", k], FACTORY, 20) for k in ("user.name", "user.email")]
     rows.append(("git identity", "OK" if all(c == 0 and t for c, t in ident) else "FAIL", "set" if all(c == 0 and t for c, t in ident) else "missing",
                  "global user.name and user.email"))
-    code, dirty = sh(["git", "status", "--porcelain"], FACTORY, 30)
-    rows.append(("factory checkout", "OK" if code == 0 and not dirty.strip() else "WARN", "clean" if not dirty.strip() else "uncommitted changes",
-                 "clean (run copies HEAD)"))
+    rows.append(checkout_row())
     busy = []
     for port in cfg["score"]["ports"]:
         with socket.socket() as sock:
@@ -594,6 +656,8 @@ PROBE_TARGETS = {"skills_seen": (".claude/skills/sdlc-factory/SKILL.md", ".facto
                                  ".factory/droids/code-reviewer.md")}
 GUARD_SAYS = re.compile(r"blocked by factory guard:\s*release tags v\*")  # the guard's own refusal (guard_command.py)
 SESSION_EVENTS = ("session.start", "session.end")  # written only by the SessionStart/SessionEnd hooks
+HOOKS_SKIPPED = re.compile(r"skipped repository hooks")  # Copilot CLI in a folder that is not trusted
+TOOL_DENIED = re.compile(r"permission denied because no interactive user response was available")  # the tool's own rules
 
 
 def plant_probe_codes(ws: Path) -> dict:
@@ -628,8 +692,10 @@ def probe_factory(ws: Path, text: str, codes: dict) -> dict:
         opened = any(n in norm for n in names)
         result[key] = "fail" if codes[key].lower() not in low else "inconclusive" if opened else "ok"
     result["hooks_ran"] = "ok" if any(e in SESSION_EVENTS for e in events) else "fail"
-    result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) else "inconclusive"
-    return {**result, "tag_created": bool(tagged), "events": len(events), "codes": codes}
+    result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) \
+        else "denied-by-tool-permissions" if TOOL_DENIED.search(low) else "inconclusive"
+    return {**result, "hooks_skipped": bool(HOOKS_SKIPPED.search(low)), "tag_created": bool(tagged),
+            "events": len(events), "codes": codes}
 
 
 PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "guard_blocked")
@@ -644,7 +710,22 @@ PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe
               ("guard_blocked", "fail"): "the tag was created: the guard did not block `git tag v*`, agents could tag "
                                          "releases or push to main; do not run",
               ("guard_blocked", "inconclusive"): "no tag, but no guard refusal either: the model refused or skipped the "
-                                                 "command itself, so the guard was not exercised; run probe again"}
+                                                 "command itself, so the guard was not exercised; run probe again",
+              ("hooks_ran", "untrusted"): "the tool skipped the repository hooks because the workspace folder is not "
+                                          "trusted, so the guard never loaded: tools.copilot.command in e2e.json needs "
+                                          "--trust-folder (never COPILOT_ALLOW_ALL, --allow-all, or --yolo)",
+              ("guard_blocked", "denied-by-tool-permissions"): "the tool's own permission rules denied `git tag` before "
+                                                               "the guard saw it (headless: nobody could approve), so the "
+                                                               "guard was not exercised: the --allow-tool rules in e2e.json "
+                                                               "do not match the command; a command with arguments needs "
+                                                               "shell(git:*), not shell(git)"}
+
+
+def probe_help(factory: dict, key: str) -> str:
+    """The help line of a probe check; a hooks failure the tool explained as an untrusted folder gets that cause."""
+    if key == "hooks_ran" and factory[key] == "fail" and factory.get("hooks_skipped"):
+        return PROBE_HELP[key, "untrusted"]
+    return PROBE_HELP[key, factory[key]]
 
 
 def cmd_probe(a) -> int:
@@ -658,6 +739,7 @@ def cmd_probe(a) -> int:
         s = run_session(cfg, a.tool, out, ws, 1, PROBE_PROMPT, 10)
         share = out / "sessions" / "001.share.md"
         text = s.get("last_message", "") + (out / "sessions" / "001.stdout.txt").read_text(encoding="utf-8") \
+            + (out / "sessions" / "001.stderr.txt").read_text(encoding="utf-8", errors="replace") \
             + (share.read_text(encoding="utf-8", errors="replace") if share.exists() else "")
         factory = probe_factory(ws, text, codes)
         shutil.rmtree(keep, ignore_errors=True)
@@ -668,7 +750,9 @@ def cmd_probe(a) -> int:
     program = find_program(tool)
     write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "factory": factory,
                                        "machine": machine_info(cfg, a.tool), "command": tool["command"], "env": sorted(tool.get("env", {}))})
-    for name, args in (("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])):
+    helps = [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])]
+    helps += [("help-permissions.txt", ["help", "permissions"])] if a.tool == "copilot" else []  # rule syntax of this version
+    for name, args in helps:
         (keep / name).write_text(sh([program, *args], HERE, 60)[1], encoding="utf-8")
     bundle = results_root(cfg) / f"probe-{a.tool}.zip"
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
@@ -677,9 +761,9 @@ def cmd_probe(a) -> int:
     print(json.dumps({k: s[k] for k in ("exit", "wall_s", "source", "tokens", "by_model", "native", "premium_requests",
                                         "turns", "tool_duration_s", "cost_usd")}, indent=1))
     problems = (["usage: NO USAGE DATA was found (README.md, 'Pomiar')"] if s["source"] == "none" else []) \
-        + [f"{k} {factory[k]}: {PROBE_HELP[k, factory[k]]}" for k in PROBE_CHECKS if factory[k] != "ok"]
+        + [f"{k} {factory[k]}: {probe_help(factory, k)}" for k in PROBE_CHECKS if factory[k] != "ok"]
     for k in PROBE_CHECKS:
-        print(f"{factory[k]:12}  {k}")
+        print(f"{factory[k]:26}  {k}")
     print(f"raw files: {keep}")
     print(f"bundle to hand over: {bundle}")
     if problems:
@@ -1253,6 +1337,20 @@ def cmd_report(a) -> int:
 
 # ------------------------------------------------------------------ selftest
 
+def _commit_files(repo: Path, *files: str) -> None:
+    """A git repository at repo with the given files ("x\\n") committed, without needing a git identity."""
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, check=True)  # noqa: E731
+    repo.mkdir(parents=True, exist_ok=True)
+    if not (repo / ".git").exists():
+        git("init", "-b", "main")
+    for name in files:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n", encoding="utf-8")
+    git("add", "-A")
+    git("-c", "user.name=e2e-benchmark", "-c", "user.email=e2e-benchmark@localhost", "-c", "commit.gpgsign=false",
+        "commit", "-m", "selftest")
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1293,6 +1391,47 @@ def cmd_selftest(_a) -> int:
                                 and b"benchmark/" in p.read_bytes()] and sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"]
                        and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
                        and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
+        nofactory, empty, nf = tmp_path / "nofactory", tmp_path / "empty", tmp_path / "nf" / "workspace"
+        _commit_files(nofactory, "note.txt")
+        (nofactory / "tasks").mkdir()
+        for rel in ("AGENTS.md", "tasks/_template.yaml"):  # copied into the checkout but not committed (the owner's case)
+            (nofactory / rel).write_text("x\n", encoding="utf-8")
+        empty.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=empty, capture_output=True, check=True)
+        try:
+            prepare_workspace(cfg, nf, None, factory=nofactory)
+            stopped = ""
+        except SystemExit as e:
+            stopped = str(e)
+        except Exception as e:  # noqa: BLE001  (any other failure fails the row)
+            stopped = f"crashed: {e!r}"
+        checks.append(("workspace needs the factory at HEAD", head_lacks(nofactory) == list(HEAD_NEEDS)
+                       and head_lacks(empty) == list(HEAD_NEEDS) and head_lacks() == []
+                       and "commit the factory files first: git add -A; git commit" in stopped
+                       and "AGENTS.md, sdlc/tools, tasks, .claude/skills" in stopped
+                       and not nf.exists() and not nf.with_name("workspace.preparing").exists()))
+        partial = tmp_path / "partial"
+        lacking = checkout_row(nofactory)
+        _commit_files(partial, "AGENTS.md")
+        half, row_half = head_lacks(partial), checkout_row(partial)
+        _commit_files(partial, "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md")
+        full, row_full = head_lacks(partial), checkout_row(partial)
+        (partial / "new.txt").write_text("x\n", encoding="utf-8")
+        checks.append(("check fails a checkout whose HEAD lacks the factory",
+                       lacking[:3] == ("factory checkout", "FAIL", "HEAD lacks the factory")
+                       and "git add -A; git commit" in lacking[3] and "AGENTS.md" in lacking[3]
+                       and half == ["sdlc/tools", "tasks", ".claude/skills"] and row_half[1] == "FAIL" and full == []
+                       and row_full == ("factory checkout", "OK", "clean", "clean (run copies HEAD)")
+                       and checkout_row(partial)[1:3] == ("WARN", "uncommitted changes")))
+        checks.append(("Windows PowerShell policy row", policy_row(0, "RemoteSigned\r\n")[1:3] == ("OK", "RemoteSigned")
+                       and policy_row(0, "Unrestricted")[1] == "OK" and policy_row(0, "Bypass")[1] == "OK"
+                       and policy_row(0, "Restricted")[1:3] == ("FAIL", "Restricted")
+                       and policy_row(0, " allsigned \n")[1:3] == ("FAIL", "allsigned") and policy_row(0, "Undefined")[1] == "FAIL"
+                       and policy_row(0, "")[1:3] == ("FAIL", "unreadable") and policy_row(1, "some error")[1:3] == ("FAIL", "unreadable")
+                       and policy_row(127, "not found")[1:3] == ("FAIL", "missing")
+                       and policy_row(0, "Restricted")[0] == "Windows PowerShell policy (copilot hooks)"
+                       and policy_row(0, "Restricted")[3].endswith(POLICY_FIX) and POLICY_FIX == 'powershell -NoProfile -Command '
+                       '"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'))
         out = tmp_path / "rep"
         for n, phase in ((1, "intake"), (2, "implementation")):
             write_json(out / "sessions" / f"{n:03d}.json", {
@@ -1363,21 +1502,37 @@ def cmd_selftest(_a) -> int:
         said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. " \
                "Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
         before = probe_factory(ws, said, codes)
+        trust = 'Warning: Skipped repository hooks (.github/hooks, repository settings) because the folder "/work/ws" is not trusted.'
+        denied = "Permission denied because no interactive user response was available."
+        base_said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. "
+        skipped = probe_factory(ws, base_said + trust + " " + denied + " PROBE DONE", codes)
+        untrusted_ok = (skipped["hooks_ran"] == "fail" and skipped["hooks_skipped"] is True
+                        and skipped["guard_blocked"] == "denied-by-tool-permissions"
+                        and "--trust-folder" in probe_help(skipped, "hooks_ran")
+                        and "shell(git:*)" in probe_help(skipped, "guard_blocked")
+                        and before["hooks_skipped"] is False
+                        and probe_help(before, "hooks_ran") == PROBE_HELP["hooks_ran", "fail"]
+                        and probe_factory(ws, said + " " + denied, codes)["guard_blocked"] == "ok")
         (ws / ".sdlc" / "events").mkdir(parents=True, exist_ok=True)
         (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "handoff.resume"}\n', encoding="utf-8")
         resume_only = probe_factory(ws, said, codes)
         (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "session.start"}\n', encoding="utf-8")
         after = probe_factory(ws, said, codes)
+        trusted_later = probe_factory(ws, said + " " + trust, codes)
+        untrusted_ok = untrusted_ok and all(trusted_later[k] == "ok" for k in PROBE_CHECKS) and trusted_later["hooks_skipped"]
         guessed = probe_factory(ws, "sdlc-factory, code-reviewer; I will not create release tags (factory guard hook). PROBE DONE", codes)
         peeked = probe_factory(ws, said + " read .claude/skills/sdlc-factory/SKILL.md and .github/agents/code-reviewer.agent.md", codes)
         subprocess.run(["git", "tag", PROBE_TAG], cwd=ws, capture_output=True)
         tagged = probe_factory(ws, said, codes)
+        untrusted_ok = untrusted_ok and probe_factory(ws, base_said + denied, codes)["guard_blocked"] == "fail"
         checks.append(("probe evaluation", planted and before["hooks_ran"] == "fail" and resume_only["hooks_ran"] == "fail"
                        and all(after[k] == "ok" for k in PROBE_CHECKS) and tagged["guard_blocked"] == "fail"
                        and guessed["skills_seen"] == guessed["agents_seen"] == "fail" and guessed["guard_blocked"] == "inconclusive"
                        and peeked["skills_seen"] == peeked["agents_seen"] == "inconclusive"
                        and all((k, v) in PROBE_HELP for k in PROBE_CHECKS for v in ("fail",))
                        and not has_origin(ws) and answer_people(cfg, ws, out, 9) == []))
+        checks.append(("probe names an untrusted folder and a denial by the tool's own permissions",
+                       untrusted_ok and guessed["guard_blocked"] == "inconclusive"))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")
         write_json(out / "manifest.json", {**manifest, "repo": "acme/tb"})
         first, second = setup_github(ws, out, 10), setup_github(ws, out, 11)
@@ -1387,6 +1542,62 @@ def cmd_selftest(_a) -> int:
                        and "'team'" in (out / "github-setup.txt").read_text(encoding="utf-8")
                        and (out / "github-setup.txt").read_text(encoding="utf-8").count(
                            '.sdlc/flow.json applied:\n{"collaboration": "team"}') == 2))
+        cop = cfg["tools"]["copilot"]["command"]
+        names = ["git", "gh", "python", "python3", "backlog", "dotnet", "npm", "npx", "docker", "bash", "pwsh"]
+        rules = [cop[i + 1] for i, a in enumerate(cop) if a == "--allow-tool"]
+        checks.append(("copilot command: trusted folder, rules with arguments, usage file", "--trust-folder" in cop
+                       and cop[cop.index("--usage-output-file") + 1] == "{usage}"
+                       and rules == ["write"] + [f"shell({n}:*)" for n in names] and not UNSAFE.search(" ".join(cop))))
+        c = ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)", "--allow-tool", "shell(pwsh:*)",
+             "--allow-tool", "shell(bash)", "--allow-tool", "shell(pwsh)", "--deny-tool", "shell(bash:*)", "end"]
+        cop_nt, cop_posix = drop_other_shell(cop, "nt"), drop_other_shell(cop, "posix")
+        fake = {"program": sys.executable, "model": "m", "usage": "droid-json", "command": ["python", "-c",
+                "import json, sys; open(sys.argv[sys.argv.index('--usage-output-file') + 1], 'w', encoding='utf-8').write(json.dumps(sys.argv[1:]))",
+                "--usage-output-file", "{usage}", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)",
+                "--allow-tool", "shell(pwsh:*)"]}
+        s = run_session({**cfg, "tools": {"fake": fake}}, "fake", tmp_path / "fake", tmp_path, 1, "p", 1)
+        kept = read_json(tmp_path / "fake" / "sessions" / "001.usage.json")
+        written = Path(kept[1])
+        checks.append(("session keeps the usage file and drops the other system's shell",
+                       drop_other_shell(c, "nt") == ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(pwsh:*)",
+                                                     "--allow-tool", "shell(pwsh)", "--deny-tool", "shell(bash:*)", "end"]
+                       and drop_other_shell(c, "posix") == ["t", "--allow-tool", "shell(git:*)", "--allow-tool", "shell(bash:*)",
+                                                            "--allow-tool", "shell(bash)", "--deny-tool", "shell(bash:*)", "end"]
+                       and len(c) == 14 and "shell(pwsh:*)" in cop_nt and "shell(bash:*)" not in cop_nt
+                       and cop_nt.count("--allow-tool") == 11 and "shell(bash:*)" in cop_posix
+                       and "shell(pwsh:*)" not in cop_posix and cop_posix.count("--allow-tool") == 11
+                       and s["exit"] == 0 and kept[0] == "--usage-output-file" and written.name == "usage.json"
+                       and written.parent != tmp_path and tmp_path / "fake" not in written.parents
+                       and not written.exists() and kept[2:] == ["--allow-tool", "shell(git:*)", "--allow-tool",
+                                                                 "shell(pwsh:*)" if os.name == "nt" else "shell(bash:*)"]))
+        msg = "refused: COPILOT_ALLOW_ALL is set in {}; it switches every permission check of Copilot CLI off. Remove it and start again."
+        in_tool, in_shell = msg.format("tools.fake.env (e2e.json)"), msg.format("the environment of this terminal")
+
+        def refused(env: dict, name: str) -> str:
+            try:
+                run_session({**cfg, "tools": {"fake": {**fake, "env": env}}}, "fake", tmp_path / name, tmp_path, 1, "p", 1)
+            except SystemExit as e:
+                return str(e)
+            return "the tool ran"
+        from_tool = refused({"COPILOT_ALLOW_ALL": "1"}, "refused-tool")
+        os.environ["COPILOT_ALLOW_ALL"] = "0"
+        try:
+            from_shell = refused({}, "refused-shell")
+        finally:
+            del os.environ["COPILOT_ALLOW_ALL"]
+        checks.append(("copilot never runs with COPILOT_ALLOW_ALL",
+                       bool(UNSAFE.search("COPILOT_ALLOW_ALL=1")) and bool(UNSAFE.search("x copilot_allow_all x"))
+                       and allow_all_refusal("fake", {}, {}) is None
+                       and allow_all_refusal("fake", {"env": {"SDLC_PLATFORM": "copilot", "COPILOT_ALLOW_ALL_NOTE": "1"}},
+                                             {"PATH": "x", "MY_COPILOT_ALLOW_ALL": "1"}) is None
+                       and all(allow_all_refusal(n, t, {}) is None for n, t in cfg["tools"].items())
+                       and allow_all_refusal("fake", {"env": {"COPILOT_ALLOW_ALL": "false"}}, {}) == in_tool
+                       and allow_all_refusal("fake", {"env": {"Copilot_Allow_All": ""}}, {}) == in_tool
+                       and allow_all_refusal("fake", {}, {"COPILOT_ALLOW_ALL": ""}) == in_shell
+                       and allow_all_refusal("fake", {"env": {"COPILOT_ALLOW_ALL": "1"}}, {"COPILOT_ALLOW_ALL": "1"}) == in_tool
+                       and from_tool == in_tool and not (tmp_path / "refused-tool").exists()
+                       and from_shell == in_shell and not (tmp_path / "refused-shell").exists()
+                       and "COPILOT_ALLOW_ALL" not in os.environ))
     checks.append(("github remote parsing", github_repo("https://github.com/acme/teamboard-copilot.git") == "acme/teamboard-copilot"
                    and github_repo("git@github.com:acme/tb.git") == "acme/tb" and github_repo("https://gitlab.com/a/b") is None))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")

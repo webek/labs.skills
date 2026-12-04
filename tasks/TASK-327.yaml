@@ -1,0 +1,163 @@
+# Bug fix of the factory's own end-to-end harness benchmark (benchmark/), found on the owner's first selftest and probe.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch. e2e.py leaves this
+# file out of the workspace it gives agents.
+
+id: TASK-327
+title: Preflight checks HEAD and PowerShell policy
+covers: []
+role: developer
+depends_on: [TASK-325]
+branch: fix/TASK-327-bench-preflight
+base: main
+goal: The benchmark preflight stops with the fix when HEAD lacks the factory files or, on Windows, when the Windows PowerShell execution policy blocks the Copilot hooks.
+
+context:
+  - path: benchmark/e2e.py
+    why: "prepare_workspace: the two preconditions (261-264), git rev-parse and git archive of HEAD in FACTORY (269-274), the crash site (ws / 'tasks').iterdir() (285)"
+    lines: 259-305
+  - path: benchmark/e2e.py
+    why: "sh() (80-89); cmd_check: tool rows (552-557), the factory checkout row that only warns (561-563), row printing (574-579)"
+    lines: 541-580
+  - path: benchmark/e2e.py
+    why: "cmd_selftest: tmp_path and the existing prepare_workspace row (1277-1295); the new rows go inside the same with-block"
+    lines: 1277-1296
+  - path: .github/hooks/sdlc.json
+    why: "the powershell command of every hook runs hook.ps1; Copilot CLI on Windows starts it with Windows PowerShell 5.1"
+    lines: 1-15
+  - path: benchmark/INSTRUKCJA.md
+    why: "Polish: step 2 and its table Czego brakuje najczęściej (45-52)"
+    lines: 34-58
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "HEAD_NEEDS, head_lacks(), prepare_workspace(factory=) precondition, checkout_row(), POLICY_FIX, policy_row(), cmd_check wiring, _commit_files() and three selftest rows"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "two rows in the table of step 2 (Polish texts of the contract)"
+  - path: changes/unreleased/TASK-327-bench-preflight.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts
+    - run, probe, and selftest copy the factory with `git archive HEAD` (line 272), never the working tree. With factory
+      files copied into the checkout but not committed, prepare_workspace crashed at line 285 with FileNotFoundError
+      (.../workspace.preparing/tasks) and left the folder workspace.preparing behind; check said only
+      "WARN factory checkout: uncommitted changes".
+    - Copilot CLI on Windows runs the "powershell" command of .github/hooks/sdlc.json with Windows PowerShell 5.1
+      (powershell.exe; pwsh 7 keeps its own policy). `powershell -NoProfile -Command Get-ExecutionPolicy` prints one
+      line (Restricted, AllSigned, RemoteSigned, Unrestricted, Bypass, Undefined) and exits 0. Under Restricted (the
+      Windows client default) and AllSigned hook.ps1 does not run, so no hook and no guard.
+    - `git cat-file -e HEAD:<path>` exits 0 when the commit has that file or folder, non-zero otherwise and when the
+      repository has no commit.
+
+  benchmark/e2e.py
+    HEAD_NEEDS = ("AGENTS.md", "sdlc/tools", "tasks", ".claude/skills")          above prepare_workspace
+    head_lacks(repo: Path = FACTORY) -> list[str]
+        The entries of HEAD_NEEDS, in that order, for which `git cat-file -e HEAD:<entry>` (cwd=repo, output captured)
+        does not exit 0. All four for a repository without a commit or a folder that is no repository.
+    prepare_workspace(cfg, ws, remote, *, factory: Path = FACTORY) -> str
+        `factory` is keyword-only (TASK-322 will add a positional `mode` after `remote`). Every FACTORY inside the
+        function becomes `factory` (the is_relative_to check, git rev-parse, git archive); HERE stays (brief.md).
+        Preconditions, in this order, all before anything is created on disk:
+          1. ws inside factory        -> existing SystemExit
+          2. ws exists                -> existing SystemExit
+          3. missing = head_lacks(factory); missing not empty -> SystemExit(
+             f"the factory checkout's HEAD commit has no {', '.join(missing)}: run and probe copy HEAD, not the working "
+             "tree; commit the factory files first: git add -A; git commit")
+    checkout_row(repo: Path = FACTORY) -> tuple[str, str, str, str]              (name, status, found, wanted)
+          missing = head_lacks(repo) not empty ->
+              ("factory checkout", "FAIL", "HEAD lacks the factory",
+               f"commit the factory files first: git add -A; git commit (HEAD has no {', '.join(missing)})")
+          else code, dirty = sh(["git", "status", "--porcelain"], repo, 30); clean = code == 0 and not dirty.strip()
+              clean     -> ("factory checkout", "OK", "clean", "clean (run copies HEAD)")
+              otherwise -> ("factory checkout", "WARN", "uncommitted changes", "clean (run copies HEAD)")
+    POLICY_FIX = 'powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'
+    POLICY_BLOCKS = ("restricted", "allsigned", "undefined")
+    policy_row(code: int, text: str) -> tuple[str, str, str, str]                pure; (code, text) is the result of sh()
+          name   "Windows PowerShell policy (copilot hooks)"
+          wanted "RemoteSigned; fix: " + POLICY_FIX
+          policy = the last non-empty line of text, stripped ("" when there is none)
+          code == 127                                   -> FAIL, found "missing"
+          code != 0 or policy == ""                     -> FAIL, found "unreadable"
+          policy.lower() in POLICY_BLOCKS               -> FAIL, found policy
+          anything else (RemoteSigned, Unrestricted, Bypass) -> OK, found policy
+    cmd_check
+        names = [a.tool] if a.tool else list(cfg["tools"]); the tool loop iterates names. Right after the tool rows:
+          if os.name == "nt" and "copilot" in names:
+              rows.append(policy_row(*sh(["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"], HERE, 60)))
+        The three lines 561-563 become rows.append(checkout_row()). check only reports: it never changes the policy;
+        the person runs POLICY_FIX.
+    _commit_files(repo: Path, *files: str) -> None                               selftest helper, above cmd_selftest
+        Creates repo when missing and runs `git init -b main` when it has no .git; writes "x\n" to each file (parents
+        created); `git add -A`; `git -c user.name=e2e-benchmark -c user.email=e2e-benchmark@localhost
+        -c commit.gpgsign=false commit -m selftest` (CI runners have no identity). All with cwd=repo, output captured, check=True.
+    cmd_selftest, three new rows (names exact), inside the existing `with tempfile.TemporaryDirectory()` block:
+      "workspace needs the factory at HEAD"
+          nofactory = tmp_path / "nofactory": _commit_files(nofactory, "note.txt"), then written but not committed:
+              nofactory/AGENTS.md and nofactory/tasks/_template.yaml (the owner's case)
+          empty = tmp_path / "empty": created, `git init -b main`, no commit
+          head_lacks(nofactory) == list(HEAD_NEEDS); head_lacks(empty) == list(HEAD_NEEDS); head_lacks() == []
+          prepare_workspace(cfg, tmp_path / "nf" / "workspace", None, factory=nofactory) raises SystemExit whose text
+              contains "commit the factory files first: git add -A; git commit" and "AGENTS.md, sdlc/tools, tasks, .claude/skills"
+              (any other exception, or no exception, fails the row)
+          afterwards neither tmp_path/"nf"/"workspace" nor tmp_path/"nf"/"workspace.preparing" exists
+      "check fails a checkout whose HEAD lacks the factory"
+          checkout_row(nofactory)[:3] == ("factory checkout", "FAIL", "HEAD lacks the factory") and its wanted contains
+              "git add -A; git commit" and "AGENTS.md"
+          partial = tmp_path / "partial": _commit_files(partial, "AGENTS.md")
+              head_lacks(partial) == ["sdlc/tools", "tasks", ".claude/skills"]; checkout_row(partial)[1] == "FAIL"
+          _commit_files(partial, "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md")
+              head_lacks(partial) == []; checkout_row(partial) == ("factory checkout", "OK", "clean", "clean (run copies HEAD)")
+          then partial/new.txt written, not added: checkout_row(partial)[1:3] == ("WARN", "uncommitted changes")
+      "Windows PowerShell policy row"
+          policy_row(0, "RemoteSigned\r\n")[1:3] == ("OK", "RemoteSigned")
+          policy_row(0, "Unrestricted")[1] == "OK"; policy_row(0, "Bypass")[1] == "OK"
+          policy_row(0, "Restricted")[1:3] == ("FAIL", "Restricted"); policy_row(0, " allsigned \n")[1:3] == ("FAIL", "allsigned")
+          policy_row(0, "Undefined")[1] == "FAIL"
+          policy_row(0, "")[1:3] == ("FAIL", "unreadable"); policy_row(1, "some error")[1:3] == ("FAIL", "unreadable")
+          policy_row(127, "not found")[1:3] == ("FAIL", "missing")
+          policy_row(0, "Restricted")[0] == "Windows PowerShell policy (copilot hooks)" and its wanted ends with POLICY_FIX
+          POLICY_FIX == 'powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'
+
+  benchmark/INSTRUKCJA.md (Polish), table "Czego brakuje najczęściej", two new rows after the row `git identity`:
+    | `factory checkout` (`FAIL`) | commit `HEAD` nie zawiera plików fabryki (np. skopiowane, ale niezatwierdzone), a `run` i `probe` kopiują `HEAD`, nie katalog roboczy: `git add -A`, potem `git commit -m "chore: factory files"` |
+    | `Windows PowerShell policy` | Copilot uruchamia hooki fabryki przez Windows PowerShell 5.1, a polityka `Restricted`, `AllSigned` lub `Undefined` blokuje skrypty: `powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"` (uruchamiasz sam; jeśli wiersz dalej pokazuje `FAIL`, politykę narzuca administrator przez Group Policy) |
+
+  changes/unreleased/TASK-327-bench-preflight.md (the slug contains "bench": prepare_workspace removes such fragments
+  from the copy agents get), type Fixed, text:
+    - Benchmark: `check` fails, and `run`, `probe`, and `selftest` stop with the fix, when the factory checkout's `HEAD` commit lacks the factory files (they copy `HEAD`, not the working tree); on Windows `check --tool copilot` fails for a Windows PowerShell 5.1 execution policy that blocks the factory hooks and prints the command that fixes it.
+
+steps:
+  - "Add _commit_files() and the three selftest rows; run python benchmark/e2e.py selftest and see it fail (head_lacks, checkout_row, policy_row do not exist yet)."
+  - "Add HEAD_NEEDS and head_lacks(); add the keyword-only factory parameter and the third precondition to prepare_workspace."
+  - "Add checkout_row() and use it in cmd_check instead of lines 561-563."
+  - "Add POLICY_FIX, POLICY_BLOCKS, policy_row(); add the row to cmd_check for os.name nt when copilot is among the checked tools."
+  - "Add the two rows to the table in benchmark/INSTRUKCJA.md."
+  - "Add the fragment: python sdlc/tools/changelog.py new TASK-327 bench-preflight --type Fixed --text '<text of the contract>'."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-327 -- python benchmark/e2e.py selftest
+    expect: "the result file says success true; every log line starts with ok, including the three new rows"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-327 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - run: python sdlc/tools/run_capture.py --id check-TASK-327 -- python benchmark/e2e.py check --tool copilot
+    expect: "the log has one row factory checkout (OK or WARN in a committed checkout); on Windows also one row Windows PowerShell policy (copilot hooks); the exit code may be 1 for other rows of this machine"
+  - check: "git diff --stat origin/main shows only benchmark/e2e.py, benchmark/INSTRUKCJA.md, the fragment, and tasks/TASK-327.yaml"
+
+out_of_scope:
+  - "changing the execution policy from the script, or checking pwsh 7 (it has its own requirement row)"
+  - "detecting a policy forced by Group Policy (the row stays FAIL; the instruction says why)"
+  - "committing for the person, or copying the working tree instead of HEAD"
+  - "the Copilot command line and probe diagnosis (TASK-326); GitHub hosts (TASK-328); hosting modes (TASK-322)"
+
+limits:
+  max_changed_lines: 170
+  max_files: 3
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "Root cause: benchmark/e2e.py 269-285 (prepare_workspace archives HEAD without checking that it holds the factory, then iterates tasks/) and 561-563 (check only warns about uncommitted changes and has no row for the Windows PowerShell policy). Reproduction on 04dfef0: .sdlc/runs/repro-bench-head-20261204T115507.json (FileNotFoundError, workspace.preparing left behind, check row WARN). Budget: three small functions and one pure row builder, no class, methods under 20 lines; cmd_check gets shorter, not longer. The policy row is tested through policy_row(code, text) with literal strings, so the selftest passes on every system; powershell.exe is called only in cmd_check on Windows. TASK-326 and TASK-328 change the same files: run 326, then 327, then 328, never in parallel (their specs live on their own branches, so depends_on cannot name them). Line numbers are those of origin/main 04dfef0; after TASK-326 they move, so find the places by function name. TASK-322 later adds prepare_workspace(cfg, ws, remote, mode='github'): keep factory keyword-only so both fit."
