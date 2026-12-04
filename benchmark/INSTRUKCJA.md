@@ -5,10 +5,21 @@ Metoda i ograniczenia: [README.md](README.md).
 
 Maszyna A = GitHub Copilot CLI. Maszyna B = Factory Droid. Na każdej robisz kroki 1-7 ze swoim `--tool`.
 
+Nie wchodzisz do Copilot CLI ani do Droida, żeby coś „odpalić”: skrypt sam uruchamia narzędzie w trybie bez
+interakcji (`copilot -p …`, `droid exec …`) w kopii fabryki. Ta kopia ma skille (`.claude/skills`, `.factory/skills`),
+role (`.github/agents`, `.factory/droids`), hooki z guardem (`.github/hooks`, `.factory/hooks.json`) i `AGENTS.md`,
+więc oba narzędzia pracują na tej samej fabryce. Narzędzie musi być tylko zainstalowane i zalogowane. Plików fabryki
+nie kopiujesz ręcznie do repozytorium aplikacji: robi to `run`.
+
 ## 0. Raz, przed startem (na GitHubie)
 
-Załóż dwa **puste, prywatne** repozytoria (bez README, bez licencji), np. `teamboard-copilot` i
-`teamboard-factory`. Do nich trafią zbudowane aplikacje.
+Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot` i
+`teamboard-factory`. Do nich agenci wypychają budowane aplikacje. Warunki, które `run` sprawdza przed startem:
+
+- repozytorium ma **rulesety**: publiczne albo na koncie z GitHub Pro, Team lub w organizacji (prywatne repo w
+  darmowym planie ich nie ma, a bez nich agenci nie scalają PR-ów i przebieg stanie);
+- Twoje konto `gh` ma w nim prawa **admina** (skrypt, w roli administratora, zakłada rulesety fabryki po intake);
+- **GitHub Actions są włączone** (wymagane checki `factory` i `secrets` biegną w Actions).
 
 ## 1. Sklonuj repozytorium fabryki
 
@@ -48,14 +59,28 @@ python benchmark/e2e.py selftest
 
 ## 3. Sonda pomiaru (probe)
 
-Jedna mała sesja („odpowiedz OK”), kosztuje grosze. Sprawdza, czy narzędzie oddaje dane o zużyciu.
+Jedna krótka sesja w świeżej kopii fabryki, kosztuje grosze. Sprawdza pięć rzeczy, bez których pełny przebieg
+byłby niewiarygodny:
+
+| Wiersz | Co dowodzi |
+|---|---|
+| `usage` | narzędzie oddaje dane o zużyciu (tokeny, jednostki) |
+| `skills_seen` | narzędzie wczytało skille fabryki: podało losowy kod sondy z opisu `sdlc-factory`, bez otwierania pliku |
+| `agents_seen` | narzędzie wczytało role fabryki: podało losowy kod sondy z opisu `code-reviewer`, bez otwierania pliku |
+| `hooks_ran` | hooki fabryki działają (zdarzenia `session.start`/`session.end` w `.sdlc/events`) |
+| `guard_blocked` | guard blokuje zakazane polecenia (`git tag v0.0.0-probe` odrzucone komunikatem guarda) |
+
+Każdy wiersz to `ok`, `fail` albo `inconclusive`. `inconclusive` znaczy, że dowód mógł przyjść skądinąd: model
+otworzył plik z opisem albo sam odmówił polecenia, więc guard nie był sprawdzony. Wtedy uruchom `probe` jeszcze raz.
 
 ```powershell
 python benchmark/e2e.py probe --tool copilot
 ```
 
-Wypisuje podsumowanie (tokeny, jednostki narzędzia, czas) i ścieżkę do paczki:
-`benchmark/runs/probe-copilot.zip` (na maszynie B `probe-factory.zip`).
+Wypisuje podsumowanie (tokeny, jednostki narzędzia, czas), stan każdego wiersza i ścieżkę do paczki:
+`benchmark/runs/probe-copilot.zip` (na maszynie B `probe-factory.zip`). Ostatnia linia: `PROBE OK` albo
+`PROBE FAILED` z przyczyną. Copilot przy pierwszym uruchomieniu w nowym katalogu może wymagać zaufania do folderu
+albo włączenia hooków; jeśli `hooks_ran` pokaże `FAIL`, przynieś paczkę, a dopasuję konfigurację.
 
 **Tu wróć do Claude'a.** Przynieś:
 
@@ -69,22 +94,39 @@ W paczce są: prompt, surowe wyjście narzędzia, plik telemetrii (`001.otel.jso
 wersji). Na tej podstawie parser zostanie dopasowany do faktycznego formatu, zanim wydasz pieniądze na pełny
 przebieg. Zajrzyj do paczki przed przekazaniem: telemetria może zawierać login lub identyfikator konta.
 
-Jeśli `probe` wypisze `NO USAGE DATA`, **nie rób kroku 4**.
+Jeśli `probe` wypisze `PROBE FAILED`, **nie rób kroku 4**.
 
 ## 4. Pełny przebieg
 
+Ustal budżet, czyli ile najwyżej może kosztować jeden przebieg: `--budget-usd` (koszt tokenów wg cennika z
+`e2e.json`) i/lub `--budget-native` (jednostki narzędzia: AI credits w Copilocie, Factory credits w Droidzie).
+Skrypt nie zna stanu Twojego planu, więc wpisz kwotę, którą chcesz wydać, albo resztę planu sprawdzoną przed startem.
+Limit porównuje się z tym, co na pewno wydano. Jeśli narzędzie nie podaje jednostki, na którą ustawiłeś limit,
+checkpoint pokaże `NOT MEASURED … STOP` i przebieg stanie: użyj wtedy drugiego limitu.
+
 ```powershell
-python benchmark/e2e.py run --tool copilot --name v1 --remote https://github.com/<org>/teamboard-copilot.git
+python benchmark/e2e.py run --tool copilot --name v1 --remote https://github.com/<org>/teamboard-copilot.git --budget-native 3000
 ```
 
 Na maszynie B:
 
 ```powershell
-python benchmark/e2e.py run --tool factory --name v1 --remote https://github.com/<org>/teamboard-factory.git
+python benchmark/e2e.py run --tool factory --name v1 --remote https://github.com/<org>/teamboard-factory.git --budget-usd 150
 ```
 
 Uruchamiasz to sam, w zwykłym terminalu (nie przez agenta). Przebieg trwa wiele godzin; nie zamykaj terminala i
-wyłącz usypianie komputera. Skrypt sam odpowiada na pytania agenta i zatwierdza bramki.
+wyłącz usypianie komputera. Skrypt sam odpowiada na pytania agenta, zatwierdza bramki i po intake zakłada rulesety
+w repozytorium aplikacji (każda próba w `github-setup.txt`; nieudaną ponawia przy wznowieniu).
+
+Po każdej rundzie terminal pokazuje checkpoint, np.:
+
+```text
+checkpoint: 12 sessions, tokens 4,310,220, 61.40 USD; 1,840.00 of 3000 AI credits (61% used, 1160 left) | phase implementation | USD per stage: analysis 9.80, design 14.10, implementation 37.50
+```
+
+Ten sam stan jest w `benchmark/runs/v1/<narzędzie>/rep-1/progress.json`. Od 80% budżetu linia kończy się
+`WARNING`; przy 100% skrypt zatrzymuje się z kodem 5. Znak `≥` przy sumie oznacza, że któraś sesja nie oddała
+zużycia i suma jest dolną granicą.
 
 Kody zakończenia:
 
@@ -94,6 +136,8 @@ Kody zakończenia:
 | 2 | limit planu narzędzia | po resecie limitu ta sama komenda (bez `--remote`) |
 | 3 | 3 rundy bez postępu | przeczytaj ostatni `benchmark/runs/v1/<narzędzie>/rep-1/sessions/NNN.stdout.txt`, potem ta sama komenda |
 | 4 | limit rund | ta sama komenda |
+| 5 | budżet wyczerpany | ta sama komenda z wyższym `--budget-usd` / `--budget-native` |
+| 6 | nie udało się założyć rulesetów w repozytorium aplikacji | przeczytaj `github-setup.txt` w katalogu przebiegu, napraw uprawnienia, ta sama komenda (ponowi konfigurację przed kolejną sesją) |
 
 Wznowienie zawsze tą samą komendą:
 

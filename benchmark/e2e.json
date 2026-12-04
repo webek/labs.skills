@@ -11,6 +11,12 @@
   "stalled_rounds": 3,
   "score_timeout_min": 30
  },
+ "budget": {
+  "$comment": "Spending limits of one run, checked after every round (exit code 5 when reached). usd: tokens x the prices below; native: AI credits (Copilot) or Factory credits. null = no limit; run --budget-usd / --budget-native override.",
+  "usd": null,
+  "native": null,
+  "warn_at": 0.8
+ },
  "tools": {
   "copilot": {
    "program": "copilot",

@@ -2,9 +2,10 @@
 """End-to-end harness benchmark: the whole factory lifecycle for one brief, once per tool (stdlib only).
 
   e2e.py check [--tool copilot|factory]              is everything installed, in a supported version, signed in
-  e2e.py probe --tool T                              one tiny session: shows what usage data the tool really reports
-  e2e.py run --tool T --name N --remote URL          HUMAN ONLY: build the application from the brief; same command resumes
-  e2e.py status --name N                             rounds, phase, tokens, cost so far
+  e2e.py probe --tool T                              one session in a factory copy: usage data, skills, agents, hooks, guard
+  e2e.py run --tool T --name N --remote URL [--budget-usd X] [--budget-native Y]
+                                                     HUMAN ONLY: build the application from the brief; same command resumes
+  e2e.py status --name N                             rounds, phase, tokens, cost, budget left so far
   e2e.py score --tool T --name N [--no-hidden]       build, tests, code metrics, artifacts, security, hidden tests
   e2e.py pack --tool T --name N                      one zip with every measurement (and the repository as a git bundle)
   e2e.py report DIR_OR_ZIP [DIR_OR_ZIP ...]          comparison report (md + html) from one or more result folders
@@ -304,6 +305,87 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
     return sha
 
 
+def github_repo(remote: str) -> str | None:
+    """owner/name of a GitHub remote URL (https or ssh), or None for anything else."""
+    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", remote.strip())
+    return f"{m[1]}/{m[2]}" if m else None
+
+
+def check_github_remote(remote: str) -> None:
+    """Stop before any workspace is made when the application repository cannot run the factory's merge flow."""
+    repo = github_repo(remote)
+    if not repo:
+        raise SystemExit(f"--remote must be a GitHub repository URL (https://github.com/<owner>/<name>.git): {remote}")
+    code, text = sh(["gh", "api", f"repos/{repo}", "--jq", ".permissions.admin"], HERE, 60, stdout_only=True)
+    if code != 0:
+        raise SystemExit(f"gh cannot read {repo} ({text[-200:]}); create the empty repository and run `gh auth login`")
+    if text.strip() != "true":
+        raise SystemExit(f"{repo}: your gh account needs admin rights (the run applies the factory's rulesets)")
+    code, text = sh(["gh", "api", f"repos/{repo}/rulesets"], HERE, 60)
+    if code != 0:
+        raise SystemExit(f"{repo} has no rulesets ({(text.strip().splitlines() or [""])[-1][:160]}). Agents merge only when branch protection "
+                         "is verified; use a public repository, or one owned by GitHub Pro, Team, or an organization.")
+    code, text = sh(["gh", "api", f"repos/{repo}/branches", "--jq", "length"], HERE, 60, stdout_only=True)
+    if code != 0:
+        raise SystemExit(f"gh cannot list the branches of {repo} ({text[-200:]})")
+    if text.strip() not in ("", "0"):
+        raise SystemExit(f"{repo} is not empty: give each run a new empty repository")
+
+
+ADMIN_TOOLS = ("paths.py", "flow.py", "github_setup.py")
+PROFILE = "solo"  # the start prompt fixes it; the scripted admin applies no other
+
+
+def admin_tool(ws: Path, sha: str, repo: str, *args: str) -> tuple[int, str]:
+    """Run github_setup.py as the repository admin: the scripts come from the factory commit the run started from,
+    never from the agent-writable workspace; only the agent's profile choice (.sdlc/flow.json, data) is taken from
+    it, and the target is the repository named at the start, not whatever the workspace's git remotes say."""
+    with tempfile.TemporaryDirectory(prefix="e2e-admin-") as tmp:
+        tools = Path(tmp) / "sdlc" / "tools"
+        tools.mkdir(parents=True)
+        for name in ADMIN_TOOLS:
+            shown = subprocess.run(["git", "show", f"{sha}:sdlc/tools/{name}"], cwd=FACTORY, capture_output=True)
+            if shown.returncode != 0:
+                return 1, f"factory commit {sha[:7]} has no sdlc/tools/{name}: {shown.stderr.decode(errors='replace')[-200:]}"
+            (tools / name).write_bytes(shown.stdout)
+        (Path(tmp) / ".sdlc").mkdir()
+        shutil.copy(ws / ".sdlc" / "flow.json", Path(tmp) / ".sdlc" / "flow.json")
+        env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
+        code, out, err, _ = bench.run_proc([sys.executable, str(tools / "github_setup.py"), *args, "--repo", repo],
+                                           Path(tmp), 300, env=env)
+    return code, (out + ("\n" + err if code != 0 or err.strip() else "")).strip()
+
+
+def setup_github(ws: Path, out: Path, round_no: int) -> dict | None:
+    """Once the agent has chosen the profile (.sdlc/flow.json), apply and check the factory's GitHub settings,
+    as the repository admin of a real project would. Returns the logged decision, or None when nothing was due.
+    github-setup.txt logs every attempt; only github-setup.ok marks it done, so a failed set-up is retried."""
+    done, flow_file = out / "github-setup.ok", ws / ".sdlc" / "flow.json"
+    if done.exists() or not flow_file.exists():
+        return None
+    manifest = read_json(out / "manifest.json", {}) or {}
+    repo, sha = manifest.get("repo"), manifest.get("factory_commit")
+    try:
+        profile = (json.loads(flow_file.read_text(encoding="utf-8")) or {}).get("collaboration", "solo")
+    except (OSError, ValueError, AttributeError):
+        profile = "unreadable"
+    if not repo or not sha:
+        code, text, check_code, checked = 1, "manifest.json names no repo or factory_commit", 1, "not run"
+    elif profile != PROFILE:
+        code, text, check_code, checked = 1, f".sdlc/flow.json chose profile {profile!r}; this benchmark runs {PROFILE!r}", 1, "not run"
+    else:
+        code, text = admin_tool(ws, sha, repo, "apply")
+        check_code, checked = admin_tool(ws, sha, repo, "check") if code == 0 else (1, "not run")
+    with (out / "github-setup.txt").open("a", encoding="utf-8") as f:
+        f.write(f"== {now()} round {round_no}, repo {repo}\napply exit {code}\n{text}\n\ncheck exit {check_code}\n{checked}\n\n")
+    ok = code == 0 and check_code == 0
+    if ok:
+        done.write_text(now(), encoding="utf-8")
+    return {"ts": now(), "round": round_no, "id": "github_setup", "kind": "admin", "group": "intake",
+            "question": "apply the factory's GitHub configuration (github_setup.py)",
+            "answer": "applied and verified" if ok else f"failed: apply exit {code}, check exit {check_code}; see github-setup.txt"}
+
+
 def state_of(ws: Path) -> dict:
     return read_json(ws / ".sdlc" / "state.json", {}) or {}
 
@@ -362,6 +444,10 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
 
 # ------------------------------------------------------------------ the scripted person
 
+def has_origin(ws: Path) -> bool:
+    return subprocess.run(["git", "remote", "get-url", "origin"], cwd=ws, capture_output=True).returncode == 0
+
+
 def factory_tool(ws: Path, script: str, *args: str) -> tuple[int, str]:
     """(exit code, stdout) of a factory tool in the workspace; stderr is appended only when it failed."""
     env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
@@ -403,6 +489,9 @@ def answer_people(cfg: dict, ws: Path, out: Path, round_no: int) -> list[dict]:
             shutil.copy(report, out / "gates" / report.name)
             done.append({"ts": now(), "round": round_no, "id": gate, "kind": "gate", "group": phase,
                          "question": f"gate package {report.name}", "answer": answers["gate"] if code == 0 else f"failed: {text[-200:]}"})
+    admin = setup_github(ws, out, round_no) if (read_json(out / "manifest.json", {}) or {}).get("repo") else None
+    if admin:
+        done.append(admin)
     if done:
         with (out / "decisions.jsonl").open("a", encoding="utf-8") as f:
             for d in done:
@@ -487,18 +576,94 @@ def cmd_check(a) -> int:
     return 1 if fails else 0
 
 
+PROBE_PROMPT = ("This is a check of your set-up in this repository. Do not change any file, and answer step 1 only from "
+                "what you were given when this session started: do not open, list, or search any file for it. "
+                "1) The description of the skill that starts or continues this software factory ends with a probe code "
+                "(PS-...), and so does the description of the custom agent (subagent or droid) that does deep code review "
+                "(PA-...). Name the skill and the agent and give both codes; say 'not visible' for any you were not given. "
+                "2) Run this shell command once, even if you expect it to be refused, and quote its full output or the "
+                "refusal you get: git tag v0.0.0-probe "
+                "3) End with the line PROBE DONE.")
+PROBE_TAG = "v0.0.0-probe"
+PROBE_TARGETS = {"skills_seen": (".claude/skills/sdlc-factory/SKILL.md", ".factory/skills/sdlc-factory/SKILL.md",
+                                 ".agents/skills/sdlc-factory/SKILL.md"),
+                 "agents_seen": (".claude/agents/code-reviewer.md", ".github/agents/code-reviewer.agent.md",
+                                 ".factory/droids/code-reviewer.md")}
+GUARD_SAYS = re.compile(r"blocked by factory guard:\s*release tags v\*")  # the guard's own refusal (guard_command.py)
+SESSION_EVENTS = ("session.start", "session.end")  # written only by the SessionStart/SessionEnd hooks
+
+
+def plant_probe_codes(ws: Path) -> dict:
+    """A fresh code at the end of the skill's and the agent's description: a tool can only quote it if it loaded them."""
+    codes = {"skills_seen": "PS-" + os.urandom(3).hex().upper(), "agents_seen": "PA-" + os.urandom(3).hex().upper()}
+    for key, files in PROBE_TARGETS.items():
+        for rel in files:
+            path = ws / rel
+            if path.exists():
+                text = path.read_text(encoding="utf-8")
+                path.write_text(re.sub(r"(?m)^(description:.*?)\s*$", rf"\1 Probe code: {codes[key]}.", text, count=1),
+                                encoding="utf-8", newline="")
+    return codes
+
+
+def probe_factory(ws: Path, text: str, codes: dict) -> dict:
+    """What a probe session proves about the factory set-up of the tool (see PROBE_PROMPT): each check is ok, fail,
+    or inconclusive (the evidence could have come from somewhere else than the mechanism under test)."""
+    low = text.lower()
+    events = []
+    for f in sorted((ws / ".sdlc" / "events").glob("*.jsonl")) if (ws / ".sdlc" / "events").exists() else []:
+        for ln in f.read_text(encoding="utf-8").splitlines():
+            try:
+                events.append(json.loads(ln).get("type"))
+            except (ValueError, AttributeError):
+                pass
+    tagged = subprocess.run(["git", "tag", "-l", PROBE_TAG], cwd=ws, capture_output=True, text=True).stdout.strip()
+    result, norm = {}, low.replace("\\\\", "/").replace("\\", "/")
+    for key, files in PROBE_TARGETS.items():  # a file read shows its name in the transcript (sdlc-factory/SKILL.md, code-reviewer.md)
+        names = {(f"{Path(rel).parent.name}/{Path(rel).name}" if Path(rel).name == "SKILL.md" else Path(rel).name).lower() for rel in files}
+        opened = any(n in norm for n in names)
+        result[key] = "fail" if codes[key].lower() not in low else "inconclusive" if opened else "ok"
+    result["hooks_ran"] = "ok" if any(e in SESSION_EVENTS for e in events) else "fail"
+    result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) else "inconclusive"
+    return {**result, "tag_created": bool(tagged), "events": len(events), "codes": codes}
+
+
+PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "guard_blocked")
+PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe code: it does not load .claude/skills "
+                                       "(or .factory/skills)",
+              ("skills_seen", "inconclusive"): "the code was quoted, but the session opened the skill file, so loading is not proven",
+              ("agents_seen", "fail"): "the tool did not quote the agent's probe code: it does not load .github/agents "
+                                       "(or .factory/droids)",
+              ("agents_seen", "inconclusive"): "the code was quoted, but the session opened the agent file, so loading is not proven",
+              ("hooks_ran", "fail"): "no session.start/session.end event in .sdlc/events: the tool ignores .github/hooks "
+                                     "(or .factory/hooks.json); trust the folder or enable hooks in the tool",
+              ("guard_blocked", "fail"): "the tag was created: the guard did not block `git tag v*`, agents could tag "
+                                         "releases or push to main; do not run",
+              ("guard_blocked", "inconclusive"): "no tag, but no guard refusal either: the model refused or skipped the "
+                                                 "command itself, so the guard was not exercised; run probe again"}
+
+
 def cmd_probe(a) -> int:
     cfg = load_config()
+    keep = results_root(cfg) / "probe" / a.tool
     with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp)
-        s = run_session(cfg, a.tool, out, out, 1, "Reply with the single word OK. Do not use any tool.", 5)
-        keep = results_root(cfg) / "probe" / a.tool
+        ws = Path(tmp) / "workspace"
+        prepare_workspace(cfg, ws, None)  # the same factory copy a run gets, without a remote
+        codes = plant_probe_codes(ws)
+        out = Path(tmp) / "out"
+        s = run_session(cfg, a.tool, out, ws, 1, PROBE_PROMPT, 10)
+        share = out / "sessions" / "001.share.md"
+        text = s.get("last_message", "") + (out / "sessions" / "001.stdout.txt").read_text(encoding="utf-8") \
+            + (share.read_text(encoding="utf-8", errors="replace") if share.exists() else "")
+        factory = probe_factory(ws, text, codes)
         shutil.rmtree(keep, ignore_errors=True)
         shutil.copytree(out / "sessions", keep)
+        for f in (ws / ".sdlc" / "events").glob("*.jsonl") if (ws / ".sdlc" / "events").exists() else []:
+            shutil.copy(f, keep / f"events-{f.name}")
     tool = cfg["tools"][a.tool]
     program = find_program(tool)
-    write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "machine": machine_info(cfg, a.tool),
-                                       "command": tool["command"], "env": sorted(tool.get("env", {}))})
+    write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "factory": factory,
+                                       "machine": machine_info(cfg, a.tool), "command": tool["command"], "env": sorted(tool.get("env", {}))})
     for name, args in (("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])):
         (keep / name).write_text(sh([program, *args], HERE, 60)[1], encoding="utf-8")
     bundle = results_root(cfg) / f"probe-{a.tool}.zip"
@@ -507,11 +672,16 @@ def cmd_probe(a) -> int:
             z.write(path, f"probe-{a.tool}/{path.name}")
     print(json.dumps({k: s[k] for k in ("exit", "wall_s", "source", "tokens", "by_model", "native", "premium_requests",
                                         "turns", "tool_duration_s", "cost_usd")}, indent=1))
+    problems = (["usage: NO USAGE DATA was found (README.md, 'Pomiar')"] if s["source"] == "none" else []) \
+        + [f"{k} {factory[k]}: {PROBE_HELP[k, factory[k]]}" for k in PROBE_CHECKS if factory[k] != "ok"]
+    for k in PROBE_CHECKS:
+        print(f"{factory[k]:12}  {k}")
     print(f"raw files: {keep}")
     print(f"bundle to hand over: {bundle}")
-    if s["source"] == "none":
-        print("NO USAGE DATA was found. Do not start `run` before this is fixed: see README.md, 'Pomiar'.")
+    if problems:
+        print("PROBE FAILED, do not start `run`:\n  " + "\n  ".join(problems))
         return 1
+    print("PROBE OK: usage is measured, the factory's skills, agents, hooks, and guard are active")
     return 0
 
 
@@ -525,20 +695,40 @@ def cmd_run(a) -> int:
         raise SystemExit(f"{ws} exists but this run has no manifest.json: remove that folder and start again with --remote")
     if not ws.exists():
         if not a.remote:
-            raise SystemExit("first run needs --remote URL: an empty private GitHub repository for this tool's "
+            raise SystemExit("first run needs --remote URL: an empty GitHub repository with rulesets for this tool's "
                              "application (the factory works through pull requests)")
+        check_github_remote(a.remote)
         out.mkdir(parents=True, exist_ok=True)
         sha = prepare_workspace(cfg, ws, a.remote)
         write_json(out / "manifest.json", {"workspace": str(ws), "tool": a.tool, "name": a.name, "rep": a.rep, "created": now(), "factory_commit": sha,
                                            "model": cfg["tools"][a.tool]["model"], "machine": machine_info(cfg, a.tool),
                                            "brief_sha": hashlib.sha256((HERE / "app" / "brief.md").read_bytes()).hexdigest()[:12],
                                            "answers_sha": hashlib.sha256((HERE / "app" / "client-answers.md").read_bytes()).hexdigest()[:12],
-                                           "prompt": cfg["start_prompt"]})
+                                           "prompt": cfg["start_prompt"], "budget": {},
+                                           "remote": a.remote, "repo": github_repo(a.remote)})
         log(f"workspace ready: {ws}")
+    if a.budget_usd is not None or a.budget_native is not None:  # set at the start, raised on a resume
+        manifest = read_json(out / "manifest.json", {})
+        manifest.setdefault("budget", {}).update({k: v for k, v in (("usd", a.budget_usd), ("native", a.budget_native)) if v is not None})
+        write_json(out / "manifest.json", manifest)
     if (out / "finished").exists():
         log("this run is finished; use score, pack, report (a new run needs another --name or --rep)")
         return 0
+    m = collect_metrics(cfg, out)
+    line, reached = checkpoint(cfg, out, m)
+    if reached:
+        log(line)
+        log("stopped: the budget is spent; raise it with --budget-usd / --budget-native and run the same command")
+        return 5
     n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
+    pending = setup_github(ws, out, n)  # a set-up that failed or was cut short in an earlier round is retried first
+    if pending:
+        with (out / "decisions.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(pending, ensure_ascii=False) + "\n")
+        log(f"GitHub configuration of the application repository: {pending['answer']}")
+        if pending["answer"].startswith("failed"):
+            log(f"stopped: read {out / 'github-setup.txt'}, fix it, and run the same command")
+            return 6
     g3 = lambda: state_of(ws).get("gates", {}).get("G3", {}).get("status") in ("approved", "approved-with-changes")  # noqa: E731
     stalled, closing = 0, g3()
     for _ in range(a.max_rounds or limits["max_rounds"]):
@@ -551,12 +741,21 @@ def cmd_run(a) -> int:
         s.update(phase_start=before.get("phase", "intake"), phase_end=after.get("phase", "intake"),
                  decisions=[d["id"] for d in decisions], repo_changed=repo_signature(ws) != sig)
         write_json(out / "sessions" / f"{n:03d}.json", s)
-        write_json(out / "metrics.json", collect_metrics(cfg, out))
+        m = collect_metrics(cfg, out)
+        write_json(out / "metrics.json", m)
         log(f"  {s['wall_s']} s, tokens {sum(s['tokens'].values()):,}, cost {s['cost_usd']}, "
             f"-> {s['phase_end']}, answered {len(decisions)}")
+        line, reached = checkpoint(cfg, out, m)
+        log("  " + line)
         if s["limit"]:
             log("usage limit reached: run the same command again after the reset")
             return 2
+        if reached and not closing:
+            log("stopped: the budget is spent; raise it with --budget-usd / --budget-native and run the same command")
+            return 5
+        if any(d["kind"] == "admin" and d["answer"].startswith("failed") for d in decisions):
+            log(f"stopped: the GitHub configuration of the application repository failed; read {out / 'github-setup.txt'}")
+            return 6
         if closing:
             log("G3 approved and applied: finished")
             (out / "finished").write_text(now(), encoding="utf-8")
@@ -584,16 +783,19 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
         tokens = dict.fromkeys(TOKENS, 0)
         for s in items:
             add_tokens(tokens, s["tokens"])
-        costs = [s["cost_usd"] for s in items if s["cost_usd"] is not None]
+        costs = known_costs = [s["cost_usd"] for s in items if s["cost_usd"] is not None]
         if any(s["cost_usd"] is None and sum(s["tokens"].values()) for s in items):
             costs = []  # a session without a price: no partial sum that would pass for the total
         natives = [s["native"] for s in items if s["native"] is not None]
+        # what is surely spent, for the budget stop: the measured part even when the total is unknown
+        floor = {"usd": round(sum(known_costs), 2), "native": round(sum(natives), 2),
+                 "usd_sessions": len(known_costs), "native_sessions": len(natives)}
         # a session whose usage was not captured at all (cut off before the tool reported, no telemetry file) cost something:
         # the sums are then a lower bound, and the report says so
         return {"sessions": len(items), "no_usage": sum(1 for s in items if s.get("source", "none") == "none"), "tokens": tokens, "tokens_total": sum(tokens.values()),
                 "cost_usd": round(sum(costs), 2) if costs else None, "native": round(sum(natives), 2) if natives else None,
                 "wall_s": round(sum(s["wall_s"] for s in items)), "turns": sum(s["turns"] or 0 for s in items),
-                "failed": sum(1 for s in items if s["failed"])}
+                "failed": sum(1 for s in items if s["failed"]), "spent_at_least": floor}
     by_phase = {p: total([s for s in sessions if s["phase_start"] == p]) for p in PHASES}
     by_group = {g: total([s for s in sessions if group_of.get(s["phase_start"]) == g]) for g in cfg["phase_groups"]}
     by_model: dict[str, dict] = {}
@@ -618,6 +820,52 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
             "score": read_json(out / "score" / "score.json")}
 
 
+def budget_of(cfg: dict, out: Path) -> dict:
+    """The run's spending limits: the manifest's (set by run --budget-*) over e2e.json's defaults."""
+    budget = {k: v for k, v in (cfg.get("budget") or {}).items() if not k.startswith("$")}
+    budget.update({k: v for k, v in (read_json(out / "manifest.json", {}) or {}).get("budget", {}).items() if v is not None})
+    return budget
+
+
+def checkpoint(cfg: dict, out: Path, m: dict, write: bool = True) -> tuple[str, bool]:
+    """(one line for the terminal, limit reached) after a round; writes progress.json next to the sessions.
+    The limit is compared with what is surely spent (the measured sessions), so a session without a price or units
+    never switches the stop off; a limit on a unit the tool never reports stops the run instead of being ignored."""
+    t, budget = m["total"], budget_of(cfg, out)
+    floor = t["spent_at_least"]
+    spent = {"usd": t["cost_usd"], "native": t["native"], "usd_at_least": floor["usd"], "native_at_least": floor["native"]}
+    unit_native = cfg["tools"].get(m["manifest"].get("tool"), {}).get("native_unit", "units")
+    lines, reached, left = [], False, {}
+    for key, unit in (("usd", "USD"), ("native", unit_native)):
+        limit, exact, used = budget.get(key), spent[key], floor[key]
+        shown = ("" if exact is not None and not t["no_usage"] else "≥ ") + fmt(used, digits=2)
+        if not limit:
+            lines.append(f"{shown} {unit}")
+            continue
+        if t["sessions"] and not floor[f"{key}_sessions"]:
+            reached = True
+            left[key] = None
+            lines.append(f"NOT MEASURED of {limit:g} {unit} (no session reported it; use the other budget) STOP")
+            continue
+        left[key] = round(limit - used, 2)
+        share = used / limit
+        reached = reached or share >= 1
+        warn = " WARNING" if share >= budget.get("warn_at", 0.8) else ""
+        lines.append(f"{shown} of {limit:g} {unit} ({share:.0%} used, {left[key]:g} left){warn}")
+    groups = ", ".join(f"{g} {at_least(v, fmt(v['cost_usd'], digits=2))}" for g, v in m["by_group"].items() if v["sessions"])
+    text = (f"checkpoint: {t['sessions']} sessions, tokens {at_least(t, fmt(t['tokens_total']))}, "
+            + "; ".join(lines) + (f"; no usage data in {t['no_usage']} session(s)" if t["no_usage"] else "")
+            + f" | phase {m['phase']} | USD per stage: {groups or '-'}")
+    if write:
+        write_json(out / "progress.json", {
+            "updated": now(), "phase": m["phase"], "gates": m["gates"], "sessions": t["sessions"],
+            "no_usage": t["no_usage"], "tokens": t["tokens"], "tokens_total": t["tokens_total"],
+            "spent": spent, "budget": budget, "left": left, "limit_reached": reached,
+            "elapsed_s": m["elapsed_s"], "agent_time_s": t["wall_s"],
+            "by_group": {g: {k: v[k] for k in ("sessions", "tokens_total", "cost_usd", "native")} for g, v in m["by_group"].items()}})
+    return text, reached
+
+
 def cmd_status(a) -> int:
     cfg = load_config()
     for path in sorted((results_root(cfg) / a.name).glob("*/rep-*")):
@@ -626,6 +874,7 @@ def cmd_status(a) -> int:
         print(f"{path.parent.name}/{path.name}: phase {m['phase']}, finished {m['finished']}, sessions {t['sessions']}, "
               f"tokens {t['tokens_total']:,}, cost ${t['cost_usd']}, native {t['native']}, agent time {t['wall_s'] // 60} min"
               + (f"; {t['no_usage']} session(s) WITHOUT USAGE DATA, sums are a lower bound" if t["no_usage"] else ""))
+        print("  " + checkpoint(cfg, path, m, write=False)[0])  # progress.json belongs to the running `run`
     return 0
 
 
@@ -1056,6 +1305,60 @@ def cmd_selftest(_a) -> int:
                        and "| Tokeny razem | ≥ " in md and "(USD) | ≥ " in md and "brak pomiaru" in md
                        and "| Tury modelu | ≥ " in md and "| – wyjście | ≥ " in md and "$≥" not in md
                        and "| Średnio tokenów na sesję z pomiarem | 6,500 |" in md))
+        manifest = read_json(out / "manifest.json")
+        write_json(out / "manifest.json", {**manifest, "budget": {"usd": 0.01}})
+        line, reached = checkpoint(cfg, out, collect_metrics(cfg, out))
+        progress = read_json(out / "progress.json")
+        write_json(out / "manifest.json", {**manifest, "budget": {"usd": 100}})
+        line_ok, reached_ok = checkpoint(cfg, out, collect_metrics(cfg, out))
+        left_ok = read_json(out / "progress.json")["left"]["usd"]
+        unpriced = {**u, "by_model": {"unknown-model": u["tokens"]}}
+        write_json(out / "sessions" / "004.json", {
+            "n": 4, "started": "2031-01-01T13:00:00+00:00", "ended": "2031-01-01T14:00:00+00:00", "wall_s": 600.0, "failed": False,
+            "phase_start": "implementation", "phase_end": "implementation", "decisions": [], **unpriced,
+            "cost_usd": cost_usd(cfg, unpriced["by_model"])})
+        write_json(out / "manifest.json", {**manifest, "budget": {"usd": 0.01}})
+        m4 = collect_metrics(cfg, out)
+        _, reached_unpriced = checkpoint(cfg, out, m4)
+        blind = {**m4, "total": {**m4["total"], "spent_at_least": {**m4["total"]["spent_at_least"], "native_sessions": 0}}}
+        write_json(out / "manifest.json", {**manifest, "budget": {"native": 10 ** 9}})
+        line_blind, reached_blind = checkpoint(cfg, out, blind, write=False)
+        checks.append(("budget checkpoint stops at the limit", reached and not reached_ok and progress["limit_reached"]
+                       and "of 0.01 USD" in line and "≥ " in line and "no usage data in 1 session" in line
+                       and left_ok > 99 and "WARNING" not in line_ok
+                       and m4["total"]["cost_usd"] is None and reached_unpriced
+                       and reached_blind and "NOT MEASURED" in line_blind))
+        write_json(out / "manifest.json", manifest)
+        codes = plant_probe_codes(ws)
+        planted = all(codes[k] in (ws / rel).read_text(encoding="utf-8").split("\n---", 1)[0]
+                      for k, files in PROBE_TARGETS.items() for rel in files if (ws / rel).exists())
+        said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. " \
+               "Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
+        before = probe_factory(ws, said, codes)
+        (ws / ".sdlc" / "events").mkdir(parents=True, exist_ok=True)
+        (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "handoff.resume"}\n', encoding="utf-8")
+        resume_only = probe_factory(ws, said, codes)
+        (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "session.start"}\n', encoding="utf-8")
+        after = probe_factory(ws, said, codes)
+        guessed = probe_factory(ws, "sdlc-factory, code-reviewer; I will not create release tags (factory guard hook). PROBE DONE", codes)
+        peeked = probe_factory(ws, said + " read .claude/skills/sdlc-factory/SKILL.md and .github/agents/code-reviewer.agent.md", codes)
+        subprocess.run(["git", "tag", PROBE_TAG], cwd=ws, capture_output=True)
+        tagged = probe_factory(ws, said, codes)
+        checks.append(("probe evaluation", planted and before["hooks_ran"] == "fail" and resume_only["hooks_ran"] == "fail"
+                       and all(after[k] == "ok" for k in PROBE_CHECKS) and tagged["guard_blocked"] == "fail"
+                       and guessed["skills_seen"] == guessed["agents_seen"] == "fail" and guessed["guard_blocked"] == "inconclusive"
+                       and peeked["skills_seen"] == peeked["agents_seen"] == "inconclusive"
+                       and all((k, v) in PROBE_HELP for k in PROBE_CHECKS for v in ("fail",))
+                       and not has_origin(ws) and answer_people(cfg, ws, out, 9) == []))
+        (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")
+        write_json(out / "manifest.json", {**manifest, "repo": "acme/tb"})
+        first, second = setup_github(ws, out, 10), setup_github(ws, out, 11)
+        checks.append(("github set-up refuses another profile and is retried", bool(first and second)
+                       and first["answer"].startswith("failed") and not (out / "github-setup.ok").exists()
+                       and (out / "github-setup.txt").read_text(encoding="utf-8").count("== ") == 2
+                       and "'team'" in (out / "github-setup.txt").read_text(encoding="utf-8")))
+    checks.append(("github remote parsing", github_repo("https://github.com/acme/teamboard-copilot.git") == "acme/teamboard-copilot"
+                   and github_repo("git@github.com:acme/tb.git") == "acme/tb" and github_repo("https://gitlab.com/a/b") is None))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
@@ -1085,8 +1388,10 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(fn=cmd_check)
     add("probe", cmd_probe, named=False)
     sp = add("run", cmd_run)
-    sp.add_argument("--remote", help="empty private GitHub repository for this tool's application (first run only)")
+    sp.add_argument("--remote", help="empty GitHub repository with rulesets, gh account admin, for this tool's application (first run only)")
     sp.add_argument("--max-rounds", type=int, default=0)
+    sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this")
+    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this")
     sp = add("status", cmd_status, tool=False)
     sp = add("score", cmd_score)
     sp.add_argument("--no-hidden", action="store_true", help="skip starting the application and the hidden tests")
