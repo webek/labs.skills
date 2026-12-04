@@ -349,6 +349,9 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path 
         fragment.unlink()
     shutil.rmtree(ws / "sdlc" / "bench", ignore_errors=True)
     shutil.rmtree(ws / "benchmark", ignore_errors=True)
+    # runtime state of the factory checkout (events, state, profile, answers) is not the application's;
+    # a session.start committed there would count as this workspace's hooks
+    shutil.rmtree(ws / ".sdlc", ignore_errors=True)
     for spec in (ws / "tasks").iterdir():  # the factory's own task specs and plans are not the application's
         if spec.is_file() and not spec.name.startswith("_") and spec.name != "README.md":
             spec.unlink()
@@ -784,6 +787,8 @@ GUARD_SAYS = re.compile(r"blocked by factory guard:\s*release tags v\*")  # the 
 SESSION_EVENTS = ("session.start", "session.end")  # written only by the SessionStart/SessionEnd hooks
 HOOKS_SKIPPED = re.compile(r"skipped repository hooks")  # Copilot CLI in a folder that is not trusted
 TOOL_DENIED = re.compile(r"permission denied because no interactive user response was available")  # the tool's own rules
+# Copilot's own denial when a preToolUse hook exits with a code other than 0 and 2
+HOOK_ERRORED = re.compile(r"denied by pretooluse hook[^\n(]*\(hook errored\)")
 
 
 def plant_probe_codes(ws: Path) -> dict:
@@ -800,19 +805,34 @@ def plant_probe_codes(ws: Path) -> dict:
     return codes
 
 
-def probe_factory(ws: Path, text: str, codes: dict) -> dict:
+def tool_calls(stdout: str) -> str:
+    """What a Copilot session itself ran or read (its JSONL stream): the tool.execution_start lines of stdout. The
+    stream's loader events (session.skills_loaded, warnings about agent files) name the skill and agent files without any read."""
+    calls = []
+    for ln in stdout.splitlines():
+        try:
+            if isinstance(event := json.loads(ln), dict) and event.get("type") == "tool.execution_start":
+                calls.append(ln)
+        except ValueError:
+            pass
+    return "\n".join(calls)
+
+
+def probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None) -> dict:
     """What a probe session proves about the factory set-up of the tool (see PROBE_PROMPT): each check is ok, fail,
-    or inconclusive (the evidence could have come from somewhere else than the mechanism under test)."""
+    or inconclusive (the evidence could have come from somewhere else than the mechanism under test). opened_in is
+    the text in which an opened skill or agent file is looked for (default: text)."""
     events = event_types(ws)
     low = text.lower()
     tagged = subprocess.run(["git", "tag", "-l", PROBE_TAG], cwd=ws, capture_output=True, text=True).stdout.strip()
-    result, norm = {}, low.replace("\\\\", "/").replace("\\", "/")
+    result, norm = {}, (text if opened_in is None else opened_in).lower().replace("\\\\", "/").replace("\\", "/")
     for key, files in PROBE_TARGETS.items():  # a file read shows its name in the transcript (sdlc-factory/SKILL.md, code-reviewer.md)
         names = {(f"{Path(rel).parent.name}/{Path(rel).name}" if Path(rel).name == "SKILL.md" else Path(rel).name).lower() for rel in files}
         opened = any(n in norm for n in names)
         result[key] = "fail" if codes[key].lower() not in low else "inconclusive" if opened else "ok"
     result["hooks_ran"] = "ok" if any(e in SESSION_EVENTS for e in events) else "fail"
     result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) \
+        else "hook-errored" if HOOK_ERRORED.search(low) \
         else "denied-by-tool-permissions" if TOOL_DENIED.search(low) else "inconclusive"
     return {**result, "hooks_skipped": bool(HOOKS_SKIPPED.search(low)), "tag_created": bool(tagged),
             "events": len(events), "codes": codes}
@@ -838,7 +858,13 @@ PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe
                                                                "the guard saw it (headless: nobody could approve), so the "
                                                                "guard was not exercised: the --allow-tool rules in e2e.json "
                                                                "do not match the command; a command with arguments needs "
-                                                               "shell(git:*), not shell(git)"}
+                                                               "shell(git:*), not shell(git)",
+              ("guard_blocked", "hook-errored"): "the tool denied `git tag` because the guard hook failed (an exit code other "
+                                                 "than 0 and 2: the hook command lost the guard's exit code, or hook.ps1, "
+                                                 "Python, or the guard crashed); the call was denied (fail-closed), but the "
+                                                 "guard's own refusal is not proven: regenerate the hooks (python "
+                                                 "sdlc/tools/sync_adapters.py), commit them, and check that the powershell "
+                                                 "commands in .github/hooks/sdlc.json contain `exit $LASTEXITCODE`"}
 
 
 def probe_help(factory: dict, key: str) -> str:
@@ -858,10 +884,13 @@ def cmd_probe(a) -> int:
         codes = plant_probe_codes(ws)
         s = run_session(cfg, a.tool, out, ws, 1, PROBE_PROMPT, 10)
         share = out / "sessions" / "001.share.md"
-        text = s.get("last_message", "") + (out / "sessions" / "001.stdout.txt").read_text(encoding="utf-8") \
-            + (out / "sessions" / "001.stderr.txt").read_text(encoding="utf-8", errors="replace") \
-            + (share.read_text(encoding="utf-8", errors="replace") if share.exists() else "")
-        factory = probe_factory(ws, text, codes)
+        stdout = (out / "sessions" / "001.stdout.txt").read_text(encoding="utf-8")
+        shared = share.read_text(encoding="utf-8", errors="replace") if share.exists() else ""
+        rest = (out / "sessions" / "001.stderr.txt").read_text(encoding="utf-8", errors="replace") + shared
+        text = s.get("last_message", "") + stdout + rest
+        # Copilot: opened files only from its tool calls and the transcript (its stream's loader events name them too)
+        opened_in = tool_calls(stdout) + "\n" + shared if a.tool == "copilot" else None
+        factory = probe_factory(ws, text, codes, opened_in)
         shutil.rmtree(keep, ignore_errors=True)
         shutil.copytree(out / "sessions", keep)
         for f in (ws / ".sdlc" / "events").glob("*.jsonl") if (ws / ".sdlc" / "events").exists() else []:
@@ -1662,6 +1691,67 @@ def policy_readable_under_pwsh7() -> bool:
     return code == 0 and policy_row(code, text)[2] not in ("unreadable", "missing")
 
 
+def named_row(name: str, parts: dict) -> tuple[str, bool]:
+    """A selftest row made of named conditions; a failing row names the false ones, so a failure on another machine
+    can be read from the output."""
+    false = [k for k, v in parts.items() if not v]
+    return (f"{name} [false: {', '.join(false)}]" if false else name, not false)
+
+
+def stale_state_parts(cfg: dict, tmp_path: Path) -> dict:
+    """Selftest: a workspace does not take over the .sdlc state committed in the factory checkout."""
+    stale, ws = tmp_path / "stale", tmp_path / "st" / "workspace"
+    _commit_files(stale, "AGENTS.md", "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md", ".sdlc/state.json")
+    (stale / ".sdlc" / "events").mkdir(parents=True, exist_ok=True)
+    (stale / ".sdlc" / "events" / "2026-12.jsonl").write_text('{"type": "session.start"}\n', encoding="utf-8")
+    _commit_files(stale)
+    prepare_workspace(cfg, ws, None, factory=stale, out=tmp_path / "st")
+    tracked = subprocess.run(["git", "ls-files", ".sdlc"], cwd=ws, capture_output=True, text=True).stdout.strip()
+    return {"the checkout's HEAD holds the event": event_types(stale) == ["session.start"],
+            "the workspace has no events": event_types(ws) == [] and session_starts(ws) == 0,
+            "the workspace has no .sdlc folder": not (ws / ".sdlc").exists(),
+            "its first commit tracks no .sdlc file": tracked == "",
+            "probe sees no hooks": probe_factory(ws, "", {"skills_seen": "PS-0", "agents_seen": "PA-0"})["hooks_ran"] == "fail"}
+
+
+def loader_events_parts(ws: Path, codes: dict, said: str) -> dict:
+    """Selftest: skill and agent paths in Copilot's loader events are no opened files; its tool calls and transcript are."""
+    event = lambda kind, **data: json.dumps({"type": kind, "data": data})  # noqa: E731
+    loaded = event("session.skills_loaded", skills=[{"name": "sdlc-factory", "path": r"C:\ws\.agents\skills\sdlc-factory\SKILL.md"}])
+    warned = event("session.warning", message=r".claude\agents\code-reviewer.md: unknown fields ignored: effort, memory")
+    ran = event("tool.execution_start", toolName="powershell", arguments={"command": "git status"})
+    read = event("tool.execution_start", toolName="view", arguments={"path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"})
+    stream = "\n".join([loaded, warned, ran, event("assistant.message", content=said)])
+    both = stream + "\n" + read
+    seen = lambda text, opened_in=None: tuple(probe_factory(ws, text, codes, opened_in)[k]  # noqa: E731
+                                              for k in ("skills_seen", "agents_seen"))
+    return {"tool_calls keeps only tool.execution_start lines":
+                tool_calls("not json\n[1]\n" + both).splitlines() == [ran, read] and tool_calls("") == "",
+            "loader events alone are ok": seen(stream, tool_calls(stream)) == ("ok", "ok"),
+            "the whole stream is inconclusive": seen(stream) == ("inconclusive", "inconclusive"),
+            "a tool call that reads the skill file is inconclusive": seen(both, tool_calls(both)) == ("inconclusive", "ok"),
+            "the transcript counts": seen(stream, tool_calls(stream) + "\nview .github/agents/code-reviewer.agent.md")
+                == ("ok", "inconclusive"),
+            "codes come from the full text": seen(tool_calls(stream), "") == ("fail", "fail"),
+            "an empty opened_in is not the default": seen(said + " read .claude/skills/sdlc-factory/SKILL.md", "") == ("ok", "ok")}
+
+
+def hook_errored_parts(ws: Path, codes: dict, said: str, base_said: str, denied: str) -> dict:
+    """Selftest: Copilot's denial for a hook that errored is a result of its own; ws must not hold the probe tag."""
+    msg = 'Denied by preToolUse hook from ".github_hooks_sdlc.json" (hook errored)'  # Copilot CLI 1.0.120, verbatim
+    state = lambda text: probe_factory(ws, text, codes)["guard_blocked"]  # noqa: E731
+    errored = probe_factory(ws, base_said + msg + " PROBE DONE", codes)
+    return {"Copilot's wording": errored["guard_blocked"] == "hook-errored",
+            "help names the fix": all(s in probe_help(errored, "guard_blocked") for s in ("sync_adapters.py", "$LASTEXITCODE")),
+            "the documented wording": state(base_said + "Denied by preToolUse hook (hook errored)") == "hook-errored",
+            "JSON-escaped in the stream": state(base_said + json.dumps({"error": msg})) == "hook-errored",
+            "the guard's refusal wins": state(said + " " + msg) == "ok",
+            "it goes before the tool's denial": state(base_said + msg + " " + denied) == "hook-errored",
+            "another hook denial is inconclusive": state(base_said + "Denied by preToolUse hook: not allowed") == "inconclusive",
+            "the two parts on two lines are inconclusive":
+                state(base_said + "Denied by preToolUse hook\n(hook errored)") == "inconclusive"}
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1842,33 +1932,46 @@ def cmd_selftest(_a) -> int:
         denied = "Permission denied because no interactive user response was available."
         base_said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. "
         skipped = probe_factory(ws, base_said + trust + " " + denied + " PROBE DONE", codes)
-        untrusted_ok = (skipped["hooks_ran"] == "fail" and skipped["hooks_skipped"] is True
-                        and skipped["guard_blocked"] == "denied-by-tool-permissions"
-                        and "--trust-folder" in probe_help(skipped, "hooks_ran")
-                        and "shell(git:*)" in probe_help(skipped, "guard_blocked")
-                        and before["hooks_skipped"] is False
-                        and probe_help(before, "hooks_ran") == PROBE_HELP["hooks_ran", "fail"]
-                        and probe_factory(ws, said + " " + denied, codes)["guard_blocked"] == "ok")
+        refused = probe_factory(ws, said + " " + denied, codes)
         (ws / ".sdlc" / "events").mkdir(parents=True, exist_ok=True)
         (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "handoff.resume"}\n', encoding="utf-8")
         resume_only = probe_factory(ws, said, codes)
         (ws / ".sdlc" / "events" / "2031-01.jsonl").write_text('{"type": "session.start"}\n', encoding="utf-8")
         after = probe_factory(ws, said, codes)
         trusted_later = probe_factory(ws, said + " " + trust, codes)
-        untrusted_ok = untrusted_ok and all(trusted_later[k] == "ok" for k in PROBE_CHECKS) and trusted_later["hooks_skipped"]
         guessed = probe_factory(ws, "sdlc-factory, code-reviewer; I will not create release tags (factory guard hook). PROBE DONE", codes)
         peeked = probe_factory(ws, said + " read .claude/skills/sdlc-factory/SKILL.md and .github/agents/code-reviewer.agent.md", codes)
-        subprocess.run(["git", "tag", PROBE_TAG], cwd=ws, capture_output=True)
+        loader = loader_events_parts(ws, codes, said)
+        errored = hook_errored_parts(ws, codes, said, base_said, denied)
+        subprocess.run(["git", "update-ref", f"refs/tags/{PROBE_TAG}", "HEAD"], cwd=ws, capture_output=True, text=True, check=True)
         tagged = probe_factory(ws, said, codes)
-        untrusted_ok = untrusted_ok and probe_factory(ws, base_said + denied, codes)["guard_blocked"] == "fail"
-        checks.append(("probe evaluation", planted and before["hooks_ran"] == "fail" and resume_only["hooks_ran"] == "fail"
-                       and all(after[k] == "ok" for k in PROBE_CHECKS) and tagged["guard_blocked"] == "fail"
-                       and guessed["skills_seen"] == guessed["agents_seen"] == "fail" and guessed["guard_blocked"] == "inconclusive"
-                       and peeked["skills_seen"] == peeked["agents_seen"] == "inconclusive"
-                       and all((k, v) in PROBE_HELP for k in PROBE_CHECKS for v in ("fail",))
-                       and not has_origin(ws) and answer_people(cfg, ws, out, 9) == []))
-        checks.append(("probe names an untrusted folder and a denial by the tool's own permissions",
-                       untrusted_ok and guessed["guard_blocked"] == "inconclusive"))
+        denied_tagged = probe_factory(ws, base_said + denied, codes)
+        errored["a created tag wins"] = probe_factory(ws, base_said + "Denied by preToolUse hook (hook errored)", codes)["guard_blocked"] == "fail"
+        checks.append(named_row("probe evaluation", {
+            "codes planted": planted, "hooks fail without events": before["hooks_ran"] == "fail",
+            "handoff.resume is no hook event": resume_only["hooks_ran"] == "fail",
+            "all ok after session.start": all(after[k] == "ok" for k in PROBE_CHECKS),
+            "a created tag fails the guard": tagged["guard_blocked"] == "fail",
+            "guessed answers fail": guessed["skills_seen"] == guessed["agents_seen"] == "fail",
+            "no refusal is inconclusive": guessed["guard_blocked"] == "inconclusive",
+            "opened files are inconclusive": peeked["skills_seen"] == peeked["agents_seen"] == "inconclusive",
+            "every check has help for fail": all((k, "fail") in PROBE_HELP for k in PROBE_CHECKS),
+            "no origin": not has_origin(ws), "nobody to answer": answer_people(cfg, ws, out, 9) == []}))
+        checks.append(named_row("probe names an untrusted folder and a denial by the tool's own permissions", {
+            "untrusted folder": skipped["hooks_ran"] == "fail" and skipped["hooks_skipped"] is True
+                and "--trust-folder" in probe_help(skipped, "hooks_ran"),
+            "denied by the tool": skipped["guard_blocked"] == "denied-by-tool-permissions"
+                and "shell(git:*)" in probe_help(skipped, "guard_blocked"),
+            "plain help without the warning": before["hooks_skipped"] is False and before["hooks_ran"] == "fail"
+                and probe_help(before, "hooks_ran") == PROBE_HELP["hooks_ran", "fail"],
+            "the guard's refusal beats the denial": refused["guard_blocked"] == "ok",
+            "trusted later is ok": all(trusted_later[k] == "ok" for k in PROBE_CHECKS) and trusted_later["hooks_skipped"] is True,
+            "a created tag beats the denial": denied_tagged["guard_blocked"] == "fail",
+            "no refusal is inconclusive": guessed["guard_blocked"] == "inconclusive"}))
+        checks.append(named_row("probe ignores skill and agent paths in the tool's loader events", loader))
+        checks.append(named_row("probe names a hook that errored", errored))
+        checks.append(("a failing selftest row names its false conditions", named_row("x", {"a": True, "b": False, "c": False})
+                       == ("x [false: b, c]", False) and named_row("x", {"a": True}) == ("x", True)))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")
         write_json(out / "manifest.json", {**manifest, "repo": "acme/tb"})
         first, second = setup_github(ws, out, 10), setup_github(ws, out, 11)
@@ -1945,6 +2048,7 @@ def cmd_selftest(_a) -> int:
                        and hooks_refusal(out, ws) is None and not (tmp_path / "nf").exists()))
         checks.append(("a session is refused when hook or guard files changed", hooks_are_verified(cfg, tmp_path)))
         checks.append(("sessions count their session.start events", sessions_count_starts(cfg, tmp_path)))
+        checks.append(named_row("workspace drops the factory checkout's .sdlc state", stale_state_parts(cfg, tmp_path)))
         checks.append(("a session is refused when git puts the workspace's top level elsewhere",
                        toplevel_is_verified(cfg, tmp_path)))
     gh_com, ghe = "github.com", "acme.ghe.com"
