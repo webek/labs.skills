@@ -5,7 +5,7 @@
       {
         "type": "command",
         "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" guard",
-        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1",
         "env": {
           "SDLC_PLATFORM": "copilot"
         },
@@ -17,7 +17,7 @@
       {
         "type": "command",
         "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" prompt",
-        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') prompt",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') prompt; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1",
         "env": {
           "SDLC_PLATFORM": "copilot"
         },
@@ -28,7 +28,7 @@
       {
         "type": "command",
         "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" stop",
-        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') stop",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') stop; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1",
         "env": {
           "SDLC_PLATFORM": "copilot"
         },
@@ -39,7 +39,7 @@
       {
         "type": "command",
         "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events",
-        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1",
         "env": {
           "SDLC_PLATFORM": "copilot"
         },
@@ -50,7 +50,7 @@
       {
         "type": "command",
         "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events",
-        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1",
         "env": {
           "SDLC_PLATFORM": "copilot"
         },
@@ -61,7 +61,7 @@
       {
         "type": "command",
         "bash": "sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events",
-        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events",
+        "powershell": "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') events; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1",
         "env": {
           "SDLC_PLATFORM": "copilot"
         },
