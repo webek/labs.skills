@@ -1,0 +1,312 @@
+# Bug fix of the factory's Copilot hook adapter (sdlc/tools/sync_adapters.py) and of its own end-to-end harness
+# benchmark (benchmark/), found on the owner's Copilot machine (Windows 11, Copilot CLI 1.0.120, Python 3.15,
+# pwsh 7.6.10) with `python benchmark/e2e.py probe --tool copilot` and `selftest`:
+#   1. the guard refused `git tag v0.0.0-probe`, but Copilot showed `Denied by preToolUse hook (hook errored)`;
+#   2. skills_seen and agents_seen came out inconclusive although the session opened no file;
+#   3. guard_blocked has no result of its own for that "hook errored" denial;
+#   4. the fresh workspace already held a session.start event, four hours older than the workspace: the factory
+#      checkout has .sdlc/events committed at HEAD and the copy took it over, which also fails two selftest rows.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch.
+# e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-333
+title: "Copilot probe: guard exit code and probe evidence"
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-333-copilot-probe-guard-exit
+base: main
+goal: The generated Copilot PowerShell hook command passes on the guard's exit code 2; probe workspaces start without the checkout's .sdlc state, judge opened files by tool calls, name an errored hook.
+
+context:
+  - path: sdlc/tools/sync_adapters.py
+    why: "factory_hook_command (96-113) is the model for the new function that goes directly below it; the Copilot entry with the powershell command to replace is 139-146 (line 142)"
+    lines: 94-146
+  - path: sdlc/tools/tests/test_tools.py
+    why: "SyncAdaptersTests.test_hooks_for_factory_and_copilot: the Copilot assertions end at 912; the new test follows this method. self.root is a temp copy of sdlc/ and .claude/, self.run_tool(tool) returns (exit, output)"
+    lines: 895-913
+  - path: benchmark/e2e.py
+    why: "prepare_workspace: git archive HEAD of the factory checkout (336-341), the folders it removes from the copy (348-351), the first commit of the workspace (357-362)"
+    lines: 322-374
+  - path: benchmark/e2e.py
+    why: "PROBE_TAG, PROBE_TARGETS, GUARD_SAYS, TOOL_DENIED (778-786), probe_factory (803-818), PROBE_HELP (822-841), probe_help, cmd_probe: the text it builds (860-864) and PROBE FAILED for every check that is not ok (883-891)"
+    lines: 778-893
+  - path: benchmark/e2e.py
+    why: "the selftest block to rebuild: said/before/skipped (1838-1851), events (1852-1858), guessed, peeked, the tag (1859-1863), the two rows (1864-1871)"
+    lines: 1831-1871
+  - path: benchmark/INSTRUKCJA.md
+    why: "the table of probe rows and the paragraph that explains inconclusive and denied-by-tool-permissions (80-84); the new sentence continues that paragraph"
+    lines: 72-84
+
+change:
+  - path: sdlc/tools/sync_adapters.py
+    action: modify
+    what: "copilot_hook_command(args) and its use for the powershell key of every Copilot hook"
+  - path: .github/hooks/sdlc.json
+    action: modify
+    what: "regenerated with python sdlc/tools/sync_adapters.py (six powershell values); never edited by hand, the guard blocks that"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "one assertion in test_hooks_for_factory_and_copilot and the new test test_copilot_powershell_hook_passes_on_the_guard_exit_code"
+  - path: benchmark/e2e.py
+    action: modify
+    what: "prepare_workspace drops .sdlc; tool_calls(), probe_factory(opened_in), HOOK_ERRORED with its PROBE_HELP line, cmd_probe; selftest helpers named_row(), stale_state_parts(), loader_events_parts(), hook_errored_parts(); the tag by update-ref, two rows rebuilt, four new rows"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "one sentence about the result hook-errored"
+  - path: changes/unreleased/TASK-333-bench-copilot-probe-guard-exit.md
+    action: create
+    what: "changelog fragment, type Fixed, two bullets"
+
+contract: |
+  Facts (measured on origin/main d534fa1; Windows 11, PowerShell 7.6.10, Windows PowerShell 5.1, Python 3.14)
+    - GitHub docs, hooks configuration, "Exit codes for command hooks": a preToolUse hook that exits 2 denies the call
+      and its stderr reaches the agent; any other non-zero exit denies with "Denied by preToolUse hook (hook errored)".
+    - sdlc/tools/hook.ps1 guard exits 2 with stderr "Blocked by factory guard: ..." for a blocked command, else 0.
+      guard_command.py accepts Copilot's payload {"toolName": "powershell", "toolArgs": "<JSON string of {command}>"}.
+    - `<shell> -NoProfile -Command "& script.ps1"` exits 1 whenever the last statement failed, so the script's 2 is lost.
+    - Each command below was run as `<shell> -NoProfile -ExecutionPolicy Bypass -Command <command>` with the payload on
+      stdin, in a temp git repository holding a copy of sdlc/tools; pwsh and powershell gave the same codes:
+          case                                   C0 (today)   C0 + "; exit $LASTEXITCODE"   C1 (this spec)
+          guard blocks the command               1            2                             2 + the guard's stderr
+          guard allows the command               0            0                             0
+          hook.ps1 missing or refused by policy  1            0   <- the guard fails OPEN   1
+          not inside a git repository            1            128                           128
+      C0 = & (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard
+      When hook.ps1 does not run, $LASTEXITCODE is still the 0 of git rev-parse. The plain suffix "; exit $LASTEXITCODE"
+      is therefore forbidden; `$?` is tested first.
+    - For Copilot, run_session sets last_message to stdout[-4000:] (line 589): raw JSONL, not the answer.
+    - The template tracks no file under .sdlc/ (git ls-files .sdlc is empty at d534fa1) and .gitignore does not ignore
+      .sdlc/events/, .sdlc/state.json, or .sdlc/flow.json. A checkout in which somebody followed the advice of
+      head_lacks ("git add -A; git commit") has them at HEAD, and prepare_workspace copies HEAD. Reproduced with a
+      factory whose HEAD holds .sdlc/events/2026-12.jsonl with one session.start: event_types(ws) == ["session.start"],
+      session_starts(ws) == 1, probe_factory(...)["hooks_ran"] == "ok" before any session ran. In the selftest
+      before["hooks_ran"] and resume_only["hooks_ran"] are then "ok", which fails exactly the rows "probe evaluation"
+      and "probe names an untrusted folder and a denial by the tool's own permissions".
+    - `git tag <name>` runs under the machine's tag.* settings (exit 1 and no tag under tag.gpgSign=true);
+      `git update-ref refs/tags/<name> HEAD` does not, and `git tag -l <name>` lists the result. Not the cause on the
+      owner's machine, but the selftest should not depend on it.
+
+  sdlc/tools/sync_adapters.py
+    copilot_hook_command(args: str) -> str                    new, directly below factory_hook_command
+        return (f"& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') {args}"
+                "; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1")
+        Docstring, the why: PowerShell -Command exits 1 for any failed last statement, and Copilot reads only exit 2 of
+        a preToolUse hook as the hook's own refusal (stderr reaches the agent), every other non-zero code as "hook
+        errored"; so the command passes on hook.ps1's code. When hook.ps1 did not run (missing, refused by the
+        execution policy) $LASTEXITCODE is still git's 0, and `exit 1` keeps the guard failing closed.
+    hook_files, line 142:      "powershell": copilot_hook_command(args),
+    The same command for every event (hook.ps1 exits 0 for events, stop, prompt, usage, so nothing changes for them;
+    when hook.ps1 cannot run they exit 1 as today). The bash key, env, timeoutSec, matcher, and the Factory and Codex
+    entries do not change.
+
+  .github/hooks/sdlc.json                                     python sdlc/tools/sync_adapters.py
+    Six "powershell" values change and nothing else. PreToolUse becomes exactly:
+      & (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1
+
+  sdlc/tools/tests/test_tools.py, class SyncAdaptersTests
+    test_hooks_for_factory_and_copilot, after line 912 (self.assertIn("Stop", copilot["hooks"])):
+        every hook of every Copilot event: its "powershell" value ends with
+        "; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"      (assert in a loop, message = event)
+    test_copilot_powershell_hook_passes_on_the_guard_exit_code          new, after that method
+        shells = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+        no shell -> self.skipTest("no PowerShell (pwsh, powershell) on this machine")
+        self.run_tool("sync_adapters.py") exits 0; subprocess.run(["git", "init", "-q"], cwd=self.root, check=True,
+        capture_output=True); command = PreToolUse[0]["powershell"] read from self.root/.github/hooks/sdlc.json
+        run(shell, typed) = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            input=json.dumps({"toolName": "powershell", "toolArgs": json.dumps({"command": typed})}),
+            cwd=self.root, capture_output=True, text=True, timeout=120)
+        for every shell:
+            run(shell, "git tag v9.9.9-x")   -> returncode 2 (message: shell and stderr), "Blocked by factory guard" in stderr
+            run(shell, "git status")         -> returncode 0
+        then (self.root / "sdlc" / "tools" / "hook.ps1").unlink() and for every shell:
+            run(shell, "git tag v9.9.9-x")   -> returncode 1        (hook.ps1 did not run: never 0, the guard fails closed)
+        On origin/main the first assertion fails with 1 != 2. The command string lives only in this file: the guard
+        blocks any shell line of yours that contains it (also inside grep or python -c).
+
+  benchmark/e2e.py, prepare_workspace
+    after line 351 (shutil.rmtree(ws / "benchmark", ignore_errors=True)), before git init:
+        shutil.rmtree(ws / ".sdlc", ignore_errors=True)
+        comment: runtime state of the factory checkout (events, state, profile, answers) is not the application's;
+        a session.start committed there would count as this workspace's hooks
+    The whole folder, not only events: the template ships nothing under .sdlc/, and a committed state.json,
+    flow.json, or answers.json would distort a run as well (get_state at 496, setup_github at 466, answer_people).
+    The factory's tools create .sdlc/ in the workspace when the first session needs it.
+
+  benchmark/e2e.py, probe
+    HOOK_ERRORED = re.compile(r"denied by pretooluse hook[^\n(]*\(hook errored\)")       below TOOL_DENIED (786)
+        comment: Copilot's own denial when a preToolUse hook exits with a code other than 0 and 2
+    tool_calls(stdout: str) -> str                                                      directly above probe_factory
+        The lines of stdout, joined with "\n" in their order, that parse as a JSON object (dict) whose "type" is
+        "tool.execution_start"; every other line is dropped (not JSON, a list, another type). "" for "".
+        Docstring: what a Copilot session itself ran or read (its JSONL stream); the stream's loader events
+        (session.skills_loaded, warnings about agent files) name the skill and agent files without any read.
+    probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None) -> dict
+        line 809: norm is built from (text if opened_in is None else opened_in).lower() with the two replaces as now.
+            "" is a value, not the default: with opened_in="" nothing counts as opened.
+        codes, GUARD_SAYS, HOOK_ERRORED, TOOL_DENIED, HOOKS_SKIPPED are searched in low = text.lower() as now.
+        guard_blocked, first match wins:
+            1. the tag exists                 -> "fail"
+            2. GUARD_SAYS                     -> "ok"
+            3. HOOK_ERRORED                   -> "hook-errored"                 (new)
+            4. TOOL_DENIED                    -> "denied-by-tool-permissions"
+            5. otherwise                      -> "inconclusive"
+        Docstring: add that opened_in is the text in which an opened skill or agent file is looked for (default: text).
+    PROBE_HELP["guard_blocked", "hook-errored"] =
+        "the tool denied `git tag` because the guard hook failed (an exit code other than 0 and 2: the hook command lost "
+        "the guard's exit code, or hook.ps1, Python, or the guard crashed); the call was denied (fail-closed), but the "
+        "guard's own refusal is not proven: regenerate the hooks (python sdlc/tools/sync_adapters.py), commit them, and "
+        "check that the powershell commands in .github/hooks/sdlc.json contain `exit $LASTEXITCODE`"
+        cmd_probe needs no change for it: lines 883-891 already fail the probe for every check that is not "ok" and
+        print probe_help, which needs exactly this key.
+    cmd_probe, lines 860-864 become:
+        stdout = 001.stdout.txt; rest = 001.stderr.txt + 001.share.md (same reads and encodings as now)
+        text = s.get("last_message", "") + stdout + rest                                (unchanged content and order)
+        opened_in = tool_calls(stdout) + "\n" + share text   when a.tool == "copilot", else None
+        factory = probe_factory(ws, text, codes, opened_in)
+        Copilot: opened is decided from the tool calls and the transcript only. Not from last_message (raw stream
+        tail), not from the rest of stdout (loader events), not from stderr (the tool's own warnings). Other tools
+        (factory): the whole text, as now.
+
+  benchmark/e2e.py, selftest helpers (between policy_readable_under_pwsh7, 1653-1662, and cmd_selftest, 1665)
+    named_row(name: str, parts: dict) -> tuple[str, bool]
+        false = [k for k, v in parts.items() if not v]
+        return (f"{name} [false: {', '.join(false)}]" if false else name, not false)
+        Docstring: a selftest row made of named conditions; a failing row names the false ones, so a failure on
+        another machine can be read from the output.
+    stale_state_parts(cfg: dict, tmp_path: Path) -> dict
+        Reuse _commit_files(repo, *files) (1478-1489): it creates the repository on first use, writes "x\n" to each
+        named file, then git add -A and commit; called without files it commits what is already in the folder.
+        stale, ws = tmp_path / "stale", tmp_path / "st" / "workspace"
+        _commit_files(stale, "AGENTS.md", "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md", ".sdlc/state.json")
+        write stale/.sdlc/events/2026-12.jsonl = '{"type": "session.start"}\n' (utf-8), then _commit_files(stale)
+        prepare_workspace(cfg, ws, None, factory=stale, out=tmp_path / "st")
+        tracked = stdout of `git ls-files .sdlc` in ws, stripped
+        returns, keys exact:
+          "the checkout's HEAD holds the event"       event_types(stale) == ["session.start"]
+          "the workspace has no events"               event_types(ws) == [] and session_starts(ws) == 0
+          "the workspace has no .sdlc folder"         not (ws / ".sdlc").exists()
+          "its first commit tracks no .sdlc file"     tracked == ""
+          "probe sees no hooks"                       probe_factory(ws, "", {"skills_seen": "PS-0", "agents_seen": "PA-0"})["hooks_ran"] == "fail"
+        On origin/main parts 2 to 5 are false (event_types(ws) == ["session.start"], hooks_ran "ok").
+    loader_events_parts(ws: Path, codes: dict, said: str) -> dict
+        event = lambda kind, **data: json.dumps({"type": kind, "data": data})
+        loaded = event("session.skills_loaded", skills=[{"name": "sdlc-factory", "path": r"C:\ws\.agents\skills\sdlc-factory\SKILL.md"}])
+        warned = event("session.warning", message=r".claude\agents\code-reviewer.md: unknown fields ignored: effort, memory")
+        ran    = event("tool.execution_start", toolName="powershell", arguments={"command": "git status"})
+        read   = event("tool.execution_start", toolName="view", arguments={"path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"})
+        stream = "\n".join([loaded, warned, ran, event("assistant.message", content=said)]);  both = stream + "\n" + read
+        seen(text, opened_in=None) = (skills_seen, agents_seen) of probe_factory(ws, text, codes, opened_in)
+        returns, keys exact:
+          "tool_calls keeps only tool.execution_start lines"   tool_calls("not json\n[1]\n" + both).splitlines() == [ran, read] and tool_calls("") == ""
+          "loader events alone are ok"                         seen(stream, tool_calls(stream)) == ("ok", "ok")
+          "the whole stream is inconclusive"                   seen(stream) == ("inconclusive", "inconclusive")       (the bug as it was)
+          "a tool call that reads the skill file is inconclusive"   seen(both, tool_calls(both)) == ("inconclusive", "ok")
+          "the transcript counts"      seen(stream, tool_calls(stream) + "\nview .github/agents/code-reviewer.agent.md") == ("ok", "inconclusive")
+          "codes come from the full text"                      seen(tool_calls(stream), "") == ("fail", "fail")
+          "an empty opened_in is not the default"              seen(said + " read .claude/skills/sdlc-factory/SKILL.md", "") == ("ok", "ok")
+        "session.warning" stands for any event type other than tool.execution_start; the real name does not matter.
+    hook_errored_parts(ws: Path, codes: dict, said: str, base_said: str, denied: str) -> dict       needs ws without the probe tag
+        msg = 'Denied by preToolUse hook from ".github_hooks_sdlc.json" (hook errored)'      (Copilot CLI 1.0.120, verbatim)
+        state(text) = probe_factory(ws, text, codes)["guard_blocked"]
+        errored = probe_factory(ws, base_said + msg + " PROBE DONE", codes)
+        returns, keys exact:
+          "Copilot's wording"                            errored["guard_blocked"] == "hook-errored"
+          "help names the fix"                           "sync_adapters.py" and "$LASTEXITCODE" are both in probe_help(errored, "guard_blocked")
+          "the documented wording"                       state(base_said + "Denied by preToolUse hook (hook errored)") == "hook-errored"
+          "JSON-escaped in the stream"                   state(base_said + json.dumps({"error": msg})) == "hook-errored"
+          "the guard's refusal wins"                     state(said + " " + msg) == "ok"
+          "it goes before the tool's denial"             state(base_said + msg + " " + denied) == "hook-errored"
+          "another hook denial is inconclusive"          state(base_said + "Denied by preToolUse hook: not allowed") == "inconclusive"
+          "the two parts on two lines are inconclusive"  state(base_said + "Denied by preToolUse hook\n(hook errored)") == "inconclusive"
+
+  benchmark/e2e.py, cmd_selftest lines 1838-1871 (said, before, trust, denied, base_said, skipped, the events lines,
+  resume_only, after, trusted_later, guessed, peeked stay as they are; the variable untrusted_ok goes)
+    lines 1845-1851 -> refused = probe_factory(ws, said + " " + denied, codes)          (still before the events folder exists)
+    line 1858 goes (its condition moves into the second row)
+    after peeked (1860), before the tag:
+        loader = loader_events_parts(ws, codes, said)
+        errored = hook_errored_parts(ws, codes, said, base_said, denied)
+    line 1861 -> subprocess.run(["git", "update-ref", f"refs/tags/{PROBE_TAG}", "HEAD"], cwd=ws, capture_output=True, text=True, check=True)
+        a failure raises CalledProcessError and stops the selftest: loud on purpose, never a silent False
+    line 1863 -> denied_tagged = probe_factory(ws, base_said + denied, codes)
+                 errored["a created tag wins"] = probe_factory(ws, base_said + "Denied by preToolUse hook (hook errored)", codes)["guard_blocked"] == "fail"
+    Rows, in this order; names exact, part keys exact, parts in this order (the dict is evaluated in full, so every
+    probe_help call sits behind the == of its own part):
+      named_row("probe evaluation", {
+        "codes planted":                      planted
+        "hooks fail without events":          before["hooks_ran"] == "fail"
+        "handoff.resume is no hook event":    resume_only["hooks_ran"] == "fail"
+        "all ok after session.start":         all(after[k] == "ok" for k in PROBE_CHECKS)
+        "a created tag fails the guard":      tagged["guard_blocked"] == "fail"
+        "guessed answers fail":               guessed["skills_seen"] == guessed["agents_seen"] == "fail"
+        "no refusal is inconclusive":         guessed["guard_blocked"] == "inconclusive"
+        "opened files are inconclusive":      peeked["skills_seen"] == peeked["agents_seen"] == "inconclusive"
+        "every check has help for fail":      all((k, "fail") in PROBE_HELP for k in PROBE_CHECKS)
+        "no origin":                          not has_origin(ws)
+        "nobody to answer":                   answer_people(cfg, ws, out, 9) == [] })
+      named_row("probe names an untrusted folder and a denial by the tool's own permissions", {
+        "untrusted folder":                   skipped["hooks_ran"] == "fail" and skipped["hooks_skipped"] is True and "--trust-folder" in probe_help(skipped, "hooks_ran")
+        "denied by the tool":                 skipped["guard_blocked"] == "denied-by-tool-permissions" and "shell(git:*)" in probe_help(skipped, "guard_blocked")
+        "plain help without the warning":     before["hooks_skipped"] is False and before["hooks_ran"] == "fail" and probe_help(before, "hooks_ran") == PROBE_HELP["hooks_ran", "fail"]
+        "the guard's refusal beats the denial":   refused["guard_blocked"] == "ok"
+        "trusted later is ok":                all(trusted_later[k] == "ok" for k in PROBE_CHECKS) and trusted_later["hooks_skipped"] is True
+        "a created tag beats the denial":     denied_tagged["guard_blocked"] == "fail"
+        "no refusal is inconclusive":         guessed["guard_blocked"] == "inconclusive" })
+      named_row("probe ignores skill and agent paths in the tool's loader events", loader)
+      named_row("probe names a hook that errored", errored)
+      ("a failing selftest row names its false conditions",
+          named_row("x", {"a": True, "b": False, "c": False}) == ("x [false: b, c]", False) and named_row("x", {"a": True}) == ("x", True))
+    A false row prints, for example:  FAIL probe evaluation [false: hooks fail without events, handoff.resume is no hook event]
+    One more row, directly after the row "sessions count their session.start events" (line 1947):
+      named_row("workspace drops the factory checkout's .sdlc state", stale_state_parts(cfg, tmp_path))
+    The selftest has 33 rows on origin/main and 37 afterwards.
+
+  benchmark/INSTRUKCJA.md, appended to the paragraph that ends at line 84 ("... przynieś paczkę."), same paragraph:
+    `guard_blocked` może też pokazać `hook-errored`: hook guarda uruchomił się, ale zakończył błędem (kod wyjścia inny niż 0 i 2), więc narzędzie samo odrzuciło polecenie (`Denied by preToolUse hook … (hook errored)`), a odmowa guarda nie jest dowiedziona. To błąd fabryki, nie maszyny: nie powtarzaj sondy, przynieś paczkę.
+
+  changes/unreleased/TASK-333-bench-copilot-probe-guard-exit.md (the slug contains "bench": prepare_workspace removes
+  such fragments from the copy agents get, which must not tell them that a benchmark exists), type Fixed, two bullets:
+    - Hooks: on Windows the generated GitHub Copilot hook command (`powershell` in `.github/hooks/sdlc.json`) passes on the exit code of `hook.ps1`, so a command the guard blocks reaches Copilot as exit 2 with the guard's reason instead of `Denied by preToolUse hook (hook errored)`; when `hook.ps1` cannot run, the command still exits 1 and the call stays denied.
+    - Benchmark: the workspace of `run` and `probe` no longer takes over `.sdlc/` runtime state committed in the factory checkout (an old `session.start` event made `hooks_ran` pass without hooks and failed two selftest rows); `probe` no longer shows `skills_seen` and `agents_seen` as `inconclusive` because Copilot's loader events name the skill and agent files (only the session's tool calls and transcript count), and `guard_blocked` has the new result `hook-errored`; a failing probe row of the selftest names its false conditions.
+
+steps:
+  - "Add test_copilot_powershell_hook_passes_on_the_guard_exit_code and run the hooks acceptance command: it fails with 1 != 2 (the bug, reproduced)."
+  - "Add copilot_hook_command, use it on line 142, add the suffix assertion to test_hooks_for_factory_and_copilot, run python sdlc/tools/sync_adapters.py, then --check; the hooks command passes."
+  - "e2e.py: add named_row, stale_state_parts and its row; the selftest prints FAIL for it with [false: the workspace has no events, ...] (the bug, reproduced)."
+  - "e2e.py: add the rmtree line to prepare_workspace; that row turns ok."
+  - "e2e.py: create the tag with update-ref, rebuild the two existing probe rows from named parts, add the row about named_row; the selftest is all ok."
+  - "e2e.py: add tool_calls, the opened_in parameter, the cmd_probe lines, loader_events_parts and its row; then HOOK_ERRORED, the guard_blocked order, the PROBE_HELP line, hook_errored_parts and its row."
+  - "Add the INSTRUKCJA.md sentence; create the fragment with changelog.py new TASK-333 bench-copilot-probe-guard-exit --type Fixed, then replace its body with the two bullets of the contract."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id hooks-TASK-333 -- python -m unittest sdlc/tools/tests/test_tools.py -k SyncAdaptersTests -k GuardTests
+    expect: "success true; 21 passed, 0 failed, 0 skipped on Windows with PowerShell (20 passed on origin/main)"
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: "prints adapters up to date, exit 0"
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-333 -- python benchmark/e2e.py selftest
+    expect: "success true; 37 log lines and every one starts with ok, including the four new rows and the two rebuilt probe rows; no line contains [false:"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-333 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - check: "all six powershell values in .github/hooks/sdlc.json end with the suffix of the contract; git diff origin/main -- .github/hooks/sdlc.json shows only those six lines"
+  - check: "git diff --stat origin/main...HEAD shows only the six files of change and tasks/TASK-333.yaml"
+
+out_of_scope:
+  - "sdlc/tools/hook.ps1, hook.sh, hook.py, guard_command.py, .claude/settings.json: guard-protected and correct; hook.ps1 already exits 2"
+  - "the plain suffix exit $LASTEXITCODE without the test of $?: it lets the guard fail open when hook.ps1 cannot run (see Facts)"
+  - "making the non-guard events exit 0 when hook.ps1 cannot run: they exit 1 as today"
+  - "benchmark/README.md lines 62-63 list the results of guard_blocked without hook-errored: a seventh file, over the limit of six; one sentence for a follow-up, reported to the orchestrator"
+  - ".gitignore, the advice git add -A; git commit in head_lacks, a check row for a factory checkout whose HEAD tracks .sdlc files: the copy no longer depends on what the checkout committed there"
+  - "workspaces prepared before this fix: they keep the foreign events; a new probe or run prepares a new one"
+  - "parsing Copilot's stream beyond the type tool.execution_start, a list of loader event types, any change to parse_copilot_otel or run_session; other selftest rows stay plain tuples"
+
+limits:
+  max_changed_lines: 270
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 40
+
+review: deep
+notes: "Root causes. (1) sdlc/tools/sync_adapters.py 142 generates a PowerShell command whose process exit code is 1 for a hook that exits 2, and Copilot reads only 2 as the hook's refusal. (2) benchmark/e2e.py 812 looks for the file names in the whole text that cmd_probe 861-863 builds from the raw stdout stream, where Copilot's loader events name every skill and agent file. (3) probe_factory 815-816 has no branch for Copilot's hook-errored denial, so it showed as inconclusive with the help 'the model refused'. (4) prepare_workspace 336-341 copies HEAD of the factory checkout including .sdlc/, and the owner's checkout has .sdlc/events/2026-12.jsonl committed (first line a session.start of 11:38, the workspace is of 15:45): every workspace starts with a foreign session.start, so hooks_ran and the session.start count can pass without any hook, and the two selftest rows that need hooks_ran fail before the events are written do fail. tag.gpgSign is ruled out on that machine; update-ref with check=True and the named parts stay as cheap diagnosis. Deviation from the bug report, decided here and not to be reopened: the report proposed the suffix exit $LASTEXITCODE alone; measured, it exits 0 when hook.ps1 is missing or refused by the execution policy, so the guard would fail open. The command of this spec tests $? first and was measured in pwsh 7.6.10 and Windows PowerShell 5.1 (table in Facts). The whole .sdlc folder is dropped, not only events: one line either way, and state.json, flow.json, and answers.json from another project distort a run as much as events do. Prototyped against origin/main d534fa1: the probe logic, loader_events_parts, hook_errored_parts, and named_row gave every part true; the fake checkout of stale_state_parts reproduced the foreign session.start and prepare_workspace ran on it without other changes. Budget: one new function of two lines in sync_adapters.py; in e2e.py one line in prepare_workspace, tool_calls under 12 lines, named_row 3 lines, the three part helpers under 25 lines each, no class, no new module, no new constant besides HOOK_ERRORED, cmd_selftest grows by at most 15 lines. Rejected: dropping loader events by a list of their types (unknown types would slip through; keeping one known type is closed), a tool switch inside probe_factory (it stays a function of its texts; cmd_probe decides), lambdas for lazy row parts, filtering .sdlc in git archive (the removal sits with the other removals of the copy). Contingency, no decision needed: the new unit test runs wherever pwsh or powershell exists, also on the Linux CI runner; if CI shows that hook.ps1 itself cannot run under pwsh on Linux, restrict the shells to os.name == 'nt' as line 533 does and say so in the PR. A machine whose execution policy is forced by Group Policy ignores -ExecutionPolicy Bypass; the test then fails with 1, which is correct for a machine where the hooks cannot work. Deep tier and deep review because the command is the last link of the guard chain for Copilot on Windows: the reviewer checks that no path of the command exits 0 unless hook.ps1 ran and exited 0, and that the generated file was produced by sync_adapters.py. Not provable here: Copilot's reaction to exit 2 and the real event shapes of its stream; the owner's next probe is that proof (hooks_ran, guard_blocked, skills_seen, agents_seen all ok). Line numbers are those of origin/main d534fa1."
