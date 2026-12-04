@@ -47,7 +47,7 @@ Czego brakuje najczęściej:
 | `backlog` | `npm i -g backlog.md@1.50.1` |
 | `gh signed in` | `gh auth login` |
 | `docker engine running` | uruchom Docker Desktop |
-| `copilot` | zainstaluj GitHub Copilot CLI 1.0.119 lub nowszy i zaloguj się (`copilot`, potem `/login`) |
+| `copilot` | zainstaluj GitHub Copilot CLI 1.0.120 lub nowszy i zaloguj się (`copilot`, potem `/login`) |
 | `factory (droid)` | zainstaluj Factory (aplikacja lub CLI) i zaloguj się (`droid`) |
 | `git identity` | `git config --global user.name "..."` i `git config --global user.email "..."` |
 
@@ -72,6 +72,9 @@ byłby niewiarygodny:
 
 Każdy wiersz to `ok`, `fail` albo `inconclusive`. `inconclusive` znaczy, że dowód mógł przyjść skądinąd: model
 otworzył plik z opisem albo sam odmówił polecenia, więc guard nie był sprawdzony. Wtedy uruchom `probe` jeszcze raz.
+`guard_blocked` może też pokazać `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia
+(reguły `--allow-tool` w `e2e.json`), zanim zobaczył je guard. To błąd konfiguracji: nie powtarzaj sondy, przynieś
+paczkę.
 
 ```powershell
 python benchmark/e2e.py probe --tool copilot
@@ -79,8 +82,9 @@ python benchmark/e2e.py probe --tool copilot
 
 Wypisuje podsumowanie (tokeny, jednostki narzędzia, czas), stan każdego wiersza i ścieżkę do paczki:
 `benchmark/runs/probe-copilot.zip` (na maszynie B `probe-factory.zip`). Ostatnia linia: `PROBE OK` albo
-`PROBE FAILED` z przyczyną. Copilot przy pierwszym uruchomieniu w nowym katalogu może wymagać zaufania do folderu
-albo włączenia hooków; jeśli `hooks_ran` pokaże `FAIL`, przynieś paczkę, a dopasuję konfigurację.
+`PROBE FAILED` z przyczyną. Skrypt uruchamia Copilota z `--trust-folder` (zaufanie do kopii fabryki na jedną sesję),
+bo bez zaufania Copilot pomija hooki repozytorium, a z nimi guarda. Jeśli `hooks_ran` mimo to pokaże `fail`,
+przyczyna stoi w ostatniej linii; przynieś paczkę.
 
 **Tu wróć do Claude'a.** Przynieś:
 
@@ -90,8 +94,9 @@ albo włączenia hooków; jeśli `hooks_ran` pokaże `FAIL`, przynieś paczkę, 
 3. wynik `python benchmark/e2e.py check` z tej maszyny.
 
 W paczce są: prompt, surowe wyjście narzędzia, plik telemetrii (`001.otel.jsonl`, tylko Copilot), transkrypt,
-`summary.json` (co skrypt odczytał, maszyna, wersje) oraz `help.txt` i `help-exec.txt` (opcje narzędzia w Twojej
-wersji). Na tej podstawie parser zostanie dopasowany do faktycznego formatu, zanim wydasz pieniądze na pełny
+`summary.json` (co skrypt odczytał, maszyna, wersje), `001.usage.json` (statystyki z `--usage-output-file`, tylko
+Copilot) oraz `help.txt`, `help-exec.txt` i `help-permissions.txt` (opcje narzędzia i składnia reguł uprawnień w
+Twojej wersji; ostatni tylko Copilot). Na tej podstawie parser zostanie dopasowany do faktycznego formatu, zanim wydasz pieniądze na pełny
 przebieg. Zajrzyj do paczki przed przekazaniem: telemetria może zawierać login lub identyfikator konta.
 
 Jeśli `probe` wypisze `PROBE FAILED`, **nie rób kroku 4**.

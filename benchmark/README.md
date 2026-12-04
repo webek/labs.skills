@@ -57,9 +57,18 @@ postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 role fabryki, uruchamia jej hooki i czy guard blokuje zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
 skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
 hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; guard tylko po jego własnym komunikacie
-odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła). Droid nie zapisuje
+odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła); `guard_blocked` ma też
+stan `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia (reguły `--allow-tool`), zanim
+zobaczył je guard. Droid nie zapisuje
 transkryptu, więc przy Factory otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
 `PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
+
+Copilot CLI wczytuje hooki repozytorium tylko z zaufanego folderu, dlatego polecenie w `e2e.json` ma `--trust-folder`
+(zaufanie na jedną sesję, bez zapisu i bez zatwierdzania narzędzi). Reguły `--allow-tool` mają postać `shell(git:*)`:
+sama `shell(git)` pasuje tylko do polecenia bez argumentów, więc w trybie bez interakcji każde `git …` byłoby
+odrzucone. `--allow-all`, `--yolo` i `COPILOT_ALLOW_ALL` pozostają zabronione: wyłączają pytania o uprawnienia dla
+wszystkich narzędzi. Skrypt nie uruchomi sesji, gdy zmienna `COPILOT_ALLOW_ALL` jest ustawiona w terminalu albo w
+`tools.<narzędzie>.env` w `e2e.json` (z dowolną wartością): usuń ją i uruchom polecenie ponownie.
 
 Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
 konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Budżet przebiegu: `--budget-usd` i
@@ -112,7 +121,9 @@ podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
 
 - **Format telemetrii Copilota nie jest w pełni udokumentowany.** Parser przyjmuje OTLP/JSON i płaski JSON, a surowe
   pliki zostają w `sessions/`, więc wynik da się przeliczyć ponownie. `probe` pokazuje, co faktycznie przyszło.
-  Wymagany Copilot CLI 1.0.119 lub nowszy (wcześniejsze nie eksportowały telemetrii z `-p`). Jeśli tokeny wejścia w
+  Wymagany Copilot CLI 1.0.120 lub nowszy (opcje `--trust-folder` i `--usage-output-file`; wersje przed 1.0.119 nie
+  eksportowały telemetrii z `-p`). Plik statystyk z `--usage-output-file` zostaje w `sessions/NNN.usage.json`; skrypt
+  go jeszcze nie czyta, zużycie liczy z telemetrii. Jeśli tokeny wejścia w
   telemetrii nie zawierają cache, ustaw `tools.copilot.input_includes_cache` na `false`.
 - **Droid `-o json` podaje sumę sesji bez podziału na modele.** Gdy role (subagenci) używają innych modeli niż sesja
   główna, koszt porównawczy liczony jest ceną modelu sesji. Przed przebiegiem ustaw w `sdlc/models.json` tę samą
