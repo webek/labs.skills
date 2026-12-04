@@ -365,8 +365,10 @@ def setup_github(ws: Path, out: Path, round_no: int) -> dict | None:
         return None
     manifest = read_json(out / "manifest.json", {}) or {}
     repo, sha = manifest.get("repo"), manifest.get("factory_commit")
+    applied = "unreadable"  # logged verbatim: the profile the admin step acted on
     try:
-        profile = (json.loads(flow_file.read_text(encoding="utf-8")) or {}).get("collaboration", "solo")
+        applied = flow_file.read_text(encoding="utf-8")
+        profile = (json.loads(applied) or {}).get("collaboration", "solo")
     except (OSError, ValueError, AttributeError):
         profile = "unreadable"
     if not repo or not sha:
@@ -377,7 +379,8 @@ def setup_github(ws: Path, out: Path, round_no: int) -> dict | None:
         code, text = admin_tool(ws, sha, repo, "apply")
         check_code, checked = admin_tool(ws, sha, repo, "check") if code == 0 else (1, "not run")
     with (out / "github-setup.txt").open("a", encoding="utf-8") as f:
-        f.write(f"== {now()} round {round_no}, repo {repo}\napply exit {code}\n{text}\n\ncheck exit {check_code}\n{checked}\n\n")
+        f.write(f"== {now()} round {round_no}, repo {repo}\n.sdlc/flow.json applied:\n{applied.strip()}\n\n"
+                f"apply exit {code}\n{text}\n\ncheck exit {check_code}\n{checked}\n\n")
     ok = code == 0 and check_code == 0
     if ok:
         done.write_text(now(), encoding="utf-8")
@@ -719,7 +722,7 @@ def cmd_run(a) -> int:
     line, reached = checkpoint(cfg, out, m)
     if reached:
         log(line)
-        log("stopped: the budget is spent; raise it with --budget-usd / --budget-native and run the same command")
+        log(budget_stop(line))
         return 5
     n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
     # a set-up that failed or was cut short in an earlier round is retried first (runs made before manifests named the repo: none)
@@ -753,7 +756,7 @@ def cmd_run(a) -> int:
             log("usage limit reached: run the same command again after the reset")
             return 2
         if reached and not closing:
-            log("stopped: the budget is spent; raise it with --budget-usd / --budget-native and run the same command")
+            log(budget_stop(line))
             return 5
         if any(d["kind"] == "admin" and d["answer"].startswith("failed") for d in decisions):
             log(f"stopped: the GitHub configuration of the application repository failed; read {out / 'github-setup.txt'}")
@@ -827,6 +830,15 @@ def budget_of(cfg: dict, out: Path) -> dict:
     budget = {k: v for k, v in (cfg.get("budget") or {}).items() if not k.startswith("$")}
     budget.update({k: v for k, v in (read_json(out / "manifest.json", {}) or {}).get("budget", {}).items() if v is not None})
     return budget
+
+
+def budget_stop(line: str) -> str:
+    """The stop message after a checkpoint that reached a limit: the fix differs when a unit is not measured at all."""
+    blind = [k for k in ("usd", "native") if re.search(rf"NOT MEASURED of [^(]*\([^)]*--budget-{k} 0", line)]
+    if blind:
+        return (f"stopped: the tool reports no {' / '.join(blind)} spend; remove that limit with "
+                + " / ".join(f"--budget-{k} 0" for k in blind) + ", set the other one, and run the same command")
+    return "stopped: the budget is spent; raise it with --budget-usd / --budget-native and run the same command"
 
 
 def checkpoint(cfg: dict, out: Path, m: dict, write: bool = True) -> tuple[str, bool]:
@@ -1332,7 +1344,9 @@ def cmd_selftest(_a) -> int:
         write_json(out / "manifest.json", {**manifest, "budget": {"native": 0}})
         _, reached_cleared = checkpoint(cfg, out, blind, write=False)
         checks.append(("budget: a lost first session does not stop, 0 removes a limit", not reached_first_lost
-                       and not reached_cleared and "--budget-native 0" in line_blind))
+                       and not reached_cleared and "--budget-native 0" in line_blind
+                       and "remove that limit with --budget-native 0" in budget_stop(line_blind)
+                       and "raise it" in budget_stop(line)))
         checks.append(("budget checkpoint stops at the limit", reached and not reached_ok and progress["limit_reached"]
                        and "of 0.01 USD" in line and "≥ " in line and "no usage data in 1 session" in line
                        and left_ok > 99 and "WARNING" not in line_ok
@@ -1370,7 +1384,9 @@ def cmd_selftest(_a) -> int:
         checks.append(("github set-up refuses another profile and is retried", bool(first and second)
                        and first["answer"].startswith("failed") and not (out / "github-setup.ok").exists()
                        and (out / "github-setup.txt").read_text(encoding="utf-8").count("== ") == 2
-                       and "'team'" in (out / "github-setup.txt").read_text(encoding="utf-8")))
+                       and "'team'" in (out / "github-setup.txt").read_text(encoding="utf-8")
+                       and (out / "github-setup.txt").read_text(encoding="utf-8").count(
+                           '.sdlc/flow.json applied:\n{"collaboration": "team"}') == 2))
     checks.append(("github remote parsing", github_repo("https://github.com/acme/teamboard-copilot.git") == "acme/teamboard-copilot"
                    and github_repo("git@github.com:acme/tb.git") == "acme/tb" and github_repo("https://gitlab.com/a/b") is None))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")

@@ -1,0 +1,44 @@
+# Task spec of the factory's own end-to-end harness benchmark (benchmark/). The benchmark is factory tooling outside
+# sdlc/, so the spec gate asks for a spec on its branch. e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-325
+title: Benchmark stop message names the right fix, admin step logs the applied profile
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-324]
+branch: feature/TASK-325-bench-review-nits
+base: main
+goal: The two optional suggestions of the TASK-324 deep review are applied.
+
+context:
+  - path: benchmark/e2e.py
+    why: cmd_run budget stop messages, checkpoint, setup_github
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: stop message after NOT MEASURED; flow.json copied into github-setup.txt; selftest
+
+contract: |
+  When a checkpoint stops because a limit's unit is not measured, run logs "remove that limit with --budget-<unit> 0
+  and set the other one" instead of "raise it". Every attempt logged in github-setup.txt contains the .sdlc/flow.json
+  the admin step applied (verbatim, or "unreadable").
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: every check ok
+  - run: python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: OK
+
+out_of_scope:
+  - "any other change to the benchmark"
+
+limits:
+  max_changed_lines: 80
+  max_files: 3
+  max_turns: 20
+  timeout_minutes: 30
+
+review: quick
+notes: "Requested by the repository owner on 2026-12-04: apply the two optional suggestions of the PR #35 review."
