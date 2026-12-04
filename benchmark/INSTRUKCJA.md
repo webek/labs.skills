@@ -21,6 +21,11 @@ Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np.
 - Twoje konto `gh` ma w nim prawa **admina** (skrypt, w roli administratora, zakłada rulesety fabryki po intake);
 - **GitHub Actions są włączone** (wymagane checki `factory` i `secrets` biegną w Actions).
 
+Repozytoria mogą leżeć na github.com albo na firmowym hoście GitHuba (GitHub Enterprise Cloud z rezydencją danych,
+czyli `<firma>.ghe.com`, albo GitHub Enterprise Server). Skrypt bierze host z adresu `--remote` i ustawia go dla
+`gh` (`GH_HOST`) we własnych wywołaniach i w sesjach narzędzia; `gh` musi być zalogowany na tym hoście:
+`gh auth login --hostname <host>`.
+
 ## 1. Sklonuj repozytorium fabryki
 
 ```powershell
@@ -45,7 +50,7 @@ Czego brakuje najczęściej:
 | Wiersz | Naprawa |
 |---|---|
 | `backlog` | `npm i -g backlog.md@1.50.1` |
-| `gh signed in` | `gh auth login` |
+| `gh signed in` | `gh auth login` (host firmowy: `gh auth login --hostname <host>`) |
 | `docker engine running` | uruchom Docker Desktop |
 | `copilot` | zainstaluj GitHub Copilot CLI 1.0.120 lub nowszy i zaloguj się (`copilot`, potem `/login`) |
 | `factory (droid)` | zainstaluj Factory (aplikacja lub CLI) i zaloguj się (`droid`) |
@@ -121,6 +126,8 @@ Na maszynie B:
 ```powershell
 python benchmark/e2e.py run --tool factory --name v1 --remote https://github.com/<org>/teamboard-factory.git --budget-usd 150
 ```
+
+Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-copilot.git`.
 
 Uruchamiasz to sam, w zwykłym terminalu (nie przez agenta). Przebieg trwa wiele godzin; nie zamykaj terminala i
 wyłącz usypianie komputera. Skrypt sam odpowiada na pytania agenta, zatwierdza bramki i po intake zakłada rulesety
