@@ -13,22 +13,22 @@ goal: e2e.py score counts pull requests through pr.py, status and report show th
 context:
   - path: benchmark/e2e.py
     why: factory_tool, the helper for calling a tool inside a workspace
-    lines: 365-369
+    lines: 454-458
   - path: benchmark/e2e.py
-    why: cmd_status
-    lines: 621-630
+    why: cmd_status (it also prints the budget checkpoint line of TASK-324, keep it)
+    lines: 884-893
   - path: benchmark/e2e.py
-    why: cmd_score; the gh pr list block (763-768) is replaced
-    lines: 751-769
+    why: cmd_score; the gh pr list block (1027-1032) is replaced
+    lines: 1015-1035
   - path: benchmark/e2e.py
     why: build_report header and the table Przebieg
-    lines: 854-873
+    lines: 1118-1140
   - path: benchmark/e2e.py
     why: cmd_selftest, where the local workspace of TASK-322 is prepared and the checks list is printed
-    lines: 1013-1067
+    lines: 1256-1400
   - path: benchmark/README.md
     why: the sections Pomiar and Ograniczenia (Polish)
-    lines: 73-112
+    lines: 92-130
 
 change:
   - path: benchmark/e2e.py
@@ -61,7 +61,8 @@ contract: |
         otherwise (a run started before pr.py existed): today's gh call and counting (state == "MERGED"), unchanged
     cmd_score: score["pull_requests"] = pull_requests(ws). `git switch main` and `git pull --ff-only` stay; they follow
         the workspace's origin in every mode.
-    cmd_status: each line gets ", mode <manifest mode>" after the phase (read manifest.json of that rep folder; absent key = github).
+    cmd_status: each line gets ", mode <manifest mode>" after the phase (read manifest.json of that rep folder; absent key = github);
+        the checkpoint line it prints after each run (TASK-324) stays unchanged.
     build_report:
         table "Przebieg": new first row ("Tryb hostingu", the manifest's mode, "github" when absent)
         when the runs do not all have the same mode, add after the intro paragraph the line
@@ -116,4 +117,4 @@ limits:
   timeout_minutes: 40
 
 review: quick
-notes: "pull_requests() is one function under 20 lines; the selftest row is one helper function returning bool, not inline in cmd_selftest. The workspace has the factory hooks enabled: the commit message and branch name in step 2 are valid on purpose, do not bypass the hooks. The push in step 2 runs the pre-push hook (branch lint and sync_adapters --check); allow it up to 120 s."
+notes: "pull_requests() is one function under 20 lines; the selftest row is one helper function returning bool, not inline in cmd_selftest. The workspace has the factory hooks enabled: the commit message and branch name in step 2 are valid on purpose, do not bypass the hooks. The push in step 2 runs the pre-push hook (branch lint and sync_adapters --check); allow it up to 120 s. Line ranges refreshed on 2026-12-04 after TASK-324 and TASK-325."
