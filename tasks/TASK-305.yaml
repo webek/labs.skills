@@ -1,0 +1,87 @@
+# Task spec of the factory's own end-to-end harness benchmark (benchmark/). The benchmark is factory tooling outside
+# sdlc/, so the spec gate asks for a spec on its branch. e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-305
+title: End-to-end harness benchmark in benchmark/ (GitHub Copilot vs Factory Droid)
+covers: []
+role: developer
+tier: frontier
+depends_on: []
+branch: feature/TASK-305-e2e-harness-bench
+base: main
+goal: A person clones the repository, checks the machine, probes a tool, runs the whole factory lifecycle for the TeamBoard brief with one tool, and gets a comparable report.
+
+context:
+  - path: sdlc/bench/bench.py
+    why: process helpers, .NET metrics, and the markdown renderer the benchmark reuses
+    lines: 107-160
+  - path: sdlc/tools/questions.py
+    why: how open interview questions and Q-### are listed, answered, and handed over
+    lines: 1-30
+  - path: sdlc/harnesses.json
+    why: headless commands of Copilot CLI and droid exec
+
+change:
+  - path: benchmark/e2e.py
+    action: create
+    what: commands check, probe, run, status, score, pack, report, selftest
+  - path: benchmark/e2e.json
+    action: create
+    what: tools, models, prices, limits, requirements checked by `check`, measurement and workspace folders
+  - path: benchmark/app/brief.md
+    action: create
+    what: the TeamBoard brief with the fixed technical contract
+  - path: benchmark/app/client-answers.md
+    action: create
+    what: the client's answers to the discovery interview, identical for every tool
+  - path: benchmark/app/hidden/acceptance.py
+    action: create
+    what: hidden black-box acceptance tests of the brief's contract
+  - path: benchmark/README.md
+    action: create
+    what: method, measures, limits
+  - path: benchmark/INSTRUKCJA.md
+    action: create
+    what: exact commands for both machines, and what to bring back after probe
+  - path: sdlc/tools/tests/test_bench_e2e.py
+    action: create
+    what: runs the selftest in CI
+  - path: AGENTS.md
+    action: modify
+    what: benchmark/ row in the repository layout
+  - path: .gitignore
+    action: modify
+    what: ignore benchmark/runs/
+
+contract: |
+  python benchmark/e2e.py check [--tool T]      exit 0 when every program is present in a supported version
+  python benchmark/e2e.py probe --tool T        benchmark/runs/probe-<T>.zip: raw session files, summary.json, help output
+  python benchmark/e2e.py run|status|score|pack|report|selftest   as in the module docstring
+  Measurements: benchmark/runs/ (ignored by git). Application repositories: outside this repository.
+  The workspace given to agents contains neither benchmark/ nor sdlc/bench/ nor factory task specs.
+
+steps:
+  - Write the brief, the client's answers, and the hidden acceptance suite against the brief's contract.
+  - Write e2e.py with usage parsers for both tools, the round loop, the scripted person, score, pack, and report.
+  - Add check and probe, the selftest, and its unit test.
+  - Write README.md and INSTRUKCJA.md.
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: every line starts with ok
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: OK
+  - check: python benchmark/e2e.py check prints one row per program with OK, WARN, or FAIL and exits 1 when a program is missing
+
+out_of_scope:
+  - changes to the factory guard, hooks, or the model benchmark in sdlc/bench
+  - running a real Copilot or Droid session
+
+limits:
+  max_changed_lines: 2400   # one new stand-alone tool with its brief and tests; not split, the parts are useless alone
+  max_files: 12
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "reuse bench.run_proc, bench.code_metrics, bench.md_to_html; stdlib only"

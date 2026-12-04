@@ -1,0 +1,124 @@
+# Benchmark narzędzi: pełny cykl fabryki (GitHub Copilot vs Factory Droid)
+
+Ta sama aplikacja budowana od zera przez całą fabrykę (intake, discovery, wymagania, przypadki użycia, architektura,
+UX, implementacja, weryfikacja, dokumentacja, akceptacja, wdrożenie) raz przez GitHub Copilot CLI i raz przez Factory
+Droid. Każde narzędzie działa na swojej maszynie; wyniki łączy jeden raport.
+
+Benchmark modeli obok ([sdlc/bench/README.md](../sdlc/bench/README.md)) porównuje modele w Claude Code na małym zadaniu. Ten porównuje
+narzędzia na całym SDLC.
+
+## Co jest stałe, co się różni
+
+| Stałe w obu przebiegach | Różni się |
+|---|---|
+| commit fabryki (skille, role, standardy, hooki) | narzędzie (harness) i jego cennik |
+| brief [app/brief.md](app/brief.md) z kontraktem technicznym | maszyna (zapisana w manifeście) |
+| odpowiedzi klienta [app/client-answers.md](app/client-answers.md), decyzje bramek | |
+| model (`tools.<narzędzie>.model` w [e2e.json](e2e.json)) | |
+| prompt startowy każdej sesji | |
+| ocena: te same ukryte testy, te same metryki | |
+
+Kopia fabryki, w której pracują agenci, nie zawiera katalogów `benchmark` i `sdlc/bench` ani wzmianek o nich (brief
+trafia do `context/client/`, odpowiedzi dopiero po pytaniach wywiadu, ukryte testy nigdy). To ochrona przez
+położenie, nie izolacja: agent ma powłokę i może czytać dysk maszyny. `score` przeszukuje zapisy sesji pod kątem
+śladów materiałów benchmarku (wiersz „Sesje ze śladem materiałów benchmarku” w raporcie). Dla pełnej pewności
+uruchamiaj narzędzie jako osobny użytkownik systemu albo w maszynie wirtualnej bez dostępu do tego repozytorium.
+
+## Aplikacja
+
+TeamBoard: zarządzanie projektami dla firmy ok. 60 osób. Projekty (tworzenie, edycja, archiwizacja), zespół projektu,
+tablica kanban z limitem WIP, workflow edytowalny per projekt z dozwolonymi przejściami, zadania z przypisaniem,
+priorytetem i terminem, estymaty i logowanie pracy w MD z raportem, komentarze, przypomnienia i powiadomienia,
+historia zmian statusu, logowanie przez Keycloak (role `admin`, `manager`, `member`), blokada optymistyczna.
+Stos narzucony: .NET 10, React + TypeScript, PostgreSQL 17, Keycloak 26, Docker Compose.
+
+## Uruchomienie
+
+Na każdej maszynie: to repozytorium, Python 3.10+, git, `gh` (zalogowany), .NET 10 SDK, Node, Docker, `backlog`
+(`npm i -g backlog.md@1.50.1`) i narzędzie (`copilot` albo `droid`), zalogowane na konto firmowe. Dla każdego
+narzędzia załóż puste prywatne repozytorium na GitHubie (fabryka pracuje przez pull requesty).
+
+```bash
+python benchmark/e2e.py selftest                       # bez modeli: parsery, koszt, workspace, raport
+python benchmark/e2e.py check --tool copilot           # czy wszystko jest zainstalowane, we właściwych wersjach, zalogowane
+python benchmark/e2e.py probe --tool copilot           # jedna mała sesja: czy narzędzie oddaje zużycie
+python benchmark/e2e.py run --tool copilot --name v1 --remote https://github.com/<org>/teamboard-copilot.git
+python benchmark/e2e.py status --name v1
+python benchmark/e2e.py score --tool copilot --name v1  # build, testy, metryki, bezpieczeństwo, ukryte testy
+python benchmark/e2e.py pack --tool copilot --name v1   # zip z pomiarami do przeniesienia
+python benchmark/e2e.py report benchmark/runs/v1-copilot-rep-1.zip benchmark/runs/v1-factory-rep-1.zip
+```
+
+Na drugiej maszynie to samo z `--tool factory`. `run` uruchamia człowiek z terminala (odmawia w sesji agenta, bo
+zatwierdza bramki). Ta sama komenda `run` wznawia przebieg: po limicie planu, po przerwaniu, po zatrzymaniu bez
+postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
+
+**Najpierw `probe`.** Jeśli wypisze `NO USAGE DATA`, nie startuj `run`: przebieg bez pomiaru jest bezwartościowy.
+
+## Jak działa `run`
+
+Runda = jedna świeża sesja narzędzia w czystej kopii fabryki z promptem z `e2e.json` (fakty do intake, „nikt nie
+czyta czatu, pytaj przez plik wywiadu i Q-###”). Po każdej rundzie skrypt, w roli człowieka:
+
+1. zapisuje sesję: prompt, surowe wyjście, plik OpenTelemetry lub JSON, transkrypt, tokeny, czas, fazę na
+   początku i na końcu, ostatnią wiadomość agenta;
+2. odpowiada na otwarte pytania wywiadu (`IQ-n.m`) odsyłając do pliku odpowiedzi klienta, a na decyzje `Q-###`
+   stałą odpowiedzią „wybierz zalecaną opcję, zapisz ADR”;
+3. zatwierdza bramkę G1/G2/G3, gdy pakiet jest gotowy (kopia raportu bramki trafia do wyników);
+4. dopisuje każde pytanie i odpowiedź do `decisions.jsonl`.
+
+Koniec: G3 zatwierdzone i jedna runda domykająca. Zatrzymanie: limit planu (kod 2), 3 rundy bez postępu (kod 3),
+limit rund (kod 4).
+
+## Pomiar
+
+| Co | Copilot CLI | Factory Droid |
+|---|---|---|
+| Tokeny (wejście, wyjście, odczyt i zapis cache) | plik OpenTelemetry (`COPILOT_OTEL_FILE_EXPORTER_PATH`), spany `chat` per model | `usage` z `droid exec -o json` |
+| Jednostka narzędzia | AI credits (`github.copilot.nano_aiu` / 1e9; 1 credit = 0,01 USD) | `factory_credits` |
+| Tury, czas wg narzędzia | spany `invoke_agent` | `num_turns`, `duration_ms` |
+| Czas ścienny sesji | mierzy skrypt | mierzy skrypt |
+| Koszt porównawczy | tokeny × cennik modelu z `e2e.json` | to samo |
+
+Koszt per etap: sesja należy do fazy, w której się zaczęła; fazy są zgrupowane w `phase_groups` (analiza, projekt,
+implementacja, testy i bezpieczeństwo, dokumentacja i wdrożenie).
+
+Jakość (`score`): ukryte testy akceptacyjne black-box po HTTP z tokenami z Keycloaka
+([app/hidden/acceptance.py](app/hidden/acceptance.py): autoryzacja, projekty, workflow, zadania, MD, komentarze,
+przypomnienia), build, własne testy i pokrycie, metryki kodu .NET (długość metod, złożoność, duplikacja, ostrzeżenia
+na KLOC), rozmiar i testy front endu, liczba REQ/NFR/UC/ADR/MTS, zadań i specyfikacji, traceability, model zagrożeń,
+podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
+
+## Ograniczenia, o których trzeba wiedzieć
+
+- **Format telemetrii Copilota nie jest w pełni udokumentowany.** Parser przyjmuje OTLP/JSON i płaski JSON, a surowe
+  pliki zostają w `sessions/`, więc wynik da się przeliczyć ponownie. `probe` pokazuje, co faktycznie przyszło.
+  Wymagany Copilot CLI 1.0.119 lub nowszy (wcześniejsze nie eksportowały telemetrii z `-p`). Jeśli tokeny wejścia w
+  telemetrii nie zawierają cache, ustaw `tools.copilot.input_includes_cache` na `false`.
+- **Droid `-o json` podaje sumę sesji bez podziału na modele.** Gdy role (subagenci) używają innych modeli niż sesja
+  główna, koszt porównawczy liczony jest ceną modelu sesji. Przed przebiegiem ustaw w `sdlc/models.json` tę samą
+  rodzinę modeli dla obu narzędzi (`models.py show`, `models.py apply`, `sync_adapters.py`).
+- **Sesja bez pomiaru nie jest darmowa.** Gdy narzędzie nie odda zużycia (sesja przerwana, zanim je wypisała, albo brak
+  pliku telemetrii), raport liczy ją w wierszu „Sesje bez pomiaru zużycia”, a sumy tokenów i kosztu dostają znak ≥
+  (dolna granica). `status` wypisuje to samo ostrzeżenie w trakcie przebiegu.
+- **Identyfikatory modeli** różnią się zapisem (`claude-opus-5.5` w Copilocie, `claude-opus-5-5` w Factory); sprawdź
+  je przez `copilot --model` i `droid exec -m` i popraw `e2e.json`.
+- **Jednostek narzędzi nie przeliczam na pieniądze** poza AI credits. Stawkę za Factory credits weź z własnej umowy.
+- **Jedno powtórzenie nie pokazuje rozrzutu.** Agenci nie są deterministyczni; pewność daje dopiero `--rep 2` i `3`.
+- **Czas między maszynami** jest porównywalny dla sesji (dominuje model), nie dla buildu i testów.
+- Ukryte testy wymagają, żeby `run dev` wstał z Keycloakiem na portach z briefu; gdy nie wstanie, wynik to 0% z
+  powodem w `score.json`, a nie błąd benchmarku.
+
+## Wyniki
+
+Pomiary: `benchmark/runs/<nazwa>/<narzędzie>/rep-<n>/` (ignorowane przez git), raport i zipy w `benchmark/runs/`. Repozytorium budowanej aplikacji leży poza tym repo, w `~/sdlc-bench/e2e/<nazwa>/<narzędzie>/rep-<n>/workspace` (`workspace_dir`), żeby ukryte testy nie leżały w katalogu nadrzędnym workspace'u:
+
+```text
+manifest.json     narzędzie, model, commit fabryki, hashe briefu i odpowiedzi, maszyna i wersje
+workspace.bundle  repozytorium aplikacji jako git bundle (po `pack`)
+sessions/NNN.*    prompt, stdout, stderr, telemetria, transkrypt, podsumowanie sesji (json)
+decisions.jsonl   każde pytanie, decyzja i bramka z odpowiedzią
+gates/            raporty bramek w chwili decyzji
+score/            logi buildu i testów, score.json
+metrics.json      wszystkie liczby tego przebiegu
+```

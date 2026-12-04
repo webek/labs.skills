@@ -250,7 +250,11 @@ class SpecValidateTests(ProjectCase):
         self.spec()
         code, out = self.tool("spec.py", "validate", "TA-7")
         self.assertEqual(code, 0, out)
-        self.assertIn("TA-7: ok", out)
+        if shutil.which("backlog") is None:  # a machine without the backlog CLI (CI runner): one warning, nothing else
+            self.assertEqual(out.strip().splitlines(),
+                             ["TA-7: warn", "  warning: backlog CLI not found; task status read from backlog/ files"])
+        else:
+            self.assertIn("TA-7: ok", out)
 
     def test_errors(self) -> None:
         self.backlog("TA-8")
