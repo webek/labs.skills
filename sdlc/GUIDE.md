@@ -106,7 +106,7 @@ Ważne:
 | Narzędzie | Wersja | Po co | Sprawdzenie |
 |---|---|---|---|
 | Git | 2.40+; na Windows Git for Windows (z Git Bash) | repozytorium; Git Bash uruchamia hooki | `git --version` |
-| Python | 3.10+ (narzędzia), 3.12+ (panel) | narzędzia fabryki, hooki | `python --version` |
+| Python | 3.11+ (narzędzia), 3.12+ (panel) | narzędzia fabryki, hooki | `python --version` |
 | Node.js + npm | 22+ | Backlog.md, panel | `node --version` |
 | Backlog.md | 1.50.1 (min. 1.50.0) | tablica zadań | `backlog --version` |
 | GitHub CLI `gh` | aktualny, zalogowany | PR-y, recenzje, konfiguracja GitHuba | `gh auth status` |
@@ -625,7 +625,7 @@ Standard dokumentacji: [standards/documentation.md](standards/documentation.md).
 | Agent zatrzymuje się bez powodu | napisz `continue`; sprawdź `state.py status` (blokery) i `backlog task list --plain` |
 | Agent nie chce się zatrzymać | hook `Stop` widzi otwarte zadania fazy; oznacz czekające etykietą `blocked` albo ustaw `state.py project --mode supervised` |
 | „Blocked by factory guard: …” | komunikat podaje regułę; to czynność dla człowieka (zatwierdzenie, tag, push do `main`, zmiana trybu) — zrób ją sam albo odpowiedz na `Q-###` |
-| „Python 3.10+ not found” z hooka | zainstaluj Pythona (w PATH jako `python`, `python3` lub `py`); bez niego guard blokuje każdą komendę |
+| „Python 3.11+ not found” z hooka | zainstaluj Pythona 3.11 lub nowszego (w PATH jako `python`, `python3` lub `py`); bez niego guard blokuje każdą komendę |
 | Hooki nie działają w Claude Code na Windows | potrzebny Git for Windows (Git Bash); sprawdź `/hooks` w `claude` |
 | Decyzja `G1 approved` nie została zapisana | bramka jest możliwa dopiero po dojściu do jej fazy; sprawdź `state.py status`; zapisz w panelu albo plikiem decyzji |
 | `state.py init` mówi, że `flow.json` ma inny tryb | ktoś wcześniej założył profil; zmień go świadomie: `flow.py set --collaboration …` |

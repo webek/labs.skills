@@ -18,7 +18,7 @@ Szablon repozytorium, w którym agenci AI prowadzą projekt klienta od pomysłu 
 
 ## Szybki start
 
-Wymagania: Git (na Windows Git for Windows), Python 3.10+ (panel 3.12+), Node.js 22+, `npm i -g backlog.md@1.50.1`, zalogowany GitHub CLI (`gh auth login`), Docker oraz jedna z platform agentowych.
+Wymagania: Git (na Windows Git for Windows), Python 3.11+ (panel 3.12+), Node.js 22+, `npm i -g backlog.md@1.50.1`, zalogowany GitHub CLI (`gh auth login`), Docker oraz jedna z platform agentowych.
 
 ```bash
 gh repo create <org>/<klient>-<aplikacja> --private --template <org>/software-factory --clone

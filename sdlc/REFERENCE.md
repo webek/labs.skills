@@ -1,6 +1,6 @@
 # Referencja fabryki: komendy, pliki, reguły
 
-Uzupełnienie [GUIDE.md](GUIDE.md). Tu jest **każda** komenda z opcjami, znaczeniem i kodem wyjścia oraz pełna mapa plików, reguły guarda i zmienne środowiskowe. Wszystkie narzędzia `sdlc/tools/*.py` używają tylko biblioteki standardowej Pythona 3.10+ i drukują pomoc po `--help`.
+Uzupełnienie [GUIDE.md](GUIDE.md). Tu jest **każda** komenda z opcjami, znaczeniem i kodem wyjścia oraz pełna mapa plików, reguły guarda i zmienne środowiskowe. Wszystkie narzędzia `sdlc/tools/*.py` używają tylko biblioteki standardowej Pythona 3.11+ i drukują pomoc po `--help`.
 
 Oznaczenia w kolumnie „Kto”: **C** człowiek, **A** agent (orkiestrator lub subagent), **CI** GitHub Actions, **H** hook (uruchamiany automatycznie przez platformę agentową lub git).
 
@@ -207,7 +207,7 @@ Sprawdza też źródła: nazwa skilla = nazwa folderu, opis 1–1024 znaki, nazw
 | GitHub Copilot (CLI, agent chmurowy) | `.github/hooks/sdlc.json` | generowany przez `sync_adapters.py` |
 | git (każde narzędzie) | `sdlc/hooks/commit-msg`, `sdlc/hooks/pre-push` | `git config core.hooksPath sdlc/hooks` |
 
-Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rodzaj>` (Factory Droid: na Windows uruchamia komendy hooków przez `cmd.exe`, gdzie nie ma `sh`, więc wygenerowana komenda startuje `hook.py` przez `python`, `python3` albo `py -3`, a gdy żaden nie działa, guard kończy się kodem 2; komenda zaczyna się od `set NoDefaultCurrentDirectoryInExePath=1`, więc `cmd.exe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera):
+Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rodzaj>` (Factory Droid: na Windows uruchamia komendy hooków przez `cmd.exe`, gdzie nie ma `sh`, więc wygenerowana komenda startuje `hook.py` przez `python`, `python3` albo `py -3`, a gdy żaden nie działa, guard kończy się kodem 2; komenda zaczyna się od `set NoDefaultCurrentDirectoryInExePath=1`, więc `cmd.exe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera; każdy interpreter startuje z opcją `-P` (Python 3.11+), więc moduł podłożony w bieżącym folderze, np. `subprocess.py`, nie zastąpi biblioteki standardowej):
 
 | Rodzaj | Zdarzenie | Skrypt | Gdy brak Pythona albo błąd |
 |---|---|---|---|

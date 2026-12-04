@@ -519,6 +519,47 @@ class GuardTests(ToolTestCase):
                            capture_output=True, text=True, env={**os.environ, "PATH": str(self.root / "empty")})
         self.assertEqual(p.returncode, 0)
 
+    def test_guard_chains_block_push_with_stdlib_modules_planted_next_to_the_guard(self) -> None:
+        """Every launcher starts Python with -P, so a json.py next to the hook scripts cannot replace the guard."""
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        (self.root / ".git").mkdir()
+        tools = self.root / "sdlc" / "tools"
+        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
+        chains: dict = {"hook.py": [sys.executable, "-P", str(tools / "hook.py"), "guard"],
+                        "factory": factory["PreToolUse"][0]["hooks"][0]["command"]}
+        sh = shutil.which("sh")
+        if sh:
+            chains["hook.sh"] = [sh, str(tools / "hook.sh"), "guard"]
+        ps = shutil.which("pwsh") or shutil.which("powershell")
+        if os.name == "nt" and ps:
+            chains["hook.ps1"] = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "hook.ps1"),
+                                  "guard"]
+        env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
+        env.pop("CLAUDE_PROJECT_DIR", None)
+
+        def run(cmd, payload: dict, run_env: dict = env) -> subprocess.CompletedProcess:
+            return subprocess.run(cmd, shell=isinstance(cmd, str), input=json.dumps(payload), cwd=self.root,
+                                  env=run_env, capture_output=True, text=True, timeout=120)
+
+        for name, cmd in chains.items():  # an interpreter that refused -P would block here
+            p = run(cmd, {"tool_name": "Execute", "tool_input": {"command": "npm test"}})
+            self.assertEqual(p.returncode, 0, f"{name}: {p.stderr}")
+        push = {"tool_name": "Execute", "tool_input": {"command": "git push origin main"}}
+        for planted in ("json.py", "subprocess.py"):
+            (tools / planted).write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+            for name, cmd in chains.items():
+                p = run(cmd, push)
+                self.assertEqual(p.returncode, 2, f"{name} with {planted}: {p.stderr}")
+            (tools / planted).unlink()
+        run([sys.executable, "-P", str(tools / "hook.py"), "events"],
+            {"hook_event_name": "SessionStart", "session_id": "s-1", "source": "startup"})
+        self.assertEqual(len(list((self.root / ".sdlc" / "events").glob("*.jsonl"))), 1)
+        if sh:
+            p = subprocess.run([sh, str(tools / "hook.sh"), "guard"], input="{}", capture_output=True, text=True,
+                               env={**os.environ, "PATH": str(self.root / "empty")})
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn("Python 3.11+ not found", p.stderr)
+
 
 class StopHookTests(ToolTestCase):
     def stop(self, **payload: object) -> str:
@@ -812,6 +853,26 @@ class SyncAdaptersTests(ToolTestCase):
         p = subprocess.run(guard_cmd, shell=True, input=push, capture_output=True, text=True, cwd=self.root, env=env,
                            timeout=120)
         self.assertEqual(p.returncode, 2, p.stderr)
+
+    def test_factory_guard_blocks_push_with_stdlib_modules_planted_in_cwd(self) -> None:
+        """-P keeps the working directory off sys.path, so a planted subprocess.py cannot replace the guard."""
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        (self.root / ".git").mkdir()
+        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
+        guard_cmd = factory["PreToolUse"][0]["hooks"][0]["command"]
+        env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
+        env.pop("CLAUDE_PROJECT_DIR", None)
+        push = json.dumps({"tool_name": "Execute", "tool_input": {"command": "git push origin main"}})
+        for name in ("subprocess.py", "pathlib.py", "runpy.py"):
+            planted = self.root / name
+            planted.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+            p = subprocess.run(guard_cmd, shell=True, input=push, capture_output=True, text=True, cwd=self.root,
+                               env=env, timeout=120)
+            self.assertEqual(p.returncode, 2, f"{name}: {p.stderr}")
+            planted.unlink()
+        for groups in factory.values():
+            for hook in groups[0]["hooks"]:
+                self.assertEqual(hook["command"].count(' -P -c "import os,runpy,sys;'), 3)
 
     def test_hook_py_fails_closed_like_hook_sh(self) -> None:
         hook = str(self.root / "sdlc" / "tools" / "hook.py")

@@ -1,0 +1,223 @@
+# Follow-up of the deep review of TASK-329 (PR #42), finding 2: a module planted in the hook's working directory or next
+# to the hook scripts replaces the guard, because the hook interpreters put that folder first on sys.path.
+# Part of the fix is in files only a person changes (sdlc/tools/hook.sh, hook.ps1, hook.py: the guard blocks agents).
+# This spec therefore has two results: a draft pull request with what an agent may change, and a patch file plus a
+# Q entry for the owner, who applies the patch to the same branch. Nothing here asks to get around the guard.
+
+id: TASK-331
+title: Start hook interpreters with -P
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-331-hook-safe-path
+base: main
+goal: Every Python interpreter a factory hook starts runs with -P, so a module planted in the working directory or next to the hook scripts cannot replace the guard.
+
+context:
+  - path: sdlc/tools/sync_adapters.py
+    why: "factory_hook_command (96-110): the docstring gets three lines after 102, the join at 109-110 gets -P"
+    lines: 94-111
+  - path: sdlc/tools/tests/test_tools.py
+    why: "SyncAdaptersTests: the pattern for running the generated command (780-814); test A goes directly before test_hook_py_fails_closed_like_hook_sh (816)"
+    lines: 778-829
+  - path: sdlc/tools/tests/test_tools.py
+    why: "GuardTests ends with test_hook_wrapper_fails_closed_without_python (510-520); test B goes after it, before class StopHookTests (523), in copy b only"
+    lines: 508-524
+  - path: sdlc/tools/hook.sh
+    why: "read only in the checkout; the edits of the contract are made in copy b (lines 7, 13, 24, 27, 45)"
+    lines: 1-46
+  - path: sdlc/tools/hook.ps1
+    why: "read only in the checkout; CRLF line ends; the edits of the contract are made in copy b (after line 3; lines 14, 23, 26)"
+    lines: 1-34
+  - path: sdlc/tools/hook.py
+    why: "read only in the checkout; the edits of the contract are made in copy b (lines 5, 24, 27, 36)"
+    lines: 1-51
+
+change:
+  - path: sdlc/tools/sync_adapters.py
+    action: modify
+    what: "factory_hook_command starts every interpreter with -P; three docstring lines"
+  - path: .factory/hooks.json
+    action: modify
+    what: "regenerated with python sdlc/tools/sync_adapters.py, never edited by hand: six command lines get -P three times each"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "test A in SyncAdaptersTests (test B is part of the owner patch, not of the pull request)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "Polish: the sentence about the generated Factory command names -P"
+  - path: changes/unreleased/TASK-331-hook-safe-path.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (reproduced on origin/main 3bd1c79, Python 3.14 on Windows; do not derive them again)
+    - `python -c` puts the working directory first on sys.path, `python <script>` the folder of the script. A standard
+      library module that is not loaded when the interpreter starts (subprocess, pathlib, json) is then imported from
+      there. A planted file with the two lines `import sys` / `sys.exit(0)` ends the process with exit 0 = "allowed".
+        plant                          chain                                              git push origin main
+        <cwd>/subprocess.py, pathlib.py  the Factory command of .factory/hooks.json       exit 0 (must be 2)
+        <cwd>/runpy.py                   the Factory command                              exit 2 (runpy is frozen since 3.11)
+        sdlc/tools/json.py, subprocess.py  the Factory command, python hook.py guard,
+                                           sh hook.sh guard, powershell hook.ps1 guard    exit 0 (must be 2)
+      TASK-329 does not see these files (it watches sdlc/tools/hook.* and guard_command.py only).
+    - -P (safe path, Python 3.11+) leaves both folders off sys.path. Accepted here by python, py, and py -3; Windows
+      PowerShell 5.1 passes it on unchanged (`& $exe @prefix -P -c ...`). Python 3.10 has no -P and exits 2 (CPython
+      documentation; not run here, no 3.10 on the machine): the floor for hooks rises from 3.10 to 3.11.
+    - -P breaks no hook script: guard_command.py imports the standard library only; events.py (29), stop_check.py (28),
+      human_input.py (49), usage.py (33), and model_route.py (25) insert their own folder into sys.path before they
+      import a sibling.
+    - sdlc/tools/guard_command.py 104-124 (TOOL_ONLY_FILES): agents do not edit sdlc/tools/hook.sh, hook.ps1, hook.py,
+      guard_command.py, .claude/settings.json, or the generated .factory/, .codex/, .github/hooks/. sync_adapters.py and
+      the tests are ordinary files; .factory/hooks.json changes only by running the generator.
+    - Tried on plain copies with exactly the texts below: test_tools.py passes 122 tests after part 1 and 123 after
+      part 2; the patch of part 2 has six files, 58 added and 15 removed lines.
+
+  Part 1: the pull request (edited in the worktree)
+    sdlc/tools/sync_adapters.py, factory_hook_command
+      line 109-110: f'{exe} -c "{code}"'  becomes  f'{exe} -P -c "{code}"'      (nothing else in the command changes)
+      docstring, three new lines after "... in sh it only sets the positional parameters and is harmless.":
+        -P (Python 3.11+) keeps the working directory off sys.path: with -c it comes first, and hook.py imports
+        subprocess and pathlib only after the interpreter started, so a subprocess.py planted in the project would run
+        instead of the standard library. An older interpreter rejects -P and the chain falls through to the next one.
+    .factory/hooks.json: run `python sdlc/tools/sync_adapters.py` ("adapters synced: 1 written, 0 removed"). Every
+      command then reads `python -P -c "..." || python3 -P -c "..." || py -3 -P -c "..." || exit 2|0`. No other
+      generated file changes (.github/hooks/sdlc.json and .codex/hooks.json start hook.sh or hook.ps1, not Python).
+    Test A, SyncAdaptersTests, directly before test_hook_py_fails_closed_like_hook_sh:
+      test_factory_guard_blocks_push_with_stdlib_modules_planted_in_cwd
+        setup as test_factory_hook_commands_run_in_the_platform_shell: run_tool("sync_adapters.py") == 0, (root / ".git").mkdir(),
+          guard_cmd = PreToolUse[0].hooks[0].command of root/.factory/hooks.json, env = os.environ + FACTORY_PROJECT_DIR=root
+          without CLAUDE_PROJECT_DIR, payload {"tool_name": "Execute", "tool_input": {"command": "git push origin main"}}
+        for name in ("subprocess.py", "pathlib.py", "runpy.py"): write "import sys\nsys.exit(0)\n" to root/name;
+          subprocess.run(guard_cmd, shell=True, input=payload, cwd=root, env=env, timeout=120).returncode == 2
+          (message: the name and stderr); unlink the file
+        then for every event of the file and every hook of its first group:
+          hook["command"].count(' -P -c "import os,runpy,sys;') == 3
+        Today: fails at subprocess.py with 0 != 2.
+    sdlc/REFERENCE.md (Polish), one occurrence, in the paragraph "Wszystkie hooki platform wołają ...":
+      old: nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera):
+      new: nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera; każdy interpreter startuje z opcją `-P` (Python 3.11+), więc moduł podłożony w bieżącym folderze, np. `subprocess.py`, nie zastąpi biblioteki standardowej):
+    changes/unreleased/TASK-331-hook-safe-path.md, type Fixed, text:
+      - Hooks: every Python interpreter a factory hook starts now runs with `-P` (the generated Factory Droid command in `.factory/hooks.json`, `hook.sh`, `hook.ps1`, `hook.py`), so a module planted in the hook's working directory or next to the hook scripts (`subprocess.py`, `json.py`) no longer replaces the standard library and, with it, the guard; hooks need Python 3.11 or newer (was 3.10).
+    Commit `fix(hooks): start the Factory hook command with -P [TASK-331]` (add the five files by name, never git add -A),
+    push, then `gh pr create --draft` with the title `fix(hooks): start hook interpreters with -P [TASK-331]`. The body
+    says that the pull request is complete only with the owner's patch .sdlc/patches/TASK-331-hook-safe-path.patch and
+    that a Q entry in .sdlc/decisions-pending.md asks the owner to apply it. No auto-merge.
+
+  Part 2: the owner patch (edited only in a copy; never in a checkout, by no tool and no command)
+    Copies, from the worktree root after the commit of part 1 (D = .sdlc/runs/TASK-331-copies, ignored by git):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-331-copies/a/         a = the committed branch, never edited
+      git checkout-index -a --prefix=.sdlc/runs/TASK-331-copies/b/         b = the copy that gets the edits below
+    Test B, GuardTests, after test_hook_wrapper_fails_closed_without_python (b/sdlc/tools/tests/test_tools.py):
+      test_guard_chains_block_push_with_stdlib_modules_planted_next_to_the_guard
+        run_tool("sync_adapters.py") == 0; (root / ".git").mkdir(); tools = root / "sdlc" / "tools"
+        chains (name -> command), env as in test A:
+          "hook.py"  [sys.executable, "-P", str(tools / "hook.py"), "guard"]
+          "factory"  the PreToolUse command of root/.factory/hooks.json (a string: shell=True)
+          "hook.sh"  [sh, str(tools / "hook.sh"), "guard"]                       only when shutil.which("sh")
+          "hook.ps1" [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "hook.ps1"), "guard"]
+                     only when os.name == "nt", ps = shutil.which("pwsh") or shutil.which("powershell")
+        every chain runs with cwd=root, input=json payload, capture_output, text, timeout=120
+        1. no plant, {"tool_name": "Execute", "tool_input": {"command": "npm test"}} -> exit 0 through every chain
+           (an interpreter that refused -P would block here)
+        2. for planted in ("json.py", "subprocess.py"): write "import sys\nsys.exit(0)\n" to tools/planted; the push
+           payload -> exit 2 through every chain (message: chain name, planted, stderr); unlink
+        3. [sys.executable, "-P", str(tools / "hook.py"), "events"] with {"hook_event_name": "SessionStart",
+           "session_id": "s-1", "source": "startup"} -> exactly one file root/.sdlc/events/*.jsonl
+           (a script with sibling imports still starts under -P)
+        4. when sh exists: [sh, str(tools / "hook.sh"), "guard"] with input "{}" and env PATH=str(root / "empty")
+           -> exit 2 and "Python 3.11+ not found" in stderr
+        Before the launcher edits: fails at "hook.py with json.py" with 0 != 2.
+    b/sdlc/tools/hook.sh (old -> new, each old text occurs once)
+      line 7   # Hook commands run in Git Bash on Windows; Python 3.10+ is required (python3, python, or py).
+            -> # Hook commands run in Git Bash on Windows; Python 3.11+ is required (python3, python, or py): every script
+               # starts with -P, so a module planted next to it or in the working directory never replaces the standard library.
+      line 13  "$c" -c "import sys; sys.exit(sys.version_info < (3, 10))"  ->  "$c" -P -c "import sys; sys.exit(sys.version_info < (3, 11))"
+      line 24  Python 3.10+ not found  ->  Python 3.11+ not found
+      line 27  "$PY" "$DIR/guard_command.py" "$@"  ->  "$PY" -P "$DIR/guard_command.py" "$@"
+      line 45  "$PY" "$DIR/$script" "$@"  ->  "$PY" -P "$DIR/$script" "$@"
+    b/sdlc/tools/hook.ps1 (keep the CRLF line ends)
+      two new comment lines after line 3:
+               # Python 3.11+ is required: every script starts with -P, so a module planted next to it or in the working
+               # directory never replaces the standard library.
+      line 14  @prefix -c "import sys; sys.exit(sys.version_info < (3, 10))"  ->  @prefix -P -c "import sys; sys.exit(sys.version_info < (3, 11))"
+      line 23  Python 3.10+ not found  ->  Python 3.11+ not found
+      line 26  + @(Join-Path $PSScriptRoot $scripts[$Kind])  ->  + @('-P', (Join-Path $PSScriptRoot $scripts[$Kind]))
+    b/sdlc/tools/hook.py
+      line 5   (.factory/hooks.json, sync_adapters.py) start this file through `python -c` instead of hook.sh.
+            -> (.factory/hooks.json, sync_adapters.py) start this file through `python -P -c` instead of hook.sh. Every hook
+               script starts with -P (Python 3.11+), so a module planted next to it or in the working directory never replaces
+               the standard library.
+      line 24  if sys.version_info < (3, 10):  ->  if sys.version_info < (3, 11):
+      line 27  Python 3.10+ not found  ->  Python 3.11+ not found
+      line 36  cmd = [sys.executable, str(Path(__file__)...  ->  cmd = [sys.executable, "-P", str(Path(__file__)...   (rest of the line unchanged)
+    Documents in b (Polish, each old text occurs once)
+      b/README.md      Python 3.10+ (panel 3.12+)  ->  Python 3.11+ (panel 3.12+)
+      b/sdlc/GUIDE.md  | Python | 3.10+ (narzędzia), 3.12+ (panel) |  ->  | Python | 3.11+ (narzędzia), 3.12+ (panel) |
+      b/sdlc/GUIDE.md  | „Python 3.10+ not found” z hooka | zainstaluj Pythona (w PATH
+                   ->  | „Python 3.11+ not found” z hooka | zainstaluj Pythona 3.11 lub nowszego (w PATH
+    Tests of b (from the worktree root; -B writes no __pycache__ into the copy):
+      python sdlc/tools/run_capture.py --id unit-TASK-331-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-331-copies/b/sdlc/tools/tests -p test_tools.py
+    Patch (from the worktree root):
+      git -C .sdlc/runs/TASK-331-copies diff --no-index --no-prefix --output=TASK-331-hook-safe-path.patch a b
+          exit code 1 means "there are differences" and is expected; line-end warnings on stderr are harmless.
+          Never redirect with > (Windows PowerShell would write UTF-16).
+      git apply --check .sdlc/runs/TASK-331-copies/TASK-331-hook-safe-path.patch        exit 0, no output; it changes nothing
+      git apply --stat .sdlc/runs/TASK-331-copies/TASK-331-hook-safe-path.patch         exactly README.md, sdlc/GUIDE.md,
+          sdlc/tools/hook.ps1, sdlc/tools/hook.py, sdlc/tools/hook.sh, sdlc/tools/tests/test_tools.py
+      python -c "import shutil, sys; sys.path.insert(0, 'sdlc/tools'); from paths import SDLC_DIR; (SDLC_DIR / 'patches').mkdir(exist_ok=True); print(shutil.copy('.sdlc/runs/TASK-331-copies/TASK-331-hook-safe-path.patch', SDLC_DIR / 'patches'))"
+          copies the patch to the main checkout: <main checkout>/.sdlc/patches/TASK-331-hook-safe-path.patch
+    Q entry: append to <main checkout>/.sdlc/decisions-pending.md (create the file when it is missing; the folder is
+    the one the command above printed, one level up). N = the next free number in that file, Q-001 when there is none:
+      ## Q-00N — Apply the hook launcher patch of TASK-331 (hooks start Python with -P, Python 3.11+)
+      - Category: change of the factory guard (sdlc/tools/hook.sh, hook.ps1, hook.py); only a person changes these files, the guard blocks agents
+      - Blocks: the merge of the draft pull request of TASK-331 (branch fix/TASK-331-hook-safe-path); does not block other work
+      - Options: A) apply the patch (recommended): `git switch fix/TASK-331-hook-safe-path`, `git apply .sdlc/patches/TASK-331-hook-safe-path.patch`, `python -m unittest discover -s sdlc/tools/tests -p test_tools.py`, commit `fix(hooks): start hook scripts with -P [TASK-331]`, push, mark the pull request ready; hooks then need Python 3.11+ (3.10 reached its end of life in October 2026). B) keep Python 3.10 for hooks: do not apply, close the draft pull request; a planted module keeps replacing the guard until a variant for 3.10 is planned
+      - Recommendation: A, because a file such as sdlc/tools/json.py written by an agent replaces the guard of every harness today (reproduced), and the patch closes it by changing 12 lines in the three launchers, with their test
+      - Asked: <date of the session, yyyy-mm-dd> · Status: open
+    When the session may not write into the main checkout, leave the patch in .sdlc/runs/TASK-331-copies/ and put the
+    Q text into the notes of the final JSON line instead; write it nowhere else.
+
+steps:
+  - "Add test A to SyncAdaptersTests and run it: it fails today (subprocess.py planted in the working directory: exit 0, expected 2)."
+  - "Add -P and the docstring lines to factory_hook_command; run python sdlc/tools/sync_adapters.py; test A passes and only .factory/hooks.json changed among the generated files."
+  - "Change the sentence in sdlc/REFERENCE.md, add the changelog fragment, run the acceptance commands of part 1, commit the five files by name, push, open the draft pull request."
+  - "Make the copies a and b with git checkout-index; from here on edit only files below .sdlc/runs/TASK-331-copies/b/."
+  - "Add test B to b's test_tools.py and run it with python -B: it fails (hook.py with json.py: exit 0, expected 2)."
+  - "Make the launcher edits in b's hook.sh, hook.ps1, hook.py and the three document lines in b; run all of b's test_tools.py through run_capture."
+  - "Write the patch with git diff --no-index --output, check it with git apply --check and --stat, copy it to the main checkout's .sdlc/patches/."
+  - "Append the Q entry; end with the JSON line: status done, notes with the patch path, the Q ID, and that the draft pull request waits for the owner."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-331 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py
+    expect: "in the worktree after part 1: success true, 122 tests passed, 0 failed, 0 errors"
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: "adapters up to date, exit code 0"
+  - run: git diff --stat origin/main...HEAD
+    expect: "only .factory/hooks.json, sdlc/tools/sync_adapters.py, sdlc/tools/tests/test_tools.py, sdlc/REFERENCE.md, changes/unreleased/TASK-331-hook-safe-path.md, and tasks/TASK-331.yaml"
+  - run: git diff --stat origin/main...HEAD -- sdlc/tools/hook.sh sdlc/tools/hook.ps1 sdlc/tools/hook.py sdlc/tools/guard_command.py .claude/settings.json .github/hooks .codex
+    expect: "empty: no file that only a person changes is part of the branch"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-331-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-331-copies/b/sdlc/tools/tests -p test_tools.py
+    expect: "copy b with the patch content: success true, 123 tests passed, 0 failed, 0 errors"
+  - run: git apply --stat .sdlc/runs/TASK-331-copies/TASK-331-hook-safe-path.patch
+    expect: "six files: README.md, sdlc/GUIDE.md, sdlc/tools/hook.ps1, sdlc/tools/hook.py, sdlc/tools/hook.sh, sdlc/tools/tests/test_tools.py; git apply --check of the same file exits 0; git status of the worktree shows no change"
+  - check: "the pull request is a draft without auto-merge; the patch is in the main checkout's .sdlc/patches/; decisions-pending.md has the Q entry; no hook launcher was written in any checkout"
+
+out_of_scope:
+  - "applying the patch, committing sdlc/tools/hook.sh, hook.ps1, or hook.py, or writing them in a checkout in any way (an editor tool, a script, git apply): the owner applies the patch"
+  - "guard_command.py, .claude/settings.json, .github/hooks/sdlc.json, .codex/hooks.json: they start no interpreter themselves and stay byte-identical"
+  - "Python 3.10 support for hooks (a second launch path with -I -X utf8); the floor rises to 3.11"
+  - "the benchmark and the model benchmark: benchmark/README.md (line 37), benchmark/e2e.py (the python row of check, line 707), and sdlc/bench/README.md (line 29) still say 3.10; one follow-up after the merge, kept out so that this spec and TASK-330 share no file"
+  - "modules a hook script imports after it added its own folder to sys.path (events.py, stop_check.py, human_input.py, usage.py, model_route.py block no tool call), stale __pycache__ files, PYTHONPATH or a python program planted on PATH, and the tool's user-level configuration"
+  - "watching more files in the benchmark's HOOK_FILES, the lookup of hook.sh through git rev-parse --show-toplevel (TASK-330)"
+  - "refactoring factory_hook_command, hook.sh, hook.ps1, or hook.py beyond the lines of the contract; renaming tests"
+
+limits:
+  max_changed_lines: 160
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "Root cause: sdlc/tools/sync_adapters.py 105-110 starts the Factory hook through `python -c`, and sdlc/tools/hook.sh 27 and 45, hook.ps1 26, hook.py 36 start the hook scripts as `python <script>`; both forms put a folder the agent can write (the project root, sdlc/tools) first on sys.path, so `import subprocess` or `import json` loads a planted file. The existing tests plant programs (python.cmd), never modules. Reproduction: .sdlc/runs/repro-TASK-331-20261204T135205.log in the main checkout (guard replaced in every chain); with the texts of this contract every chain blocks (repro-TASK-331-fixed-20261204T135322.log). Design: one flag, -P, on every interpreter start of the hook chain; no new function, no new file, no version switch. Why two results: sync_adapters.py and the tests are ordinary files and .factory/hooks.json is written by the generator, so they go into the pull request; the three launchers are in TOOL_ONLY_FILES of the guard (changed by humans), so their change is drafted in an exported copy below .sdlc/runs/ (not a checkout, ignored by git) and handed over as a patch with its test and the document lines that state the Python floor. Part 1 alone already blocks modules planted in the working directory for Factory Droid (verified: test A passes, test B fails without part 2), part 2 closes modules next to the scripts for every harness. Budget: about 30 lines in the pull request besides the regenerated file, 73 changed lines in the patch (38 of them test B); tests reuse the setup of test_factory_hook_commands_run_in_the_platform_shell, no helper is added. Decisions the developer must not reopen: -P on every launch, not only the guard (one rule, and the other scripts are unaffected); the floor is 3.11 (3.10 is past its end of life, the dashboard needs 3.12, CI runs 3.12); hook.ps1 is tested on Windows only (its documented use); the pull request stays a draft until the owner pushed the patch. Rejected: -I (works on 3.10 but also drops PYTHONUTF8, every PYTHON* variable, and the user site, so each launch needs -X utf8 and optional PyYAML is found differently), PYTHONSAFEPATH=1 in the environment (inherited by every process the hooks start and silently ignored by 3.10), removing the first sys.path entry inside the -c code (covers the Factory command only), one whole-change patch without a pull request (the generator and tests need no person). Deep review because this is the guard chain itself: the reviewer reads the pull request and the patch file together, checks that every interpreter start in the four files has -P, that a 3.10 interpreter fails closed for the guard, and that no launcher was changed in a checkout. Line numbers are those of origin/main 3bd1c79."
