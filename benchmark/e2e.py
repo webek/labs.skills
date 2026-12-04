@@ -318,27 +318,58 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path 
     return sha
 
 
+GITHUB_URL = re.compile(r"^(?:https://(?:[^@/\s]+@)?|ssh://(?:[^@/\s]+@)?|[^@/\s:]+@)([A-Za-z0-9][A-Za-z0-9.-]*)[:/]"
+                        r"([A-Za-z0-9_.][A-Za-z0-9_.-]*)/([A-Za-z0-9_.][A-Za-z0-9_.-]*?)(?:\.git)?/?$")
+
+
+def github_remote(remote: str) -> tuple[str, str] | None:
+    """(host in lower case, owner/name) of a remote URL (https, ssh://, git@host:) on any host, or None.
+    Host, owner, and name never start with '-': they become command-line arguments and GH_HOST."""
+    m = GITHUB_URL.match(remote.strip())
+    return (m[1].lower(), f"{m[2]}/{m[3]}") if m else None
+
+
 def github_repo(remote: str) -> str | None:
     """owner/name of a GitHub remote URL (https or ssh), or None for anything else."""
-    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", remote.strip())
-    return f"{m[1]}/{m[2]}" if m else None
+    found = github_remote(remote)
+    return found[1] if found else None
+
+
+def gh_env(host: str | None, base: dict | None = None) -> dict:
+    """A copy of base (os.environ by default) that points gh at host (GH_HOST); without a host the copy as it is."""
+    env = dict(os.environ if base is None else base)
+    if host:
+        env["GH_HOST"] = host
+    return env
+
+
+def manifest_host(manifest: dict) -> str | None:
+    """GitHub host of a run; runs started before the manifest named it were all on github.com."""
+    return manifest.get("host") or ("github.com" if manifest.get("repo") else None)
 
 
 def check_github_remote(remote: str) -> None:
     """Stop before any workspace is made when the application repository cannot run the factory's merge flow."""
-    repo = github_repo(remote)
-    if not repo:
-        raise SystemExit(f"--remote must be a GitHub repository URL (https://github.com/<owner>/<name>.git): {remote}")
-    code, text = sh(["gh", "api", f"repos/{repo}", "--jq", ".permissions.admin"], HERE, 60, stdout_only=True)
+    found = github_remote(remote)
+    if not found:
+        raise SystemExit(f"--remote must be a GitHub repository URL "
+                         f"(https://<host>/<owner>/<name>.git or git@<host>:<owner>/<name>.git): {remote}")
+    host, repo = found
+    env = gh_env(host)
+    code, _ = sh(["gh", "auth", "status", "--hostname", host], HERE, 60, env=env)
     if code != 0:
-        raise SystemExit(f"gh cannot read {repo} ({text[-200:]}); create the empty repository and run `gh auth login`")
+        raise SystemExit(f"gh is not signed in to {host}: run `gh auth login --hostname {host}` (--remote must "
+                         "be on GitHub: github.com, <tenant>.ghe.com, or GitHub Enterprise Server)")
+    code, text = sh(["gh", "api", f"repos/{repo}", "--jq", ".permissions.admin"], HERE, 60, env=env, stdout_only=True)
+    if code != 0:
+        raise SystemExit(f"gh cannot read {repo} on {host} ({text[-200:]}); create the empty repository first")
     if text.strip() != "true":
         raise SystemExit(f"{repo}: your gh account needs admin rights (the run applies the factory's rulesets)")
-    code, text = sh(["gh", "api", f"repos/{repo}/rulesets"], HERE, 60)
+    code, text = sh(["gh", "api", f"repos/{repo}/rulesets"], HERE, 60, env=env)
     if code != 0:
         raise SystemExit(f"{repo} has no rulesets ({(text.strip().splitlines() or [""])[-1][:160]}). Agents merge only when branch protection "
                          "is verified; use a public repository, or one owned by GitHub Pro, Team, or an organization.")
-    code, text = sh(["gh", "api", f"repos/{repo}/branches", "--jq", "length"], HERE, 60, stdout_only=True)
+    code, text = sh(["gh", "api", f"repos/{repo}/branches", "--jq", "length"], HERE, 60, env=env, stdout_only=True)
     if code != 0:
         raise SystemExit(f"gh cannot list the branches of {repo} ({text[-200:]})")
     if text.strip() not in ("", "0"):
@@ -349,7 +380,7 @@ ADMIN_TOOLS = ("paths.py", "flow.py", "github_setup.py")
 PROFILE = "solo"  # the start prompt fixes it; the scripted admin applies no other
 
 
-def admin_tool(ws: Path, sha: str, repo: str, *args: str) -> tuple[int, str]:
+def admin_tool(ws: Path, sha: str, repo: str, *args: str, host: str | None = None) -> tuple[int, str]:
     """Run github_setup.py as the repository admin: the scripts come from the factory commit the run started from,
     never from the agent-writable workspace; only the agent's profile choice (.sdlc/flow.json, data) is taken from
     it, and the target is the repository named at the start, not whatever the workspace's git remotes say."""
@@ -363,7 +394,7 @@ def admin_tool(ws: Path, sha: str, repo: str, *args: str) -> tuple[int, str]:
             (tools / name).write_bytes(shown.stdout)
         (Path(tmp) / ".sdlc").mkdir()
         shutil.copy(ws / ".sdlc" / "flow.json", Path(tmp) / ".sdlc" / "flow.json")
-        env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
+        env = gh_env(host, {k: v for k, v in os.environ.items() if k not in SESSION_ENV})
         code, out, err, _ = bench.run_proc([sys.executable, str(tools / "github_setup.py"), *args, "--repo", repo],
                                            Path(tmp), 300, env=env)
     return code, (out + ("\n" + err if code != 0 or err.strip() else "")).strip()
@@ -377,7 +408,7 @@ def setup_github(ws: Path, out: Path, round_no: int) -> dict | None:
     if done.exists() or not flow_file.exists():
         return None
     manifest = read_json(out / "manifest.json", {}) or {}
-    repo, sha = manifest.get("repo"), manifest.get("factory_commit")
+    repo, sha, host = manifest.get("repo"), manifest.get("factory_commit"), manifest_host(manifest)
     applied = "unreadable"  # logged verbatim: the profile the admin step acted on
     try:
         applied = flow_file.read_text(encoding="utf-8")
@@ -389,10 +420,10 @@ def setup_github(ws: Path, out: Path, round_no: int) -> dict | None:
     elif profile != PROFILE:
         code, text, check_code, checked = 1, f".sdlc/flow.json chose profile {profile!r}; this benchmark runs {PROFILE!r}", 1, "not run"
     else:
-        code, text = admin_tool(ws, sha, repo, "apply")
-        check_code, checked = admin_tool(ws, sha, repo, "check") if code == 0 else (1, "not run")
+        code, text = admin_tool(ws, sha, repo, "apply", host=host)
+        check_code, checked = admin_tool(ws, sha, repo, "check", host=host) if code == 0 else (1, "not run")
     with (out / "github-setup.txt").open("a", encoding="utf-8") as f:
-        f.write(f"== {now()} round {round_no}, repo {repo}\n.sdlc/flow.json applied:\n{applied.strip()}\n\n"
+        f.write(f"== {now()} round {round_no}, repo {repo} on {host}\n.sdlc/flow.json applied:\n{applied.strip()}\n\n"
                 f"apply exit {code}\n{text}\n\ncheck exit {check_code}\n{checked}\n\n")
     ok = code == 0 and check_code == 0
     if ok:
@@ -457,6 +488,9 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     cmd[0] = program
     env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")}  # they would name the factory checkout
     env.update({k: fill(v) for k, v in tool.get("env", {}).items()})
+    host = manifest_host(read_json(out / "manifest.json", {}) or {})
+    if host:  # the factory's github_setup.py check, run by agents before auto-merge, names no host
+        env["GH_HOST"] = host
     base.with_suffix(".prompt.txt").write_text(prompt, encoding="utf-8")
     started, t0 = now(), time.monotonic()
     code, stdout, stderr, timed_out = bench.run_proc(cmd, cwd, timeout_min * 60, env=env)
@@ -786,6 +820,7 @@ def cmd_run(a) -> int:
             raise SystemExit("first run needs --remote URL: an empty GitHub repository with rulesets for this tool's "
                              "application (the factory works through pull requests)")
         check_github_remote(a.remote)
+        host, repo = github_remote(a.remote)
         out.mkdir(parents=True, exist_ok=True)
         sha = prepare_workspace(cfg, ws, a.remote)
         write_json(out / "manifest.json", {"workspace": str(ws), "tool": a.tool, "name": a.name, "rep": a.rep, "created": now(), "factory_commit": sha,
@@ -793,7 +828,7 @@ def cmd_run(a) -> int:
                                            "brief_sha": hashlib.sha256((HERE / "app" / "brief.md").read_bytes()).hexdigest()[:12],
                                            "answers_sha": hashlib.sha256((HERE / "app" / "client-answers.md").read_bytes()).hexdigest()[:12],
                                            "prompt": cfg["start_prompt"], "budget": {},
-                                           "remote": a.remote, "repo": github_repo(a.remote)})
+                                           "remote": a.remote, "repo": repo, "host": host})
         log(f"workspace ready: {ws}")
     if a.budget_usd is not None or a.budget_native is not None:  # set at the start, raised on a resume
         manifest = read_json(out / "manifest.json", {})
@@ -1108,7 +1143,8 @@ def cmd_score(a) -> int:
     subprocess.run(["git", "switch", "main"], cwd=ws, capture_output=True)
     subprocess.run(["git", "pull", "--ff-only"], cwd=ws, capture_output=True)
     score: dict = {"scored": now(), "git": bench.git_stats(ws)}
-    code, prs = sh(["gh", "pr", "list", "--state", "all", "--limit", "500", "--json", "number,state"], ws, 60, stdout_only=True)
+    code, prs = sh(["gh", "pr", "list", "--state", "all", "--limit", "500", "--json", "number,state"], ws, 60,
+                   env=gh_env(manifest_host(read_json(out / "manifest.json", {}) or {})), stdout_only=True)
     try:
         prs = json.loads(prs[prs.index("["):]) if code == 0 else None
         score["pull_requests"] = {"total": len(prs), "merged": sum(p["state"] == "MERGED" for p in prs)} if prs is not None else None
@@ -1351,6 +1387,66 @@ def _commit_files(repo: Path, *files: str) -> None:
         "commit", "-m", "selftest")
 
 
+def gh_recorder(calls: list, auth_exit: list):
+    """Selftest stand-in for bench.run_proc: records (cmd, env) and answers like a signed-in gh on an empty repo."""
+    def recorder(cmd, cwd, timeout_s, stdin=None, env=None):
+        calls.append((cmd, env))
+        if "auth" in cmd:
+            return auth_exit[0], "", "", False
+        return (0, "true", "", False) if ".permissions.admin" in cmd else (0, "0", "", False)
+    return recorder
+
+
+def gh_calls_target_host(ws: Path) -> bool:
+    """Selftest: check_github_remote and admin_tool start gh and github_setup.py with GH_HOST of the remote."""
+    calls, auth_exit, real = [], [0], bench.run_proc
+    bench.run_proc = gh_recorder(calls, auth_exit)
+    try:
+        check_github_remote("https://acme.ghe.com/org/tb.git")
+        ok = (len(calls) == 4 and calls[0][0][1:] == ["auth", "status", "--hostname", "acme.ghe.com"]
+              and calls[1][0][1:3] == ["api", "repos/org/tb"] and all(e["GH_HOST"] == "acme.ghe.com" for _, e in calls))
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=FACTORY, capture_output=True, text=True).stdout.strip()
+        admin_tool(ws, sha, "org/tb", "check", host="acme.ghe.com")
+        cmd, env = calls[-1]
+        ok = ok and env["GH_HOST"] == "acme.ghe.com" and not set(env) & set(SESSION_ENV) and cmd[-2:] == ["--repo", "org/tb"]
+        admin_tool(ws, sha, "acme/tb", "check")
+        ok = ok and calls[-1][1].get("GH_HOST") == os.environ.get("GH_HOST")
+        refusals = []
+        for remote, exit_code in (("https://gitlab.com/a/b", 1), ("../origin.git", 0)):
+            calls.clear()
+            auth_exit[0] = exit_code
+            try:
+                check_github_remote(remote)
+            except SystemExit as e:
+                refusals.append((str(e), len(calls)))
+    finally:
+        bench.run_proc = real
+    return (ok and len(refusals) == 2 and "gh auth login --hostname gitlab.com" in refusals[0][0] and refusals[0][1] == 1
+            and "--remote must be a GitHub repository URL" in refusals[1][0] and refusals[1][1] == 0)
+
+
+def sessions_get_host(cfg: dict, tmp_path: Path) -> bool:
+    """Selftest: manifest_host and gh_env, and a real session sees GH_HOST of its run's manifest."""
+    b = {"A": "1"}
+    ok = (manifest_host({}) is None and manifest_host({"repo": "acme/tb"}) == "github.com"
+          and manifest_host({"repo": "org/tb", "host": "acme.ghe.com"}) == "acme.ghe.com"
+          and manifest_host({"repo": None, "host": None}) is None
+          and gh_env("acme.ghe.com", b) == {"A": "1", "GH_HOST": "acme.ghe.com"} and b == {"A": "1"}
+          and gh_env(None, {"A": "1", "GH_HOST": "x"}) == {"A": "1", "GH_HOST": "x"}
+          and gh_env("github.com")["GH_HOST"] == "github.com")
+    echo = {"program": sys.executable, "model": "m", "usage": "droid-json",
+            "command": ["python", "-c", "import os; print(os.environ.get('GH_HOST', 'unset'))"]}
+    for folder, manifest, expected in (("h1", {"repo": "org/tb", "host": "acme.ghe.com"}, "acme.ghe.com"),
+                                       ("h2", {"repo": "acme/tb"}, "github.com"),
+                                       ("h3", None, os.environ.get("GH_HOST", "unset"))):
+        o = tmp_path / folder
+        if manifest is not None:
+            write_json(o / "manifest.json", manifest)
+        run_session({**cfg, "tools": {"echo": echo}}, "echo", o, tmp_path, 1, "p", 1)
+        ok = ok and (o / "sessions" / "001.stdout.txt").read_text(encoding="utf-8").strip() == expected
+    return ok
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1542,6 +1638,8 @@ def cmd_selftest(_a) -> int:
                        and "'team'" in (out / "github-setup.txt").read_text(encoding="utf-8")
                        and (out / "github-setup.txt").read_text(encoding="utf-8").count(
                            '.sdlc/flow.json applied:\n{"collaboration": "team"}') == 2))
+        checks.append(("gh calls target the remote's host", gh_calls_target_host(ws)))
+        checks.append(("sessions and old manifests get the host", sessions_get_host(cfg, tmp_path)))
         cop = cfg["tools"]["copilot"]["command"]
         names = ["git", "gh", "python", "python3", "backlog", "dotnet", "npm", "npx", "docker", "bash", "pwsh"]
         rules = [cop[i + 1] for i, a in enumerate(cop) if a == "--allow-tool"]
@@ -1598,8 +1696,21 @@ def cmd_selftest(_a) -> int:
                        and from_tool == in_tool and not (tmp_path / "refused-tool").exists()
                        and from_shell == in_shell and not (tmp_path / "refused-shell").exists()
                        and "COPILOT_ALLOW_ALL" not in os.environ))
-    checks.append(("github remote parsing", github_repo("https://github.com/acme/teamboard-copilot.git") == "acme/teamboard-copilot"
-                   and github_repo("git@github.com:acme/tb.git") == "acme/tb" and github_repo("https://gitlab.com/a/b") is None))
+    gh_com, ghe = "github.com", "acme.ghe.com"
+    parsed = {"https://github.com/acme/teamboard-copilot.git": (gh_com, "acme/teamboard-copilot"),
+              "git@github.com:acme/tb.git": (gh_com, "acme/tb"), "https://github.com/acme/tb/": (gh_com, "acme/tb"),
+              "  https://github.com/acme/tb.git\n": (gh_com, "acme/tb"),
+              "https://user@github.com/acme/tb.git": (gh_com, "acme/tb"),
+              "git@github.com:acme/my.repo.git": (gh_com, "acme/my.repo"), "https://Acme.GHE.com/org/tb.git": (ghe, "org/tb"),
+              "git@acme.ghe.com:org/tb.git": (ghe, "org/tb"), "ssh://git@acme.ghe.com/org/tb.git": (ghe, "org/tb"),
+              "https://github.example.org/team/app.git": ("github.example.org", "team/app")}
+    rejected = ["", "https://github.com/acme", "https://gitlab.com/g/sub/p.git", "http://github.com/acme/tb.git",
+                "github.com/acme/tb", "https://github.com/acme/tb.git extra", "https://github.com/a/b?x=1",
+                "https://github.com:443/acme/tb", "https://-x.com/a/b", "https://github.com/-a/b",
+                "C:/repos/origin.git", "/srv/git/origin.git", "../origin.git", "file:///srv/a/b.git"]
+    checks.append(("github remote parsing", all(github_remote(u) == want for u, want in parsed.items())
+                   and all(github_remote(u) is None for u in rejected)
+                   and github_repo("https://acme.ghe.com/org/tb.git") == "org/tb" and github_repo("../origin.git") is None))
     spec = importlib.util.spec_from_file_location("e2e_hidden", HERE / "app" / "hidden" / "acceptance.py")
     suite = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(suite)
@@ -1629,7 +1740,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(fn=cmd_check)
     add("probe", cmd_probe, named=False)
     sp = add("run", cmd_run)
-    sp.add_argument("--remote", help="empty GitHub repository with rulesets, gh account admin, for this tool's application (first run only)")
+    sp.add_argument("--remote", help="empty GitHub repository (github.com, <tenant>.ghe.com, or GitHub Enterprise Server) with "
+                    "rulesets, gh signed in to its host as admin, for this tool's application (first run only)")
     sp.add_argument("--max-rounds", type=int, default=0)
     sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this; 0 removes the limit")
     sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this; 0 removes the limit")

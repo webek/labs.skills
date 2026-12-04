@@ -36,7 +36,9 @@ Stos narzucony: .NET 10, React + TypeScript, PostgreSQL 17, Keycloak 26, Docker 
 
 Na każdej maszynie: to repozytorium, Python 3.10+, git, `gh` (zalogowany), .NET 10 SDK, Node, Docker, `backlog`
 (`npm i -g backlog.md@1.50.1`) i narzędzie (`copilot` albo `droid`), zalogowane na konto firmowe. Dla każdego
-narzędzia załóż puste repozytorium na GitHubie z rulesetami (fabryka pracuje przez pull requesty).
+narzędzia załóż puste repozytorium na GitHubie z rulesetami (fabryka pracuje przez pull requesty). Może leżeć na
+github.com albo na firmowym hoście GitHuba (`<firma>.ghe.com`, GitHub Enterprise Server); `gh` musi być zalogowany
+na tym hoście (`gh auth login --hostname <host>`).
 
 ```bash
 python benchmark/e2e.py selftest                       # bez modeli: parsery, koszt, workspace, raport
@@ -71,7 +73,9 @@ wszystkich narzędzi. Skrypt nie uruchomi sesji, gdy zmienna `COPILOT_ALLOW_ALL`
 `tools.<narzędzie>.env` w `e2e.json` (z dowolną wartością): usuń ją i uruchom polecenie ponownie.
 
 Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
-konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Budżet przebiegu: `--budget-usd` i
+konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Host bierze z adresu `--remote` (https
+albo ssh), zapisuje w `manifest.json` (`host`) i ustawia jako `GH_HOST` dla własnych wywołań `gh`, kroku
+administratora i sesji narzędzia, więc żadne wywołanie nie trafia domyślnie na github.com. Budżet przebiegu: `--budget-usd` i
 `--budget-native` (albo `budget` w `e2e.json`). Limit porównuje się z tym, co na pewno wydano (sesje z pomiarem);
 limit w jednostce, której narzędzie w ogóle nie podaje, zatrzymuje przebieg zamiast być pomijany; `0` usuwa limit.
 
