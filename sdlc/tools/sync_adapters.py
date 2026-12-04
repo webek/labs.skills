@@ -113,6 +113,18 @@ def factory_hook_command(args: str) -> str:
             + " || ".join(f'{exe} -P -c "{code}"' for exe in ("python", "python3", "py -3")) + f" || {fallback}")
 
 
+def copilot_hook_command(args: str) -> str:
+    """The PowerShell command of a Copilot hook; it passes on hook.ps1's exit code.
+
+    PowerShell -Command exits 1 for any failed last statement, and Copilot reads only exit 2 of a preToolUse hook
+    as the hook's own refusal (its stderr reaches the agent), every other non-zero code as "hook errored"; so the
+    command passes on hook.ps1's code. When hook.ps1 did not run (missing, refused by the execution policy)
+    $LASTEXITCODE is still git's 0, and `exit 1` keeps the guard failing closed.
+    """
+    return (f"& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') {args}"
+            "; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1")
+
+
 def hook_files(errors: list[str]) -> dict[Path, bytes]:
     """Factory and Copilot hook configs generated from the factory hooks in .claude/settings.json."""
     settings = json.loads(SETTINGS_SRC.read_text(encoding="utf-8"))
@@ -139,7 +151,7 @@ def hook_files(errors: list[str]) -> dict[Path, bytes]:
                 if event in COPILOT_EVENTS:
                     entry = {"type": "command",
                              "bash": f'sh "$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh" {args}',
-                             "powershell": f"& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') {args}",
+                             "powershell": copilot_hook_command(args),
                              "env": {"SDLC_PLATFORM": "copilot"}, "timeoutSec": timeout}
                     if matcher:
                         entry["matcher"] = matcher

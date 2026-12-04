@@ -911,6 +911,33 @@ class SyncAdaptersTests(ToolTestCase):
         self.assertIn("hook.ps1') guard", guard["powershell"])
         self.assertEqual(guard["env"], {"SDLC_PLATFORM": "copilot"})
         self.assertIn("Stop", copilot["hooks"])
+        for event, hooks in copilot["hooks"].items():
+            for hook in hooks:
+                self.assertTrue(hook["powershell"].endswith(
+                    "; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"), event)
+
+    def test_copilot_powershell_hook_passes_on_the_guard_exit_code(self) -> None:
+        shells = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+        if not shells:
+            self.skipTest("no PowerShell (pwsh, powershell) on this machine")
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        copilot = json.loads((self.root / ".github" / "hooks" / "sdlc.json").read_text(encoding="utf-8"))
+        command = copilot["hooks"]["PreToolUse"][0]["powershell"]
+
+        def run(shell: str, typed: str) -> subprocess.CompletedProcess:
+            payload = json.dumps({"toolName": "powershell", "toolArgs": json.dumps({"command": typed})})
+            return subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+                                  input=payload, cwd=self.root, capture_output=True, text=True, timeout=120)
+
+        for shell in shells:
+            p = run(shell, "git tag v9.9.9-x")
+            self.assertEqual(p.returncode, 2, f"{shell}: {p.stderr}")
+            self.assertIn("Blocked by factory guard", p.stderr)
+            self.assertEqual(run(shell, "git status").returncode, 0, shell)
+        (self.root / "sdlc" / "tools" / "hook.ps1").unlink()
+        for shell in shells:  # hook.ps1 did not run: never 0, the guard fails closed
+            self.assertEqual(run(shell, "git tag v9.9.9-x").returncode, 1, shell)
 
     def test_agents_cannot_spawn_agents(self) -> None:
         for agent in (self.root / ".claude" / "agents").glob("*.md"):

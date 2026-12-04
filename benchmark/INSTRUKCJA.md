@@ -81,7 +81,9 @@ Każdy wiersz to `ok`, `fail` albo `inconclusive`. `inconclusive` znaczy, że do
 otworzył plik z opisem albo sam odmówił polecenia, więc guard nie był sprawdzony. Wtedy uruchom `probe` jeszcze raz.
 `guard_blocked` może też pokazać `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia
 (reguły `--allow-tool` w `e2e.json`), zanim zobaczył je guard. To błąd konfiguracji: nie powtarzaj sondy, przynieś
-paczkę.
+paczkę. `guard_blocked` może też pokazać `hook-errored`: hook guarda uruchomił się, ale zakończył błędem (kod wyjścia
+inny niż 0 i 2), więc narzędzie samo odrzuciło polecenie (`Denied by preToolUse hook … (hook errored)`), a odmowa
+guarda nie jest dowiedziona. To błąd fabryki, nie maszyny: nie powtarzaj sondy, przynieś paczkę.
 
 ```powershell
 python benchmark/e2e.py probe --tool copilot
