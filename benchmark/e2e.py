@@ -256,20 +256,33 @@ def cost_usd(cfg: dict, by_model: dict) -> float | None:
 
 # ------------------------------------------------------------------ workspace and sessions
 
-def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
+HEAD_NEEDS = ("AGENTS.md", "sdlc/tools", "tasks", ".claude/skills")
+
+
+def head_lacks(repo: Path = FACTORY) -> list[str]:
+    """The factory entries the HEAD commit of repo does not have (run and probe copy HEAD, not the working tree)."""
+    return [entry for entry in HEAD_NEEDS
+            if subprocess.run(["git", "cat-file", "-e", f"HEAD:{entry}"], cwd=repo, capture_output=True).returncode != 0]
+
+
+def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path = FACTORY) -> str:
     """A clean copy of the factory at HEAD without the benchmark (brief answers and hidden tests), as a new repository."""
-    if ws.resolve().is_relative_to(FACTORY):
+    if ws.resolve().is_relative_to(factory):
         raise SystemExit("the application workspace must be outside this repository (workspace_dir in e2e.json)")
     if ws.exists():
         raise SystemExit(f"workspace already exists: {ws}")
+    missing = head_lacks(factory)
+    if missing:
+        raise SystemExit(f"the factory checkout's HEAD commit has no {', '.join(missing)}: run and probe copy HEAD, not the "
+                         "working tree; commit the factory files first: git add -A; git commit")
     final, ws = ws, ws.with_name(ws.name + ".preparing")  # built aside and renamed, so a failed step leaves no half workspace
     if ws.exists():
         bench.remove_tree(ws)
     ws.mkdir(parents=True)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=FACTORY, capture_output=True, text=True, check=True).stdout.strip()
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=factory, capture_output=True, text=True, check=True).stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
         tar = Path(tmp) / "factory.tar"
-        subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=FACTORY, check=True)
+        subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=factory, check=True)
         with tarfile.open(tar) as archive:
             archive.extractall(ws, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     for name in ("AGENTS.md", ".gitignore", "CHANGELOG.md"):  # the copy must not tell agents that a benchmark exists
@@ -559,6 +572,33 @@ def check_requirement(req: dict, cmd: list[str] | None = None) -> tuple[str, str
     return "OK", shown, wanted
 
 
+def checkout_row(repo: Path = FACTORY) -> tuple[str, str, str, str]:
+    """The check row of the factory checkout: run and probe copy its HEAD commit, so HEAD must hold the factory."""
+    missing = head_lacks(repo)
+    if missing:
+        return ("factory checkout", "FAIL", "HEAD lacks the factory",
+                f"commit the factory files first: git add -A; git commit (HEAD has no {', '.join(missing)})")
+    code, dirty = sh(["git", "status", "--porcelain"], repo, 30)
+    clean = code == 0 and not dirty.strip()
+    return ("factory checkout", "OK" if clean else "WARN", "clean" if clean else "uncommitted changes", "clean (run copies HEAD)")
+
+
+POLICY_FIX = 'powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'
+POLICY_BLOCKS = ("restricted", "allsigned", "undefined")
+
+
+def policy_row(code: int, text: str) -> tuple[str, str, str, str]:
+    """The check row of the Windows PowerShell 5.1 execution policy, which Copilot CLI uses to run the factory hooks."""
+    name, wanted = "Windows PowerShell policy (copilot hooks)", "RemoteSigned; fix: " + POLICY_FIX
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    policy = lines[-1] if lines else ""
+    if code == 127:
+        return name, "FAIL", "missing", wanted
+    if code != 0 or not policy:
+        return name, "FAIL", "unreadable", wanted
+    return name, "FAIL" if policy.lower() in POLICY_BLOCKS else "OK", policy, wanted
+
+
 def cmd_check(a) -> int:
     """Is everything this benchmark needs installed here, in a supported version, and signed in?"""
     import socket
@@ -570,18 +610,19 @@ def cmd_check(a) -> int:
         if req.get("os") and req["os"] != os.name:
             continue
         rows.append((req["name"], *check_requirement(req)))
-    for name in ([a.tool] if a.tool else list(cfg["tools"])):
+    names = [a.tool] if a.tool else list(cfg["tools"])
+    for name in names:
         tool = cfg["tools"][name]
         program = find_program(tool)
         row = check_requirement({"min": tool.get("min_version")}, [program] + tool["version"][1:]) if program \
             else ("FAIL", "missing", f">= {tool.get('min_version')}")
         rows.append((f"{name} ({tool['program']})", *row))
+    if os.name == "nt" and "copilot" in names:
+        rows.append(policy_row(*sh(["powershell", "-NoProfile", "-Command", "Get-ExecutionPolicy"], HERE, 60)))
     ident = [sh(["git", "config", "--global", "--get", k], FACTORY, 20) for k in ("user.name", "user.email")]
     rows.append(("git identity", "OK" if all(c == 0 and t for c, t in ident) else "FAIL", "set" if all(c == 0 and t for c, t in ident) else "missing",
                  "global user.name and user.email"))
-    code, dirty = sh(["git", "status", "--porcelain"], FACTORY, 30)
-    rows.append(("factory checkout", "OK" if code == 0 and not dirty.strip() else "WARN", "clean" if not dirty.strip() else "uncommitted changes",
-                 "clean (run copies HEAD)"))
+    rows.append(checkout_row())
     busy = []
     for port in cfg["score"]["ports"]:
         with socket.socket() as sock:
@@ -1296,6 +1337,20 @@ def cmd_report(a) -> int:
 
 # ------------------------------------------------------------------ selftest
 
+def _commit_files(repo: Path, *files: str) -> None:
+    """A git repository at repo with the given files ("x\\n") committed, without needing a git identity."""
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, check=True)  # noqa: E731
+    repo.mkdir(parents=True, exist_ok=True)
+    if not (repo / ".git").exists():
+        git("init", "-b", "main")
+    for name in files:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n", encoding="utf-8")
+    git("add", "-A")
+    git("-c", "user.name=e2e-benchmark", "-c", "user.email=e2e-benchmark@localhost", "-c", "commit.gpgsign=false",
+        "commit", "-m", "selftest")
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -1336,6 +1391,47 @@ def cmd_selftest(_a) -> int:
                                 and b"benchmark/" in p.read_bytes()] and sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"]
                        and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
                        and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
+        nofactory, empty, nf = tmp_path / "nofactory", tmp_path / "empty", tmp_path / "nf" / "workspace"
+        _commit_files(nofactory, "note.txt")
+        (nofactory / "tasks").mkdir()
+        for rel in ("AGENTS.md", "tasks/_template.yaml"):  # copied into the checkout but not committed (the owner's case)
+            (nofactory / rel).write_text("x\n", encoding="utf-8")
+        empty.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=empty, capture_output=True, check=True)
+        try:
+            prepare_workspace(cfg, nf, None, factory=nofactory)
+            stopped = ""
+        except SystemExit as e:
+            stopped = str(e)
+        except Exception as e:  # noqa: BLE001  (any other failure fails the row)
+            stopped = f"crashed: {e!r}"
+        checks.append(("workspace needs the factory at HEAD", head_lacks(nofactory) == list(HEAD_NEEDS)
+                       and head_lacks(empty) == list(HEAD_NEEDS) and head_lacks() == []
+                       and "commit the factory files first: git add -A; git commit" in stopped
+                       and "AGENTS.md, sdlc/tools, tasks, .claude/skills" in stopped
+                       and not nf.exists() and not nf.with_name("workspace.preparing").exists()))
+        partial = tmp_path / "partial"
+        lacking = checkout_row(nofactory)
+        _commit_files(partial, "AGENTS.md")
+        half, row_half = head_lacks(partial), checkout_row(partial)
+        _commit_files(partial, "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md")
+        full, row_full = head_lacks(partial), checkout_row(partial)
+        (partial / "new.txt").write_text("x\n", encoding="utf-8")
+        checks.append(("check fails a checkout whose HEAD lacks the factory",
+                       lacking[:3] == ("factory checkout", "FAIL", "HEAD lacks the factory")
+                       and "git add -A; git commit" in lacking[3] and "AGENTS.md" in lacking[3]
+                       and half == ["sdlc/tools", "tasks", ".claude/skills"] and row_half[1] == "FAIL" and full == []
+                       and row_full == ("factory checkout", "OK", "clean", "clean (run copies HEAD)")
+                       and checkout_row(partial)[1:3] == ("WARN", "uncommitted changes")))
+        checks.append(("Windows PowerShell policy row", policy_row(0, "RemoteSigned\r\n")[1:3] == ("OK", "RemoteSigned")
+                       and policy_row(0, "Unrestricted")[1] == "OK" and policy_row(0, "Bypass")[1] == "OK"
+                       and policy_row(0, "Restricted")[1:3] == ("FAIL", "Restricted")
+                       and policy_row(0, " allsigned \n")[1:3] == ("FAIL", "allsigned") and policy_row(0, "Undefined")[1] == "FAIL"
+                       and policy_row(0, "")[1:3] == ("FAIL", "unreadable") and policy_row(1, "some error")[1:3] == ("FAIL", "unreadable")
+                       and policy_row(127, "not found")[1:3] == ("FAIL", "missing")
+                       and policy_row(0, "Restricted")[0] == "Windows PowerShell policy (copilot hooks)"
+                       and policy_row(0, "Restricted")[3].endswith(POLICY_FIX) and POLICY_FIX == 'powershell -NoProfile -Command '
+                       '"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"'))
         out = tmp_path / "rep"
         for n, phase in ((1, "intake"), (2, "implementation")):
             write_json(out / "sessions" / f"{n:03d}.json", {
