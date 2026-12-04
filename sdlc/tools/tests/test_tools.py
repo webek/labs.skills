@@ -519,6 +519,47 @@ class GuardTests(ToolTestCase):
                            capture_output=True, text=True, env={**os.environ, "PATH": str(self.root / "empty")})
         self.assertEqual(p.returncode, 0)
 
+    def test_guard_chains_block_push_with_stdlib_modules_planted_next_to_the_guard(self) -> None:
+        """Every launcher starts Python with -P, so a json.py next to the hook scripts cannot replace the guard."""
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        (self.root / ".git").mkdir()
+        tools = self.root / "sdlc" / "tools"
+        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
+        chains: dict = {"hook.py": [sys.executable, "-P", str(tools / "hook.py"), "guard"],
+                        "factory": factory["PreToolUse"][0]["hooks"][0]["command"]}
+        sh = shutil.which("sh")
+        if sh:
+            chains["hook.sh"] = [sh, str(tools / "hook.sh"), "guard"]
+        ps = shutil.which("pwsh") or shutil.which("powershell")
+        if os.name == "nt" and ps:
+            chains["hook.ps1"] = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "hook.ps1"),
+                                  "guard"]
+        env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
+        env.pop("CLAUDE_PROJECT_DIR", None)
+
+        def run(cmd, payload: dict, run_env: dict = env) -> subprocess.CompletedProcess:
+            return subprocess.run(cmd, shell=isinstance(cmd, str), input=json.dumps(payload), cwd=self.root,
+                                  env=run_env, capture_output=True, text=True, timeout=120)
+
+        for name, cmd in chains.items():  # an interpreter that refused -P would block here
+            p = run(cmd, {"tool_name": "Execute", "tool_input": {"command": "npm test"}})
+            self.assertEqual(p.returncode, 0, f"{name}: {p.stderr}")
+        push = {"tool_name": "Execute", "tool_input": {"command": "git push origin main"}}
+        for planted in ("json.py", "subprocess.py"):
+            (tools / planted).write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+            for name, cmd in chains.items():
+                p = run(cmd, push)
+                self.assertEqual(p.returncode, 2, f"{name} with {planted}: {p.stderr}")
+            (tools / planted).unlink()
+        run([sys.executable, "-P", str(tools / "hook.py"), "events"],
+            {"hook_event_name": "SessionStart", "session_id": "s-1", "source": "startup"})
+        self.assertEqual(len(list((self.root / ".sdlc" / "events").glob("*.jsonl"))), 1)
+        if sh:
+            p = subprocess.run([sh, str(tools / "hook.sh"), "guard"], input="{}", capture_output=True, text=True,
+                               env={**os.environ, "PATH": str(self.root / "empty")})
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn("Python 3.11+ not found", p.stderr)
+
 
 class StopHookTests(ToolTestCase):
     def stop(self, **payload: object) -> str:
