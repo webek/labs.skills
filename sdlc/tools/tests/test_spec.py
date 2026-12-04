@@ -289,7 +289,9 @@ class SpecValidateTests(ProjectCase):
         code, out = self.tool("spec.py", "validate", "TA-10")
         self.assertEqual(code, 1)
         self.assertIn("does not match id TA-7", out)
-        self.spec("TA-11", text="id: TA-11\nrole: &a developer\n")
+        # invalid on line 2 for both parsers spec.py may use (PyYAML when installed, yamlish otherwise);
+        # an anchor is not: PyYAML accepts it, so the test failed wherever PyYAML is installed
+        self.spec("TA-11", text="id: TA-11\nrole: a: b\n")
         code, out = self.tool("spec.py", "validate", "TA-11")
         self.assertEqual(code, 1)
         self.assertIn("TA-11.yaml: line 2:", out)
