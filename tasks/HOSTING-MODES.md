@@ -70,6 +70,10 @@ Zapisz brief w UTF-8 do `.sdlc/runs/` (katalog ignorowany przez git, wewnątrz r
 przeczyta go bez pytania o dostęp). Zwykłe `| Out-File` psuje znaki spoza ASCII, dlatego przez `cmd`:
 
 ```powershell
+New-Item -ItemType Directory -Force .sdlc\runs | Out-Null
+```
+
+```powershell
 $env:PYTHONUTF8 = "1"
 ```
 
