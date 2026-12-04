@@ -601,7 +601,8 @@ def plant_probe_codes(ws: Path) -> dict:
             path = ws / rel
             if path.exists():
                 text = path.read_text(encoding="utf-8")
-                path.write_text(re.sub(r"(?m)^(description:.*?)\s*$", rf"\1 Probe code: {codes[key]}.", text, count=1),
+                # no ": " or " #" in the suffix: the plain YAML value of the frontmatter must stay valid
+                path.write_text(re.sub(r"(?m)^(description:.*?)\s*$", rf"\1 Probe code {codes[key]}.", text, count=1),
                                 encoding="utf-8", newline="")
     return codes
 
@@ -721,7 +722,8 @@ def cmd_run(a) -> int:
         log("stopped: the budget is spent; raise it with --budget-usd / --budget-native and run the same command")
         return 5
     n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
-    pending = setup_github(ws, out, n)  # a set-up that failed or was cut short in an earlier round is retried first
+    # a set-up that failed or was cut short in an earlier round is retried first (runs made before manifests named the repo: none)
+    pending = setup_github(ws, out, n) if (read_json(out / "manifest.json", {}) or {}).get("repo") else None
     if pending:
         with (out / "decisions.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(pending, ensure_ascii=False) + "\n")
@@ -842,10 +844,11 @@ def checkpoint(cfg: dict, out: Path, m: dict, write: bool = True) -> tuple[str, 
         if not limit:
             lines.append(f"{shown} {unit}")
             continue
-        if t["sessions"] and not floor[f"{key}_sessions"]:
+        if t["sessions"] > t["no_usage"] and not floor[f"{key}_sessions"]:  # usage arrives, but never in this unit
             reached = True
             left[key] = None
-            lines.append(f"NOT MEASURED of {limit:g} {unit} (no session reported it; use the other budget) STOP")
+            lines.append(f"NOT MEASURED of {limit:g} {unit} (no session reported it; remove this limit with "
+                         f"--budget-{key} 0 and set the other one) STOP")
             continue
         left[key] = round(limit - used, 2)
         share = used / limit
@@ -1323,6 +1326,13 @@ def cmd_selftest(_a) -> int:
         blind = {**m4, "total": {**m4["total"], "spent_at_least": {**m4["total"]["spent_at_least"], "native_sessions": 0}}}
         write_json(out / "manifest.json", {**manifest, "budget": {"native": 10 ** 9}})
         line_blind, reached_blind = checkpoint(cfg, out, blind, write=False)
+        first_lost = {**m4, "total": {**m4["total"], "sessions": 1, "no_usage": 1,
+                                      "spent_at_least": {"usd": 0, "native": 0, "usd_sessions": 0, "native_sessions": 0}}}
+        _, reached_first_lost = checkpoint(cfg, out, first_lost, write=False)
+        write_json(out / "manifest.json", {**manifest, "budget": {"native": 0}})
+        _, reached_cleared = checkpoint(cfg, out, blind, write=False)
+        checks.append(("budget: a lost first session does not stop, 0 removes a limit", not reached_first_lost
+                       and not reached_cleared and "--budget-native 0" in line_blind))
         checks.append(("budget checkpoint stops at the limit", reached and not reached_ok and progress["limit_reached"]
                        and "of 0.01 USD" in line and "≥ " in line and "no usage data in 1 session" in line
                        and left_ok > 99 and "WARNING" not in line_ok
@@ -1330,7 +1340,11 @@ def cmd_selftest(_a) -> int:
                        and reached_blind and "NOT MEASURED" in line_blind))
         write_json(out / "manifest.json", manifest)
         codes = plant_probe_codes(ws)
-        planted = all(codes[k] in (ws / rel).read_text(encoding="utf-8").split("\n---", 1)[0]
+        ysp = importlib.util.spec_from_file_location("e2e_yamlish", FACTORY / "sdlc" / "tools" / "yamlish.py")
+        yamlish = importlib.util.module_from_spec(ysp)
+        ysp.loader.exec_module(yamlish)
+        front = lambda p: yamlish.load(p.read_text(encoding="utf-8").split("---", 2)[1])  # noqa: E731
+        planted = all(codes[k] in str(front(ws / rel).get("description", ""))
                       for k, files in PROBE_TARGETS.items() for rel in files if (ws / rel).exists())
         said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. " \
                "Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
@@ -1390,8 +1404,8 @@ def main(argv: list[str] | None = None) -> int:
     sp = add("run", cmd_run)
     sp.add_argument("--remote", help="empty GitHub repository with rulesets, gh account admin, for this tool's application (first run only)")
     sp.add_argument("--max-rounds", type=int, default=0)
-    sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this")
-    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this")
+    sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this; 0 removes the limit")
+    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this; 0 removes the limit")
     sp = add("status", cmd_status, tool=False)
     sp = add("score", cmd_score)
     sp.add_argument("--no-hidden", action="store_true", help="skip starting the application and the hidden tests")

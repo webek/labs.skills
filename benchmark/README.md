@@ -57,13 +57,14 @@ postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 role fabryki, uruchamia jej hooki i czy guard blokuje zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
 skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
 hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; guard tylko po jego własnym komunikacie
-odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła). Jeśli wypisze
+odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła). Droid nie zapisuje
+transkryptu, więc przy Factory otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
 `PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
 
 Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
 konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Budżet przebiegu: `--budget-usd` i
 `--budget-native` (albo `budget` w `e2e.json`). Limit porównuje się z tym, co na pewno wydano (sesje z pomiarem);
-limit w jednostce, której narzędzie w ogóle nie podaje, zatrzymuje przebieg zamiast być pomijany.
+limit w jednostce, której narzędzie w ogóle nie podaje, zatrzymuje przebieg zamiast być pomijany; `0` usuwa limit.
 
 ## Jak działa `run`
 

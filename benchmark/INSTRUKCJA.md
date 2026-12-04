@@ -102,7 +102,8 @@ Ustal budżet, czyli ile najwyżej może kosztować jeden przebieg: `--budget-us
 `e2e.json`) i/lub `--budget-native` (jednostki narzędzia: AI credits w Copilocie, Factory credits w Droidzie).
 Skrypt nie zna stanu Twojego planu, więc wpisz kwotę, którą chcesz wydać, albo resztę planu sprawdzoną przed startem.
 Limit porównuje się z tym, co na pewno wydano. Jeśli narzędzie nie podaje jednostki, na którą ustawiłeś limit,
-checkpoint pokaże `NOT MEASURED … STOP` i przebieg stanie: użyj wtedy drugiego limitu.
+checkpoint pokaże `NOT MEASURED … STOP` i przebieg stanie (tylko gdy inne dane o zużyciu już przyszły): usuń ten
+limit wartością `0` (np. `--budget-native 0`) i ustaw drugi (np. `--budget-usd 150`) w tej samej komendzie.
 
 ```powershell
 python benchmark/e2e.py run --tool copilot --name v1 --remote https://github.com/<org>/teamboard-copilot.git --budget-native 3000

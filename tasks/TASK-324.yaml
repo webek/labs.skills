@@ -48,7 +48,7 @@ contract: |
   Budget: e2e.json budget {usd, native, warn_at}; run --budget-usd X --budget-native Y override and are kept in the
   manifest. After every round a checkpoint line and progress.json (totals, by_group, budget used and left, phase,
   gates, elapsed). The limit is compared with what is surely spent (sum over sessions that reported it); a limit on a
-  unit no session reported stops the run. Exit code 5 when a limit is reached; a finished run answers 0 first; the
+  unit that no session reported, while some session reported usage, stops the run; a limit of 0 removes it. Exit code 5 when a limit is reached; a finished run answers 0 first; the
   same command with a higher limit continues. status prints the same line and does not write progress.json.
   probe: one session in a fresh factory copy (no remote) with a random code appended to the descriptions of the
   sdlc-factory skill and the code-reviewer agent; the tool must quote both codes without opening files and run
