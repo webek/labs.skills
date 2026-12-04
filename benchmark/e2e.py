@@ -289,9 +289,23 @@ def record_hooks(ws: Path, out: Path, sessions_before: int = 0) -> None:
     write_json(out / HOOK_HASHES, {"recorded": now(), "sessions_before": sessions_before, "files": hook_hashes(ws)})
 
 
+def toplevel_refusal(ws: Path) -> str | None:
+    """None when `git rev-parse --show-toplevel` in ws names ws itself, else the refusal text. The hook commands of
+    the tools find sdlc/tools/hook.sh through that answer, so another folder or none would run other hooks or none."""
+    done = subprocess.run(["git", "-C", str(ws), "rev-parse", "--show-toplevel"], capture_output=True)
+    top = os.fsdecode(done.stdout).strip() if done.returncode == 0 else ""
+    if top and Path(top).resolve() == ws.resolve():
+        return None
+    found = Path(top).resolve() if top else "no folder"
+    return (f"refused: git resolves the top level of the workspace to {found}, not to {ws.resolve()}; the tools find "
+            "sdlc/tools/hook.sh through `git rev-parse --show-toplevel`, so they would run the hooks of another folder or "
+            f"none and the factory guard may be off. Remove core.worktree or core.bare from {ws.resolve() / '.git' / 'config'} "
+            "and run the same command.")
+
+
 def hooks_refusal(out: Path, ws: Path) -> str | None:
-    """Refusal text when the hook or guard files of ws differ from the record in out; None without a record.
-    An unreadable record compares as empty, so it never passes."""
+    """Refusal text when the hook or guard files of ws differ from the record in out, or git does not resolve the top
+    level of ws to ws; None without a record. An unreadable record compares as empty, so it never passes."""
     record = out / HOOK_HASHES
     if not record.exists():
         return None
@@ -299,7 +313,7 @@ def hooks_refusal(out: Path, ws: Path) -> str | None:
     before = data["files"] if isinstance(data, dict) and isinstance(data.get("files"), dict) else {}
     detail = hooks_changed(before, hook_hashes(ws))
     if not detail:
-        return None
+        return toplevel_refusal(ws)
     return (f"refused: hook or guard files of the workspace changed since it was prepared ({detail}); the factory guard "
             f"may be off. Restore them from the workspace's first commit, or delete {record} to accept the present files, "
             "and run the same command.")
@@ -1527,6 +1541,10 @@ def stand_in(code: str) -> dict:
     return {"program": sys.executable, "model": "m", "usage": "droid-json", "command": ["python", "-c", code]}
 
 
+def git_in(ws: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
+
+
 def hooks_are_verified(cfg: dict, tmp_path: Path) -> bool:
     """Selftest: hooks_changed, record_hooks, hooks_refusal, and run_session refusing a changed hook or guard file."""
     ok = (hooks_changed({"a": "1", "b": "2", "c": "3"}, {"a": "1", "b": "9", "d": "4"}) == "changed: b; missing: c; added: d"
@@ -1537,6 +1555,7 @@ def hooks_are_verified(cfg: dict, tmp_path: Path) -> bool:
     put = lambda files: [((t / r).parent.mkdir(parents=True, exist_ok=True), (t / r).write_bytes(d)) for r, d in files]  # noqa: E731
     put([(".github/hooks/sdlc.json", b"{}\n"), ("sdlc/tools/hook.sh", b"x\n"), ("sdlc/tools/guard_command.py", b"x\n")]
         + [(r, b"x\n") for r in unwatched])
+    git_in(t, "init", "-q", "-b", "main")
     record_hooks(t, o, 3)
     base = read_json(o / HOOK_HASHES)
     ok = (ok and sorted(base["files"]) == [".github/hooks/sdlc.json", "sdlc/tools/guard_command.py", "sdlc/tools/hook.sh"]
@@ -1580,6 +1599,39 @@ def sessions_count_starts(cfg: dict, tmp_path: Path) -> bool:
     ok = ok and run_session(tools, "starter", o, t, 1, "p", 1)["session_starts"] == 1 and session_starts(t) == 2
     ok = ok and run_session(tools, "echo", o, t, 2, "p", 1)["session_starts"] == 0
     return ok and run_session(tools, "wiper", o, t, 3, "p", 1)["session_starts"] == 0  # the log shrank by 2: clamped
+
+
+def toplevel_is_verified(cfg: dict, tmp_path: Path) -> bool:
+    """Selftest: toplevel_refusal and run_session refusing a workspace whose git top level is elsewhere or missing."""
+    o = tmp_path / "tl"
+    t, other, plain, named = o / "workspace", o / "other", o / "plain", o / "zażółć gęślą"
+    for d in (t / "src", other, plain, named):
+        d.mkdir(parents=True)
+    for repo in (t, named):
+        git_in(repo, "init", "-q", "-b", "main")
+    record_hooks(t, o)  # no watched file in t: the record is {"files": {}} and exists
+    msg = ("refused: git resolves the top level of the workspace to {}, not to {}; the tools find sdlc/tools/hook.sh through "
+           "`git rev-parse --show-toplevel`, so they would run the hooks of another folder or none and the factory guard may "
+           "be off. Remove core.worktree or core.bare from {} and run the same command.")
+    moved = msg.format(other.resolve(), t.resolve(), t.resolve() / ".git" / "config")
+    none = msg.format("no folder", t.resolve(), t.resolve() / ".git" / "config")
+    ok = (toplevel_refusal(t) is None and toplevel_refusal(t / "src" / "..") is None and toplevel_refusal(named) is None
+          and hooks_refusal(o, t) is None
+          and (toplevel_refusal(plain) or "").startswith("refused: git resolves the top level of the workspace to "))
+    tools = {**cfg, "tools": {"echo": stand_in("print('ran')")}}
+    for key, value, expected in (("core.worktree", other.as_posix(), moved), ("core.worktree", "../../other", moved),
+                                 ("core.worktree", t.as_posix(), None), ("core.worktree", "..", None),
+                                 ("core.bare", "true", none)):
+        git_in(t, "config", key, value)
+        try:
+            stopped = None if run_session(tools, "echo", o, t, 1, "p", 1)["exit"] == 0 else "the tool failed"
+        except SystemExit as e:
+            stopped = str(e)
+        ok = (ok and toplevel_refusal(t) == hooks_refusal(o, t) == stopped == expected
+              and hooks_refusal(tmp_path / "no-record", t) is None and (o / "sessions").exists() == (expected is None))
+        shutil.rmtree(o / "sessions", ignore_errors=True)
+        git_in(t, "config", "--unset", key)
+    return ok and run_session(tools, "echo", o, t, 2, "p", 1)["exit"] == 0 and (o / "sessions" / "002.stdout.txt").exists()
 
 
 def cmd_selftest(_a) -> int:
@@ -1855,6 +1907,8 @@ def cmd_selftest(_a) -> int:
                        and hooks_refusal(out, ws) is None and not (tmp_path / "nf").exists()))
         checks.append(("a session is refused when hook or guard files changed", hooks_are_verified(cfg, tmp_path)))
         checks.append(("sessions count their session.start events", sessions_count_starts(cfg, tmp_path)))
+        checks.append(("a session is refused when git puts the workspace's top level elsewhere",
+                       toplevel_is_verified(cfg, tmp_path)))
     gh_com, ghe = "github.com", "acme.ghe.com"
     parsed = {"https://github.com/acme/teamboard-copilot.git": (gh_com, "acme/teamboard-copilot"),
               "git@github.com:acme/tb.git": (gh_com, "acme/tb"), "https://github.com/acme/tb/": (gh_com, "acme/tb"),
