@@ -1,0 +1,139 @@
+# Hosting modes 14/17: the roles that review and the two skills the orchestrator works from. These texts decide how
+# reviews are published and who merges, so deep review.
+
+id: TASK-320
+title: Reviewer, devops, and auditor roles and the factory and implementation skills use pr.py
+covers: []
+role: developer
+depends_on: [TASK-319]
+branch: feature/TASK-320-roles-and-orchestration-text
+base: main
+goal: Reviewers publish through pr.py, the orchestrator reads and merges pull requests through pr.py, the devops or auditor texts say what replaces GitHub controls with local checks.
+
+context:
+  - path: .claude/agents/code-reviewer.md
+    why: lines 20, 22, 26 change
+    lines: 18-27
+  - path: .claude/agents/quick-reviewer.md
+    why: lines 13 and 17 change
+    lines: 11-18
+  - path: .claude/agents/devops-engineer.md
+    why: line 15 gets one sentence
+    lines: 12-16
+  - path: .claude/agents/security-auditor.md
+    why: lines 25 and 26 change
+    lines: 23-27
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    why: lines 21, 24, 62, 84, 108, 122 change
+    lines: 16-124
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    why: lines 18, 27, 29, 31, 33, 40 change
+    lines: 16-42
+
+change:
+  - path: .claude/agents/code-reviewer.md
+    action: modify
+    what: "three bullets (part A)"
+  - path: .claude/agents/quick-reviewer.md
+    action: modify
+    what: "two bullets (part B)"
+  - path: .claude/agents/devops-engineer.md
+    action: modify
+    what: "one sentence appended (part C)"
+  - path: .claude/agents/security-auditor.md
+    action: modify
+    what: "two bullets (part D)"
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "six places (part E)"
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "six places (part F)"
+
+contract: |
+  Facts (already merged): python sdlc/tools/pr.py open | list | view | diff | comment | status | checks | run-checks |
+  merge | sync works in every hosting mode (sdlc/standards/git.md, "Hosting modes"). `python sdlc/tools/flow.py show`
+  prints forge, checks, mode. With local checks nothing merges by itself: someone runs pr.py merge after the review.
+  list --json items have number, title, head, base, state (open|merged|closed), approved, merged_at.
+
+  A. .claude/agents/code-reviewer.md
+   A1. "(`gh pr diff <n>`, or `git fetch origin && git diff origin/main...origin/<branch>`)" becomes
+       (`python sdlc/tools/pr.py diff <n>`, or `git fetch origin && git diff origin/main...origin/<branch>`)
+   A2. "Do not re-run the whole test suite: CI runs it on the PR. Read the CI result (`gh pr checks <n>`, once, no `--watch`)." becomes
+       Do not re-run the whole test suite: the required checks run it on the PR (GitHub Actions, or `pr.py run-checks` with local checks). Read their result (`python sdlc/tools/pr.py checks <n>`, once, no polling).
+   A3. The bullet "- Publish the result as described in ..." becomes
+       - Publish the result as described in `sdlc/standards/quality.md` → "Publishing the result": `python sdlc/tools/pr.py comment <n> --body-file <review.md>` with the findings and `python sdlc/tools/pr.py status <n> --context sdlc/review --state <success|failure>` on the PR head (`success` for approve, `failure` for request-changes or blocked). Never approve the PR (`gh pr review --approve` is blocked) and never merge it; the same account cannot approve its own PR, and in the team profile the approval belongs to a person.
+
+  B. .claude/agents/quick-reviewer.md
+   B1. "`gh pr diff <n>` (or `git diff origin/<base>...origin/<branch>`)" becomes
+       `python sdlc/tools/pr.py diff <n>` (or `git diff origin/<base>...origin/<branch>`)
+   B2. The bullet "- Publish as in ..." becomes
+       - Publish as in `sdlc/standards/quality.md` → "Publishing the result" (`python sdlc/tools/pr.py comment` + `python sdlc/tools/pr.py status --context sdlc/review`). Never approve or merge the PR.
+
+  C. .claude/agents/devops-engineer.md, the bullet "- GitHub controls come from ..." gets the sentence
+       With local checks (`python sdlc/tools/flow.py show` → `checks: local`) the workflows you write are deliverables that do not run: give the person the local command of each new required check (`flow.py set --add-check <name> --local-check "<name>=<command>"`) and the local build, tag, and deploy commands (`sdlc/standards/git.md` → "Hosting modes").
+
+  D. .claude/agents/security-auditor.md
+   D1. The bullet "- Check that GitHub enforces the controls the design relies on: ..." becomes
+       - Check that the controls the design relies on are enforced: `python sdlc/tools/github_setup.py check` (read-only) for rulesets, required checks, and the production environment. With local checks it only reports the hosting mode; check instead that merged work shows every required check (`python sdlc/tools/pr.py checks <n>` on a sample of merged PRs), that the git hooks are active (`git config core.hooksPath` is `sdlc/hooks`), and that nothing reached `main` outside `pr.py merge` (`git log --first-parent main`: every commit header ends with `(#<n>)` after the template commit).
+   D2. In the escalation bullet "(profile, rulesets, environments)" becomes "(profile, hosting mode, rulesets, environments)".
+
+  E. .claude/skills/sdlc-factory/SKILL.md
+   E1. "Checkpoint feedback (GitHub issues labelled `type:checkpoint`, or the chat)" becomes
+       Checkpoint feedback (GitHub issues labelled `type:checkpoint` when the forge is GitHub, or the chat)
+   E2. The bullet "- Pull requests: `gh pr list --author @me ...`" becomes
+       - Pull requests: `python sdlc/tools/pr.py list --state all --json` (number, title, head, state, approved, merged_at), and `python sdlc/tools/pr.py checks <n>` for an open one. Merged → set the task `Done` (acceptance criteria, DoD, final summary). Changes requested by a person → back to the developer with the comments (`pr.py view <n> --comments`). Open with local checks and reviewed → `python sdlc/tools/pr.py merge <n>`; when it says the branch is behind, `pr.py sync <n>`, `pr.py run-checks <n>`, then merge again. Waiting for a person's review (team) → keep the task `In Review` with label `blocked` and note who reviews.
+   E3. Intake step 4, replace from "Show the human the GitHub configuration" to "verify later with `github_setup.py check`." with
+       Hosting mode `github` (`python sdlc/tools/flow.py show`, key `mode`): show the human the GitHub configuration for the profile (`python sdlc/tools/github_setup.py plan`) and ask a repository admin to apply it once (`github_setup.py apply`; team: also `github_setup.py codeowners` and a PR with `.github/CODEOWNERS`). Continue meanwhile; verify later with `github_setup.py check`. Other modes: nothing to apply; the person chose the mode with `flow.py init` and created `origin` before intake (`sdlc/standards/git.md` → "Hosting modes").
+   E4. "phase PR to `main` with auto-merge" becomes
+       phase PR to `main` merged through `pr.py merge`
+   E5. "check the PR exists and its checks (`gh pr checks <n>`)" becomes
+       check the PR exists and its checks (`python sdlc/tools/pr.py checks <n>`)
+   E6. In "The project is finished when ...", after "and the production deployment was approved and verified" insert
+       (without GitHub Actions: the person tagged and deployed that commit with the prepared commands and said so)
+
+  F. .claude/skills/sdlc-implementation/SKILL.md
+   F1. Walking skeleton, after "(`flow.py set --add-check <job>`, then `github_setup.py apply`)" insert
+       ; with local checks the person adds `--local-check "<job>=<command>"` instead of applying rulesets, and `./run.sh lint` and `./run.sh test` are required as soon as the run script exists
+   F2. "opens the PR with the template and a changelog fragment, enables auto-merge only when `github_setup.py check` passes, and finishes without waiting for CI." becomes
+       opens the PR with the template and a changelog fragment (`pr.py open`), runs `pr.py run-checks <n>` and `pr.py merge <n>` once (GitHub checks: auto-merge, only when `github_setup.py check` passes; local checks: the merge waits for the review), and finishes without waiting for CI.
+   F3. "Reviewers read the diff once and rely on CI for the test run." becomes
+       Reviewers read the diff once and rely on the required checks for the test run.
+   F4. "GitHub merges the PR when the required checks are green and, in the team profile, a person approved it." becomes
+       The PR merges when the required checks are green and, in the team profile, a person approved it: with GitHub checks GitHub's auto-merge does it; with local checks you run `python sdlc/tools/pr.py merge <n>` after the review status is published (it refuses and says why until every required check is green on the head and the branch contains its base; then `pr.py sync <n>`, `pr.py run-checks <n>`, and merge again).
+   F5. "(`gh pr list … --json`)" becomes "(`python sdlc/tools/pr.py list --json`)"
+   F6. Checkpoint step 4 gets the sentence
+       Forge `local`: no issue; the entry in `checkpoints.md` and the dashboard are the notice, and feedback arrives in the chat (`CP-### accepted`).
+
+  Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies (.factory/, .github/agents/, .codex/, .agents/).
+
+steps:
+  - "Edit the two reviewer role files (A, B)."
+  - "Edit devops-engineer.md and security-auditor.md (C, D)."
+  - "Edit the sdlc-factory skill (E1 to E6)."
+  - "Edit the sdlc-implementation skill (F1 to F6)."
+  - "Run python sdlc/tools/sync_adapters.py and commit the regenerated copies."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-320 roles-and-orchestration-text --type Changed."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: exit 0
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k SyncAdapters -k Models -k Codex -k Handoff
+    expect: OK
+  - check: "grep -rn 'gh pr\\|gh api' .claude/agents .claude/skills/sdlc-factory .claude/skills/sdlc-implementation shows no gh command an agent is told to run, only sentences that gh pr is not used and that gh pr review --approve is blocked"
+  - check: "front matter (name, tools, model, hooks) of the four role files is unchanged"
+
+out_of_scope:
+  - "developer role files (TASK-317) and the phase skills for deployment, gates, maintenance, testing (TASK-321)"
+  - "front matter of agents and skills"
+  - "new orchestration behaviour beyond the listed sentences"
+
+limits:
+  max_changed_lines: 90
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "Text only, literal replacements; a sentence that is not found literally means blocked, not a rewrite. Every bullet stays one line, as the files are written today. The limits exclude the generated adapter copies and the changelog fragment (created by the tool)."

@@ -1,0 +1,158 @@
+# Hosting modes 16/17: the benchmark chooses the mode at the first run. The script plays the person, so it writes
+# the workspace's flow.json before the first session.
+
+id: TASK-322
+title: Benchmark run and check take a hosting mode
+covers: []
+role: developer
+depends_on: [TASK-307]
+branch: feature/TASK-322-bench-hosting-mode
+base: main
+goal: e2e.py run --mode prepares the workspace for one of the three hosting modes with the mode stored in the manifest, and check --mode verifies only what that mode needs.
+
+context:
+  - path: benchmark/README.md
+    why: the section Uruchomienie (Polish) gets the mode table
+    lines: 35-57
+  - path: benchmark/e2e.py
+    why: prepare_workspace; the origin and flow.json steps go here (MODES goes next to GATES, line 45)
+    lines: 258-305
+  - path: benchmark/e2e.py
+    why: factory_tool (365-369), machine_info (413-422), cmd_check (449-487), cmd_run start (518-537)
+    lines: 365-537
+  - path: benchmark/e2e.py
+    why: cmd_selftest workspace part and main() argument parsers
+    lines: 1013-1101
+  - path: benchmark/e2e.json
+    why: top-level keys and the requirements list (the gh rows get modes, gitleaks is added)
+    lines: 155-190
+  - path: benchmark/INSTRUKCJA.md
+    why: steps 0, 2, 4 and the table Gdzie co leży (Polish)
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "MODES, resolve_mode(), prepare_workspace(mode), run --mode, check --mode, manifest mode, selftest rows"
+  - path: benchmark/e2e.json
+    action: modify
+    what: "key collaboration; modes on the two gh requirements; requirement gitleaks"
+  - path: benchmark/README.md
+    action: modify
+    what: "mode table and the comparability sentence in Uruchomienie (Polish, text in the contract)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "steps 0, 2, 4 and the folder table mention the modes (Polish, text in the contract)"
+  - path: changes/unreleased/TASK-322-bench-hosting-mode.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  Facts (already merged): in a factory checkout `python sdlc/tools/flow.py init --collaboration solo --forge F --checks C`
+  writes .sdlc/flow.json ({"collaboration": "solo", "forge": F, "checks": C}); forge local needs a bare `origin` on this
+  machine; `state.py init --collaboration solo`, which the agent runs later, accepts an existing flow.json with the
+  same collaboration.
+
+  benchmark/e2e.py
+    MODES = {"github": ("github", "github"), "github-local-checks": ("github", "local"), "local": ("local", "local")}
+    resolve_mode(requested: str | None, stored: str | None, remote: str | None) -> str      pure, raises SystemExit
+        stored is not None (the run has a manifest; a manifest without "mode" counts as "github"):
+            requested and requested != stored -> "this run was started in mode <stored>; --mode cannot change it (use another --name or --rep)"
+            return stored
+        first run: mode = requested or "github"
+            mode == "local" and remote      -> "mode local creates its own origin next to the workspace: do not pass --remote"
+            mode != "local" and not remote  -> the existing message "first run needs --remote URL: ..."
+            return mode
+    prepare_workspace(cfg, ws, remote, mode: str = "github") -> str
+        new precondition next to the two existing ones: mode == "local" and (ws.parent / "origin.git").exists() ->
+            SystemExit("origin already exists: <path>")
+        after the template commit:
+            mode == "local": `git init --bare -b main <ws.parent>/origin.git`; remote = that path with forward slashes
+            remote set: git remote add origin <remote>; git push -u origin main      (as today, before hooks are enabled)
+            git config core.hooksPath sdlc/hooks                                      (as today)
+            mode != "github": factory_tool(ws, "flow.py", "init", "--collaboration", cfg["collaboration"],
+                "--forge", MODES[mode][0], "--checks", MODES[mode][1]); exit != 0 -> SystemExit("flow.py init failed: <last 300 characters>")
+        In mode "github" nothing new happens: no flow.json is written (the agent creates it at intake, as today).
+    cmd_run: mode = resolve_mode(a.mode, <manifest mode or None when there is no manifest>, a.remote) before anything is
+        created; prepare_workspace(cfg, ws, a.remote, mode); the manifest gets "mode": mode.
+    cmd_check: requirement rows whose "modes" list does not contain a.mode are skipped; the last line ends with
+        ", mode <mode>".
+    machine_info: adds "gitleaks": version(["gitleaks", "version"]).
+    main(): run gets --mode (choices list(MODES), default None, help "hosting mode, first run only (default github)");
+        check gets --mode (choices list(MODES), default "github"). The module docstring lines of check and run show --mode,
+        and --remote is marked "(github modes)".
+    selftest, four new rows (workspaces under the existing temporary directory, remote None):
+      "mode rules"                 resolve_mode(None, None, "u") == "github"; resolve_mode("local", None, None) == "local";
+                                   resolve_mode(None, "local", None) == "local"; resolve_mode("local", "local", None) == "local";
+                                   SystemExit for ("local", None, "u"), ("github-local-checks", None, None), ("github", "local", None)
+      "local workspace"            prepare_workspace(cfg, tmp/"local"/"workspace", None, "local"): tmp/local/origin.git answers
+                                   "true" to `git rev-parse --is-bare-repository`; `git ls-remote origin refs/heads/main` in the
+                                   workspace starts with the workspace's HEAD sha; .sdlc/flow.json parses to
+                                   {"collaboration": "solo", "forge": "local", "checks": "local"}; core.hooksPath is "sdlc/hooks"
+      "github-local-checks workspace"  prepare_workspace(cfg, tmp/"glc"/"workspace", None, "github-local-checks"): flow.json parses
+                                   to {"collaboration": "solo", "forge": "github", "checks": "local"}; `git remote` prints nothing
+      "default mode writes no profile"  the existing workspace of the selftest has no .sdlc/flow.json
+
+  benchmark/e2e.json
+    "collaboration": "solo"            after "client"
+    requirements "gh" and "gh signed in": add "modes": ["github", "github-local-checks"]
+    new requirement after them: {"name": "gitleaks", "cmd": ["gitleaks", "version"], "min": "8.18", "modes": ["github-local-checks", "local"]}
+    The "$comment" gets: "modes limits a requirement to those hosting modes (check --mode)."
+
+  benchmark/README.md (Polish), section "Uruchomienie", after its first paragraph:
+    Tryb hostingu wybierasz przy pierwszym `run` (`--mode`, domyślnie `github`); zapisuje się w `manifest.json` i nie da się go zmienić w trakcie przebiegu.
+
+    | `--mode` | Repozytorium aplikacji | Checki | Czego wymaga |
+    |---|---|---|---|
+    | `github` | GitHub (`--remote`) | GitHub Actions i rulesety | `gh` zalogowany, Actions włączone, rulesety dostępne w planie konta |
+    | `github-local-checks` | GitHub (`--remote`) | lokalnie (`pr.py run-checks`), scala bramka `pr.py merge` | `gh` zalogowany, `gitleaks` |
+    | `local` | `origin.git` (bare) obok workspace, bez `--remote` | lokalnie, scala bramka `pr.py merge` | `gitleaks`; `gh` niepotrzebny |
+
+    Wyniki są porównywalne tylko w obrębie jednego trybu: z checkami lokalnymi agent uruchamia checki w swojej sesji i sam scala, więc czas, liczba sesji i tokeny rozkładają się inaczej niż z GitHub Actions.
+    and in the command block add the line
+    python benchmark/e2e.py run --tool copilot --name v1 --mode local    # bez GitHuba: origin.git obok workspace
+
+  benchmark/INSTRUKCJA.md (Polish)
+    step 0, first line:  Tylko tryby `github` i `github-local-checks`; w trybie `local` pomiń ten krok (repozytorium `origin.git` powstaje obok workspace).
+    step 2, after the first paragraph:  Dla innego trybu dodaj `--mode github-local-checks` albo `--mode local`: tryby z checkami lokalnymi wymagają `gitleaks`, tryb `local` nie sprawdza `gh`.
+    step 2, table row:  | `gitleaks` | zainstaluj gitleaks 8.18 lub nowszy (tryby `github-local-checks` i `local`) |
+    step 4, after the two commands:
+      Bez GitHuba (na obu maszynach tak samo, ze swoim `--tool`):
+      ```powershell
+      python benchmark/e2e.py run --tool copilot --name v1 --mode local
+      ```
+      GitHub z checkami lokalnymi: dodaj `--mode github-local-checks` do polecenia z `--remote`. Przy wznowieniu `--mode` i `--remote` nie są potrzebne. Oba narzędzia uruchamiaj w tym samym trybie.
+    table "Gdzie co leży", new row:  | Repozytorium `origin` w trybie `local` | `~/sdlc-bench/e2e/v1/<narzędzie>/rep-1/origin.git` |
+
+steps:
+  - "Add the four selftest rows and resolve_mode(); run python benchmark/e2e.py selftest and see the new rows fail."
+  - "Add MODES and the mode parameter of prepare_workspace (precondition, bare origin, flow.py init)."
+  - "Wire --mode into run (resolve_mode, manifest) and check (modes filter, last line), and gitleaks into machine_info."
+  - "Update benchmark/e2e.json: collaboration, modes on the gh rows, the gitleaks requirement, the comment."
+  - "Update README.md and INSTRUKCJA.md with the Polish texts."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-322 bench-hosting-mode --type Added."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: every line starts with ok, including mode rules, local workspace, github-local-checks workspace, default mode writes no profile
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: OK
+  - run: python benchmark/e2e.py check --mode local
+    expect: no row gh and no row gh signed in; a row gitleaks; the last line ends with mode local
+  - run: python benchmark/e2e.py check
+    expect: the rows gh and gh signed in as before, no row gitleaks
+
+out_of_scope:
+  - "score, report, status, pack (TASK-323)"
+  - "running a real Copilot or Droid session"
+  - "installing gitleaks; a mode other than the three"
+  - "the start prompt and the scripted answers"
+
+limits:
+  max_changed_lines: 220
+  max_files: 6
+  max_turns: 45
+  timeout_minutes: 40
+
+review: quick
+notes: "resolve_mode() is the one place for the mode and --remote rules; cmd_run only calls it. prepare_workspace grows by about 15 lines; no new class. The selftest runs inside the unit tests and in CI without a git identity: prepare_workspace already commits with a fallback identity, keep using it. e2e.py run itself cannot be exercised by an agent (it refuses agent sessions); the selftest rows are the proof."

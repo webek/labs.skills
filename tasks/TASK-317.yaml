@@ -1,0 +1,122 @@
+# Hosting modes 11/17: from here on the texts agents read name pr.py instead of gh. First the brief every
+# implementation session gets, and the three developer roles.
+
+id: TASK-317
+title: Task brief and developer roles open and merge pull requests through pr.py
+covers: []
+role: developer
+depends_on: [TASK-314]
+branch: feature/TASK-317-brief-uses-pr-tool
+base: main
+goal: The execution rules of spec.py brief and the three developer role files tell agents to open, check, then merge pull requests with pr.py in every hosting mode.
+
+context:
+  - path: sdlc/tools/spec.py
+    why: RULES, rules 3 and 4 are replaced
+    lines: 506-514
+  - path: sdlc/tools/tests/test_spec.py
+    why: test_brief_is_compact_and_complete asserts the brief text and its size (under 6 KB)
+    lines: 385-400
+  - path: sdlc/standards/task-spec.md
+    why: the section The brief describes the execution rules
+    lines: 95-106
+  - path: .claude/agents/developer.md
+    why: line 25 is replaced
+    lines: 18-25
+  - path: .claude/agents/backend-developer.md
+    why: line 19 is replaced
+    lines: 13-20
+  - path: .claude/agents/mobile-developer.md
+    why: line 20 is replaced
+    lines: 13-21
+
+change:
+  - path: sdlc/tools/spec.py
+    action: modify
+    what: "RULES rules 3 and 4 (text in the contract)"
+  - path: sdlc/tools/tests/test_spec.py
+    action: modify
+    what: "the brief test also asserts the three pr.py commands and the absence of gh pr"
+  - path: sdlc/standards/task-spec.md
+    action: modify
+    what: "The brief names pr.py instead of the auto-merge sentence"
+  - path: .claude/agents/developer.md
+    action: modify
+    what: "line 25 replaced by the text in the contract"
+  - path: .claude/agents/backend-developer.md
+    action: modify
+    what: "line 19 replaced by the text in the contract"
+  - path: .claude/agents/mobile-developer.md
+    action: modify
+    what: "line 20 replaced by the text in the contract"
+
+contract: |
+  The tool the texts name (already merged, TASK-309 to TASK-314): python sdlc/tools/pr.py
+    open --base B --title T --body-file F     prints "#<n> <url>"
+    run-checks <n> [--only NAME]              local checks: runs and records the required checks at the PR head;
+                                              GitHub checks: prints that Actions runs them, exit 0
+    merge <n>                                 GitHub checks: enables auto-merge when github_setup.py check passes;
+                                              local checks: merges when the gate is green, else exit 1 with the reasons
+
+  sdlc/tools/spec.py, RULES. Rule 3, replace from "push, then open the PR (" to the end of the rule with:
+    push, then open the PR (`python sdlc/tools/pr.py open --base {base} --title ... --body-file ...`, body from .github/pull_request_template.md). Pull requests only through pr.py, never gh.
+  Rule 4 becomes:
+    4. Do not poll CI and do not sleep in loops. Run `python sdlc/tools/pr.py run-checks <n>` once (it runs the required checks here when the project has no GitHub Actions) and `python sdlc/tools/pr.py merge <n>` once: with GitHub checks it enables auto-merge only when `github_setup.py check` passes; with local checks it merges when every required check and the review are green. When it refuses, leave the PR open, put its reasons in notes, and finish.
+  The other rules, the placeholders, and the doubled braces of rule 7 stay as they are.
+
+  sdlc/tools/tests/test_spec.py, test_brief_is_compact_and_complete: add to the asserted strings
+    "pr.py open --base main", "pr.py run-checks <n>", "pr.py merge <n>"
+  and add self.assertNotIn("gh pr ", out). The existing strings (also "github_setup.py check") and the 6 KB limit stay.
+
+  sdlc/standards/task-spec.md, section "The brief": replace
+    enable auto-merge only when `github_setup.py check` passes;
+  with
+    pull requests only through `pr.py` (`open`, then `run-checks` and `merge` once each: auto-merge only when
+    `github_setup.py check` passes, or with local checks a merge only when the required checks and the review are green);
+  and re-wrap the paragraph at the file's line length.
+
+  .claude/agents/developer.md, the bullet that starts "- Open the PR (`gh pr create" becomes one bullet:
+    - Open the PR with `python sdlc/tools/pr.py open --base main --title ... --body-file ...`; `pr.py` is the only tool for pull requests in every hosting mode (`sdlc/standards/git.md` → "Hosting modes"), never call `gh pr` yourself. Then run `python sdlc/tools/pr.py run-checks <n>` once (with local checks it runs the required checks at the PR head and records them; with GitHub Actions it says so and does nothing; use `--only <name>` per check when one command would exceed your tool's time limit) and `python sdlc/tools/pr.py merge <n>` once: with GitHub checks it enables auto-merge, and only when `python sdlc/tools/github_setup.py check` passes (without branch protection GitHub would merge at once, before any review); with local checks it merges only when every required check and the review are green on the head, and otherwise lists what is missing, which is normal before the review. When it refuses, or the orchestrator's brief says not to merge, leave the PR open and report it. Never approve, and never merge another way.
+
+  .claude/agents/backend-developer.md, the bullet that starts "- Push, open the PR, enable auto-merge only when" becomes:
+    - Push, open the PR (`python sdlc/tools/pr.py open`), then `python sdlc/tools/pr.py run-checks <n>` and `python sdlc/tools/pr.py merge <n>` once each (the execution rules of your brief say what they do in each hosting mode). Do not wait for CI: no `sleep`, no `until` loops, no polling of checks. Finish.
+
+  .claude/agents/mobile-developer.md, the bullet that starts "- Push, open the PR, enable auto-merge only when" becomes:
+    - Push, open the PR (`python sdlc/tools/pr.py open`), then `python sdlc/tools/pr.py run-checks <n>` and `python sdlc/tools/pr.py merge <n>` once each (the execution rules of your brief say what they do in each hosting mode). Do not wait for CI: no `sleep`, no polling loops. Finish.
+
+  Generated copies: run `python sdlc/tools/sync_adapters.py` and commit what it changes under .factory/, .github/agents/,
+  .codex/, .agents/ (never edit those by hand).
+
+steps:
+  - "Extend the brief test in test_spec.py; see it fail."
+  - "Replace rules 3 and 4 in spec.py RULES; keep the f-string placeholders {base}, {branch}, {id}."
+  - "Update the sentence in sdlc/standards/task-spec.md."
+  - "Replace the three bullets in the developer role files, front matter untouched."
+  - "Run python sdlc/tools/sync_adapters.py and commit the regenerated copies."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-317 brief-uses-pr-tool --type Changed."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_spec.py"
+    expect: OK
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: exit 0, adapters in sync
+  - run: python sdlc/tools/spec.py brief TASK-317
+    expect: rules 3 and 4 name pr.py open, pr.py run-checks, pr.py merge; no "gh pr"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k SyncAdapters -k Models -k Codex
+    expect: OK
+
+out_of_scope:
+  - "reviewer, devops, and auditor roles and the skills (TASK-320, TASK-321)"
+  - "the standards git.md, quality.md, process.md (TASK-318)"
+  - "any change to how the brief is built or to the JSON status line"
+  - "front matter (tools, model) of the role files"
+
+limits:
+  max_changed_lines: 120
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only; the replacement texts are literal. The limits exclude the generated adapter copies and the changelog fragment (changes/unreleased/TASK-317-brief-uses-pr-tool.md, created by the tool). The brief must stay under 6 KB: do not add words to the rules beyond the contract."

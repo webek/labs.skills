@@ -1,0 +1,145 @@
+# Hosting modes 6/17: the local CI runner. It produces the statuses the merge gate (TASK-313) trusts, so deep review.
+
+id: TASK-312
+title: pr.py run-checks, the local runner that records each check as a status
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-310, TASK-311]
+branch: feature/TASK-312-run-checks-runner
+base: main
+goal: pr.py run-checks runs every local check of a pull request at its head commit in a dedicated worktree and records each result as a commit status, once per head.
+
+context:
+  - path: sdlc/tools/run_capture.py
+    why: the runner every check goes through; its two printed lines and the result file are parsed
+    lines: 1-30
+  - path: sdlc/tools/runner.py
+    why: WORKTREES (line 56) is the folder convention to repeat for the checks worktree
+    lines: 50-58
+  - path: sdlc/tools/paths.py
+    why: SDLC_DIR, STATE_ROOT
+  - path: sdlc/tools/flow.py
+    why: load() keys checks, required_checks, local_checks
+    lines: 60-95
+
+change:
+  - path: sdlc/tools/pr_checks.py
+    action: create
+    what: "required(), runner_lock(), checkout(), run_one(), run_checks()"
+  - path: sdlc/tools/tests/test_pr_checks.py
+    action: create
+    what: "PrChecksTests(ForgeCase) with the six tests of the contract"
+  - path: changes/unreleased/TASK-312-run-checks-runner.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  Already merged and used here (read them before writing; they are not in the context list because the validator
+  needs paths that exist today):
+    sdlc/tools/pr.py (TASK-309)        cmd_run_checks returns 0 with "checks run in GitHub Actions; nothing to run locally"
+                                       when flow.load()["checks"] != "local"; otherwise it calls
+                                       pr_checks.run_checks(pr, force, only) and returns its result.
+                                       required_contexts() calls pr_checks.required(cfg, sha) when checks == "local".
+    sdlc/tools/ci_local.py (TASK-311)  checks(cfg, root) -> [{"name", "cmd": list | None, "timeout", "setup": bool, "reason"}]
+                                       in the order factory, secrets, lint, test, extras; run_script("setup", root) -> argv | None;
+                                       factory_args(pr, base_sha, head_sha, body_file) -> list[str]; TIMEOUTS["setup"]
+    backends forge_local / forge_github: statuses(pr, sha), set_status(pr, sha, context, state, description, target="")
+    pr dict keys: number, title, body, head, base, state, head_sha
+
+  Module sdlc/tools/pr_checks.py
+    WORKTREE = Path(os.environ.get("SDLC_WORKTREES") or STATE_ROOT.parent / ".sdlc-wt" / STATE_ROOT.name) / "checks"
+    LOCK = SDLC_DIR / "forge" / "checks.lock"
+    backend(cfg)                         importlib.import_module("forge_" + cfg["forge"])
+    required(cfg: dict, sha: str) -> list[str]
+        The required contexts with local checks: cfg["required_checks"], then "lint" and "test" (when not already in
+        the list) if the commit has a run script: `git cat-file -e <sha>:run.sh` or `<sha>:run.ps1` succeeds in STATE_ROOT.
+    runner_lock(wait: float = 3600.0)    context manager: O_CREAT|O_EXCL on LOCK (parent created), retry every 1 s;
+        a lock file older than 3 hours is stale and replaced; after `wait` seconds
+        sys.exit("pr: another run-checks holds .sdlc/forge/checks.lock"); the file is removed on exit.
+    checkout(sha: str) -> Path           the one checks worktree, detached at sha (call inside runner_lock):
+        WORKTREE/.git missing -> git -C STATE_ROOT worktree add --detach <WORKTREE> <sha>
+        else                  -> git -C WORKTREE checkout --detach --force <sha>, then git -C WORKTREE clean -fd
+        (ignored files such as node_modules and build caches stay, like a warm CI runner); a failing git command ->
+        sys.exit("pr: cannot prepare the checks worktree: <stderr last line>")
+    run_one(label: str, cmd: list[str], timeout: int, cwd: Path) -> tuple[int, str]
+        runs [sys.executable, <this folder>/run_capture.py, "--id", "check-" + slug, "--timeout", str(timeout), "--", *cmd]
+        in cwd, capturing its output; slug = re.sub(r"[^A-Za-z0-9._-]", "-", label)[:40];
+        returns (exit code, description) with description "exit <code>: <result file>" where <result file> is the text
+        between "[run_capture] result: " and "  log:" of its output, or "exit <code>" when that line is missing.
+    run_checks(pr: dict, force: bool = False, only: list[str] | None = None) -> int
+        1. pr["state"] != "open" -> sys.exit("pr: #<n> is <state>"); pr["head_sha"] == "" -> sys.exit("pr: #<n> has no branch on origin")
+        2. git -C STATE_ROOT fetch -q origin <base> <head>; base_sha = git rev-parse origin/<base>
+        3. with runner_lock(): wt = checkout(head_sha); plan = ci_local.checks(cfg, wt);
+           a name in `only` that is not in the plan -> sys.exit("pr: unknown check <name>"); `only` filters the plan.
+        4. for each check, in order (have = backend.statuses(pr, head_sha)):
+           a. have[name]["state"] in ("success", "failure") and not force -> print "<name>\t<state>\tcached"; no run
+           b. cmd is None -> set_status(..., name, "failure", reason); print "<name>\tfailure\t<reason>"
+           c. check["setup"] and the setup step has not run in this call: run_one("setup", ci_local.run_script("setup", wt),
+              TIMEOUTS["setup"], wt) once; when it failed, this and every later setup check gets
+              "failure" with "setup failed: <setup description>" and is not run
+           d. cmd += ci_local.factory_args(pr, base_sha, head_sha, <body file>) for the check "factory" only; the body
+              file is SDLC_DIR/forge/body-<n>.md written with pr["body"] (UTF-8)
+           e. code, description = run_one(name, cmd, timeout, wt); state "success" when code == 0 else "failure";
+              set_status(pr, head_sha, name, state, description); print "<name>\t<state>\t<description>"
+        5. return 0 when every check of the (filtered) plan is "success" (run now or cached), else 1.
+        "sdlc/review" is never run or written here.
+
+  Tests: sdlc/tools/tests/test_pr_checks.py, class PrChecksTests(ForgeCase), `from test_forge_local import ForgeCase`
+  (git repo self.root on main with a bare origin and flow.json forge local; self.git, self.branch(name) -> pushed sha,
+  self.py(module, expr), self.run_tool). Every pr.py call gets env = os.environ plus SDLC_WORKTREES = a temporary
+  directory removed in tearDown. PY = '"' + Path(sys.executable).as_posix() + '"'. A helper flow(**extra) rewrites
+  .sdlc/flow.json as {"collaboration": "solo", "forge": "local", "checks": "local", **extra}. Only README.md is tracked
+  in the fixture, so every test uses --only with an extra check; never run factory, secrets, lint, or test here.
+    test_records_once_per_head_and_caches
+      flow(extra_checks=["demo"], local_checks={"demo": PY + " -c pass"}); sha = branch(...); pr.py open ...;
+      run-checks 1 --only demo -> exit 0, a line "demo\tsuccess\texit 0: <path>"; statuses(pr, sha)["demo"]["state"] ==
+      "success"; N = number of files .sdlc/runs/check-demo-*.json (>= 1).
+      Again -> exit 0, line "demo\tsuccess\tcached", N unchanged. With --force -> N + 1.
+    test_failure_unmapped_and_unknown
+      demo mapped to PY + ' -c "import sys; sys.exit(3)"' -> exit 1, status "failure", description starts "exit 3".
+      flow(extra_checks=["e2e"]) (no mapping): run-checks 1 --only e2e -> exit 1, status "failure" with "no local command".
+      run-checks 1 --only nope -> exit 1 with "unknown check nope".
+    test_runs_in_the_checks_worktree_at_the_pr_head
+      sha = branch(...); flow(extra_checks=["demo"], local_checks={"demo": "git diff --quiet " + sha + " HEAD"});
+      run-checks 1 --only demo from self.root on main -> exit 0; `git -C <SDLC_WORKTREES>/checks rev-parse HEAD` == sha;
+      self.root is still on main with a clean `git status --porcelain --untracked-files=no`.
+      A second PR on another branch: the same worktree is reused and now at that head.
+    test_a_new_head_runs_again
+      after a success on sha1 push a second commit to the branch -> run-checks 1 --only demo runs again (not "cached")
+      and the status is recorded under the new sha only.
+    test_required_adds_lint_and_test_with_a_run_script
+      self.py("pr_checks", "m.required({'required_checks': ['factory', 'secrets', 'sdlc/review']}, '<sha>')"):
+      for a commit without run.sh -> ["factory", "secrets", "sdlc/review"]; for the head of a branch that commits
+      run.sh -> [..., "lint", "test"]; with required_checks already containing "test" -> "test" is not repeated.
+    Also in this file: test_no_op_with_github_checks: flow.json {"collaboration": "solo"} -> run-checks 1 exits 0 with
+    "GitHub Actions" (no gh call, no worktree).
+
+steps:
+  - "Read pr.py, ci_local.py and forge_local.py for the signatures named in the contract."
+  - "Write test_pr_checks.py (six tests); they fail because pr_checks does not exist."
+  - "Write required(), backend(), runner_lock(), checkout()."
+  - "Write run_one() and run_checks() following the numbered steps of the contract."
+  - "Add the changelog fragment (changelog.py new TASK-312 run-checks-runner --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_checks.py"
+    expect: OK, 6 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_cli.py"
+    expect: OK (checks still lists factory, secrets, sdlc/review for a head without a run script)
+  - check: "run_checks never writes a status named sdlc/review and never runs a command outside the checks worktree"
+
+out_of_scope:
+  - "the merge gate and merging (TASK-313), rebasing a branch (TASK-314)"
+  - "changes to pr.py, ci_local.py, run_capture.py, or the backends"
+  - "running checks in parallel; one runner, one worktree, one lock"
+
+limits:
+  max_changed_lines: 330
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 45
+
+review: deep
+notes: "Five functions, each under 35 lines; no classes. The statuses written here are what the merge gate trusts: a check is success only when its command exited 0 at exactly head_sha in the checks worktree. Tools inside a linked worktree resolve .sdlc/ to the main checkout (paths.py), which is intended. Stdlib only."

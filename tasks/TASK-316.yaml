@@ -1,0 +1,107 @@
+# Hosting modes 10/17: three existing tools that assume GitHub rulesets say the hosting mode instead of failing.
+
+id: TASK-316
+title: github_setup, state status, and dashboard doctor know the hosting mode
+covers: []
+role: developer
+depends_on: [TASK-307]
+branch: feature/TASK-316-mode-aware-tools
+base: main
+goal: With local checks github_setup.py reports that rulesets are not used, state.py status shows the hosting mode, and dashboard doctor asks for gh only when the forge is GitHub.
+
+context:
+  - path: sdlc/tools/github_setup.py
+    why: cmd_plan, cmd_apply, cmd_check start with cfg = flow.load(); the mode test goes right after it
+    lines: 170-286
+  - path: sdlc/tools/state.py
+    why: collaboration() and the first line of cmd_status
+    lines: 109-116
+  - path: sdlc/tools/state.py
+    why: cmd_status
+    lines: 157-166
+  - path: sdlc/tools/dashboard.py
+    why: cmd_doctor builds the list of rows; the gh CLI row is the last one
+    lines: 205-226
+  - path: sdlc/tools/tests/test_tools.py
+    why: ToolTestCase with init() and run_tool()
+    lines: 24-58
+
+change:
+  - path: sdlc/tools/github_setup.py
+    action: modify
+    what: "plan, apply, check answer with the hosting mode when checks is local, before any gh call"
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "hosting() helper; status line 1 ends with the hosting mode"
+  - path: sdlc/tools/dashboard.py
+    action: modify
+    what: "doctor lists the gh CLI row only when the forge is github"
+  - path: sdlc/tools/tests/test_mode_tools.py
+    action: create
+    what: "ModeToolTests with the three tests of the contract"
+  - path: changes/unreleased/TASK-316-mode-aware-tools.md
+    action: create
+    what: "changelog fragment, type Changed"
+
+contract: |
+  flow.load() (TASK-307) has cfg["forge"], cfg["checks"], cfg["mode"] ("github" | "github-local-checks" | "local").
+
+  github_setup.py     NOTE = "hosting mode {mode}: GitHub rulesets and environments are not used; main is guarded by the
+                      merge gate (python sdlc/tools/pr.py merge)"
+    cmd_check   cfg["checks"] == "local" -> print NOTE, return (exit 0), before detect_repo() and any gh call
+    cmd_plan    cfg["checks"] == "local" -> print NOTE, return (exit 0)
+    cmd_apply   cfg["checks"] == "local" -> sys.exit(NOTE + "; nothing to apply") (exit 1), before the configured test
+    With checks github all three behave exactly as today.
+
+  state.py
+    hosting() -> str        `import flow` inside the function; return flow.load()["mode"]; any exception -> "github"
+    cmd_status line 1 gets " | hosting: <mode>" appended after "collaboration: <...>". Nothing else changes.
+
+  dashboard.py cmd_doctor
+    the ("gh CLI", ...) row is appended only when flow.load()["forge"] == "github"; no row replaces it.
+
+  Tests: sdlc/tools/tests/test_mode_tools.py, class ModeToolTests(ToolTestCase):
+    test_github_setup_reports_the_mode
+      write .sdlc/flow.json {"collaboration": "solo", "checks": "local"}; env PATH = one empty temporary directory (no gh):
+      github_setup.py check -> exit 0, output has "hosting mode github-local-checks" and "merge gate";
+      github_setup.py plan -> exit 0 with the same note and no "POST|PUT";
+      github_setup.py apply -> exit != 0 with "nothing to apply".
+      flow.json {"collaboration": "solo", "forge": "local", "checks": "local"}: check -> exit 0 with "hosting mode local".
+      flow.json {"collaboration": "solo"}: plan --repo o/r -> exit 0 and the output has "protect-main" (unchanged).
+    test_status_shows_the_hosting_mode
+      self.init() (state.py init, solo): state.py status line 1 ends with "| hosting: github";
+      after writing flow.json {"collaboration": "solo", "forge": "local", "checks": "local"}: "| hosting: local".
+    test_doctor_asks_for_gh_only_on_github
+      dashboard.py doctor (ignore its exit code): the output has "gh CLI" with the default profile and does not have it
+      with flow.json {"collaboration": "solo", "forge": "local", "checks": "local"}.
+
+steps:
+  - "Write test_mode_tools.py with the three tests; see them fail."
+  - "Add NOTE and the three early answers to github_setup.py."
+  - "Add hosting() to state.py and extend the first status line."
+  - "Make the gh CLI row of dashboard.py doctor conditional."
+  - "Add the changelog fragment (changelog.py new TASK-316 mode-aware-tools --type Changed)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_mode_tools.py"
+    expect: OK, 3 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k GithubSetup -k State
+    expect: OK (default mode unchanged)
+  - run: python sdlc/tools/github_setup.py plan --repo o/r
+    expect: the plan as before (this repository has no flow.json, so the mode is github)
+
+out_of_scope:
+  - "applying repository settings in the mode github-local-checks"
+  - "a doctor row that checks the local bare origin"
+  - "the dashboard web UI and its server"
+  - "backlog_setup.py, handoff.py, runner.py: they already work with any origin"
+
+limits:
+  max_changed_lines: 160
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "About 15 changed lines of tool code. No new module, no new option. The doctor test must not depend on Node or the Backlog CLI being installed: assert only on the presence of the text gh CLI."

@@ -1,0 +1,161 @@
+# Hosting modes 2/17: the pull request store for forge=local. Nothing calls it until TASK-309 adds the CLI.
+
+id: TASK-308
+title: Local forge backend, a pull request store next to a bare origin
+covers: []
+role: developer
+depends_on: [TASK-307]
+branch: feature/TASK-308-local-forge-store
+base: main
+goal: forge_local.py keeps pull requests, their comments, their commit statuses in .sdlc/forge/ and squash-merges a branch into the bare origin without a push.
+
+context:
+  - path: sdlc/tools/paths.py
+    why: SDLC_DIR and STATE_ROOT (the main checkout, also from a worktree) are the only roots to use
+  - path: sdlc/tools/state.py
+    why: locked() is the lock pattern to copy (O_EXCL file, retry, stale after 60 s); do not import state
+    lines: 36-65
+  - path: sdlc/tools/tests/test_tools.py
+    why: ToolTestCase (setUp copies sdlc/ and .claude/ into self.root; run_tool, write)
+    lines: 24-58
+  - path: .gitignore
+    why: the .sdlc/ runtime entries; .sdlc/forge/ joins them
+    lines: 10-19
+
+change:
+  - path: sdlc/tools/forge_local.py
+    action: create
+    what: "the backend functions of the contract"
+  - path: sdlc/tools/tests/test_forge_local.py
+    action: create
+    what: "ForgeCase fixture (reused by later test files) and ForgeLocalTests with the seven tests of the contract"
+  - path: .gitignore
+    action: modify
+    what: "add the line .sdlc/forge/ after .sdlc/runs/"
+  - path: changes/unreleased/TASK-308-local-forge-store.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  Layout (main checkout, ignored by git, written only by this module):
+    .sdlc/forge/prs/<number>.json   one pull request
+    .sdlc/forge/.lock               lock for every read-modify-write (copy of state.py locked(): 15 s wait, stale after 60 s)
+  Record = the PR dict below plus "statuses": {"<sha>": {"<context>": {"state", "description", "target", "at"}}}.
+  Writes go to <number>.json.tmp, then os.replace. Times: UTC ISO seconds, e.g. "2026-12-04T10:00:00+00:00".
+
+  PR dict returned by create/find/listing (the same keys forge_github will return):
+    {"number": 3, "title": str, "body": str, "head": "feature/TASK-012-x", "base": "main",
+     "state": "open" | "merged" | "closed", "head_sha": str, "url": "local:pr/3", "author": str,
+     "created": iso, "merged_at": iso | None, "merge_commit": str | None, "labels": [str],
+     "comments": [{"author": str, "at": iso, "body": str}], "approved": False}
+    head_sha: for an open PR read live with branch_sha(head) ("" when the branch is gone); for a merged PR the
+    stored head at merge time. author = git config user.name of STATE_ROOT ("" when unset). "url" and "approved"
+    are derived, not stored. Nothing sets "closed" in this slice.
+
+  Module sdlc/tools/forge_local.py (stdlib; from paths import SDLC_DIR, STATE_ROOT). Every refusal is
+  sys.exit("pr: <message>") (exit code 1, message on stderr).
+    origin_dir() -> Path
+        `git remote get-url origin` in STATE_ROOT (a leading "file://" is dropped); it must be a directory for which
+        `git -C <dir> rev-parse --is-bare-repository` prints "true", else
+        "pr: origin is not a local bare repository (forge local): <url or 'no origin'>"
+    branch_sha(branch: str) -> str
+        `git -C <origin> rev-parse -q --verify refs/heads/<branch>`; "" when it does not exist
+    create(title: str, body: str, head: str, base: str, labels: list[str]) -> dict
+        refuses in this order: branch_sha(head) == "" -> "pr: push the branch first: <head> is not on origin";
+        branch_sha(base) == "" -> "pr: base <base> is not on origin"; an open PR with the same head ->
+        "pr: already open: #<n> for <head>". Number = highest existing number + 1 (1 for the first), allocated under the lock.
+    find(ref: str) -> dict | None
+        "3" or "#3" -> that number; anything else is a head branch: its open PR, else its newest PR; None when nothing matches
+    listing(state: str = "open", head: str | None = None) -> list[dict]
+        state open | merged | closed | all; sorted by number
+    comment(pr: dict, body: str) -> None                    appends {"author", "at", "body"}
+    set_status(pr: dict, sha: str, context: str, state: str, description: str, target: str = "") -> None
+        state must be success | failure | pending, else "pr: status state must be success, failure, or pending";
+        replaces the entry of (sha, context) (the latest write wins)
+    statuses(pr: dict, sha: str) -> dict[str, dict]        {context: {"state", "description", "target", "at"}}; {} for an unknown sha
+    merge(pr: dict, head_sha: str, base_sha: str, message: str) -> str
+        Squash without a working tree and without a push (the caller has already checked that base_sha is an ancestor
+        of head_sha, so the tree of head_sha is the merge result):
+          tree = git -C <origin> rev-parse <head_sha>^{tree}
+          new  = git -C <origin> -c user.name=<n> -c user.email=<e> commit-tree <tree> -p <base_sha> -F <message file>
+          git -C <origin> update-ref refs/heads/<base> <new> <base_sha>      compare-and-swap; non-zero ->
+              "pr: <base> moved while merging #<n>; run the merge again" and nothing else changes
+          git -C <origin> update-ref -d refs/heads/<head> <head_sha>
+          record: state "merged", merged_at, merge_commit = new, head_sha = head_sha
+          git -C STATE_ROOT fetch --prune origin    (best effort, its failure is ignored)
+        <n>, <e> = git config user.name / user.email of STATE_ROOT; either missing -> "pr: set git user.name and user.email first".
+        Returns new.
+
+  Tests: sdlc/tools/tests/test_forge_local.py.
+    class ForgeCase(ToolTestCase)    fixture for this and later test files; setUp calls super().setUp() first, then:
+        self.origin = <a second temporary directory>/origin.git (removed in tearDown)
+        in self.root: git init -b main; git config user.name "Test Dev"; git config user.email dev@example.test;
+        write README.md, `git add README.md`, commit "chore: start" (only README.md is tracked);
+        `git init --bare -b main <self.origin>`; git remote add origin <self.origin>; git push origin main;
+        write .sdlc/flow.json {"collaboration": "solo", "forge": "local", "checks": "local"}
+      git(*args, cwd=None) -> str         runs git in self.root (or cwd), check=True, returns stdout.strip()
+      branch(name, file="a.txt", text="x\n") -> str
+          switch -c <name> main, write and commit the file ("feat(demo): add <file> [TASK-001]"), push origin <name>,
+          switch main; returns the pushed sha
+      py(module, expr, env=None) -> tuple[int, str]
+          runs in self.root: python -c "import sys, json; sys.path.insert(0, 'sdlc/tools'); import <module> as m;
+          print(json.dumps(<expr>))"; returns (exit code, stdout + stderr)
+    class ForgeLocalTests(ForgeCase), all through self.py("forge_local", ...):
+      test_create_numbers_and_refusals
+        branch feature/TASK-001-a; create('feat(demo): add a [TASK-001]', 'why', 'feature/TASK-001-a', 'main', []) ->
+        number 1, state "open", url "local:pr/1", head_sha == the pushed sha, author "Test Dev", approved False;
+        .sdlc/forge/prs/1.json exists. The same create again -> exit != 0 with "already open: #1".
+        create for 'feature/TASK-002-none' (not pushed) -> exit != 0 with "push the branch first".
+        A second pushed branch -> number 2.
+      test_find_listing_comment
+        find('1'), find('#1'), find('feature/TASK-001-a') all have number 1; find('99') prints null.
+        listing('open') numbers [1, 2]; listing('all', 'feature/TASK-001-a') numbers [1]; listing('merged') [].
+        comment(m.find('1'), 'looks good') then find('1')["comments"] == [{"author": "Test Dev", "at": <iso>, "body": "looks good"}].
+      test_statuses_per_sha
+        set_status(pr, sha, 'sdlc/review', 'failure', 'request-changes: x'), then 'success', 'approve: ok' on the same sha
+        -> statuses(pr, sha)['sdlc/review']['state'] == 'success' and description 'approve: ok';
+        statuses(pr, '0' * 40) == {}; state 'ok' -> exit != 0 with "success, failure, or pending".
+      test_merge_squashes_into_bare_main
+        a branch with two commits; base_sha = origin main; merge(pr, head_sha, base_sha,
+        'feat(demo): add a [TASK-001] (#1)\n\nwhy') returns a sha; in self.origin: rev-list --count main == 2;
+        log -1 --format=%s main == "feat(demo): add a [TASK-001] (#1)"; log -1 --format=%an main == "Test Dev";
+        rev-parse main^{tree} == rev-parse <head_sha>^{tree}; refs/heads/feature/TASK-001-a is gone;
+        find('1'): state "merged", merge_commit == the returned sha, merged_at set, head_sha == the old head.
+      test_merge_refuses_when_base_moved
+        PR 1 and PR 2 on two branches from the same main tip; old = that tip; merge PR 1 (main moves);
+        merge(pr2, head2, old, 'feat(demo): add b [TASK-001] (#2)') -> exit != 0 with "moved"; origin main is still the
+        merge commit of PR 1; PR 2 is still open; its branch is still on origin.
+      test_parallel_creates_get_distinct_numbers
+        four pushed branches; four `python -c` processes started together (subprocess.Popen), each creating one PR
+        -> all exit 0 and the numbers are {1, 2, 3, 4}.
+      test_origin_must_be_a_local_bare_repository
+        git remote set-url origin https://example.invalid/x.git -> create(...) exits != 0 with "not a local bare repository".
+
+steps:
+  - "Write ForgeCase and the seven tests; they fail because forge_local does not exist."
+  - "Write the store helpers: git(), locked(), read/write of a record, origin_dir(), branch_sha()."
+  - "Write create, find, listing, comment, set_status, statuses."
+  - "Write merge with commit-tree and the two update-ref calls; update the record only after the first update-ref succeeded."
+  - "Add .sdlc/forge/ to .gitignore and the changelog fragment (changelog.py new TASK-308 local-forge-store --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_forge_local.py"
+    expect: OK, 7 tests
+  - run: git check-ignore .sdlc/forge/prs/1.json
+    expect: prints the path (ignored)
+  - check: "forge_local.py never runs git push and never writes outside .sdlc/forge/ and the origin repository"
+
+out_of_scope:
+  - "the command line (TASK-309), the GitHub backend (TASK-310), the merge gate that decides whether merge may be called (TASK-313)"
+  - "closing a pull request without merging, editing a title or body"
+  - "guard rules for .sdlc/forge/ (TASK-315)"
+
+limits:
+  max_changed_lines: 380
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 40
+
+review: quick
+notes: "Module-level functions only, no classes; each under 30 lines. One git() helper returning CompletedProcess (capture, utf-8, check=False, timeout 60). Stdlib only. The lock is a copy of state.py locked() with its own file; do not generalise it."

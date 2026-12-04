@@ -1,0 +1,119 @@
+# Hosting modes 17/17: the benchmark counts pull requests in every mode, shows the mode in its outputs, and its
+# selftest proves the local merge gate on a throwaway repository.
+
+id: TASK-323
+title: Benchmark score, status, and report work in every hosting mode
+covers: []
+role: developer
+depends_on: [TASK-313, TASK-322]
+branch: feature/TASK-323-bench-score-any-mode
+base: main
+goal: e2e.py score counts pull requests through pr.py, status and report show the hosting mode, the selftest proves the merge gate on a local pull request.
+
+context:
+  - path: benchmark/e2e.py
+    why: factory_tool, the helper for calling a tool inside a workspace
+    lines: 365-369
+  - path: benchmark/e2e.py
+    why: cmd_status
+    lines: 621-630
+  - path: benchmark/e2e.py
+    why: cmd_score; the gh pr list block (763-768) is replaced
+    lines: 751-769
+  - path: benchmark/e2e.py
+    why: build_report header and the table Przebieg
+    lines: 854-873
+  - path: benchmark/e2e.py
+    why: cmd_selftest, where the local workspace of TASK-322 is prepared and the checks list is printed
+    lines: 1013-1067
+  - path: benchmark/README.md
+    why: the sections Pomiar and Ograniczenia (Polish)
+    lines: 73-112
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "pull_requests() helper used by score; mode in status and report; selftest row local merge gate"
+  - path: benchmark/README.md
+    action: modify
+    what: "how pull requests are counted and the mixed-mode warning of the report (Polish)"
+  - path: changes/unreleased/TASK-323-bench-score-any-mode.md
+    action: create
+    what: "changelog fragment, type Changed"
+
+contract: |
+  Facts (already merged). In a workspace (a factory checkout) `python sdlc/tools/pr.py`:
+    list --state all --json            JSON list; each item has "number" and "state" ("open" | "merged" | "closed")
+    open --head B --title T --body X   prints "#<n> <url>"
+    status <n> --context sdlc/review --state success      (the contexts factory and secrets are refused here)
+    merge <n>                          local checks: exit 1 with "not merged: #<n>" and the reasons until every required
+                                       check (factory, secrets, sdlc/review in the solo profile) is success on the head
+                                       and the branch contains its base; then exit 0 "merged #<n> into main as <sha7>"
+    forge_local (module in sdlc/tools): find('<n>') -> pr dict with "head_sha"; set_status(pr, sha, context, state, description)
+  TASK-322: MODES, the manifest key "mode" (absent = "github"), and the selftest workspace tmp/"local"/"workspace"
+  prepared with prepare_workspace(cfg, ws, None, "local") (bare origin at tmp/"local"/"origin.git", hooks enabled).
+
+  benchmark/e2e.py
+    pull_requests(ws: Path) -> dict | None
+        ws/sdlc/tools/pr.py exists: code, text = factory_tool(ws, "pr.py", "list", "--state", "all", "--json");
+            parse the JSON list (from the first "["); {"total": len, "merged": count of state == "merged"}; None when the
+            exit code is not 0 or the text does not parse
+        otherwise (a run started before pr.py existed): today's gh call and counting (state == "MERGED"), unchanged
+    cmd_score: score["pull_requests"] = pull_requests(ws). `git switch main` and `git pull --ff-only` stay; they follow
+        the workspace's origin in every mode.
+    cmd_status: each line gets ", mode <manifest mode>" after the phase (read manifest.json of that rep folder; absent key = github).
+    build_report:
+        table "Przebieg": new first row ("Tryb hostingu", the manifest's mode, "github" when absent)
+        when the runs do not all have the same mode, add after the intro paragraph the line
+        "**Uwaga:** porównywane przebiegi mają różne tryby hostingu (<modes joined by ', '>); wyniki są porównywalne tylko w obrębie jednego trybu."
+    selftest row "local merge gate", in the local workspace of TASK-322 (ws), every command with cwd ws and the session
+    variables removed from the environment (as factory_tool does):
+        1. git config user.name / user.email in ws when unset: "e2e-benchmark", "e2e-benchmark@localhost"
+        2. git switch -c feature/TASK-001-demo; write demo.txt; git add demo.txt; git commit -m "feat(demo): add demo file [TASK-001]";
+           git push -u origin feature/TASK-001-demo; git switch main
+        3. pr.py open --head feature/TASK-001-demo --title "feat(demo): add demo file [TASK-001]" --body selftest  -> exit 0, output starts "#1 "
+        4. pr.py merge 1 -> exit 1 and the output has "not merged: #1"                                     (gate closed)
+        5. python -c in ws: import forge_local (sys.path sdlc/tools); pr = find('1'); set_status(pr, pr["head_sha"], c,
+           "success", "selftest") for c in ("factory", "secrets"); then pr.py status 1 --context sdlc/review --state success
+        6. pr.py merge 1 -> exit 0; `git -C <origin.git> log -1 --format=%s main` == "feat(demo): add demo file [TASK-001] (#1)"
+        7. pull_requests(ws) == {"total": 1, "merged": 1}
+        The row is ok only when 3, 4, 6, and 7 all hold.
+    selftest row "report shows the mode": build_report of the existing fake run has "| Tryb hostingu | github |"; with two
+        runs whose manifests have the modes "github" and "local" the text has "różne tryby hostingu (github, local)".
+
+  benchmark/README.md (Polish)
+    section "Pomiar": add the sentence
+      Pull requesty liczone są przez `python sdlc/tools/pr.py list --state all --json` w workspace, więc w każdym trybie hostingu tak samo (GitHub przez `gh`, tryb `local` z zapisów w `.sdlc/forge/`).
+    section "Ograniczenia, o których trzeba wiedzieć": add the bullet
+      - Raport pokazuje tryb hostingu każdego przebiegu i ostrzega, gdy są różne; nie porównuj kosztu ani czasu między trybami.
+
+steps:
+  - "Add the selftest rows local merge gate and report shows the mode; run the selftest and see them fail."
+  - "Write pull_requests() and use it in cmd_score."
+  - "Add the mode to cmd_status and build_report (row and warning line)."
+  - "Update README.md with the two Polish sentences."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-323 bench-score-any-mode --type Changed."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: every line starts with ok, including local merge gate and report shows the mode
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: OK
+  - check: "cmd_score calls gh only through the fallback for workspaces without sdlc/tools/pr.py"
+  - check: "the selftest never sets the statuses factory or secrets through pr.py status (the tool refuses them); it writes them through forge_local as the fixture of a finished check run"
+
+out_of_scope:
+  - "pack: the pull request records under .sdlc/forge/ are not added to the zip"
+  - "running real checks (pr.py run-checks) in the selftest: it would run the factory test suite inside itself"
+  - "changes to pr.py, the backends, or the merge gate"
+  - "e2e.json and INSTRUKCJA.md (TASK-322)"
+
+limits:
+  max_changed_lines: 160
+  max_files: 6
+  max_turns: 45
+  timeout_minutes: 40
+
+review: quick
+notes: "pull_requests() is one function under 20 lines; the selftest row is one helper function returning bool, not inline in cmd_selftest. The workspace has the factory hooks enabled: the commit message and branch name in step 2 are valid on purpose, do not bypass the hooks. The push in step 2 runs the pre-push hook (branch lint and sync_adapters --check); allow it up to 120 s."

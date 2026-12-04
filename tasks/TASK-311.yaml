@@ -1,0 +1,154 @@
+# Hosting modes 5/17: what "the checks" are when GitHub Actions does not run them. One definition, mirrored from
+# .github/workflows/sdlc-checks.yml and kept in step with it by a test.
+
+id: TASK-311
+title: ci_local.py, the required checks as local commands
+covers: []
+role: developer
+depends_on: [TASK-307]
+branch: feature/TASK-311-local-checks-definition
+base: main
+goal: ci_local.py lists the checks of a project as local commands; it also runs the factory and gitleaks jobs of sdlc-checks.yml on this machine.
+
+context:
+  - path: .github/workflows/sdlc-checks.yml
+    why: the jobs factory (lines 18-74) and secrets (lines 97-112) are the source to mirror, step by step
+  - path: sdlc/tools/git_lint.py
+    why: the commands title, branch, commit, release-body and their arguments
+    lines: 1-20
+  - path: sdlc/tools/flow.py
+    why: load() gives required_checks and local_checks (TASK-307)
+    lines: 60-95
+  - path: sdlc/standards/run-script.md
+    why: the run script contract (setup, lint, test) the application checks call
+  - path: sdlc/tools/tests/test_tools.py
+    why: ToolTestCase and REPO
+    lines: 1-58
+
+change:
+  - path: sdlc/tools/ci_local.py
+    action: create
+    what: "checks(), run_script(), split_command(), factory_args(), and the commands list, factory, secrets"
+  - path: sdlc/tools/tests/test_ci_local.py
+    action: create
+    what: "CiLocalTests with the six tests of the contract"
+  - path: changes/unreleased/TASK-311-local-checks-definition.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  python sdlc/tools/ci_local.py list [--json]
+  python sdlc/tools/ci_local.py factory --title T --branch B --base-sha S --head-sha S [--base-ref R] [--body-file F] [--step NAME]...
+  python sdlc/tools/ci_local.py secrets
+  All three work on the current working directory (a checkout at the commit to check) and call the tools by the
+  relative path sdlc/tools/<tool>.py with sys.executable, as the workflow does.
+
+  Functions
+    TIMEOUTS = {"factory": 900, "secrets": 600, "lint": 1800, "test": 3600, "setup": 1800}; any other check: 3600 (seconds)
+    split_command(text: str) -> list[str]
+        shlex.split(text, posix=os.name != "nt"); on Windows one pair of matching surrounding quotes is removed from each token
+    run_script(task: str, root: Path) -> list[str] | None
+        first match:  os.name == "nt" and root/run.ps1 is a file -> [P, "-NoProfile", "-File", "run.ps1", task]
+                      root/run.sh is a file                      -> ["bash", "run.sh", task]
+                      root/run.ps1 is a file                     -> [P, "-NoProfile", "-File", "run.ps1", task]
+                      otherwise None            P = "pwsh" when shutil.which("pwsh") else "powershell"
+    checks(cfg: dict, root: Path) -> list[dict]      in this order; each {"name", "cmd": list[str] | None, "timeout": int, "setup": bool, "reason": str}
+        1. factory  cmd [sys.executable, "sdlc/tools/ci_local.py", "factory"]   setup False
+        2. secrets  cmd [sys.executable, "sdlc/tools/ci_local.py", "secrets"]   setup False
+        3. lint, 4. test   only when run_script("lint", root) is not None; cmd = run_script(name, root); setup True
+        5. every name of cfg["required_checks"] that is not one of the above and not "sdlc/review", in that order:
+           cmd = split_command(cfg["local_checks"][name]) when mapped; else cmd None and reason
+           "no local command: a person runs python sdlc/tools/flow.py set --local-check <name>=<command>"; setup False
+        reason is "" when cmd is set.
+    factory_args(pr: dict, base_sha: str, head_sha: str, body_file: str) -> list[str]
+        ["--title", pr["title"], "--branch", pr["head"], "--base-ref", pr["base"], "--base-sha", base_sha,
+         "--head-sha", head_sha, "--body-file", body_file]
+    FACTORY_COMMANDS = ("git_lint.py title", "git_lint.py branch", "git_lint.py commit", "git_lint.py release-body",
+                        "-m unittest discover", "sync_adapters.py --check", "state.py validate",
+                        "backlog_setup.py check", "trace_check.py --require")
+
+  list: one line per check "<name>\t<command joined by spaces, or the reason>"; --json prints checks(flow.load(), Path.cwd()).
+
+  factory: the steps of the workflow job, with the workflow's step names, in its order:
+    "PR title"                              git_lint.py title <title>            skipped when the branch starts with "dependabot/"
+    "Branch name"                           git_lint.py branch <branch>
+    "Commit messages"                       for each sha of `git rev-list --no-merges <base-sha>..<head-sha>`: write
+                                            `git log -1 --format=%B <sha>` to a temp file, git_lint.py commit <file>; on a
+                                            failure print "in commit <sha>"; the step fails when any commit failed;
+                                            skipped when the branch starts with "dependabot/"
+    "Release PR names its main counterpart" only when --base-ref starts with "release/": git_lint.py release-body <body-file>
+                                            (no --body-file -> the step fails with "no --body-file"); otherwise skipped
+    "Factory tool tests"                    <python> -m unittest discover -s sdlc/tools/tests -v
+    "Adapters in sync"                      sync_adapters.py --check
+    "Project state"                         state.py validate         skipped unless .sdlc/state.json is a file in the cwd
+    "Task board config"                     backlog_setup.py check    skipped unless .sdlc/state.json is a file in the cwd
+    "Traceability"                          trace_check.py --require "<branch> <title>"
+    Every step runs even after a failure (unlike the workflow, so one run reports everything). The step's own output
+    passes through; after each step one line "ok   <name>", "FAIL <name> (exit <n>)", or "skip <name>". Last line
+    "factory: ok" (exit 0) or "factory: <k> of <n> steps failed" (exit 1; n counts the steps that ran).
+    --step NAME (repeatable, argparse choices = the nine names) runs only those steps.
+
+  secrets: shutil.which("gitleaks") is None -> print "secrets: gitleaks is not installed
+    (https://github.com/gitleaks/gitleaks, tested with 8.21.2); the check cannot pass without it", exit 1.
+    Otherwise run [gitleaks, "git", "--redact", "--no-banner", "--exit-code", "1", "."] and exit with its code.
+
+  Tests: sdlc/tools/tests/test_ci_local.py, class CiLocalTests(ToolTestCase), through self.run_tool("ci_local.py", ...):
+    test_factory_commands_mirror_the_workflow
+      text = the factory job of REPO/.github/workflows/sdlc-checks.yml (from the line "  factory:" to the line "  dashboard:");
+      set(re.findall(r"python (?:sdlc/tools/)?([\w.]+\.py [\w-]+|-m unittest discover)", text)) == set(ci_local.FACTORY_COMMANDS)
+      (import ci_local from REPO/sdlc/tools; sys.path already has it).
+    test_list_follows_the_run_script
+      no run script: list --json names == ["factory", "secrets"]. After write("run.sh", "#!/bin/sh\n"): names ==
+      ["factory", "secrets", "lint", "test"], setup is True only for lint and test, and (when os.name != "nt") the cmd of
+      lint == ["bash", "run.sh", "lint"]. On Windows with run.ps1 written too: cmd[1:] == ["-NoProfile", "-File", "run.ps1", "lint"].
+    test_extra_checks_need_a_mapping
+      .sdlc/flow.json {"collaboration": "solo", "checks": "local", "extra_checks": ["build", "e2e"],
+      "local_checks": {"build": "bash run.sh build"}} -> build cmd ["bash", "run.sh", "build"], reason ""; e2e cmd null and
+      reason contains "flow.py set --local-check e2e="; no check is named "sdlc/review".
+    test_factory_steps_report_each_result
+      in self.root: git init -b main, user.name/user.email config, commit README.md "chore: start", switch -c
+      feature/TASK-001-x, commit a file "feat(app): add x [TASK-001]". With S = the three --step options "PR title",
+      "Branch name", "Commit messages" and the two shas:
+      title "feat(app): add x [TASK-001]" -> exit 0; output has "ok   PR title", "ok   Branch name", "ok   Commit messages", "factory: ok".
+      title "Add x" -> exit 1; "FAIL PR title (exit 1)", "ok   Branch name", "factory: 1 of 3 steps failed".
+      one more commit with the message "bad message" -> exit 1; "FAIL Commit messages" and "in commit <its sha>".
+      --branch dependabot/npm/x -> "skip PR title" and "skip Commit messages".
+    test_release_step_only_for_release_bases
+      --step "Release PR names its main counterpart" with --base-ref release/1.0 and a body file "On main: #12" -> exit 0,
+      "ok   Release PR"; body "On main:" -> exit 1; without --body-file -> exit 1 with "no --body-file";
+      --base-ref main -> exit 0 with "skip Release PR names its main counterpart".
+    test_gitleaks_job
+      env PATH = one empty temporary directory -> secrets exits 1 with "gitleaks is not installed".
+      env PATH = a directory with a fake gitleaks (gitleaks.cmd on Windows: `"<sys.executable>" "%~dp0fake.py" %*`;
+      elsewhere an executable sh file) whose fake.py writes json.dumps(sys.argv[1:]) to args.json next to it and exits 0
+      -> secrets exits 0 and args.json == ["git", "--redact", "--no-banner", "--exit-code", "1", "."].
+
+steps:
+  - "Write test_ci_local.py with the six tests; they fail because ci_local does not exist."
+  - "Write TIMEOUTS, split_command(), run_script(), checks(), factory_args(), FACTORY_COMMANDS, and the list command."
+  - "Write the factory command: a table of (name, condition, argv or callable) and one loop that runs, prints, and counts."
+  - "Write the secrets command."
+  - "Add the changelog fragment (changelog.py new TASK-311 local-checks-definition --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_ci_local.py"
+    expect: OK, 6 tests
+  - run: python sdlc/tools/ci_local.py list
+    expect: the lines factory and secrets with their commands (this repository has no run script)
+  - check: "the factory job of sdlc-checks.yml and FACTORY_COMMANDS name the same nine commands"
+
+out_of_scope:
+  - "running the checks for a pull request and recording statuses (TASK-312)"
+  - "the dashboard job of the workflow: it is not a required check"
+  - "changes to .github/workflows/sdlc-checks.yml; if the workflow and this module disagree, mirror the workflow and say so in the PR"
+  - "installing gitleaks"
+
+limits:
+  max_changed_lines: 360
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 40
+
+review: quick
+notes: "The factory command is one data table and one loop, no class. --step exists so that tests and people can run single steps; do not add a skip option. The unit tests must never run the step Factory tool tests (it would run the test suite inside itself). Stdlib only. changelog.py check is deliberately absent: the workflow does not run it."

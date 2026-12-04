@@ -1,0 +1,122 @@
+# Hosting modes 13/17: the remaining one-line mentions of GitHub in the standards, the reference for people
+# (Polish), and the retrospective skill.
+
+id: TASK-319
+title: Remaining standards, REFERENCE.md, and the retrospective skill follow the hosting modes
+covers: []
+role: developer
+depends_on: [TASK-315, TASK-318]
+branch: feature/TASK-319-reference-hosting-modes
+base: main
+goal: The four remaining standards, the guard table plus the command table of REFERENCE.md, the retrospective skill name pr.py and say what applies without GitHub.
+
+context:
+  - path: sdlc/standards/traceability.md
+    why: the BUG row of the ID table
+    lines: 10-24
+  - path: sdlc/standards/security-compliance.md
+    why: the scanner table (SAST, SCA, secret scan rows)
+    lines: 42-52
+  - path: sdlc/standards/run-script.md
+    why: the sentence about CI proving the contract
+    lines: 26-32
+  - path: sdlc/standards/decisions.md
+    why: one-way door 9 (controls)
+    lines: 8-20
+  - path: sdlc/REFERENCE.md
+    why: the guard table (220-236) and section 16 with the gh commands (316-330); Polish
+    lines: 218-330
+  - path: .claude/skills/sdlc-retrospective/SKILL.md
+    why: the gh pr list command of step 2
+    lines: 12-20
+
+change:
+  - path: sdlc/standards/traceability.md
+    action: modify
+    what: "BUG row (part A)"
+  - path: sdlc/standards/security-compliance.md
+    action: modify
+    what: "three scanner rows (part B)"
+  - path: sdlc/standards/run-script.md
+    action: modify
+    what: "CI sentence (part C)"
+  - path: sdlc/standards/decisions.md
+    action: modify
+    what: "one-way door 9 names the hosting mode (part D)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "guard table rows, allowed line, command table rows, in Polish (part E)"
+  - path: .claude/skills/sdlc-retrospective/SKILL.md
+    action: modify
+    what: "pr.py list instead of gh pr list (part F)"
+
+contract: |
+  Facts (already merged): pr.py is the pull request tool in every hosting mode (sdlc/standards/git.md, "Hosting modes").
+  The guard (TASK-315) blocks, with local checks, gh pr merge and status writes through gh api; in every mode
+  git update-ref on main, release/*, refs/tags/v*; and agent edits of .sdlc/forge/ and of sdlc/tools/pr.py,
+  pr_gate.py, pr_checks.py, pr_sync.py, forge_local.py, forge_github.py, ci_local.py.
+
+  A. traceability.md: "| `BUG-###` | Defect | GitHub issue + `docs/changes/bugs.md` |" becomes
+       | `BUG-###` | Defect | GitHub issue (forge `github`) + `docs/changes/bugs.md` |
+
+  B. security-compliance.md, the three rows become
+       | SAST | CodeQL (GitHub) or Semgrep (the choice without GitHub: run it from `./run.sh lint`) | PR |
+       | SCA / vulnerable dependencies | Dependabot (GitHub only) + `npm audit` / `dotnet list package --vulnerable` / `pip-audit` | PR + weekly |
+       | Secret scan | GitHub secret scanning (GitHub only) + gitleaks (the `secrets` check; with local checks `pr.py run-checks` runs it) | PR + pre-push |
+
+  C. run-script.md: "- CI runs `./run.sh setup` and `./run.sh test` on a clean runner to prove the contract." gets the
+     second sentence
+       With local checks `python sdlc/tools/pr.py run-checks <n>` does the same in its own worktree at the PR head (`setup`, then `lint` and `test`).
+
+  D. decisions.md, door 9: after "changing the collaboration profile (`team` ↔ `solo`)," insert
+       the hosting mode (`forge`, `checks` in `.sdlc/flow.json`),
+
+  E. sdlc/REFERENCE.md (Polish; keep the table layout)
+   E1. Row "Gałęzie chronione": append to the examples cell
+       ; `git update-ref` na `refs/heads/main`, `refs/heads/release/*` i `refs/tags/v*`
+   E2. Row "Scalanie": append
+       ; przy checkach lokalnych (`checks: local`) każde `gh pr merge` i zapis `gh api …/statuses/…`: scala i publikuje statusy tylko `pr.py`
+   E3. Row "Pliki tylko dla narzędzi": add to the list
+       `.sdlc/forge/`, narzędzie PR i bramka scalania (`sdlc/tools/pr.py`, `pr_gate.py`, `pr_checks.py`, `pr_sync.py`, `forge_local.py`, `forge_github.py`, `ci_local.py`; zmienia je człowiek)
+   E4. Row "Decyzje ludzi": after "`flow.py set`" insert " (także tryb hostingu: `--forge`, `--checks`, `--local-check`)"
+   E5. The line "Dozwolone są m.in. ...": after "`gh pr create`," insert
+       `python sdlc/tools/pr.py …` (open, comment, status, checks, run-checks, merge, sync),
+   E6. Section "## 16. Komendy gh i git używane w procesie": first row of the table (before the `gh pr create` row):
+       | `python sdlc/tools/pr.py open`, `list`, `view`, `diff`, `comment`, `status`, `checks`, `run-checks`, `merge`, `sync` | A, C | pull requesty w każdym trybie hostingu (GitHub przez `gh`, tryb lokalny przez `.sdlc/forge/`); agenci używają tylko tego narzędzia, komendy `gh pr …` poniżej są dla ludzi |
+       and after the table one paragraph:
+       Tryby hostingu (`github`, `github-local-checks`, `local`), checki lokalne i bramka scalania: [standards/git.md](standards/git.md) → „Hosting modes”; wybór trybu: [GUIDE.md](GUIDE.md), punkt 7.4.
+
+  F. .claude/skills/sdlc-retrospective/SKILL.md: the bullet
+       - `gh pr list --state merged --limit 200 --json number,title,createdAt,mergedAt,reviews` → PR size, time to merge, review rounds.
+     becomes
+       - `python sdlc/tools/pr.py list --state merged --json` (number, title, created, merged_at) → time to merge; PR size from `python sdlc/tools/pr.py diff <n> --stat`; review rounds from `python sdlc/tools/pr.py view <n> --comments`.
+     Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies of the skill.
+
+steps:
+  - "Edit the four standards: A, B, C, D."
+  - "Edit sdlc/REFERENCE.md: E1 to E6 (Polish text as given)."
+  - "Edit the retrospective skill (F), run python sdlc/tools/sync_adapters.py, commit the regenerated copies."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-319 reference-hosting-modes --type Changed."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: exit 0
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k SyncAdapters -k Codex
+    expect: OK
+  - check: "grep -n 'pr.py' sdlc/REFERENCE.md shows the new first row of section 16, the allowed line, and the guard rows"
+  - check: ".claude/skills/sdlc-retrospective/SKILL.md has no gh command"
+
+out_of_scope:
+  - "sdlc/GUIDE.md and the standards of TASK-318"
+  - "other skills and the agent role files (TASK-320, TASK-321)"
+  - "rewriting section 16 of REFERENCE.md: the gh rows stay, they are what people type"
+
+limits:
+  max_changed_lines: 80
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only, literal replacements. REFERENCE.md is Polish for people; the standards and the skill are English. The validator warns that a path names the security standard: the change there is three table cells, so review stays quick. The limits exclude the generated adapter copies and the changelog fragment (created by the tool). If a row or sentence is not found literally, report blocked instead of rewording nearby text."

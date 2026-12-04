@@ -281,8 +281,8 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None) -> str:
         fragment.unlink()
     shutil.rmtree(ws / "sdlc" / "bench", ignore_errors=True)
     shutil.rmtree(ws / "benchmark", ignore_errors=True)
-    for spec in (ws / "tasks").glob("*.yaml"):  # the factory's own task specs are not the application's
-        if not spec.name.startswith("_"):
+    for spec in (ws / "tasks").iterdir():  # the factory's own task specs and plans are not the application's
+        if spec.is_file() and not spec.name.startswith("_") and spec.name != "README.md":
             spec.unlink()
     for test in (ws / "sdlc" / "tools" / "tests").glob("test_bench*.py"):
         test.unlink()
@@ -1026,7 +1026,7 @@ def cmd_selftest(_a) -> int:
                        and not (ws / "benchmark").exists() and "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8")
                        and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists()
                        and not [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts
-                                and b"benchmark/" in p.read_bytes()] and [p.name for p in (ws / "tasks").glob("*.yaml")] == ["_template.yaml"]
+                                and b"benchmark/" in p.read_bytes()] and sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"]
                        and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
                        and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
         out = tmp_path / "rep"

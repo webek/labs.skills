@@ -1,0 +1,158 @@
+# Hosting modes 3/17: the one command agents use for pull requests. Works with forge=local after this slice;
+# forge=github arrives with TASK-310, run-checks/merge/sync with TASK-312 to TASK-314 (their modules plug in by name).
+
+id: TASK-309
+title: pr.py, the pull request command line over a forge backend
+covers: []
+role: developer
+depends_on: [TASK-308]
+branch: feature/TASK-309-pr-cli
+base: main
+goal: python sdlc/tools/pr.py opens, lists, shows, diffs, comments, sets a status, and reports the checks of a pull request through the backend of the configured forge.
+
+context:
+  - path: sdlc/tools/flow.py
+    why: flow.load() gives forge, checks, required_checks (TASK-307 added forge and checks)
+    lines: 60-95
+  - path: sdlc/tools/paths.py
+    why: STATE_ROOT; the tool runs from the main checkout or from a worktree
+  - path: sdlc/tools/tests/test_tools.py
+    why: ToolTestCase.run_tool, the way tests call a tool
+    lines: 24-58
+  - path: sdlc/standards/quality.md
+    why: how a review result is published today (comment and sdlc/review status); the commands replace these gh calls
+    lines: 43-49
+
+change:
+  - path: sdlc/tools/pr.py
+    action: create
+    what: "argparse command line, output formats, PR resolution, checks report; delegates storage to forge_<forge>"
+  - path: sdlc/tools/tests/test_pr_cli.py
+    action: create
+    what: "PrCliTests(ForgeCase) with the five tests of the contract"
+  - path: changes/unreleased/TASK-309-pr-cli.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  python sdlc/tools/pr.py <command> ...     exit 0 ok | 1 refused or not found ("pr: <message>" on stderr) | 2 usage (argparse)
+    open   --title T [--body-file F | --body TEXT] [--base main] [--head BRANCH] [--label L]...
+    list   [--state open|merged|closed|all] [--head BRANCH] [--json]            default state: open
+    view   [PR] [--comments] [--json]
+    diff   [PR] [--stat | --name-only]
+    comment [PR] (--body-file F | --body TEXT)
+    status [PR] --context C --state success|failure|pending [--description D] [--target URL]
+    checks [PR] [--json] [--require]
+    run-checks [PR] [--force] [--only NAME]...
+    merge  [PR]
+    sync   [PR]
+  PR is a number ("3" or "#3") or a head branch; omitted = the current branch of the working directory
+  (`git rev-parse --abbrev-ref HEAD`). --head defaults to the current branch. Body files are read as UTF-8.
+
+  Backend (already merged, TASK-308: sdlc/tools/forge_local.py; forge_github.py will have the same functions):
+    create(title, body, head, base, labels) -> pr      find(ref) -> pr | None      listing(state, head) -> [pr]
+    comment(pr, body)      set_status(pr, sha, context, state, description, target="")
+    statuses(pr, sha) -> {context: {"state", "description", "target", "at"}}
+    pr = {"number", "title", "body", "head", "base", "state": open|merged|closed, "head_sha", "url", "author",
+          "created", "merged_at", "merge_commit", "labels": [str], "comments": [{"author", "at", "body"}], "approved": bool}
+    Backends refuse with sys.exit("pr: ...") themselves; do not catch it.
+
+  Functions in pr.py
+    backend(cfg=None)            importlib.import_module("forge_" + cfg["forge"]); ModuleNotFoundError ->
+                                 sys.exit("pr: no backend sdlc/tools/forge_<forge>.py for forge '<forge>'")
+    plugin(module, command)      importlib.import_module(module); ModuleNotFoundError ->
+                                 sys.exit("pr: <command> needs sdlc/tools/<module>.py")
+    resolve(ref: str | None) -> dict     backend().find(ref or current branch); None -> sys.exit("pr: no pull request for <ref or branch>")
+    required_contexts(cfg, sha) -> list[str]
+        cfg["checks"] == "local" and the module pr_checks can be imported -> pr_checks.required(cfg, sha);
+        otherwise cfg["required_checks"]
+    checks_report(pr) -> {"number", "sha", "required": [...], "checks": {context: {...}}, "green": bool}
+        sha = pr["head_sha"]; "" -> sys.exit("pr: #<n> has no branch on origin"); green = every required context has
+        state "success" in backend().statuses(pr, sha)
+  Commands
+    open     prints "#<number> <url>".
+    list     one line per PR: "#<n>\t<state>\t<head> -> <base>\t<title>"; --json: a JSON list of the pr dicts without
+             "body" and "comments".
+    view     line 1 "#<n> <title>"; line 2 "<state> | <head> (<sha7 or 'no branch'>) -> <base> | <url> | <author>";
+             a line "labels: a, b" only when there are labels; an empty line; the body. --comments adds for each comment
+             an empty line, "--- <author> <at>", and its body. --json: the whole pr dict.
+    diff     `git fetch -q origin <base> <head>` in the working directory, then with stdout passed through:
+             open -> git diff [--stat|--name-only] origin/<base>...origin/<head>;
+             merged -> fetch only <base>, then git show --format= [--stat|--name-only] <merge_commit>;
+             an open PR whose head_sha is "" -> sys.exit("pr: #<n> has no branch on origin").
+    comment  prints "comment added to #<n>". An empty body -> sys.exit("pr: the comment is empty").
+    status   posts on the current head (pr["head_sha"]; "" -> "pr: #<n> has no branch on origin").
+             Rule owned here: a context in required_contexts(cfg, sha) other than "sdlc/review" is refused with
+             sys.exit("pr: <context> is written only by pr.py run-checks"). Prints "<context> <state> on <sha7> (#<n>)".
+    checks   line 1 "#<n> <head> <sha7>: green" or "...: not green"; then one line per context
+             "<context>\t<state>\t<required|optional>\t<description>": the required ones first in their order (state
+             "missing", empty description when there is no status), then the others sorted by name.
+             --json prints checks_report(pr). --require: exit 1 when not green (the lines are still printed).
+    run-checks  flow.load()["checks"] != "local" -> print "checks run in GitHub Actions; nothing to run locally",
+             return 0 WITHOUT resolving the PR; else return plugin("pr_checks", "run-checks").run_checks(resolve(PR), force, only_list)
+    merge    return plugin("pr_gate", "merge").merge(resolve(PR))
+    sync     return plugin("pr_sync", "sync").sync(resolve(PR))
+  main(argv=None) -> int; `if __name__ == "__main__": sys.exit(main())`. The module docstring is the usage above.
+
+  Tests: sdlc/tools/tests/test_pr_cli.py, class PrCliTests(ForgeCase), `from test_forge_local import ForgeCase`
+  (TASK-308). ForgeCase gives: self.root (git repo on main with a bare origin, flow.json forge local, checks local,
+  solo), self.git(*args) -> stdout, self.branch(name, file="a.txt", text="x\n") -> pushed sha (leaves you on main),
+  self.py(module, expr) -> (exit, output) running `import <module> as m; print(json.dumps(<expr>))`,
+  self.run_tool("pr.py", ...) -> (exit, stdout + stderr) with cwd self.root.
+    test_open_view_list
+      sha = branch("feature/TASK-001-a"); open --head feature/TASK-001-a --title "feat(demo): add a [TASK-001]" --body why
+      -> exit 0, output "#1 local:pr/1". view 1 -> has "#1 feat(demo): add a [TASK-001]", "open | feature/TASK-001-a
+      (<sha[:7]>) -> main", "why". view 1 --json -> number 1. list -> exactly one line, starts "#1\topen\t".
+      list --json -> one item without the keys "body" and "comments". list --state merged -> exit 0, no output.
+    test_default_pr_is_the_current_branch
+      after open: git switch feature/TASK-001-a; view (no PR argument) -> starts "#1 ". git switch main; view ->
+      exit 1 with "no pull request for main".
+    test_comment_and_status
+      comment 1 --body "request-changes: x" -> "comment added to #1"; view 1 --comments has "--- Test Dev" and the text.
+      status 1 --context sdlc/review --state success --description "approve: ok" -> "sdlc/review success on <sha7> (#1)".
+      status 1 --context factory --state success -> exit 1 with "written only by pr.py run-checks".
+      status 1 --context docs/preview --state pending -> exit 0 (not a required context).
+      status 1 --context sdlc/review --state done -> exit 2.
+    test_checks_report_follows_the_head
+      checks 1 -> first line ends "not green"; lines for factory, secrets, sdlc/review with state "missing" and "required".
+      checks 1 --require -> exit 1. Then factory and secrets through
+      self.py("forge_local", "m.set_status(m.find('1'), '<sha>', 'factory', 'success', 'exit 0')") (same for secrets) and
+      sdlc/review through the status command -> checks 1 --require exit 0, first line ends "green";
+      checks 1 --json -> "green" true and "required" == ["factory", "secrets", "sdlc/review"].
+      A new commit pushed to the branch -> checks 1 --require exit 1 again (the statuses belong to the old sha).
+    test_diff
+      diff 1 --name-only -> "a.txt"; diff 1 --stat has "a.txt". After
+      self.py("forge_local", "m.merge(m.find('1'), '<head sha>', '<main sha>', 'feat(demo): add a [TASK-001] (#1)')")
+      diff 1 --name-only still prints "a.txt".
+
+steps:
+  - "Write test_pr_cli.py with the five tests; they fail because pr.py does not exist."
+  - "Write backend(), plugin(), resolve(), required_contexts(), checks_report()."
+  - "Write the argparse tree and cmd_open, cmd_list, cmd_view, cmd_comment with the exact output formats."
+  - "Write cmd_status with the required-context rule and cmd_checks with --json and --require."
+  - "Write cmd_diff (fetch, then git diff or git show with inherited stdout) and the three delegating commands."
+  - "Add the changelog fragment (changelog.py new TASK-309 pr-cli --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_cli.py"
+    expect: OK, 5 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_forge_local.py"
+    expect: OK (the backend is unchanged)
+  - run: python sdlc/tools/pr.py --help
+    expect: lists the ten commands
+  - check: "pr.py contains no gh call and no access to .sdlc/forge/; both belong to the backends"
+
+out_of_scope:
+  - "forge_github.py (TASK-310); pr_checks.py, pr_gate.py, pr_sync.py (TASK-312 to TASK-314): do not create stubs for them"
+  - "changes to forge_local.py"
+  - "skills, agents, standards, and spec.py still name gh; their text changes in TASK-317 to TASK-321"
+
+limits:
+  max_changed_lines: 380
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 40
+
+review: quick
+notes: "One function per command, each under 30 lines; no classes. backend() and plugin() import by name on purpose: the later slices add modules without touching this file. The only rules owned here are PR resolution and which status contexts a caller may write. Stdlib only. Do not write tests that assert a module is missing; they would break when it arrives."
