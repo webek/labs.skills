@@ -1,0 +1,179 @@
+# Follow-up of the deep review of TASK-329 (PR #42), finding 1. TASK-329 fingerprints the hook and guard files of the
+# benchmark workspace; this bypass leaves all of them intact: a setting in the workspace's .git/config moves the folder
+# git reports as the top level, and the hook commands of three harnesses find hook.sh through exactly that report.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch.
+# e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-330
+title: Refuse a session when git moves the top level
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-329]
+branch: fix/TASK-330-bench-toplevel-check
+base: main
+goal: A benchmark session starts only while git rev-parse --show-toplevel of the workspace resolves to the workspace itself, so the tools' hook commands run the fingerprinted hook.sh.
+
+context:
+  - path: benchmark/e2e.py
+    why: "HOOK_HASHES and HOOK_FILES (268-271), record_hooks (287-289), hooks_refusal (292-305): its `return None` at 302 is the one line that changes; toplevel_refusal goes between record_hooks and hooks_refusal"
+    lines: 266-306
+  - path: benchmark/e2e.py
+    why: "run_session: the refusal (531-535) stays as it is and runs before sessions.mkdir (536-537); read it to see that hooks_refusal(out, cwd) is the only caller that matters"
+    lines: 528-540
+  - path: benchmark/e2e.py
+    why: "selftest helpers: stand_in (1525-1527), hooks_are_verified (1530-1564; gets one git_in line after 1539), sessions_count_starts (1567-1582; the new row function goes after it)"
+    lines: 1523-1584
+  - path: benchmark/e2e.py
+    why: "selftest rows: the new row is appended after the row at 1857, inside the with-block (tmp_path is still alive there)"
+    lines: 1847-1858
+  - path: benchmark/README.md
+    why: "Polish: section Jak dziala run; the new paragraph goes after the paragraph at 105 (hook-hashes.json), before the heading Pomiar at 107"
+    lines: 100-107
+  - path: benchmark/INSTRUKCJA.md
+    why: "Polish: the new paragraph goes after the paragraph at 157 (Kod 1 ... hook or guard files), before the WARNING paragraph at 159"
+    lines: 155-161
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "toplevel_refusal(); one line and the docstring of hooks_refusal(); selftest: git_in(), one line in hooks_are_verified(), toplevel_is_verified() and its row"
+  - path: benchmark/README.md
+    action: modify
+    what: "Polish paragraph of the contract: the top-level check before every session and why core.hooksPath is not checked"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "Polish paragraph of the contract: exit code 1 with the new refusal and how to remove the setting"
+  - path: changes/unreleased/TASK-330-bench-toplevel-check.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (reproduced on origin/main 3bd1c79 with git 2.x on Windows; do not derive them again)
+    - .github/hooks/sdlc.json and .codex/hooks.json start `sh "$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh" <kind>`
+      (Copilot in PowerShell: Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1'); .claude/settings.json uses
+      the same command when CLAUDE_PROJECT_DIR is not set. The folder git reports decides which hook.sh runs.
+    - An agent with a shell can write the workspace's .git/config. Observed in a workspace <ws> with a second folder <other>
+      that holds its own sdlc/tools/hook.sh ending in `exit 0`:
+        core.worktree = <other> (absolute)        -> show-toplevel prints <other>; the hook command runs <other>'s hook.sh: exit 0
+        core.worktree = ../../other               -> the same (a relative value counts from the .git folder)
+        core.worktree = <ws>, or ..               -> show-toplevel prints <ws>: nothing moved, the real hook.sh runs
+        core.bare = true                          -> git exits 128 with no output; the command becomes `sh "/sdlc/tools/hook.sh"`: exit 127
+        no .git in the folder                     -> exit 128 (or the top level of a repository further up)
+      In every case all files of HOOK_FILES are byte-identical, hooks_refusal returns None, and run_session starts the tool.
+    - Not able to move it: core.hooksPath (git's own hooks only), alias.rev-parse (git ignores an alias named like a
+      built-in command), include.path with core.worktree in the included file (git reads core.worktree and core.bare
+      only from .git/config itself). The check below compares git's answer, not a list of keys, so it does not depend on
+      these observations.
+
+  benchmark/e2e.py: the check (new function between record_hooks and hooks_refusal)
+    toplevel_refusal(ws: Path) -> str | None
+        1. done = subprocess.run(["git", "-C", str(ws), "rev-parse", "--show-toplevel"], capture_output=True)   (bytes, no text=True)
+        2. top = os.fsdecode(done.stdout).strip() when done.returncode == 0, else ""
+           (git prints the path in UTF-8 on Windows and in the file system encoding elsewhere; text=True would decode
+           it with the ANSI code page and refuse every workspace under a folder with a non-ASCII name)
+        3. top is not empty and Path(top).resolve() == ws.resolve() -> None
+           (resolve() on both sides: git prints forward slashes and the long path, the caller may pass a short 8.3 name,
+           another case, a symlinked temp folder, or a path with ..; WindowsPath compares without case)
+        4. found = Path(top).resolve() when top is not empty, else the text "no folder"; return exactly:
+           f"refused: git resolves the top level of the workspace to {found}, not to {ws.resolve()}; the tools find "
+           "sdlc/tools/hook.sh through `git rev-parse --show-toplevel`, so they would run the hooks of another folder or "
+           f"none and the factory guard may be off. Remove core.worktree or core.bare from {ws.resolve() / '.git' / 'config'} "
+           "and run the same command."
+        No exception handling: git is a checked requirement of the benchmark (cmd_check), and a missing git must stop the run.
+        Docstring: what it returns and why the top level matters (the hook commands find hook.sh through it).
+    hooks_refusal(out, ws) (signature and the first three steps unchanged)
+        line 302 `return None` (inside `if not detail:`) becomes `return toplevel_refusal(ws)`.
+        Order of the checks therefore: no record -> None (selftest stand-ins, as before); files changed -> the existing
+        text; files intact -> the top-level check. Extend the docstring by "or git does not resolve the top level of ws
+        to ws".
+    run_session, cmd_run, cmd_probe: unchanged. run_session already raises SystemExit(refusal) before sessions.mkdir, so a
+        refused session writes nothing and starts no tool; `run` and `probe` end with exit code 1 and the text on stderr.
+        cmd_run and cmd_probe always have a record, so every real session is checked.
+
+  cmd_selftest (names exact; neutral fixtures only)
+    git_in(ws: Path, *args: str) -> None        new module-level helper directly after stand_in
+        subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
+    hooks_are_verified: one new line directly after the first put([...]) call (1538-1539), before record_hooks(t, o, 3):
+        git_in(t, "init", "-q", "-b", "main")      (t has a record, so hooks_refusal now asks git for its top level)
+        Nothing else in that function changes and all its assertions still hold.
+    New row, appended after the row "sessions count their session.start events" (1857):
+      "a session is refused when git puts the workspace's top level elsewhere" = toplevel_is_verified(cfg, tmp_path) -> bool
+        o = tmp_path / "tl"; t = o / "workspace"; other = o / "other"; plain = o / "plain"; named = o / "zażółć gęślą"
+        mkdir(parents=True) for t / "src", other, plain, named; git_in(repo, "init", "-q", "-b", "main") for t and named
+        record_hooks(t, o)                         (no watched file in t: the record is {"files": {}} and exists)
+        msg = ("refused: git resolves the top level of the workspace to {}, not to {}; the tools find sdlc/tools/hook.sh through "
+               "`git rev-parse --show-toplevel`, so they would run the hooks of another folder or none and the factory guard may "
+               "be off. Remove core.worktree or core.bare from {} and run the same command.")
+        moved = msg.format(other.resolve(), t.resolve(), t.resolve() / ".git" / "config")
+        none  = msg.format("no folder", t.resolve(), t.resolve() / ".git" / "config")
+        Clean state, all must hold:
+          toplevel_refusal(t) is None; toplevel_refusal(t / "src" / "..") is None        (a path with .. resolves to t)
+          toplevel_refusal(named) is None                                                 (non-ASCII letters and a space)
+          hooks_refusal(o, t) is None
+          (toplevel_refusal(plain) or "").startswith("refused: git resolves the top level of the workspace to ")   (no .git)
+        tools = {**cfg, "tools": {"echo": stand_in("print('ran')")}}
+        For each (key, value, expected), in this order:
+          ("core.worktree", other.as_posix(), moved)      absolute path of another folder
+          ("core.worktree", "../../other", moved)         relative to t/.git
+          ("core.worktree", t.as_posix(), None)           the workspace itself: not a redirect
+          ("core.worktree", "..", None)                   relative to t/.git = t
+          ("core.bare", "true", none)                     git finds no top level
+        do:
+          git_in(t, "config", key, value)
+          stopped = None when run_session(tools, "echo", o, t, 1, "p", 1)["exit"] == 0, the str of its SystemExit when it raises
+          must hold: toplevel_refusal(t) == hooks_refusal(o, t) == stopped == expected
+                     hooks_refusal(tmp_path / "no-record", t) is None                     (no record: no check, as before)
+                     (o / "sessions").exists() == (expected is None)                      (a refused session wrote nothing)
+          shutil.rmtree(o / "sessions", ignore_errors=True); git_in(t, "config", "--unset", key)
+        After the loop: run_session(tools, "echo", o, t, 2, "p", 1)["exit"] == 0 and (o / "sessions" / "002.stdout.txt").exists()
+
+  benchmark/README.md (Polish), new paragraph after the paragraph at line 105 (it ends "... w wierszu „Sesje bez
+  działających hooków fabryki”."), separated by one empty line on each side:
+    Przed każdą sesją skrypt sprawdza też, czy `git -C <workspace> rev-parse --show-toplevel` wskazuje sam workspace. Hooki Copilota, Codexa i Claude Code znajdują `sdlc/tools/hook.sh` przez to polecenie, a wpis `core.worktree` albo `core.bare` w `.git/config` workspace'u zmienia jego wynik: narzędzie uruchomiłoby wtedy hooki z innego katalogu albo żadne, choć pliki z `hook-hashes.json` są nietknięte. W takim przypadku sesja nie startuje, a komunikat `refused: git resolves the top level of the workspace to …` podaje oba katalogi (kod 1). Usuń wpis (`git -C <workspace> config --unset core.worktree`) i uruchom tę samą komendę. Skrypt porównuje wynik polecenia, a nie listę kluczy, więc obejmuje każde ustawienie, które go zmienia. `core.hooksPath` nie jest sprawdzane: dotyczy hooków gita (commit, push), a nie hooków narzędzia, które uruchamiają guarda.
+
+  benchmark/INSTRUKCJA.md (Polish), new paragraph after the paragraph at line 157 (it starts "Kod 1 z komunikatem
+  `refused: hook or guard files of the workspace changed …`"), before the paragraph "Linia `WARNING: no session.start ...":
+    Kod 1 z komunikatem `refused: git resolves the top level of the workspace to …`: wpis w `.git/config` workspace'u (`core.worktree` albo `core.bare`) sprawia, że git wskazuje inny katalog niż workspace albo żaden, więc narzędzie uruchomiłoby hooki z innego miejsca i guard mógłby nie działać, choć pliki hooków są nietknięte. Usuń wpis, np. `git -C <workspace> config --unset core.worktree` (wszystkie wpisy pokaże `git -C <workspace> config --local --list`), i uruchom tę samą komendę.
+
+  changes/unreleased/TASK-330-bench-toplevel-check.md (the slug contains "bench": prepare_workspace removes such
+  fragments from the copy agents get), type Fixed, text:
+    - Benchmark: before every session `run` and `probe` also check that `git rev-parse --show-toplevel` of the workspace resolves to the workspace itself and refuse to start when a setting of its `.git/config` (`core.worktree`, `core.bare`) would send the tools' hook commands to another folder or to none while the fingerprinted hook and guard files stay intact.
+
+steps:
+  - "Add git_in(), toplevel_is_verified() and its selftest row; run python benchmark/e2e.py selftest and see it fail: toplevel_refusal does not exist, and today a session starts with core.worktree = other."
+  - "Add toplevel_refusal() between record_hooks and hooks_refusal, exactly as in the contract (bytes output, os.fsdecode, resolve() on both sides)."
+  - "In hooks_refusal return toplevel_refusal(ws) where it returned None for intact files; extend its docstring."
+  - "Add the git_in(t, \"init\", \"-q\", \"-b\", \"main\") line to hooks_are_verified; run the selftest until every row prints ok."
+  - "Add the Polish paragraphs to benchmark/README.md and benchmark/INSTRUKCJA.md, character for character."
+  - "Add the fragment: python sdlc/tools/changelog.py new TASK-330 bench-toplevel-check --type Fixed --text '<text of the contract>'."
+  - "Run the acceptance commands; read the result file run_capture prints, not the console."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-330 -- python benchmark/e2e.py selftest
+    expect: "the result file says success true; every log line starts with ok, including the new row and the unchanged row 'a session is refused when hook or guard files changed'"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-330 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: "success true, 1 test passed, 0 failed"
+  - run: git diff --stat origin/main...HEAD -- sdlc .claude .codex .factory .github benchmark/e2e.json
+    expect: "empty (after the commit): the guard, the hook scripts, the hook configuration of every harness, and the tool commands are unchanged"
+  - run: git diff --stat origin/main...HEAD
+    expect: "only benchmark/e2e.py, benchmark/README.md, benchmark/INSTRUKCJA.md, changes/unreleased/TASK-330-bench-toplevel-check.md, and tasks/TASK-330.yaml"
+  - check: "run_session, cmd_run, and cmd_probe are byte-identical to origin/main; the top-level check is reached only through hooks_refusal, before sessions.mkdir and before the tool starts; toplevel_refusal reads git's output as bytes"
+
+out_of_scope:
+  - "refusing on core.hooksPath or on any list of .git/config keys: core.hooksPath selects git's own hooks (commit-msg, pre-push in sdlc/hooks), which block no tool call of an agent; their scripts are not fingerprinted and git commit --no-verify skips them, so a refusal would only look like a control (what they check is enforced by the GitHub rulesets). Keys that do move the hook commands are caught by comparing git's answer"
+  - "the hook configuration, sdlc/tools/hook.*, guard_command.py, and sync_adapters.py: they keep finding hook.sh through git rev-parse --show-toplevel; replacing that lookup is a change of the guard chain for its owner"
+  - "a change of the setting during a session that is undone before the session ends (the check runs before each session, like the file check of TASK-329); checking after a session; restoring .git/config automatically"
+  - "git settings and programs outside the workspace: the user's global or system git configuration, GIT_DIR or GIT_WORK_TREE in the terminal that starts the benchmark, a git program planted on PATH, PowerShell profiles"
+  - "harnesses that take the project folder from their own variable (FACTORY_PROJECT_DIR, CLAUDE_PROJECT_DIR): the check runs for every tool anyway and costs one git call per session"
+  - "a nested repository an agent creates below the workspace, a module planted next to the hook scripts (TASK-331), a status column, a command-line flag that accepts a moved top level"
+  - "running a real Copilot or Droid session: the owner reruns probe after the merge"
+
+limits:
+  max_changed_lines: 110
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "Root cause: benchmark/e2e.py 292-305 verifies the bytes of the hook and guard files, but three of the four hook configurations locate hook.sh at run time through git rev-parse --show-toplevel, and the agent-writable .git/config of the workspace decides that answer (core.worktree moves it, core.bare removes it). The tests of TASK-329 changed files only, never where git looks. Reproduction: .sdlc/runs/repro-TASK-330-20261204T135202.log in the main checkout (cases 2, 3, and 6: the planted hook.sh runs or none, hooks_refusal stays None). Design: one function that asks git the question the hook commands ask and compares the answer with the workspace; it hangs off hooks_refusal so that run_session, the only place that starts a tool, needs no change and the selftest stand-ins without a record stay unchecked. Budget: toplevel_refusal under 15 lines, git_in 2 lines, toplevel_is_verified under 30 lines; no class, no new module, no new option, no parsing of .git/config. Decisions the developer must not reopen: compare the answer of git, not configuration keys (covers core.worktree, core.bare, a replaced or deleted .git, and anything git learns later); both sides go through Path.resolve(); output is read as bytes and decoded with os.fsdecode; the message shows both resolved folders and the config file; a failing git and an empty answer are one case (no folder); the check is gated by the record like the file check; core.hooksPath is not refused (reason in out_of_scope). Rejected: a denylist of keys (misses the next key and needs a config parser), os.path.samefile (raises for a top level that does not exist and hides which folder git named), an ungated call in run_session (five selftest stand-ins run in plain folders and would need repositories), recording the top level in hook-hashes.json (the right answer is always the workspace itself). Deep review because this is the control that keeps the guard on during unattended runs: the reviewer checks that a refused session writes nothing, that no real session can skip the check, and that the comparison cannot be fooled by path spelling. Line numbers are those of origin/main 3bd1c79. The contract was tried as a throwaway patch on 3bd1c79: all 31 selftest rows printed ok with these exact assertions at 60 changed lines in e2e.py, and with the row but without toplevel_refusal the selftest ends in a NameError (the failing state of step 1)."
