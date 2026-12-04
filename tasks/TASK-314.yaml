@@ -1,0 +1,123 @@
+# Hosting modes 8/17: the gate wants the branch to contain its base, so a second open PR must be rebased after
+# every merge. sync does that without a developer session and keeps the review when the patch is the same.
+
+id: TASK-314
+title: pr.py sync, rebase an open pull request on its base
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-313]
+branch: feature/TASK-314-pr-sync
+base: main
+goal: pr.py sync rebases the head of an open pull request on its base in the checks worktree, pushes it with a lease, and carries the review status over only when the patch is unchanged.
+
+context:
+  - path: sdlc/standards/git.md
+    why: rule for keeping a branch current (rebase, --force-with-lease on a work branch only) and scenario 7
+    lines: 74-90
+  - path: sdlc/hooks/pre-push
+    why: the hook runs on the push from the worktree; a detached HEAD passes its branch check
+  - path: sdlc/tools/guard_command.py
+    why: check_git allows --force-with-lease only to feature/, fix/, hotfix/, backport/ branches; keep the same limit
+    lines: 362-388
+  - path: sdlc/tools/paths.py
+    why: STATE_ROOT
+
+change:
+  - path: sdlc/tools/pr_sync.py
+    action: create
+    what: "patch_id() and sync()"
+  - path: sdlc/tools/tests/test_pr_sync.py
+    action: create
+    what: "PrSyncTests(ForgeCase) with the six tests of the contract"
+  - path: changes/unreleased/TASK-314-pr-sync.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  Already merged and used here (read them first; not in the context list because the validator needs existing paths):
+    sdlc/tools/pr.py (TASK-309)          cmd_sync returns pr_sync.sync(resolve(PR))
+    sdlc/tools/pr_checks.py (TASK-312)   runner_lock() context manager; checkout(sha) -> Path of the checks worktree,
+                                         detached at sha; backend(cfg)
+    backends                             statuses(pr, sha), set_status(pr, sha, context, state, description, target="")
+    pr dict keys: number, head, base, state, head_sha
+
+  Module sdlc/tools/pr_sync.py
+    WORK_BRANCH = re.compile(r"^(?:feature|fix|hotfix|backport)/\S+$")
+    patch_id(base: str, head: str, cwd: Path) -> str
+        mb = `git merge-base <base> <head>`; the first field of `git patch-id --stable` fed with the output of
+        `git diff <mb> <head>` (bytes piped, not decoded); "" for an empty diff
+    sync(pr: dict) -> int        every message goes to stdout; n = pr["number"]
+        1. state != "open" -> print "pr: #<n> is <state>", return 1; head_sha == "" -> "pr: #<n> has no branch on origin", return 1;
+           head does not match WORK_BRANCH -> "pr: sync rebases only feature/, fix/, hotfix/, backport/ branches", return 1
+        2. git -C STATE_ROOT fetch -q origin <base> <head>; base_sha = rev-parse origin/<base>; old = pr["head_sha"]
+        3. `git merge-base --is-ancestor <base_sha> <old>` exits 0 -> print "#<n> is up to date with <base>", return 0
+        4. with pr_checks.runner_lock(): wt = pr_checks.checkout(old); before = patch_id(base_sha, old, wt)
+           git -C wt rebase <base_sha>; non-zero -> git -C wt rebase --abort; print
+           "conflict: rebase <head> on <base> by hand (sdlc/standards/git.md, scenario 7)"; return 1 (origin unchanged)
+           new = git -C wt rev-parse HEAD
+           git -C wt push --force-with-lease=<head>:<old> origin HEAD:refs/heads/<head>; non-zero -> print
+           "push refused: <head> moved on origin; run sync again"; return 1
+           after = patch_id(base_sha, new, wt)
+        5. Carry-over rule (owned here): when flow.load()["checks"] == "local" and before == after and before != "" and
+           statuses(pr, old).get("sdlc/review", {}).get("state") == "success":
+               set_status(pr, new, "sdlc/review", "success", <old description> + " (carried over: same patch after rebase)")
+           No other context is ever copied; a "failure" review is not copied.
+        6. print "#<n> rebased on <base>: <old7> -> <new7>; review carried over" or "...; review needed again", then
+           "next: python sdlc/tools/pr.py run-checks <n>"; return 0
+
+  Tests: sdlc/tools/tests/test_pr_sync.py, class PrSyncTests(ForgeCase), `from test_forge_local import ForgeCase`
+  (git repo self.root on main, bare origin self.origin, flow.json solo/local/local; self.git, self.branch(name, file, text)
+  -> pushed sha, self.py, self.run_tool). Every pr.py call gets SDLC_WORKTREES = a temporary directory. Helper
+  move_main(file, text): a branch with that file, opened as a PR, made green for factory, secrets, sdlc/review through
+  self.py("forge_local", "m.set_status(...)"), merged with pr.py merge (so origin main moves).
+    test_up_to_date_is_a_no_op
+      PR 1 from the main tip: sync 1 -> exit 0, "#1 is up to date with main"; the head on origin is unchanged.
+    test_rebase_pushes_and_carries_the_review
+      PR 1 (a.txt) with sdlc/review success "approve: ok" on old; move_main("b.txt", "y\n"); sync 1 -> exit 0, output has
+      "rebased on main" and "review carried over"; new = origin head of the branch != old; origin main is an ancestor of
+      new; statuses(pr, new)["sdlc/review"]: state "success", description "approve: ok (carried over: same patch after
+      rebase)"; statuses(pr, new) has no "factory" (checks must run again); pr.py merge 1 -> exit 1 with "factory: no status".
+    test_a_failed_review_is_not_carried
+      sdlc/review "failure" on old -> after sync statuses(pr, new) == {} and the output has "review needed again".
+    test_a_changed_patch_loses_the_review
+      shared.txt with five lines is merged to main first (move_main). PR 1 changes line 3 and has sdlc/review success;
+      move_main then changes line 1 of the same file, so the rebase succeeds (line 2 separates the changes) but the
+      context lines of the patch differ -> sync exits 0, "review needed again", statuses(pr, new) == {}.
+    test_conflict_aborts_and_leaves_origin_alone
+      PR 1 writes c.txt "mine\n"; move_main("c.txt", "theirs\n"); sync 1 -> exit 1 with "conflict: rebase"; the branch on
+      origin is still old; `git -C <SDLC_WORKTREES>/checks status --porcelain` is empty (no rebase in progress).
+    test_only_work_branches_and_open_prs
+      a PR whose head is "docs-update" (pushed by hand) -> exit 1 with "rebases only"; a merged PR -> exit 1 with "is merged".
+
+steps:
+  - "Read pr.py, pr_checks.py, and forge_local.py for the signatures named in the contract."
+  - "Write test_pr_sync.py (six tests); they fail because pr_sync does not exist."
+  - "Write patch_id() and steps 1 to 3 of sync()."
+  - "Write step 4: rebase in the checks worktree under runner_lock, abort on conflict, push with the lease on the old sha."
+  - "Write steps 5 and 6: the carry-over rule and the two closing lines."
+  - "Add the changelog fragment (changelog.py new TASK-314 pr-sync --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_sync.py"
+    expect: OK, 6 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_*.py"
+    expect: OK (command line, run-checks, gate unchanged)
+  - check: "the push always uses --force-with-lease=<head>:<old sha> and a refs/heads/<work branch> target; never a plain --force"
+  - check: "only the context sdlc/review with state success is ever copied to the new head"
+
+out_of_scope:
+  - "running the checks after the rebase (the caller runs pr.py run-checks)"
+  - "resolving conflicts; merging the base into the branch instead of rebasing"
+  - "carrying the review over with GitHub checks (GitHub does not ask for a current branch there; nothing changes in that mode)"
+  - "changes to pr.py, pr_checks.py, pr_gate.py, or the backends"
+
+limits:
+  max_changed_lines: 300
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 45
+
+review: deep
+notes: "Two functions; sync() may reach 45 lines because it is one linear sequence, do not split it into a class. Compare patch ids, never trees or shas. In test_a_changed_patch_loses_the_review make sure the two patch ids really differ (assert it in the test with pr_sync.patch_id); if git produces the same id for your fixture, move the changed lines closer but keep one unchanged line between them. Stdlib only."

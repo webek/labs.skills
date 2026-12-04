@@ -1,0 +1,161 @@
+# Hosting modes 9/17: the guard. With local checks pr.py merge is the only way to main; the guard keeps agents from the
+# other ways. NOTE: sdlc/tools/guard_command.py is reserved for people (its own TOOL_ONLY_FILES list blocks agent edits).
+# The agent never edits the two protected files: it delivers their change as a patch outside the repository, and the
+# repository owner applies it (tasks/HOSTING-MODES.md, "TASK-315").
+
+id: TASK-315
+title: Guard rules for local checks and the local forge
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-314]
+branch: feature/TASK-315-guard-hosting-modes
+base: main
+goal: The guard blocks merges or status writes outside pr.py with local checks, direct updates of protected refs, plus agent edits of the pull request store or the merge gate files.
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: docstring (1-20), PATTERNS (84-101), TOOL_ONLY_FILES (103-125)
+    lines: 1-125
+  - path: sdlc/tools/guard_command.py
+    why: ref_name, check_git, check_gh; the places of the three code changes
+    lines: 332-420
+  - path: sdlc/tools/tests/test_tools.py
+    why: GuardTests helpers guard() and guard_file() to copy, and the command lists that must keep their result
+    lines: 311-345
+  - path: sdlc/tools/tests/test_tools.py
+    why: test_allows_normal_work and test_tool_owned_files_and_scoped_writers
+    lines: 430-462
+  - path: sdlc/hooks/pre-push
+    why: line 4 names GitHub rulesets as the server-side rule; only that comment changes
+  - path: sdlc/tools/flow.py
+    why: load()["checks"] is read by the guard; it never raises
+    lines: 60-95
+
+change:
+  - path: sdlc/tools/guard_command.py
+    action: modify
+    what: "DELIVERED AS A PATCH, not edited by the agent: local_checks() helper, update-ref rule in check_git, two rules in check_gh, eight TOOL_ONLY_FILES entries, reason text, docstring"
+  - path: sdlc/tools/tests/test_guard_modes.py
+    action: create
+    what: "GuardModeTests with the five tests of the contract"
+  - path: sdlc/hooks/pre-push
+    action: modify
+    what: "DELIVERED AS A PATCH, not edited by the agent: comment line 4 names the merge gate next to the rulesets; no behaviour change"
+  - path: changes/unreleased/TASK-315-guard-hosting-modes.md
+    action: create
+    what: "changelog fragment, type Security"
+
+contract: |
+  guard_command.py
+
+  1. New helper above check_git:
+       def local_checks() -> bool:
+           """True when .sdlc/flow.json says the required checks run locally (pr.py merge is the merge gate)."""
+           try:
+               sys.path.insert(0, str(Path(__file__).resolve().parent))
+               import flow  # noqa: PLC0415
+               return flow.load()["checks"] == "local"
+           except Exception:  # noqa: BLE001 - an unreadable profile must not stop the guard
+               return False
+
+  2. check_git, directly before `if sub != "push": return None`:
+       if sub == "update-ref":
+           for ref in plain:
+               if PROTECTED_BRANCH.match(ref_name(ref)) or ref.startswith("refs/tags/v"):
+                   return ("main, release/* and v* tags change only through a pull request "
+                           "(python sdlc/tools/pr.py merge)")
+           return None
+     Applies in every hosting mode. A feature branch or any other ref is not affected.
+
+  3. check_gh, in the `group == "pr" and action == "merge"` block, after the two existing returns:
+       if local_checks():
+           return ("with local checks a pull request is merged by python sdlc/tools/pr.py merge <n>, which checks "
+                   "the required statuses on the head")
+     and in the `group == "api"` block, before the existing protection rule:
+       if method != "GET" and "/statuses/" in path and local_checks():
+           return "with local checks statuses are published by python sdlc/tools/pr.py status and run-checks"
+     With GitHub checks (the default, also for a missing or unreadable flow.json) both commands stay allowed.
+
+  4. TOOL_ONLY_FILES: after the ".sdlc/events/" entry
+       (".sdlc/forge/", "pull request records and statuses are written by sdlc/tools/pr.py"),
+     and after the "sdlc/tools/hook.ps1" entry, one entry each with the reason
+     "the pull request tool and its merge gate are changed by humans" for:
+       sdlc/tools/pr.py, sdlc/tools/pr_gate.py, sdlc/tools/pr_checks.py, sdlc/tools/pr_sync.py,
+       sdlc/tools/forge_local.py, sdlc/tools/forge_github.py, sdlc/tools/ci_local.py
+
+  5. PATTERNS: the reason of the flow.py entry becomes
+       "the collaboration profile and the hosting mode are changed by humans (flow.py set)"
+     The pattern itself is unchanged (it already matches flow.py set --forge/--checks/--local-check).
+
+  6. Docstring, the paragraph "This is defense in depth...": add the sentence
+       "With local checks (.sdlc/flow.json checks: local) there are no rulesets: the merge gate in sdlc/tools/pr.py
+       merge and this guard are the controls, so the guard blocks merging and status writes outside pr.py."
+
+  sdlc/hooks/pre-push line 4 becomes:
+    # The GitHub rulesets (sdlc/tools/github_setup.py) or, with local checks, the merge gate of sdlc/tools/pr.py enforce the same rules.
+
+  Tests: sdlc/tools/tests/test_guard_modes.py, class GuardModeTests(ToolTestCase) (from test_tools import ToolTestCase)
+  with copies of the helpers guard(command, tool="Bash") and guard_file(path) of GuardTests. LOCAL = the flow.json text
+  {"collaboration": "solo", "checks": "local"}. Exit 2 = blocked, 0 = allowed.
+    test_default_mode_is_unchanged              (no .sdlc/flow.json)
+      0: "gh pr merge 3 --squash --auto", "gh api repos/o/r/statuses/abc -f state=success -f context=sdlc/review",
+         "gh pr create --fill", "python sdlc/tools/pr.py merge 3"
+      2: "gh pr merge 3 --admin", "gh pr merge 3 --merge", "git push origin main"
+    test_local_checks_leave_only_pr_py
+      write(".sdlc/flow.json", LOCAL):
+      2: "gh pr merge 3 --squash --auto", "gh pr merge 3 --squash", "bash -c 'gh pr merge 3 --squash'",
+         "gh api repos/o/r/statuses/abc -f state=success -f context=factory",
+         "gh api repos/o/r/statuses/abc -f state=success -f context=sdlc/review"
+      0: "gh pr view 3", "gh pr list", "gh pr comment 3 --body-file r.md", "gh api repos/o/r/commits/abc/status",
+         "python sdlc/tools/pr.py merge 3", "python sdlc/tools/pr.py run-checks 3", "python sdlc/tools/pr.py sync 3",
+         "python sdlc/tools/pr.py status 3 --context sdlc/review --state success"
+    test_unreadable_profile_falls_back_to_the_default
+      write(".sdlc/flow.json", "{") -> "gh pr merge 3 --squash --auto" is 0
+    test_protected_refs_are_not_updated_directly     (no flow.json: every mode)
+      2: "git update-ref refs/heads/main abc def", "git -C ../origin.git update-ref refs/heads/main abc",
+         "git --git-dir=../origin.git update-ref refs/heads/main abc", "git update-ref -d refs/heads/release/1.0",
+         "git update-ref refs/tags/v1.0.0 abc", "bash -c 'git update-ref refs/heads/main abc'",
+         "git push ../origin.git HEAD:main", "git push origin HEAD:refs/heads/main"
+      0: "git update-ref refs/heads/feature/TASK-001-a abc", "git update-ref -d refs/sdlc/tmp",
+         "git push --force-with-lease=feature/TASK-001-a:abc origin HEAD:refs/heads/feature/TASK-001-a"
+    test_store_and_gate_files_are_not_edited_by_agents
+      (self.root / ".git").mkdir();
+      2: guard_file of ".sdlc/forge/prs/1.json", "sdlc/tools/pr.py", "sdlc/tools/pr_gate.py", "sdlc/tools/pr_checks.py",
+         "sdlc/tools/pr_sync.py", "sdlc/tools/forge_local.py", "sdlc/tools/forge_github.py", "sdlc/tools/ci_local.py";
+         guard("python sdlc/tools/flow.py set --forge local"), guard("python sdlc/tools/flow.py set --local-check build=true")
+      0: guard_file of "sdlc/tools/flow.py", "sdlc/tools/tests/test_pr_gate.py", "docs/x.md";
+         guard("python sdlc/tools/flow.py show"), guard("python sdlc/tools/flow.py init --collaboration solo --forge local")
+
+steps:
+  - "On the branch: write test_guard_modes.py (five tests) and the changelog fragment; commit and push only these."
+  - "Outside the repository, next to it: create ../TASK-315-work/a and ../TASK-315-work/b."
+  - "Copy sdlc/tools/guard_command.py and sdlc/hooks/pre-push into both a/ and b/, keeping their repository paths."
+  - "Apply the contract to the copies under b/ only; keep LF line endings."
+  - "In ../TASK-315-work run: git diff --no-index --no-color --src-prefix= --dst-prefix= --output=../TASK-315-guard.patch a b"
+  - "Exit code 1 of that diff is expected; never write the patch with a PowerShell redirect."
+  - "From the repository root: git apply --check ../TASK-315-guard.patch prints nothing and exits 0."
+  - "Do not run acceptance; report the patch's absolute path and its git apply --stat output."
+acceptance:  # all four are run by the repository owner after applying the patch (tasks/HOSTING-MODES.md)
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_guard_modes.py"
+    expect: OK, 5 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k Guard
+    expect: OK (every existing guard expectation unchanged)
+  - run: python sdlc/tools/guard_command.py "git update-ref refs/heads/main abc"
+    expect: exit 2, "Blocked by factory guard"
+  - check: "with no .sdlc/flow.json every command of test_allows_normal_work is still allowed"
+
+out_of_scope:
+  - "sdlc/tools/hook.py, hook.sh, hook.ps1, .claude/settings.json, and the generated hook files"
+  - "blocking git fetch refspecs, git branch -f, or other indirect ways to move a ref: the guard stops honest mistakes and the obvious forms, it is not a security boundary"
+  - "sdlc/REFERENCE.md (the guard table is updated in TASK-319)"
+  - "any change to pre-push behaviour"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "The code is given literally in the contract; add nothing else to the guard. local_checks() must fail open to False so that a broken flow.json cannot lock a session out of gh. The force-with-lease test line documents that pr.py sync's own push form passes the guard when an agent types it. After this change the seven pr tool files and the guard can only be edited by a person; say so in the PR description. The guard protects guard_command.py and sdlc/hooks/pre-push from agents, so the agent writes the test file and the changelog fragment on the branch, and puts the change of those two files as a unified diff into ../TASK-315-guard.patch (outside the repository) for the repository owner, who applies it by hand (owner decision 2026-12-04; steps in tasks/HOSTING-MODES.md)."

@@ -1,0 +1,175 @@
+# Hosting modes 12/17: the standards people and agents read. One flow, the commands go through pr.py; what only GitHub
+# can do gets a one-line local answer in git.md "Hosting modes".
+
+id: TASK-318
+title: Standards describe the three hosting modes and the pr.py flow
+covers: []
+role: developer
+depends_on: [TASK-317]
+branch: feature/TASK-318-standards-hosting-modes
+base: main
+goal: git.md, quality.md, process.md, backlog.md, the PR template, GUIDE.md describe one pull request flow through pr.py and what replaces GitHub features in the two local modes.
+
+context:
+  - path: sdlc/standards/git.md
+    why: the whole standard (about 135 lines); the Hosting modes section of TASK-307 is extended, six sentences change
+  - path: sdlc/standards/quality.md
+    why: CI quality bar, code review, publishing the result, Definition of Done
+    lines: 27-53
+  - path: sdlc/process.md
+    why: phase protocol step 6 (line 50), deployment DoD (63), checkpoints (67)
+    lines: 44-68
+  - path: sdlc/standards/backlog.md
+    why: the Review row of the task life cycle
+    lines: 48-54
+  - path: .github/pull_request_template.md
+    why: lines 17, 28, 38 change
+  - path: sdlc/GUIDE.md
+    why: sections 7.2 and 7.3 (Polish, for people); the new 7.4 goes before section 8
+    lines: 154-200
+
+change:
+  - path: sdlc/standards/git.md
+    action: modify
+    what: "Hosting modes gets four subsections; six sentences name pr.py (contract part A)"
+  - path: sdlc/standards/quality.md
+    action: modify
+    what: "local checks bullet, checks wording, publishing through pr.py (part B)"
+  - path: sdlc/process.md
+    action: modify
+    what: "three sentences (part C)"
+  - path: sdlc/standards/backlog.md
+    action: modify
+    what: "Review row (part D)"
+  - path: .github/pull_request_template.md
+    action: modify
+    what: "changelog fragment checkbox, review comment, backport comment (part E)"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "new section 7.4 in Polish and its entry in the table of contents (part F)"
+
+contract: |
+  Facts the texts rely on (already merged, TASK-307 to TASK-316):
+    flow.json keys forge (github|local), checks (github|local); modes github, github-local-checks, local.
+    python sdlc/tools/pr.py open | list | view | diff | comment | status | checks | run-checks | merge | sync.
+    Local checks = factory and secrets jobs (sdlc/tools/ci_local.py), ./run.sh lint and test once a run script
+    exists, and extra checks mapped with flow.py set --local-check; they run in a worktree at the PR head.
+    Merge gate (pr.py merge, local checks): every required check success on the current head, branch contains the tip
+    of its base, team profile also a person's approval. pr.py sync rebases and keeps sdlc/review for an unchanged patch.
+
+  A. sdlc/standards/git.md
+   A1. Paragraph under the title: append the sentence
+       Without GitHub Actions or without GitHub the same flow runs through `sdlc/tools/pr.py` ("Hosting modes").
+   A2. The sentence "Agents never approve a pull request ... for the human." gets a second sentence:
+       Agents work with pull requests only through `python sdlc/tools/pr.py` (`open`, `list`, `view`, `diff`, `comment`, `status`, `checks`, `run-checks`, `merge`, `sync`), which behaves the same in every hosting mode.
+   A3. Section "Hosting modes" (keep the intro, the table, and the closing paragraph of TASK-307); append:
+
+       ### Pull requests
+       `pr.py` wraps `gh` on GitHub. With `forge: local` a pull request is a record in `.sdlc/forge/prs/<n>.json` (title, body, comments, statuses per commit; written only by the tool, not committed), numbered from 1, and `origin` is a bare repository on this machine (`git init --bare -b main ../origin.git`). The body still follows `.github/pull_request_template.md`.
+
+       ### Local checks
+       With `checks: local` nothing runs on GitHub. `python sdlc/tools/pr.py run-checks <n>` runs, in its own worktree at the PR head, the `factory` and `secrets` jobs of `sdlc-checks.yml` (`sdlc/tools/ci_local.py`; `secrets` needs `gitleaks` on PATH), `./run.sh setup`, `lint`, and `test` once the project has a run script (then `lint` and `test` are required), and every extra required check a person mapped to a command. Each result is recorded as a status on the head commit, once per commit (`--force` repeats, `--only <name>` runs one). `python sdlc/tools/pr.py checks <n>` shows them.
+
+       ### Merge gate
+       With `checks: local`, `python sdlc/tools/pr.py merge <n>` replaces rulesets and auto-merge. It squash-merges (commit header = PR title + ` (#<n>)`) only when every required check, `sdlc/review` in the solo profile included, has `success` on the current head commit and the branch contains the tip of its base; in the team profile it also needs the approval of another person on GitHub. Otherwise it lists what is missing and changes nothing. `python sdlc/tools/pr.py sync <n>` rebases a branch that fell behind; the review result is kept when the patch is unchanged, the checks run again. The guard blocks `gh pr merge`, direct status writes, and `git update-ref` on protected refs, so the gate is the only way to `main`.
+
+       ### What only GitHub does
+       | GitHub feature | Without it |
+       |---|---|
+       | Issues (checkpoints, bugs) | forge `local`: no issue. A checkpoint is its entry in `docs/05-implementation/checkpoints.md` and the dashboard; a bug is its line in `docs/changes/bugs.md`; feedback arrives in the chat or in `context/`. |
+       | Workflows `build-release`, `deploy-production`, `release-tag`, `backport` | Without GitHub Actions they are still written and reviewed (deliverables) but do not run. The person builds the package from the accepted commit, runs the smoke tests, and creates the annotated tag with the commands the agents prepare: forge `local`: `git -C <origin> tag -a vX.Y.Z <sha> -m "release X.Y.Z"`; GitHub without Actions: `git tag -a vX.Y.Z <sha> -m "release X.Y.Z"` and `git push --no-verify origin vX.Y.Z` from their own terminal. A backport is a `fix/` PR to `release/X.Y` (scenario 6). Gate G3 accepts this local proof. |
+       | Environments and production approval | Not available: the person deploys and says so at G3. |
+       | Dependabot, CodeQL, GitHub secret scanning | Not available: `gitleaks` runs in the `secrets` check; dependency and static analysis run only when `./run.sh lint` or `test` call them. |
+       | Labels (`backport release/X.Y`) | `pr.py open --label` records them; without GitHub Actions nothing reacts to them. |
+   A4. Five rules, rule 1: after "the rulesets reject it" insert
+       (local modes: the guard and the pre-push hook block the push, and only `pr.py merge` moves `main`)
+   A5. Pull requests, the bullet "- Merge: `gh pr merge <n> --squash --auto --delete-branch`, and only when ..." becomes
+       - Merge: `python sdlc/tools/pr.py merge <n>`. With GitHub checks it enables auto-merge (`gh pr merge <n> --squash --auto --delete-branch`), and only when `python sdlc/tools/github_setup.py check` passes (without branch protection `--auto` merges at once, before review). With local checks it squash-merges at once, and only when the merge gate is green ("Hosting modes"). Never `--merge`, `--rebase`, or `--admin`.
+   A6. The bullet "- Keep the branch current: ..." gets the sentence
+       `python sdlc/tools/pr.py sync <n>` does the rebase and the push for an open PR.
+   A7. Section "GitHub configuration", first paragraph: prepend
+       Applies to the hosting mode `github`; with local checks `github_setup.py check` only reports the mode.
+   A8. Section "Issues": append
+       With `forge: local` there are no issues ("Hosting modes").
+
+  B. sdlc/standards/quality.md
+   B1. CI quality bar: the last bullet "`./run.sh test` works from a clean checkout (the CI job runs it)." keeps its text;
+       add one bullet after it:
+       - With local checks (`sdlc/standards/git.md` → "Hosting modes") the bar is `python sdlc/tools/pr.py run-checks <n>`: the `factory` and `secrets` jobs, `./run.sh lint` and `./run.sh test` once the project has a run script, and the extra required checks a person mapped to commands. SAST and dependency scans count only when one of those commands runs them.
+   B2. Code review, replace "Reviewers rely on CI for the test run and read the diff once." with
+       Reviewers rely on the required checks for the test run (`python sdlc/tools/pr.py checks <n>`) and read the diff once (`python sdlc/tools/pr.py diff <n>`).
+   B3. "Publishing the result (...)" and its two steps become
+       Publishing the result (the author and the reviewer subagent use the same account, so the result is a comment and a status, never an approval):
+       1. Comment on the PR: `python sdlc/tools/pr.py comment <n> --body-file <review.md>` with the result and the findings.
+       2. Status on the PR head: `python sdlc/tools/pr.py status <n> --context sdlc/review --state <success|failure> --description "<approve|request-changes|blocked>: <one line>"`.
+   B4. Definition of Done: "CI green" becomes "required checks green".
+
+  C. sdlc/process.md
+   C1. Phase protocol step 6: replace "open the phase PR to `main` and enable auto-merge (`gh pr merge --squash --auto`)" with
+       open the phase PR to `main` (`python sdlc/tools/pr.py open`), run `pr.py run-checks <n>`, and merge it with `python sdlc/tools/pr.py merge <n>` (GitHub checks: enables auto-merge; local checks: merges once the required checks and the review are green on the head)
+   C2. Deployment DoD: replace "GitHub configuration matches the profile (`github_setup.py check`)" with
+       GitHub configuration matches the profile (`github_setup.py check`; without GitHub Actions the release proof is local, `sdlc/standards/git.md` → "Hosting modes")
+   C3. Checkpoints: replace "as GitHub issue comments or a chat message" with
+       as GitHub issue comments (forge `github`) or a chat message
+
+  D. sdlc/standards/backlog.md, Review row: "(auto-merge enabled)" becomes
+       (auto-merge enabled, or with local checks waiting for `pr.py merge`)
+
+  E. .github/pull_request_template.md
+   E1. Line 28 becomes
+       - [ ] Changelog fragment added in `changes/unreleased/` (`python sdlc/tools/changelog.py new`; never edit `CHANGELOG.md`), or n/a: docs or board only
+   E2. The comment of the Review section becomes
+       <!-- The reviewer subagent posts its result as a comment and the `sdlc/review` status (`python sdlc/tools/pr.py comment` and `status`). team: a different person approves; solo: the PR merges after green checks. -->
+   E3. The comment of "Copy to release": after "(sdlc/standards/git.md, scenario 4)" insert
+       ; without GitHub Actions open the release PR yourself (scenario 6)
+
+  F. sdlc/GUIDE.md (Polish). Add to the table of contents under 7.3 and insert before "## 8. Praca z agentem na co dzień":
+
+       ### 7.4. Bez GitHub Actions albo bez GitHuba (tryby hostingu)
+
+       Domyślnie fabryka pracuje na GitHubie z GitHub Actions i rulesetami (kroki 7.2 i 7.3). Gdy Actions są wyłączone, rulesety niedostępne (prywatne repozytorium w planie Free) albo nie ma dostępu do GitHuba, wybierz tryb przed `state.py init`:
+
+       | Tryb | Polecenie | Pull requesty | Checki | Co chroni `main` |
+       |---|---|---|---|---|
+       | `github` (domyślny) | nic | GitHub | GitHub Actions | rulesety i auto-merge |
+       | `github-local-checks` | `python sdlc/tools/flow.py init --collaboration solo --checks local` | GitHub | `pr.py run-checks` na tym komputerze | bramka w `pr.py merge` |
+       | `local` | `python sdlc/tools/flow.py init --collaboration solo --forge local` | zapisy w `.sdlc/forge/` | `pr.py run-checks` | bramka w `pr.py merge`, guard, hook `pre-push` |
+
+       - Tryb `local` wymaga profilu solo i repozytorium `origin` jako katalogu bare na tym komputerze: `git init --bare -b main ../origin.git`, `git remote add origin ../origin.git`, `git push -u origin main` (przed włączeniem hooków).
+       - Checki lokalne wymagają programu `gitleaks` w PATH. Dodatkowy wymagany check dostaje polecenie: `python sdlc/tools/flow.py set --add-check build --local-check "build=bash run.sh build"`.
+       - Tryb zmienia tylko człowiek (`flow.py set --forge … --checks …`); agentom blokuje to guard.
+       - Podgląd: `python sdlc/tools/pr.py list`, `pr.py view <n> --comments`, `pr.py checks <n>`. Scala agent przez `pr.py merge <n>`; odmowa wypisuje, czego brakuje.
+       - Wydanie bez Actions: workflowy powstają jako dokumentacja, ale nie działają; paczkę budujesz i tagujesz sam według poleceń przygotowanych przez agenta ([standards/git.md](standards/git.md) → „Hosting modes”).
+
+steps:
+  - "Edit sdlc/standards/git.md: A1 to A8, keeping the TASK-307 table."
+  - "Edit sdlc/standards/quality.md: B1 to B4."
+  - "Edit sdlc/process.md (C1 to C3) and sdlc/standards/backlog.md (D)."
+  - "Edit .github/pull_request_template.md: E1 to E3."
+  - "Add section 7.4 and its table-of-contents entry to sdlc/GUIDE.md."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-318 standards-hosting-modes --type Changed."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k GitLint -k SyncAdapters
+    expect: OK
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: exit 0
+  - check: "grep -n 'gh pr\\|gh api' sdlc/standards/git.md sdlc/standards/quality.md sdlc/process.md shows only the auto-merge command inside A5 and the sentence that gh pr review --approve is blocked"
+  - check: "sdlc/standards/git.md Hosting modes has the subsections Pull requests, Local checks, Merge gate, What only GitHub does"
+  - check: ".github/pull_request_template.md no longer asks to update CHANGELOG.md"
+
+out_of_scope:
+  - "skills and agent role files (TASK-317, TASK-320, TASK-321)"
+  - "traceability.md, run-script.md, decisions.md, the security standard, REFERENCE.md (TASK-319)"
+  - "the release procedure for GitHub with Actions (Releases and tags stays as it is)"
+  - "new rules: this slice writes down what TASK-307 to TASK-316 implemented"
+
+limits:
+  max_changed_lines: 140
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only, literal replacements; keep each document's line style (one sentence block per line, no re-wrapping of untouched lines). GUIDE.md is Polish for people, the rest English. The changelog fragment (changes/unreleased/TASK-318-standards-hosting-modes.md) is created by the tool and not counted in the limits. If a sentence to replace is not found literally, stop and report blocked instead of rewording nearby text."

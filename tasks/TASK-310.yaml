@@ -1,0 +1,166 @@
+# Hosting modes 4/17: the same backend functions over the gh CLI, so pr.py works on GitHub.
+
+id: TASK-310
+title: GitHub forge backend for pr.py over the gh CLI
+covers: []
+role: developer
+depends_on: [TASK-309]
+branch: feature/TASK-310-github-forge-backend
+base: main
+goal: forge_github.py gives pr.py the same backend functions as forge_local.py by calling gh, tested with a fake gh on PATH.
+
+context:
+  - path: sdlc/tools/paths.py
+    why: STATE_ROOT is the working directory for every gh call
+  - path: sdlc/standards/quality.md
+    why: the two gh calls a reviewer makes today (pr comment, statuses API) that this backend takes over
+    lines: 45-49
+  - path: sdlc/tools/tests/test_tools.py
+    why: ToolTestCase (self.root copy of sdlc/, run_tool with env)
+    lines: 24-58
+  - path: sdlc/tools/tests/test_runner.py
+    why: example of a fake program written by a test and found through the environment
+    lines: 15-50
+
+change:
+  - path: sdlc/tools/forge_github.py
+    action: create
+    what: "create, find, listing, comment, set_status, statuses, merge, auto_merge over gh"
+  - path: sdlc/tools/tests/test_forge_github.py
+    action: create
+    what: "GithubCase fixture with a fake gh (reused by later test files) and ForgeGithubTests with the seven tests"
+  - path: changes/unreleased/TASK-310-github-forge-backend.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  Module sdlc/tools/forge_github.py (stdlib). Same PR dict and function names as forge_local.py (TASK-308):
+    pr = {"number", "title", "body", "head", "base", "state": open|merged|closed, "head_sha", "url", "author",
+          "created", "merged_at", "merge_commit", "labels": [str], "comments": [{"author", "at", "body"}], "approved": bool}
+
+  gh(*args: str, check: bool = True) -> subprocess.CompletedProcess
+      program = shutil.which("gh"); None -> sys.exit("pr: the GitHub CLI (gh) is not installed or not on PATH (forge github)")
+      runs [program, *args] in STATE_ROOT, capture, UTF-8, timeout 120. check and exit != 0 ->
+      sys.exit("pr: gh <args[0]> <args[1]> failed: <last non-empty stderr line>")
+  FIELDS = "number,title,body,state,headRefName,baseRefName,headRefOid,url,author,createdAt,mergedAt,mergeCommit,labels,comments,reviewDecision"
+  LIST_FIELDS = FIELDS without body and comments
+  normalize(raw: dict) -> dict
+      number, title, url as they are; body = raw.get("body") or ""; head = headRefName; base = baseRefName;
+      state = raw["state"].lower(); head_sha = headRefOid; author = (raw.get("author") or {}).get("login", "");
+      created = createdAt; merged_at = raw.get("mergedAt") or None; merge_commit = (raw.get("mergeCommit") or {}).get("oid");
+      labels = [l["name"] for l in raw.get("labels") or []];
+      comments = [{"author": (c.get("author") or {}).get("login", ""), "at": c.get("createdAt", ""), "body": c.get("body", "")}];
+      approved = raw.get("reviewDecision") == "APPROVED"
+  find(ref) -> dict | None
+      gh pr view <ref without a leading "#"> --json FIELDS   (check=False); exit != 0 and stderr contains
+      "no pull requests found" or "Could not resolve to a PullRequest" -> None; any other failure -> the sys.exit of gh()
+  listing(state="open", head=None) -> list[dict]
+      gh pr list --state <state> --limit 500 --json LIST_FIELDS [--head <head>]; sorted by number
+  create(title, body, head, base, labels) -> dict
+      gh pr create --base <base> --head <head> --title <title> --body-file <temp file> [--label <l>]...; then find(head)
+  comment(pr, body) -> None
+      gh pr comment <number> --body-file <temp file>
+  set_status(pr, sha, context, state, description, target="") -> None
+      gh api repos/{owner}/{repo}/statuses/<sha> -f state=<state> -f context=<context> -f description=<description[:140]>
+      plus -f target_url=<target> only when target starts with "http". "{owner}/{repo}" is passed literally (gh expands it).
+  statuses(pr, sha) -> dict[str, dict]
+      1. gh api "repos/{owner}/{repo}/commits/<sha>/check-runs?per_page=100" -> for each item of "check_runs":
+         name -> state "pending" when status != "completed"; "success" when conclusion is success, neutral, or skipped;
+         else "failure"; description = conclusion or status; target = details_url or ""; at = completed_at or ""
+      2. gh api repos/{owner}/{repo}/commits/<sha>/status -> for each item of "statuses": context -> state "success" for
+         success, "pending" for pending, "failure" for failure and error; description, target = target_url or "", at = updated_at
+      A commit status replaces a check run of the same name.
+  merge(pr, head_sha, base_sha, message) -> str
+      subject = first line of message; body = the text after the first empty line ("" when there is none);
+      gh pr merge <number> --squash --delete-branch --match-head-commit <head_sha> --subject <subject> --body-file <temp file>;
+      returns find(str(number))["merge_commit"] or "". base_sha is not used (GitHub merges on the server).
+  auto_merge(pr) -> None
+      gh pr merge <number> --squash --auto --delete-branch
+  Temp files: tempfile.NamedTemporaryFile(mode "w", suffix ".md", encoding "utf-8", delete=False), removed in finally.
+
+  Tests: sdlc/tools/tests/test_forge_github.py.
+    class GithubCase(ToolTestCase)   fixture for this and later test files; setUp calls super().setUp() first, then:
+        self.bin = self.root / ".fakebin" with fake_gh.py; on Windows gh.cmd
+        (`@echo off` + `"<sys.executable>" "%~dp0fake_gh.py" %*`), elsewhere an executable file gh
+        (`#!/bin/sh` + `exec "<sys.executable>" "$(dirname "$0")/fake_gh.py" "$@"`);
+        self.env = os.environ plus PATH = self.bin + os.pathsep + PATH and FAKE_GH_DIR = self.bin;
+        writes .sdlc/flow.json {"collaboration": "solo"}
+      fake_gh.py: appends {"argv": sys.argv[1:], "body": <text of the file named after --body-file, else null>} as one
+        JSON line to $FAKE_GH_DIR/calls.jsonl; reads $FAKE_GH_DIR/responses.json (a list; missing file = []); the first
+        entry whose "match" equals the first len(match) arguments and whose "contains" ("" = any) is a substring of
+        " ".join(argv) decides: print "stdout", write "stderr" to stderr, exit with "exit". No entry: exit 0, no output.
+      respond(match: list[str], stdout="", exit=0, stderr="", contains="")   appends an entry; a dict or list stdout is json.dumps-ed
+      calls() -> list[dict]                                                   the logged calls in order
+      py(module, expr) -> (exit, output)      like ForgeCase.py of TASK-308 (import <module> as m; print(json.dumps(<expr>))), with self.env
+      gh_tool(tool, *args) -> (exit, output)  self.run_tool(tool, *args, env=self.env)
+    RAW = {"number": 12, "title": "feat(demo): add a [TASK-001]", "body": "why", "state": "OPEN",
+           "headRefName": "feature/TASK-001-a", "baseRefName": "main", "headRefOid": "a" * 40,
+           "url": "https://github.com/o/r/pull/12", "author": {"login": "dev"}, "createdAt": "2026-12-04T10:00:00Z",
+           "mergedAt": None, "mergeCommit": None, "labels": [{"name": "backport release/1.0"}],
+           "comments": [{"author": {"login": "rev"}, "createdAt": "2026-12-04T11:00:00Z", "body": "ok"}],
+           "reviewDecision": "REVIEW_REQUIRED"}
+    class ForgeGithubTests(GithubCase), all through self.py("forge_github", ...):
+      test_view_is_normalized
+        respond(["pr", "view"], RAW); find('#12') -> number 12, state "open", head "feature/TASK-001-a", base "main",
+        head_sha "a" * 40, author "dev", merged_at None, merge_commit None, labels ["backport release/1.0"],
+        comments [{"author": "rev", "at": "2026-12-04T11:00:00Z", "body": "ok"}], approved False;
+        calls()[-1]["argv"] == ["pr", "view", "12", "--json", FIELDS]. With reviewDecision "APPROVED" -> approved True.
+      test_find_none_and_real_failures
+        respond(["pr", "view"], exit=1, stderr='no pull requests found for branch "x"') -> find('x') prints null.
+        respond(["pr", "view"], exit=1, stderr="HTTP 502") -> exit != 0 with "gh pr view failed: HTTP 502".
+      test_create_sends_the_body_file_and_labels
+        respond(["pr", "create"], "https://github.com/o/r/pull/12"); respond(["pr", "view"], RAW);
+        create('feat(demo): add a [TASK-001]', 'why', 'feature/TASK-001-a', 'main', ['backport release/1.0']) -> number 12;
+        the create call: argv[:9] == ["pr", "create", "--base", "main", "--head", "feature/TASK-001-a", "--title",
+        "feat(demo): add a [TASK-001]", "--body-file"], argv[-2:] == ["--label", "backport release/1.0"], body == "why".
+      test_listing_is_sorted_and_filtered
+        respond(["pr", "list"], [RAW with number 2, RAW with number 1]) -> listing('all', 'feature/x') numbers [1, 2];
+        argv has "--state", "all", "--limit", "500", "--head", "feature/x".
+      test_status_write
+        set_status(pr, 'b' * 40, 'sdlc/review', 'success', 'approve: ok') -> argv == ["api",
+        "repos/{owner}/{repo}/statuses/" + "b" * 40, "-f", "state=success", "-f", "context=sdlc/review", "-f",
+        "description=approve: ok"]; with target 'https://ci/1' -> argv ends "-f", "target_url=https://ci/1"; with target
+        'C:/x.json' -> no target_url; a 200-character description is sent with 140 characters.
+      test_status_read_maps_check_runs_and_statuses
+        respond(["api"], {"check_runs": [factory completed/success, secrets in_progress/None, build completed/cancelled,
+        lint completed/skipped]}, contains="/check-runs"); respond(["api"], {"statuses": [sdlc/review state "error",
+        factory state "failure"]}, contains="/status") -> statuses(pr, 'b' * 40) states: factory "failure" (the status
+        replaces the check run), secrets "pending", build "failure", lint "success", sdlc/review "failure".
+      test_merge_auto_merge_and_missing_gh
+        respond(["pr", "merge"]); respond(["pr", "view"], RAW with state "MERGED", mergeCommit {"oid": "c" * 40});
+        merge(pr, 'a' * 40, 'd' * 40, 'feat(demo): add a [TASK-001] (#12)\n\nwhy') == "c" * 40; the merge call argv[:9] ==
+        ["pr", "merge", "12", "--squash", "--delete-branch", "--match-head-commit", "a" * 40, "--subject",
+        "feat(demo): add a [TASK-001] (#12)"] and body == "why".
+        auto_merge(pr) -> argv == ["pr", "merge", "12", "--squash", "--auto", "--delete-branch"].
+        respond(["pr", "merge"], exit=1, stderr="not mergeable") placed first -> merge exits != 0 with "gh pr merge failed".
+        With PATH set to one empty directory -> find('12') exits != 0 with "gh) is not installed".
+
+steps:
+  - "Write GithubCase with the fake gh and the seven tests; they fail because forge_github does not exist."
+  - "Write gh(), FIELDS, normalize(), find(), listing()."
+  - "Write create() and comment() with a temporary body file."
+  - "Write set_status() and statuses() with the two mappings."
+  - "Write merge() and auto_merge()."
+  - "Add the changelog fragment (changelog.py new TASK-310 github-forge-backend --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_forge_github.py"
+    expect: OK, 7 tests, with no network access and without a real gh
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_cli.py"
+    expect: OK (pr.py and the local backend are unchanged)
+  - check: "every gh argument list in forge_github.py matches the contract literally; no shell=True"
+
+out_of_scope:
+  - "deciding when a merge is allowed (TASK-313); github_setup.py"
+  - "closing, reopening, or editing a pull request; issues; labels after creation"
+  - "changes to pr.py or forge_local.py"
+
+limits:
+  max_changed_lines: 380
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 40
+
+review: quick
+notes: "Thin wrappers: every function under 25 lines, no classes, no retry logic. The fake gh is a .cmd shim on Windows, so test strings must not contain the characters & | < > ^ % ! or a double quote. On POSIX give the shim mode 0o755. Stdlib only."
