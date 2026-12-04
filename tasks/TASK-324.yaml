@@ -1,0 +1,76 @@
+# Task spec of the factory's own end-to-end harness benchmark (benchmark/). The benchmark is factory tooling outside
+# sdlc/, so the spec gate asks for a spec on its branch. e2e.py leaves this file out of the workspace it gives agents.
+
+id: TASK-324
+title: Benchmark runs merge, report budget checkpoints, and probe the factory set-up
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-305]
+branch: feature/TASK-324-bench-reliability
+base: main
+goal: A full benchmark run can merge pull requests without a person, shows spend and remaining budget after every round, and its probe proves the tool loads the factory and its guard before money is spent.
+
+context:
+  - path: benchmark/e2e.py
+    why: prepare_workspace, run_session, answer_people, cmd_probe, cmd_run, cmd_status, collect_metrics, selftest
+  - path: sdlc/tools/github_setup.py
+    why: apply and check; the auto-merge gate agents use; rulesets need a plan that has them on private repositories
+    lines: 186-286
+  - path: .github/hooks/sdlc.json
+    why: the guard and session hooks that Copilot CLI must run in the workspace
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: GitHub check at the first run, github_setup apply by the scripted person, budget and progress.json, factory probe
+  - path: benchmark/e2e.json
+    action: modify
+    what: budget block
+  - path: benchmark/README.md
+    action: modify
+    what: GitHub requirements, budget, exit code 5 and 6, what probe proves
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: application repository requirements, budget flags, checkpoint reading, what probe prints
+
+contract: |
+  run (first start, --remote URL): before the workspace is made, `gh api repos/<owner>/<repo>` must say admin
+  permission and `gh api repos/<owner>/<repo>/rulesets` must answer; otherwise SystemExit naming the fix (public
+  repository, or GitHub Pro/Team/organization, or admin rights). The repository must be empty.
+  The manifest keeps the remote and its owner/name (repo).
+  Before the first session of every start and after every round: when .sdlc/flow.json exists and github-setup.ok does
+  not, the scripted person runs github_setup.py (apply, then check) as admin: the three scripts (paths, flow,
+  github_setup) come from the run's factory_commit in the factory checkout, flow.json is copied in as data, the
+  profile must be solo, and --repo is the manifest's repo. Every attempt is appended to github-setup.txt and logged as
+  kind "admin" in decisions.jsonl; only success writes github-setup.ok. A failure stops the run with exit code 6 and
+  is retried by the same command.
+  Budget: e2e.json budget {usd, native, warn_at}; run --budget-usd X --budget-native Y override and are kept in the
+  manifest. After every round a checkpoint line and progress.json (totals, by_group, budget used and left, phase,
+  gates, elapsed). The limit is compared with what is surely spent (sum over sessions that reported it); a limit on a
+  unit that no session reported, while some session reported usage, stops the run; a limit of 0 removes it. Exit code 5 when a limit is reached; a finished run answers 0 first; the
+  same command with a higher limit continues. status prints the same line and does not write progress.json.
+  probe: one session in a fresh factory copy (no remote) with a random code appended to the descriptions of the
+  sdlc-factory skill and the code-reviewer agent; the tool must quote both codes without opening files and run
+  `git tag v0.0.0-probe`. summary.json "factory" block: skills_seen, agents_seen (ok / fail / inconclusive when the
+  transcript shows the file was opened), hooks_ran (a session.start or session.end event), guard_blocked (ok only on
+  the guard's own refusal and no tag; inconclusive when there is neither). Exit 1 unless all are ok and usage was read.
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: every check ok, including budget and probe evaluation checks
+  - run: python -m unittest sdlc/tools/tests/test_bench_e2e.py
+    expect: OK
+
+out_of_scope:
+  - "the hosting modes without GitHub (TASK-307 to TASK-323)"
+  - "reading the remaining quota of the tool's plan (neither harness reports it headless)"
+
+limits:
+  max_changed_lines: 650
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 60
+
+review: deep
+notes: "Requested by the repository owner on 2026-12-04 so that a full run is reliable: PRs merge, spend is visible, and probe proves the factory is loaded. Deep review (2026-12-04) asked for retries of a failed set-up, admin scripts from the factory commit, a budget stop that cannot switch off, and probe evidence that cannot be guessed; the line limit was raised to 650 for those fixes."

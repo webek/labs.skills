@@ -36,7 +36,7 @@ Stos narzucony: .NET 10, React + TypeScript, PostgreSQL 17, Keycloak 26, Docker 
 
 Na każdej maszynie: to repozytorium, Python 3.10+, git, `gh` (zalogowany), .NET 10 SDK, Node, Docker, `backlog`
 (`npm i -g backlog.md@1.50.1`) i narzędzie (`copilot` albo `droid`), zalogowane na konto firmowe. Dla każdego
-narzędzia załóż puste prywatne repozytorium na GitHubie (fabryka pracuje przez pull requesty).
+narzędzia załóż puste repozytorium na GitHubie z rulesetami (fabryka pracuje przez pull requesty).
 
 ```bash
 python benchmark/e2e.py selftest                       # bez modeli: parsery, koszt, workspace, raport
@@ -53,7 +53,18 @@ Na drugiej maszynie to samo z `--tool factory`. `run` uruchamia człowiek z term
 zatwierdza bramki). Ta sama komenda `run` wznawia przebieg: po limicie planu, po przerwaniu, po zatrzymaniu bez
 postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 
-**Najpierw `probe`.** Jeśli wypisze `NO USAGE DATA`, nie startuj `run`: przebieg bez pomiaru jest bezwartościowy.
+**Najpierw `probe`.** Jedna sesja w świeżej kopii fabryki sprawdza, czy narzędzie oddaje zużycie, widzi skille i
+role fabryki, uruchamia jej hooki i czy guard blokuje zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
+skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
+hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; guard tylko po jego własnym komunikacie
+odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła). Droid nie zapisuje
+transkryptu, więc przy Factory otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
+`PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
+
+Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
+konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Budżet przebiegu: `--budget-usd` i
+`--budget-native` (albo `budget` w `e2e.json`). Limit porównuje się z tym, co na pewno wydano (sesje z pomiarem);
+limit w jednostce, której narzędzie w ogóle nie podaje, zatrzymuje przebieg zamiast być pomijany; `0` usuwa limit.
 
 ## Jak działa `run`
 
@@ -65,10 +76,18 @@ czyta czatu, pytaj przez plik wywiadu i Q-###”). Po każdej rundzie skrypt, w 
 2. odpowiada na otwarte pytania wywiadu (`IQ-n.m`) odsyłając do pliku odpowiedzi klienta, a na decyzje `Q-###`
    stałą odpowiedzią „wybierz zalecaną opcję, zapisz ADR”;
 3. zatwierdza bramkę G1/G2/G3, gdy pakiet jest gotowy (kopia raportu bramki trafia do wyników);
-4. dopisuje każde pytanie i odpowiedź do `decisions.jsonl`.
+4. raz, gdy agent wybierze profil (`.sdlc/flow.json`), jako administrator repozytorium aplikacji zakłada i sprawdza
+   konfigurację GitHuba fabryki (`github_setup.py`: rulesety, auto-merge), jak zrobiłby to admin prawdziwego projektu.
+   Skrypty pochodzą z commita fabryki, od którego wystartował przebieg (nie z workspace'u, który agent może zmienić),
+   cel to repozytorium z `--remote` zapisane w `manifest.json`, a profil musi być `solo`. Każda próba trafia do
+   `github-setup.txt`; dopiero udana tworzy `github-setup.ok`, więc nieudana jest ponawiana przy wznowieniu;
+5. wypisuje checkpoint: suma tokenów, koszt, jednostki narzędzia, ile zostało z budżetu, koszt per etap
+   (`progress.json`);
+6. dopisuje każde pytanie, odpowiedź i krok administratora do `decisions.jsonl`.
 
-Koniec: G3 zatwierdzone i jedna runda domykająca. Zatrzymanie: limit planu (kod 2), 3 rundy bez postępu (kod 3),
-limit rund (kod 4).
+Koniec: G3 zatwierdzone i jedna runda domykająca (ta runda kończy się nawet po przekroczeniu budżetu). Zatrzymanie: limit planu (kod 2), 3 rundy bez postępu (kod 3),
+limit rund (kod 4), budżet wyczerpany (kod 5), nieudana konfiguracja GitHuba repozytorium aplikacji (kod 6).
+Każdy przypadek wznawia ta sama komenda.
 
 ## Pomiar
 
