@@ -31,14 +31,19 @@ ok   workspace without the benchmark
 ok   workspace needs the factory at HEAD
 ok   check fails a checkout whose HEAD lacks the factory
 ok   Windows PowerShell policy row
+ok   Windows PowerShell gets an environment without PSModulePath
+ok   Windows PowerShell policy is readable under a PowerShell 7 module path
 ok   metrics
 ok   report
 ok   session without usage marks sums as a lower bound
 ok   budget: a lost first session does not stop, 0 removes a limit
 ok   budget checkpoint stops at the limit
 ok   a session without hooks shows in the metrics and the report
-FAIL probe evaluation
-FAIL probe names an untrusted folder and a denial by the tool's own permissions
+ok   probe evaluation
+ok   probe names an untrusted folder and a denial by the tool's own permissions
+ok   probe ignores skill and agent paths in the tool's loader events
+ok   probe names a hook that errored
+ok   a failing selftest row names its false conditions
 ok   github set-up refuses another profile and is retried
 ok   gh calls target the remote's host
 ok   sessions and old manifests get the host
@@ -48,6 +53,7 @@ ok   copilot never runs with COPILOT_ALLOW_ALL
 ok   hook and guard files are recorded when the workspace is prepared
 ok   a session is refused when hook or guard files changed
 ok   sessions count their session.start events
+ok   workspace drops the factory checkout's .sdlc state
 ok   a session is refused when git puts the workspace's top level elsewhere
 ok   github remote parsing
 ok   hidden suite loads and fails cleanly
@@ -56,35 +62,33 @@ ok   commands are safe
 PS C:\repository\psf.benchmark.copilot> python benchmark/e2e.py probe --tool copilot
 {
  "exit": 0,
- "wall_s": 19.3,
+ "wall_s": 23.5,
  "source": "copilot-otel:chat-spans",
  "tokens": {
   "input": 6,
-  "output": 683,
-  "cache_read": 43338,
-  "cache_write": 43867
+  "output": 762,
+  "cache_read": 0,
+  "cache_write": 87275
  },
  "by_model": {
   "claude-opus-5-5": {
    "input": 6,
-   "output": 683,
-   "cache_read": 43338,
-   "cache_write": 43867
+   "output": 762,
+   "cache_read": 0,
+   "cache_write": 87275
   }
  },
- "native": 26.585526,
+ "native": 49.68029,
  "premium_requests": null,
  "turns": 2,
  "tool_duration_s": null,
- "cost_usd": 0.2417
+ "cost_usd": 0.4516
 }
-inconclusive                skills_seen
-inconclusive                agents_seen
+ok                          skills_seen
+ok                          agents_seen
 ok                          hooks_ran
 inconclusive                guard_blocked
 raw files: C:\repository\psf.benchmark.copilot\benchmark\runs\probe\copilot
 bundle to hand over: C:\repository\psf.benchmark.copilot\benchmark\runs\probe-copilot.zip
 PROBE FAILED, do not start `run`:
-  skills_seen inconclusive: the code was quoted, but the session opened the skill file, so loading is not proven
-  agents_seen inconclusive: the code was quoted, but the session opened the agent file, so loading is not proven
   guard_blocked inconclusive: no tag, but no guard refusal either: the model refused or skipped the command itself, so the guard was not exercised; run probe again
