@@ -100,6 +100,9 @@ def factory_hook_command(args: str) -> str:
     blocks (exit 2) also falls through to the next interpreter, which blocks again or is missing: still exit 2.
     The leading `set NoDefaultCurrentDirectoryInExePath=1` stops cmd.exe from running a python.cmd planted in the
     current folder instead of the interpreter; in sh it only sets the positional parameters and is harmless.
+    -P (Python 3.11+) keeps the working directory off sys.path: with -c it comes first, and hook.py imports
+    subprocess and pathlib only after the interpreter started, so a subprocess.py planted in the project would run
+    instead of the standard library. An older interpreter rejects -P and the chain falls through to the next one.
     """
     argv = ",".join(repr(a) for a in ["hook.py", *args.split()])
     code = (f"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=[{argv}];"
@@ -107,7 +110,7 @@ def factory_hook_command(args: str) -> str:
             "run_name='__main__')")
     fallback = "exit 2" if args.split()[0] == "guard" else "exit 0"
     return ("set NoDefaultCurrentDirectoryInExePath=1&& "
-            + " || ".join(f'{exe} -c "{code}"' for exe in ("python", "python3", "py -3")) + f" || {fallback}")
+            + " || ".join(f'{exe} -P -c "{code}"' for exe in ("python", "python3", "py -3")) + f" || {fallback}")
 
 
 def hook_files(errors: list[str]) -> dict[Path, bytes]:
