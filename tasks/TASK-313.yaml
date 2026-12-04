@@ -1,0 +1,170 @@
+# Hosting modes 7/17: the merge gate. With local checks this replaces GitHub rulesets and auto-merge.
+
+id: TASK-313
+title: pr.py merge with the merge gate for local checks
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-312]
+branch: feature/TASK-313-merge-gate
+base: main
+goal: pr.py merge squash-merges with local checks only when every required check is green on the current head of a branch that contains its base; with GitHub checks it keeps the auto-merge rule.
+
+context:
+  - path: sdlc/tools/flow.py
+    why: load() keys checks, forge, approvals, required_checks, collaboration
+    lines: 39-95
+  - path: sdlc/tools/github_setup.py
+    why: cmd_check is today's condition for auto-merge; it is called as a subprocess, not imported
+    lines: 234-286
+  - path: sdlc/standards/git.md
+    why: the merge rules for people and agents (squash only, PR title is the commit, never --admin)
+    lines: 70-76
+  - path: sdlc/tools/paths.py
+    why: STATE_ROOT
+
+change:
+  - path: sdlc/tools/pr_gate.py
+    action: create
+    what: "gate(), up_to_date(), protection_verified(), merge()"
+  - path: sdlc/tools/tests/test_pr_gate.py
+    action: create
+    what: "GateTests(ForgeCase) and GithubGateTests(GithubCase, ForgeCase) with the tests of the contract"
+  - path: changes/unreleased/TASK-313-merge-gate.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  Already merged and used here (read them first; not in the context list because the validator needs existing paths):
+    sdlc/tools/pr.py (TASK-309)            cmd_merge returns pr_gate.merge(resolve(PR))
+    sdlc/tools/pr_checks.py (TASK-312)     required(cfg, sha) -> list[str]
+    backends (TASK-308, TASK-310)          statuses(pr, sha) -> {context: {"state", ...}};
+                                           merge(pr, head_sha, base_sha, message) -> merge commit sha;
+                                           forge_github.auto_merge(pr); forge_local.branch_sha(branch) -> sha or ""
+    pr dict keys: number, title, body, head, base, state (open|merged|closed), head_sha, approved
+
+  Module sdlc/tools/pr_gate.py
+    gate(pr: dict, statuses: dict, required: list[str], current: bool, approvals_needed: int) -> list[str]
+        The one owner of the merge rule: a pure function, no I/O. Returns the reasons that forbid the merge ([] = allowed),
+        checked in this order (s = pr["head_sha"][:7], n = pr["number"]):
+          1. pr["state"] != "open"            -> ["#<n> is <state>"]                              and nothing else
+          2. pr["head_sha"] == ""             -> ["branch <head> is not on origin"]               and nothing else
+          3. for each context of `required`, in its order:
+               no entry in statuses           -> "<context>: no status on <s>"
+               state != "success"             -> "<context>: <state> on <s>"
+          4. not current                      -> "<head> is behind <base>: python sdlc/tools/pr.py sync <n>"
+          5. approvals_needed > 0 and not pr["approved"]
+                                              -> "needs <approvals_needed> approval(s) from another person"
+        Reasons of 3, 4, and 5 are all collected.
+    up_to_date(pr: dict, base_sha: str) -> bool
+        `git -C STATE_ROOT merge-base --is-ancestor <base_sha> <head_sha>` exits 0
+    protection_verified() -> tuple[bool, str]
+        runs [sys.executable, <this folder>/github_setup.py, "check"] in STATE_ROOT; (exit == 0, last 5 output lines)
+    merge(pr: dict) -> int
+        cfg = flow.load()
+        cfg["checks"] == "github" (today's rule, unchanged in effect):
+            ok, tail = protection_verified()
+            ok     -> forge_github.auto_merge(pr); print "auto-merge enabled for #<n>: GitHub merges it when the required
+                      checks and approvals are green"; return 0
+            not ok -> print "auto-merge not enabled for #<n>: branch protection is not verified (github_setup.py check)",
+                      then tail; return 1. No gh pr merge call is made.
+        cfg["checks"] == "local":
+            git -C STATE_ROOT fetch -q origin <base> <head>   (failure ignored: a merged or deleted branch is caught by the gate)
+            base_sha = git -C STATE_ROOT rev-parse origin/<base>
+            sha = pr["head_sha"]; required = pr_checks.required(cfg, sha) when sha else []
+            approvals = cfg["approvals"]["release" if pr["base"].startswith("release/") else "main"]
+            reasons = gate(pr, backend.statuses(pr, sha) if sha else {}, required, bool(sha) and up_to_date(pr, base_sha), approvals)
+            reasons -> print "not merged: #<n>", then one line "  - <reason>" each; return 1
+            else    -> message = "<title> (#<n>)" + ("\n\n" + body when the body is not empty);
+                       commit = backend.merge(pr, sha, base_sha, message);
+                       print "merged #<n> into <base> as <commit[:7]>"; return 0
+        All printed lines go to stdout.
+
+  Tests: sdlc/tools/tests/test_pr_gate.py. Fixtures (already merged): `from test_forge_local import ForgeCase` (git repo
+  self.root on main, bare origin self.origin, flow.json solo/local/local; self.git, self.branch(name, file="a.txt") ->
+  pushed sha, self.py(module, expr), self.run_tool) and `from test_forge_github import GithubCase, RAW` (fake gh on
+  PATH through self.env; respond(match, stdout, exit, stderr, contains), calls(), gh_tool(tool, *args)). Both call
+  super().setUp(), so `class GithubGateTests(GithubCase, ForgeCase)` gets both. Helper in this file:
+  green(n, sha, *contexts) sets "success" through self.py("forge_local", "m.set_status(m.find('<n>'), '<sha>', '<c>', 'success', 'test')").
+  TITLE = "feat(demo): add a [TASK-001]".
+    class GateTests(ForgeCase)
+      test_gate_decision_table      through self.py("pr_gate", "m.gate(...)") with P = {"number": 1, "head": "feature/TASK-001-a",
+        "base": "main", "state": "open", "head_sha": "abcdef1234", "approved": False}, R = ["factory", "sdlc/review"],
+        OK = {"factory": {"state": "success"}, "sdlc/review": {"state": "success"}}:
+          gate(P, OK, R, True, 0)                                   -> []
+          gate({**P, "state": "merged"}, {}, R, False, 1)           -> ["#1 is merged"]
+          gate({**P, "head_sha": ""}, {}, R, False, 0)              -> ["branch feature/TASK-001-a is not on origin"]
+          gate(P, {"factory": {"state": "success"}}, R, True, 0)    -> ["sdlc/review: no status on abcdef1"]
+          gate(P, {"factory": {"state": "failure"}, "sdlc/review": {"state": "pending"}}, R, True, 0)
+                                                                    -> ["factory: failure on abcdef1", "sdlc/review: pending on abcdef1"]
+          gate(P, OK, R, False, 0)                                  -> ["feature/TASK-001-a is behind main: python sdlc/tools/pr.py sync 1"]
+          gate(P, OK, R, True, 1)                                   -> ["needs 1 approval(s) from another person"]
+          gate({**P, "approved": True}, OK, R, True, 2)             -> []
+          gate(P, {}, R, False, 1)                                  -> four reasons in the order factory, sdlc/review, behind, approval
+      test_merge_refuses_until_green_then_squashes
+        sha = branch("feature/TASK-001-a"); pr.py open --head ... --title TITLE --body why; old = origin main.
+        merge 1 -> exit 1; output has "not merged: #1", "factory: no status", "secrets: no status", "sdlc/review: no status";
+        origin main == old. green(1, sha, "factory", "secrets"); pr.py status 1 --context sdlc/review --state success;
+        merge 1 -> exit 0, "merged #1 into main as "; origin `log -1 --format=%s main` == TITLE + " (#1)" and
+        `log -1 --format=%b main` has "why"; the branch is gone on origin; pr.py list --state merged --json has one item.
+        merge 1 again -> exit 1 with "#1 is merged".
+      test_statuses_of_an_older_head_do_not_count
+        green on sha1 for the three contexts; push a second commit -> merge 1 exits 1 with "no status on <new sha7>".
+      test_a_failed_check_blocks
+        factory "failure" (set_status through self.py), the others success -> merge 1 exits 1 with "factory: failure".
+      test_a_branch_behind_its_base_is_refused
+        two PRs from the same main tip, all three contexts green on both; merge 1 -> exit 0; merge 2 -> exit 1 with
+        "feature/TASK-002-b is behind main: python sdlc/tools/pr.py sync 2"; origin main is still the merge commit of PR 1.
+      test_lint_and_test_are_required_once_the_head_has_a_run_script
+        the branch commits run.sh; factory, secrets, sdlc/review green -> merge 1 exits 1 with "lint: no status" and
+        "test: no status"; after green(1, sha, "lint", "test") -> exit 0.
+    class GithubGateTests(GithubCase, ForgeCase)     every call through self.gh_tool("pr.py", ...)
+      test_github_checks_enable_auto_merge_only_when_protection_is_verified
+        .sdlc/flow.json {"collaboration": "solo"}; respond(["pr", "view"], RAW).
+        Replace self.root/sdlc/tools/github_setup.py with "import sys; sys.exit(1)" -> merge 12 exits 1 with
+        "auto-merge not enabled"; no call whose argv starts ["pr", "merge"].
+        Replace it with "import sys; sys.exit(0)" -> merge 12 exits 0 with "auto-merge enabled"; the last call argv ==
+        ["pr", "merge", "12", "--squash", "--auto", "--delete-branch"].
+      test_local_checks_on_github_merge_the_checked_head
+        .sdlc/flow.json {"collaboration": "solo", "checks": "local"}; sha = branch("feature/TASK-001-a");
+        respond(["pr", "view"], {**RAW, "headRefOid": sha}); respond(["api"], {"check_runs": []}, contains="/check-runs");
+        respond(["api"], {"statuses": [factory, secrets, sdlc/review with state "success"]}, contains="/status").
+        merge 12 -> exit 0; the merge call argv[:9] == ["pr", "merge", "12", "--squash", "--delete-branch",
+        "--match-head-commit", sha, "--subject", TITLE + " (#12)"] and no argument is "--auto".
+        With the sdlc/review status missing -> exit 1, "sdlc/review: no status", no ["pr", "merge"] call.
+      test_team_profile_needs_the_approval_of_a_person
+        .sdlc/flow.json {"collaboration": "team", "checks": "local"}; statuses factory and secrets success;
+        reviewDecision "REVIEW_REQUIRED" -> exit 1 with "needs 1 approval(s) from another person";
+        reviewDecision "APPROVED" -> exit 0.
+
+steps:
+  - "Read pr.py, pr_checks.py, and both backends for the signatures named in the contract."
+  - "Write test_pr_gate.py (nine tests); they fail because pr_gate does not exist."
+  - "Write gate() exactly as the decision table says; make test_gate_decision_table pass before anything else."
+  - "Write up_to_date(), protection_verified(), and merge() for checks github."
+  - "Write merge() for checks local: fetch, inputs, gate, message, backend.merge."
+  - "Add the changelog fragment (changelog.py new TASK-313 merge-gate --type Added)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_gate.py"
+    expect: OK, 9 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_pr_c*.py"
+    expect: OK (pr.py command line and run-checks unchanged)
+  - check: "merge() calls backend.merge only after gate() returned []; there is no option, flag, or environment variable that skips the gate"
+  - check: "with checks github the only gh merge call is --squash --auto --delete-branch and only after github_setup.py check exited 0"
+
+out_of_scope:
+  - "pr.py sync and carrying a review over a rebase (TASK-314)"
+  - "guard rules that keep agents from merging another way (TASK-315)"
+  - "a force, admin, or skip option of any kind"
+  - "changes to pr.py, pr_checks.py, the backends, or github_setup.py"
+
+limits:
+  max_changed_lines: 360
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 45
+
+review: deep
+notes: "gate() is a pure function of at most 25 lines and the only place the merge rule lives; merge() only gathers its inputs and acts on its answer. No classes. The head sha that was checked is the head sha that is merged: pass pr['head_sha'] from the same pr dict to statuses(), gate(), and backend.merge() (forge_github passes it to --match-head-commit, forge_local to update-ref). Stdlib only."

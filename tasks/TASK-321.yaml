@@ -1,0 +1,127 @@
+# Hosting modes 15/17: the phase skills that mention GitHub workflows, issues, or rulesets get their local answer.
+
+id: TASK-321
+title: Phase skills say what applies without GitHub Actions or without GitHub
+covers: []
+role: developer
+depends_on: [TASK-320]
+branch: feature/TASK-321-phase-skills-hosting-modes
+base: main
+goal: The deployment, gate review, maintenance, manual testing, testing, and compliance skills name the local equivalent wherever they rely on GitHub workflows, issues, or rulesets.
+
+context:
+  - path: .claude/skills/sdlc-deployment/SKILL.md
+    why: steps 4, 8, 11 (lines 15, 20, 24, 27)
+    lines: 8-28
+  - path: .claude/skills/sdlc-gate-review/SKILL.md
+    why: lines 16, 17, 36
+    lines: 12-37
+  - path: .claude/skills/sdlc-maintenance/SKILL.md
+    why: lines 12, 26, 32, 33
+    lines: 10-35
+  - path: .claude/skills/sdlc-manual-testing/SKILL.md
+    why: lines 15 and 20
+    lines: 12-21
+  - path: .claude/skills/sdlc-testing/SKILL.md
+    why: line 17
+    lines: 12-18
+  - path: .claude/skills/sdlc-security-compliance/SKILL.md
+    why: line 20
+    lines: 18-21
+
+change:
+  - path: .claude/skills/sdlc-deployment/SKILL.md
+    action: modify
+    what: "four places (part A)"
+  - path: .claude/skills/sdlc-gate-review/SKILL.md
+    action: modify
+    what: "three places (part B)"
+  - path: .claude/skills/sdlc-maintenance/SKILL.md
+    action: modify
+    what: "four places (part C)"
+  - path: .claude/skills/sdlc-manual-testing/SKILL.md
+    action: modify
+    what: "two places (part D)"
+  - path: .claude/skills/sdlc-testing/SKILL.md
+    action: modify
+    what: "one place (part E)"
+  - path: .claude/skills/sdlc-security-compliance/SKILL.md
+    action: modify
+    what: "one sentence appended (part F)"
+
+contract: |
+  Facts (already merged): sdlc/standards/git.md → "Hosting modes" owns the rules: with checks local (no GitHub Actions) the
+  release workflows are deliverables that do not run and the person builds, tags, and deploys with prepared commands;
+  with forge local there are no issues; pull requests go through python sdlc/tools/pr.py; github_setup.py check only
+  reports the mode with local checks. The skills point there instead of repeating the rules.
+
+  A. .claude/skills/sdlc-deployment/SKILL.md
+   A1. Step 4, after "(the factory's `sdlc-checks.yml`, `backport.yml`, and `release-tag.yml` already exist)" insert
+       ; without GitHub Actions they are still written and reviewed as deliverables but do not run (`sdlc/standards/git.md` → "Hosting modes")
+   A2. "(`flow.py set --add-check <name>`, then `github_setup.py apply`)" becomes
+       (`flow.py set --add-check <name>`, then `github_setup.py apply`; with local checks `--local-check "<name>=<command>"` instead of `apply`)
+   A3. Step 8, after "Run `python sdlc/tools/github_setup.py check`; drift → ask the admin to apply." add
+       Without GitHub Actions the proof is local: build the package from the accepted commit of `release/1.0` with the documented command, start it on the local TEST stack from the deployment plan, run the smoke tests and the MTS sample there, and record the commands and results.
+   A4. Step 11, after "Verify smoke results." add
+       Without GitHub Actions the person creates the annotated tag `v1.0.0` on the accepted SHA and deploys with the commands you prepared in the runbook ("Hosting modes"); verify the smoke results they report.
+
+  B. .claude/skills/sdlc-gate-review/SKILL.md
+   B1. "(version and SHA for the `release-tag` workflow)" becomes
+       (version and SHA for the `release-tag` workflow, or without GitHub Actions the exact local tag and deploy commands)
+   B2. "open the phase PR to `main` with auto-merge" becomes
+       open the phase PR to `main` and merge it through `python sdlc/tools/pr.py merge <n>`
+   B3. "(Actions → `release-tag` → version and SHA)" becomes
+       (Actions → `release-tag` → version and SHA; without GitHub Actions the local commands from the report)
+
+  C. .claude/skills/sdlc-maintenance/SKILL.md
+   C1. "GitHub issue (template `bug`)" becomes "GitHub issue (template `bug`; forge `local`: none)"
+   C2. The Scenario 4 bullet gets the sentence
+       Without GitHub Actions no workflow copies the fix: write it for the release as in scenario 6 (a `fix/` PR to `release/X.Y` with "On main: #<PR>").
+   C3. Patch release step 1, after "(`build-release.yml`)" insert
+       ; without GitHub Actions the person builds and deploys the candidate with the runbook commands
+   C4. Patch release step 2, after "(never the newest commit if something was merged after the test)" insert
+       ; without GitHub Actions they create the annotated tag on that SHA themselves
+
+  D. .claude/skills/sdlc-manual-testing/SKILL.md
+   D1. Step 4, "before that, testers run the candidate locally:" becomes
+       before that, and always without GitHub Actions, testers run the candidate locally:
+   D2. Step 9, after "and the `backport` workflow opens the copy PR to `release/1.0`" insert
+       (without GitHub Actions: scenario 6 directly)
+
+  E. .claude/skills/sdlc-testing/SKILL.md: "(GitHub issue with template `bug`, line in `docs/changes/bugs.md`)" becomes
+       (GitHub issue with template `bug` when the forge is GitHub, line in `docs/changes/bugs.md`)
+
+  F. .claude/skills/sdlc-security-compliance/SKILL.md, step 9: before "Record the result in `security-report.md`." insert
+       With local checks the command only reports the hosting mode: record the mode, what replaces the rulesets (the merge gate of `pr.py merge`, the guard, the `pre-push` hook; `sdlc/standards/git.md` → "Hosting modes"), and that a sample of merged PRs shows every required check (`python sdlc/tools/pr.py checks <n>`).
+
+  Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies (.factory/, .codex/, .agents/).
+
+steps:
+  - "Edit the deployment and gate review skills (A, B)."
+  - "Edit the maintenance and manual testing skills (C, D)."
+  - "Edit the testing and compliance skills (E, F)."
+  - "Run python sdlc/tools/sync_adapters.py and commit the regenerated copies."
+  - "Add the changelog fragment: python sdlc/tools/changelog.py new TASK-321 phase-skills-hosting-modes --type Changed."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: exit 0
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k SyncAdapters -k Codex
+    expect: OK
+  - check: "grep -rn 'gh pr\\|gh api\\|auto-merge' .claude/skills shows no command or instruction that only works on GitHub with Actions without its local alternative next to it"
+  - check: "every inserted sentence stands on the line of the step it belongs to; no step numbers changed"
+
+out_of_scope:
+  - "skills that only name origin/main or branch names (change-request, bugfix, documentation, ux-mockups): they work with any origin"
+  - "the release procedure itself and the workflow files"
+  - "the skills of TASK-319 and TASK-320"
+
+limits:
+  max_changed_lines: 60
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only, literal insertions; a sentence that is not found literally means blocked, not a rewrite. The validator warns that a path names the compliance skill: the change there is one sentence, so review stays quick. The limits exclude the generated adapter copies and the changelog fragment (created by the tool)."

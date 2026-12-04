@@ -1,0 +1,136 @@
+# Hosting modes 1/17: the two flow.json keys every later slice reads. Defaults keep today's behaviour.
+
+id: TASK-307
+title: Hosting mode keys forge and checks in flow.py
+covers: []
+role: developer
+depends_on: []
+branch: feature/TASK-307-hosting-mode-keys
+base: main
+goal: flow.py stores the validated hosting mode (forge, checks, local check commands) and load() reports it, with today's behaviour when nothing is stored.
+
+context:
+  - path: sdlc/tools/flow.py
+    why: the whole tool (174 lines); load(), apply_options(), cmd_init, cmd_set, main() change
+  - path: sdlc/tools/tests/test_tools.py
+    why: ToolTestCase (run_tool, write) to import, and FlowTests as the style to follow
+    lines: 24-147
+  - path: sdlc/standards/git.md
+    why: the new section goes between Collaboration profiles and Model
+    lines: 1-26
+
+change:
+  - path: sdlc/tools/flow.py
+    action: modify
+    what: "constants FORGES, CHECKS, MODES; load() keys forge, checks, mode, local_checks; options --forge, --checks, --local-check; validate()"
+  - path: sdlc/tools/tests/test_flow_modes.py
+    action: create
+    what: "FlowModeTests with the five tests of the contract"
+  - path: sdlc/standards/git.md
+    action: modify
+    what: "new section Hosting modes (text in the contract) after the Collaboration profiles section"
+  - path: changes/unreleased/TASK-307-hosting-mode-keys.md
+    action: create
+    what: "changelog fragment, type Added (python sdlc/tools/changelog.py new)"
+
+contract: |
+  flow.py constants
+    FORGES = ("github", "local")
+    CHECKS = ("github", "local")
+    MODES = {("github", "github"): "github", ("github", "local"): "github-local-checks", ("local", "local"): "local"}
+
+  .sdlc/flow.json (still only the chosen values)
+    "forge": "github" | "local"                           absent = github
+    "checks": "github" | "local"                          absent = github
+    "local_checks": {"<check name>": "<command line>"}    absent = {}
+
+  flow.load() adds four keys and never exits; every existing key is computed exactly as today:
+    cfg["forge"]         the stored value when it is in FORGES, else "github"
+    cfg["checks"]        "local" when cfg["forge"] == "local"; else the stored value when it is in CHECKS, else "github"
+    cfg["mode"]          MODES[(cfg["forge"], cfg["checks"])]
+    cfg["local_checks"]  the stored mapping when it is a dict whose keys and values are non-empty str, else {}
+
+  CLI (init and set both get the first two options; --local-check only on set)
+    --forge github|local      stores "forge". "--forge local" without --checks also stores "checks": "local".
+    --checks github|local     stores "checks".
+    --local-check NAME=COMMAND  (repeatable) local_checks[NAME] = COMMAND; "NAME=" removes NAME (and the key
+                              "local_checks" when it becomes empty); no "=" or an empty NAME:
+                              sys.exit("--local-check expects NAME=COMMAND")
+    validate(data: dict) -> str | None, called by cmd_init and cmd_set on the dict apply_options returned, BEFORE save();
+    a message means sys.exit(message) (exit code 1) and nothing is written. It reads data.get("forge", "github"),
+    data.get("checks", "github"), data.get("collaboration", "solo"); rules in this order:
+      1. forge local and checks github      -> "forge local needs checks local: there is no GitHub Actions without GitHub"
+      2. forge local and collaboration team -> "forge local supports only the solo profile: approvals by other people are recorded on GitHub"
+    init prints "collaboration profile: <collaboration> | hosting mode: <mode>". set prints the JSON of load() as today.
+    The module docstring gets the three new options and one line per mode.
+
+  Tests: sdlc/tools/tests/test_flow_modes.py, class FlowModeTests(ToolTestCase) (from test_tools import ToolTestCase),
+  every call through self.run_tool("flow.py", ...):
+    test_defaults_keep_github
+      no flow.json: show -> forge "github", checks "github", mode "github", local_checks {},
+      required_checks == ["factory", "secrets", "sdlc/review"].
+      init --collaboration solo -> .sdlc/flow.json parses to exactly {"collaboration": "solo"}.
+    test_modes
+      init --collaboration solo --forge local -> stored forge "local" and checks "local"; show mode "local".
+      (new test method or fresh file) init --collaboration solo --checks local -> show forge "github", mode "github-local-checks".
+    test_invalid_combinations
+      init --collaboration solo --forge local --checks github -> exit != 0, output has "needs checks local", no flow.json.
+      init --collaboration team --forge local -> exit != 0, output has "solo profile", no flow.json.
+      after init --collaboration solo --forge local: set --collaboration team -> exit != 0 and the stored
+      collaboration is still "solo"; set --checks github -> exit != 0 and stored checks still "local".
+    test_local_check_mapping
+      after init --collaboration solo --checks local:
+      set --add-check build --local-check "build=bash run.sh build" -> show local_checks == {"build": "bash run.sh build"}
+      and "build" in required_checks; set --local-check build= -> local_checks {} and no "local_checks" key stored;
+      set --local-check build -> exit != 0, output has "NAME=COMMAND".
+    test_load_tolerates_bad_values
+      flow.json {"collaboration": "solo", "forge": "gitlab", "checks": 7, "local_checks": ["x"]} -> show forge "github",
+      checks "github", local_checks {}.
+      flow.json {"collaboration": "solo", "forge": "local", "checks": "github"} -> show checks "local", mode "local".
+
+  git.md: insert this section after the paragraph that ends "...they prepare the exact commands for the human." and
+  before "## Model":
+
+    ## Hosting modes
+
+    Where pull requests live and what runs the required checks. Two keys in `.sdlc/flow.json` (`python sdlc/tools/flow.py show`: `forge`, `checks`, `mode`), chosen by a human before intake (`flow.py init --collaboration solo --forge local`) and changed only by a human (`flow.py set --forge … --checks …`). Without the keys the mode is `github`.
+
+    | Mode | `forge` | `checks` | Pull requests | Required checks | What guards `main` |
+    |---|---|---|---|---|---|
+    | `github` (default) | `github` | `github` | GitHub | GitHub Actions (`sdlc-checks.yml`, the project's `ci.yml`) | rulesets and auto-merge (`github_setup.py`) |
+    | `github-local-checks` | `github` | `local` | GitHub | run on this machine, published as commit statuses | the merge gate of the factory's pull request tool |
+    | `local` | `local` | `local` | records under `.sdlc/forge/`; `origin` is a bare repository on this machine | run on this machine | the merge gate, the guard hook, and `sdlc/hooks/pre-push` |
+
+    `forge: local` needs `checks: local` and the `solo` profile. A required check beyond the factory's gets its local command from a human: `flow.py set --add-check build --local-check "build=bash run.sh build"`.
+
+steps:
+  - "Write test_flow_modes.py with the five tests; run it and see them fail."
+  - "Add FORGES, CHECKS, MODES and the four keys to load(); keep every existing key as it is."
+  - "Add --forge and --checks to init and set, --local-check to set, and their handling in apply_options()."
+  - "Add validate() and call it in cmd_init and cmd_set before save(); extend the init message and the docstring."
+  - "Insert the Hosting modes section into sdlc/standards/git.md."
+  - "Create the fragment: python sdlc/tools/changelog.py new TASK-307 hosting-mode-keys --type Added, with a one-line text."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_flow_modes.py"
+    expect: OK, 5 tests
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_tools.py" -k Flow -k State -k GitLint -k GithubSetup
+    expect: OK (existing profile behaviour unchanged)
+  - run: python sdlc/tools/flow.py show
+    expect: JSON with "forge" "github", "checks" "github", "mode" "github", "local_checks" {}
+  - check: "sdlc/standards/git.md has the section Hosting modes with the three-row table"
+
+out_of_scope:
+  - "pr.py, local checks, the merge gate, the guard (TASK-308 to TASK-315)"
+  - "state.py init options: a person runs flow.py init with --forge before state.py init, which accepts an existing flow.json with the same collaboration"
+  - "changes to required_checks or to any profile value"
+
+limits:
+  max_changed_lines: 220
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "No new abstraction: three constants, one validate() of under 15 lines, load() grows by about 8 lines. Stdlib only. load() must never exit or raise on a bad flow.json value, because the guard and git_lint call it on every action."
