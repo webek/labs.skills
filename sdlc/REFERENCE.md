@@ -1,6 +1,6 @@
 # Referencja fabryki: komendy, pliki, reguły
 
-Uzupełnienie [GUIDE.md](GUIDE.md). Tu jest **każda** komenda z opcjami, znaczeniem i kodem wyjścia oraz pełna mapa plików, reguły guarda i zmienne środowiskowe. Wszystkie narzędzia `sdlc/tools/*.py` używają tylko biblioteki standardowej Pythona 3.10+ i drukują pomoc po `--help`.
+Uzupełnienie [GUIDE.md](GUIDE.md). Tu jest **każda** komenda z opcjami, znaczeniem i kodem wyjścia oraz pełna mapa plików, reguły guarda i zmienne środowiskowe. Wszystkie narzędzia `sdlc/tools/*.py` używają tylko biblioteki standardowej Pythona 3.11+ i drukują pomoc po `--help`.
 
 Oznaczenia w kolumnie „Kto”: **C** człowiek, **A** agent (orkiestrator lub subagent), **CI** GitHub Actions, **H** hook (uruchamiany automatycznie przez platformę agentową lub git).
 
