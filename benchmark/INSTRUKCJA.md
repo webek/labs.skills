@@ -50,6 +50,8 @@ Czego brakuje najczęściej:
 | `copilot` | zainstaluj GitHub Copilot CLI 1.0.120 lub nowszy i zaloguj się (`copilot`, potem `/login`) |
 | `factory (droid)` | zainstaluj Factory (aplikacja lub CLI) i zaloguj się (`droid`) |
 | `git identity` | `git config --global user.name "..."` i `git config --global user.email "..."` |
+| `factory checkout` (`FAIL`) | commit `HEAD` nie zawiera plików fabryki (np. skopiowane, ale niezatwierdzone), a `run` i `probe` kopiują `HEAD`, nie katalog roboczy: `git add -A`, potem `git commit -m "chore: factory files"` |
+| `Windows PowerShell policy` | Copilot uruchamia hooki fabryki przez Windows PowerShell 5.1, a polityka `Restricted`, `AllSigned` lub `Undefined` blokuje skrypty: `powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"` (uruchamiasz sam; jeśli wiersz dalej pokazuje `FAIL`, politykę narzuca administrator przez Group Policy) |
 
 Potem test samego benchmarku (bez modeli, około minuty):
 
