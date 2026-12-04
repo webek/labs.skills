@@ -67,7 +67,8 @@ Copilot CLI wczytuje hooki repozytorium tylko z zaufanego folderu, dlatego polec
 (zaufanie na jedną sesję, bez zapisu i bez zatwierdzania narzędzi). Reguły `--allow-tool` mają postać `shell(git:*)`:
 sama `shell(git)` pasuje tylko do polecenia bez argumentów, więc w trybie bez interakcji każde `git …` byłoby
 odrzucone. `--allow-all`, `--yolo` i `COPILOT_ALLOW_ALL` pozostają zabronione: wyłączają pytania o uprawnienia dla
-wszystkich narzędzi.
+wszystkich narzędzi. Skrypt nie uruchomi sesji, gdy zmienna `COPILOT_ALLOW_ALL` jest ustawiona w terminalu albo w
+`tools.<narzędzie>.env` w `e2e.json` (z dowolną wartością): usuń ją i uruchom polecenie ponownie.
 
 Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
 konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Budżet przebiegu: `--budget-usd` i
