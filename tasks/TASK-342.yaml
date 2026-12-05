@@ -9,7 +9,9 @@
 # this task's pull request, so TASK-344 and TASK-345 find theirs on main.
 # Amended after the deep review of pull request 57 (request-changes on head ece21b6): edit C has a new Security
 # bullet, no cause in the sentence about environments, and a sentence about gh; see Amendment in the contract.
-# The branch exists with the implementation commit ece21b6; the rework is one more commit on it.
+# Amended again after the re-review (request-changes on head 840c6d0): the sentence about gh names the minimum,
+# gh 2.21 or later; see Amendment 2. The branch has ece21b6 (implementation) and 840c6d0 (Amendment); Amendment 2
+# is one more commit on it.
 
 id: TASK-342
 title: "Runner label of all workflows from the variable SDLC_RUNS_ON"
@@ -184,7 +186,7 @@ contract: |
         backport.yml:21, release-tag.yml:28, sdlc-checks.yml:19, 75, 99.
 
   C. sdlc/standards/self-hosted-runner.md
-    Hunks against origin/main 70d77aa (blob 382f6872ecfeeeb512934f315347a221b9b8e5e4; after the edit 1c79673674915ed06a9841756f83db225319a6d1).
+    Hunks against origin/main 70d77aa (blob 382f6872ecfeeeb512934f315347a221b9b8e5e4; after the edit f047f6fb2733c904a071c21556a345d07981b366).
     A line that starts with - is removed, a line that starts with + is added, that first character and the four
     spaces of indentation are not part of the text. Every paragraph of the file is one line; keep it so.
 
@@ -226,7 +228,7 @@ contract: |
     +- The value is one label, not a list. Runners that must be told apart get a label of their own (`-Labels`), and the variable names that label.
     +- The variable is a setting of the repository or the organization: it creates no branch and no commit, so an empty repository stays empty. It applies to every run that starts after the change.
     +- A repository variable wins over an organization variable of the same name. Set it on the repository or the organization, not on an environment (Settings > Environments).
-    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh` 2.21 or later (`gh release create --verify-tag`): install it in the runner's distro before the first release. Ubuntu 24.04 and later have it in their archive (`sudo apt-get install gh`); on an older distro install it from [GitHub's own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md).
     +- A runner takes one job at a time, so the three jobs of `sdlc-checks` run one after another. While no runner with the label is online, the jobs wait in the queue, and GitHub cancels a job that waited 24 hours; nothing falls back to a GitHub-hosted runner.
     +- Check where a job ran: `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'`. Do it once for a pull request that Dependabot opened: a run that GitHub starts without the repository's variables asks for `ubuntu-latest`.
     @@ -83,0 +110 @@
@@ -240,9 +242,10 @@ contract: |
   Amendment after the review of pull request 57 (the branch has ece21b6 with edits A to D as first written)
     Only edit C changed. Edits A, B, D and their blob ids are as committed; do not touch those files.
     The standard as committed has blob 2d02462b544de8472d3781208e57b16b911e1a13; with the three hunks below it has
-    1c79673674915ed06a9841756f83db225319a6d1, the after id of edit C. Same notation as edit C.
+    1c79673674915ed06a9841756f83db225319a6d1 (commit 840c6d0, done). Same notation as edit C.
         line 84   the cause after the sentence about environments is gone; the instruction stays
         line 85   one more sentence: release-tag calls gh, which the distro does not have before TASK-344
+                  (Amendment 2 replaces this sentence)
         line 110  the Security bullet: which machines, who chooses them, the case without the variable
 
     @@ -84,2 +84,2 @@
@@ -258,6 +261,26 @@ contract: |
     docs(ci): runner security text after review [TASK-342]. Then replace the old bullet in the Security section
     of the pull request body by the new one.
 
+  Amendment 2 after the re-review of pull request 57 (head 840c6d0, request-changes, one major finding)
+    Only line 85 of the standard changes. Edits A, B, D, the other lines of edit C, and their blob ids stay as
+    committed; do not touch those files. Do not change .github/workflows/release-tag.yml either.
+    Why: the step Create tag and Release of release-tag.yml pushes the tag v<version> and then runs
+    gh release create --verify-tag, a flag that gh has since 2.21.0. Ubuntu 22.04's archive has gh 2.4.0 (24.04:
+    2.45.0), so the sentence of Amendment (sudo apt-get install gh) gave a 22.04 runner a gh that leaves a tag
+    without a GitHub Release, and the next run of release-tag stops at Tag v<version> already exists.
+    Decision (orchestrator, option a of the review): the standard names the minimum, gh 2.21 or later, and where
+    to get it; release-tag.yml keeps --verify-tag. TASK-344 makes the set-up and check-runner.ps1 check the version.
+    The standard as committed in 840c6d0 has blob 1c79673674915ed06a9841756f83db225319a6d1; with the hunk below it
+    has f047f6fb2733c904a071c21556a345d07981b366, the after id of edit C. Same notation as edit C.
+
+    @@ -85 +85 @@
+    -- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh` 2.21 or later (`gh release create --verify-tag`): install it in the runner's distro before the first release. Ubuntu 24.04 and later have it in their archive (`sudo apt-get install gh`); on an older distro install it from [GitHub's own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md).
+
+    Rework 2: one commit that changes sdlc/standards/self-hosted-runner.md only, header
+    docs(ci): gh minimum version for release-tag [TASK-342]. In the pull request body, add one line to the summary
+    of the standard: release-tag needs gh 2.21 or later on a self-hosted runner. The Security section stays.
+
   <YAML> = python -c "import glob, yaml; [yaml.safe_load(open(f, encoding='utf-8')) for f in sorted(glob.glob('.github/workflows/*.yml'))]; print('yaml ok')"
 
   Not provable in this task (no command here may contact GitHub; the standard states these as GitHub's behaviour)
@@ -268,6 +291,8 @@ contract: |
     - GitHub cancels a job that waited 24 hours for a self-hosted runner.
     - whether a run that Dependabot starts gets the repository's variables: the standard tells the person to look
       at runner_name once; do not turn that sentence into a statement of fact.
+    - that gh has --verify-tag since 2.21.0 (cli/cli release notes) and the gh versions of Ubuntu's archives
+      (22.04: 2.4.0, 24.04: 2.45.0; packages.ubuntu.com), as the re-review cites them.
     The proof is the owner's next run of the runner-check job after TASK-344 and the first pull request of a project
     with the variable set.
 
@@ -284,11 +309,11 @@ steps:
   - "Create sdlc/tools/tests/test_workflows.py (edit B) and run python -m unittest sdlc/tools/tests/test_workflows.py: test_rule passes, test_workflows_of_this_repository fails with the five messages."
   - "Edit A in the three workflows; run the module again: 2 tests, OK."
   - "git add the four files and compare their blob ids (git ls-files -s) with the contract."
-  - "Edit C in the standard; compare its blob id."
-  - "Edit D: create the fragment with changelog.py new and replace its bullet."
+  - "Edit C in the standard (compare its blob id); edit D: create the fragment with changelog.py new and replace its bullet."
   - "Commit as feat(ci): runner label of all workflows from a variable [TASK-342], then run the acceptance commands through run_capture and read the result files it prints."
   - "Push and open the pull request with that title; name in it what could not be checked without GitHub (contract); do not wait for CI."
-  - "Rework after the review of pull request 57: apply the three hunks of Amendment to the standard, compare its blob id, commit, rerun the acceptance, push, update the pull request body."
+  - "Rework after the review of pull request 57 (done in 840c6d0): apply the three hunks of Amendment to the standard, compare its blob id, commit, rerun the acceptance, push, update the pull request body."
+  - "Rework 2 after the re-review: apply the hunk of Amendment 2, compare the standard's blob id, commit as Rework 2 says, rerun the acceptance, push, update the pull request body."
 
 acceptance:
   - run: "python -m unittest sdlc/tools/tests/test_workflows.py"
@@ -315,6 +340,8 @@ acceptance:
     expect: "exit 0"
   - run: "python sdlc/tools/git_lint.py title \"feat(ci): runner label of all workflows from a variable [TASK-342]\""
     expect: "prints title ok; the commit header is the same text"
+  - run: "python sdlc/tools/git_lint.py title \"docs(ci): gh minimum version for release-tag [TASK-342]\""
+    expect: "prints title ok; the header of the Rework 2 commit is the same text"
   - check: "actionlint, when it is installed: actionlint .github/workflows/*.yml reports nothing new compared with origin/main; not installed: say so in the pull request"
   - check: "git diff --stat origin/main...HEAD shows the six files of change and the spec files under tasks/ only"
 
@@ -332,4 +359,4 @@ limits:
   timeout_minutes: 40
 
 review: deep
-notes: "Design: one rule in one place. The standard owns the sentence (every Linux job has this runs-on line), the test module owns the check, the five lines of the factory's workflows are its first users; TASK-344 and TASK-345 only point to both. Simplest design, no new abstraction: one pure function runs_on_errors(name, text) of nine lines with one regular expression, two tests, no YAML parser, no tool, no CI step; Python lines at most 120 characters. Budget: about 110 changed lines: the workflows 10, the test 57, the standard 37, the fragment 5. Everything in the contract is the planner's prototype on origin/main 70d77aa: the three workflows with the five replaced lines load with PyYAML 6 and give the expression as runs-on of all five jobs; the test module with these bytes fails with the five messages before edit A and passes after it; the standard with the hunks has the blob id of the contract. Why review deep although the change is small: backport and release-tag hold credentials (BACKPORT_TOKEN, RELEASE_APP_KEY, a token that pushes tags), and after this change a repository or organization variable decides which machine runs them; the reviewer checks that only the five runs-on lines of the workflows changed, that the expression is the same in all five, that the Security bullet says who can read those credentials (every machine the label reaches, not one machine), and that no file tells an agent to set the variable. Not provable without GitHub: the four points of the contract. The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. After this task and before TASK-345, sdlc/GUIDE.md, sdlc/REFERENCE.md, and benchmark/INSTRUKCJA.md still say runs-on: ubuntu-latest; that is the price of three small pull requests and is closed by the chain."
+notes: "Design: one rule in one place. The standard owns the sentence (every Linux job has this runs-on line), the test module owns the check, the five lines of the factory's workflows are its first users; TASK-344 and TASK-345 only point to both. Simplest design, no new abstraction: one pure function runs_on_errors(name, text) of nine lines with one regular expression, two tests, no YAML parser, no tool, no CI step; Python lines at most 120 characters. Budget: about 110 changed lines: the workflows 10, the test 57, the standard 37, the fragment 5. Everything in the contract is the planner's prototype on origin/main 70d77aa: the three workflows with the five replaced lines load with PyYAML 6 and give the expression as runs-on of all five jobs; the test module with these bytes fails with the five messages before edit A and passes after it; the standard with the hunks has the blob id of the contract. Why review deep although the change is small: backport and release-tag hold credentials (BACKPORT_TOKEN, RELEASE_APP_KEY, a token that pushes tags), and after this change a repository or organization variable decides which machine runs them; the reviewer checks that only the five runs-on lines of the workflows changed, that the expression is the same in all five, that the Security bullet says who can read those credentials (every machine the label reaches, not one machine), and that no file tells an agent to set the variable. Not provable without GitHub: the four points of the contract. The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. After this task and before TASK-345, sdlc/GUIDE.md, sdlc/REFERENCE.md, and benchmark/INSTRUKCJA.md still say runs-on: ubuntu-latest; that is the price of three small pull requests and is closed by the chain. Amendment 2 changes one line: the standard names gh 2.21 or later for release-tag (gh release create --verify-tag) instead of an install command that gives Ubuntu 22.04 a gh 2.4.0; release-tag.yml stays as it is, and TASK-344 makes the runner scripts report an older gh."

@@ -2,10 +2,13 @@
 # workflows read the variable and documented it as a manual setting. This task makes the runner tooling use it:
 # setup-runner.ps1 sets the variable in the repository it registers a runner for and tests with the workflows' own
 # runs-on line, check-runner.ps1 reports a repository without the variable, and the WSL helper installs gh, which
-# release-tag.yml calls and a plain Ubuntu does not have. This repository has no Backlog board, so covers stays empty.
+# release-tag.yml calls and a plain Ubuntu does not have; the helper and check-runner.ps1 report a gh older than
+# 2.21. This repository has no Backlog board, so covers stays empty.
 # The branch does not exist yet: create it from origin/main after TASK-342 is merged (the hunks of the standard
 # are against the text TASK-342 leaves). Amended with TASK-342 after the review of pull request 57: the standard's
-# before and after blob ids are new, and hunks D have one more hunk (the sentence about gh in line 85).
+# before and after blob ids are new, and hunks D have one more hunk (the sentence about gh in line 85). Amended
+# again with TASK-342 Amendment 2 (gh 2.21 or later): rule 4, hunks W (the function gh_problem), the new row
+# gh inside WSL in hunks C, hunks D (lines 51 and 85, Tools on the runner), the row of check-runner.ps1 in hunks R.
 
 id: TASK-344
 title: "Runner set-up and check use the variable SDLC_RUNS_ON"
@@ -14,7 +17,7 @@ role: developer
 depends_on: [TASK-342]
 branch: feature/TASK-344-runner-scripts-runs-on
 base: main
-goal: setup-runner.ps1 sets SDLC_RUNS_ON in the repository it registers a runner for, its test job uses the workflows' runs-on line, check-runner.ps1 fails without the variable, the helper installs gh.
+goal: setup-runner.ps1 sets SDLC_RUNS_ON in the repository of its runner, its test job uses the workflows' runs-on line, check-runner.ps1 fails without the variable, both report a gh older than 2.21.
 
 context:
   - path: sdlc/actions-runner/setup-runner.ps1
@@ -24,12 +27,12 @@ context:
     why: "the end of the status step (196), the test section with the workflow text (204-235) and its messages (252-260): the other seven hunks of S"
     lines: 187-260
   - path: sdlc/actions-runner/check-runner.ps1
-    why: "the header (3-4), the row runner label (54), the row of the test job (107): the three hunks of C; Row and the lookup of the runner (30-52) are reused as they are"
+    why: "the header (3-4), the row runner label (54), the row docker inside WSL (84-85) that the new row gh inside WSL follows, the row of the test job (107): the four hunks of C; Row and the lookup of the runner (30-52) are reused as they are"
     lines: 1-110
   - path: sdlc/actions-runner/setup-runner-wsl.sh
-    why: "root-prep (10-24) and check (63-71): the two hunks of W"
+    why: "the head (4-8, where gh_problem goes), root-prep (10-24) and check (63-71): the three hunks of W"
   - path: sdlc/standards/self-hosted-runner.md
-    why: "Set-up (the paragraphs One run installs and An organization admin), Check the runner, Every new factory project, the section The variable SDLC_RUNS_ON that TASK-342 wrote, the heading After a reboot or sign-out: hunks D"
+    why: "Set-up (the paragraphs One run installs and An organization admin), Check the runner, Every new factory project, the section The variable SDLC_RUNS_ON that TASK-342 wrote (its line 85 names gh 2.21 or later), the heading After a reboot or sign-out: hunks D"
   - path: sdlc/REFERENCE.md
     why: "the sentence about secrets and variables (316) and the chapter about the runner scripts (318-330): hunks R"
     lines: 312-331
@@ -40,16 +43,16 @@ change:
     what: "hunks S: the function Set-RunsOn and its two calls, the runs-on line and a gh step in the test workflow, the header and four messages"
   - path: sdlc/actions-runner/check-runner.ps1
     action: modify
-    what: "hunks C: the row runs-on variable in place of runner label, the header, the message of the test job"
+    what: "hunks C: the row runs-on variable in place of runner label, the new row gh inside WSL, the header, the message of the test job"
   - path: sdlc/actions-runner/setup-runner-wsl.sh
     action: modify
-    what: "hunks W: root-prep installs gh without failing the set-up, check lists gh"
+    what: "hunks W: the function gh_problem; root-prep installs gh and warns below 2.21 without failing the set-up; check reports FAIL"
   - path: sdlc/standards/self-hosted-runner.md
     action: modify
-    what: "hunks D: the set-up sets the variable, the check reads it, the sentence about gh, the new section Tools on the runner"
+    what: "hunks D: the set-up sets the variable, the check reads it and gh's version, the sentence about gh, the new section Tools on the runner"
   - path: sdlc/REFERENCE.md
     action: modify
-    what: "hunks R: the variable among secrets and variables, the runs-on line, the three rows of the script table"
+    what: "hunks R: the variable among secrets and variables, the runs-on line, the three rows of the script table (the check with gh)"
   - path: changes/unreleased/TASK-344-runner-scripts-runs-on.md
     action: create
     what: "F: changelog fragment, type Changed, one bullet"
@@ -82,10 +85,26 @@ contract: |
        FAIL and not WARN without the variable: the jobs then ask for ubuntu-latest, which GitHub-hosted runners take
        wherever they are on, and the script cannot read whether they are on. Setting the variable is harmless where
        they are off. The label ubuntu-latest itself is no longer checked.
-    4. gh in the distro comes from Ubuntu's own archive (apt-get install gh), in a command of its own that does not
-       stop the set-up when the package is missing. Rejected: GitHub's apt repository (a key and a source list
-       written as root for one tool). release-tag.yml calls gh api, gh release create --verify-tag, and
-       gh workflow run; the factory's other jobs need only git, curl, tar, bash, and the setup actions.
+    4. gh in the distro: release-tag.yml calls gh api, gh release create --verify-tag, and gh workflow run, and
+       --verify-tag needs gh 2.21 or later; the factory's other jobs need only git, curl, tar, bash, and the setup
+       actions. Ubuntu 24.04 and later have gh 2.21 or later in their archive (24.04: 2.45.0); Ubuntu 22.04 has 2.4.0,
+       which pushes the release tag and then fails at gh release create. The minimum is the standard's (line 85 and
+       Tools on the runner, after TASK-342 Amendment 2); release-tag.yml stays as it is.
+         install, helper root-prep    apt-get install gh from the distro's archive, in a command of its own that
+                                      never stops the set-up; then gh missing or older than 2.21 -> one line
+                                      WARNING: gh <problem>, and the set-up goes on (the runner serves every
+                                      other job)
+         helper check                 gh 2.21 or later -> gh <path>; else gh FAIL: <problem>. Its exit code stays
+                                      0, and setup-runner.ps1 does not read it (step tools for the workflows).
+         check-runner.ps1, row        missing -> FAIL not installed: <fix>; older -> FAIL <version> is older than
+         gh inside WSL                2.21: <fix>; else OK <version>. A FAIL means RUNNER NOT READY.
+         <fix>                        install gh 2.21 or later (from GitHub's packages, the URL of cli/cli's
+                                      docs/install_linux.md); a person does it, the scripts never do.
+       One comparison per language: the helper's function gh_problem serves root-prep and check;
+       check-runner.ps1 compares [version] objects, because it does not copy the helper into WSL. Rejected:
+       GitHub's apt repository in the script (a key and a source list written as root for one tool); a set-up that
+       fails on an old gh; a version check in the test workflow runner-check.yml (its gh step only prints the
+       version); dropping --verify-tag in release-tag.yml (the orchestrator chose to name the minimum).
     5. No new parameter. -Labels keeps its default ubuntu-latest: registered runners keep working, and a repository
        without the variable still reaches the runner where GitHub-hosted runners are switched off.
     6. No jq filter and no native argument with double quotes inside: Windows PowerShell 5.1 drops them. The
@@ -97,10 +116,10 @@ contract: |
   the index):
       file                   before                                     after
       setup-runner.ps1       a2acb19e980253ce8dc3385d36e6eee9a9ae76ee   c6d0962a291deee1eb027a3aa06354c6f98d8e7c
-      check-runner.ps1       abd5dbea8cd3b5cb8f4245460b8af16ed5c8a79a   4cae00624350c3f7c29282892d2cfd8ed20a26d4
-      setup-runner-wsl.sh    f5a39e92d5b6a53cca3646dcd35fd9cbcac31ec0   bae030d98475ae488fcf66faa0c85de3b89bce02
-      self-hosted-runner.md  1c79673674915ed06a9841756f83db225319a6d1   c5256452d0821d7c9ff90266f14d2a17a18cc697
-      REFERENCE.md           831dd292dd48585dde663ee8152a6caa1d745ef0   1dd0d7d1013ddb689c1b9be6c7a56d5e3d2c9d17
+      check-runner.ps1       abd5dbea8cd3b5cb8f4245460b8af16ed5c8a79a   f55830ba65913a1ae113ad65b5f1aa5d149bb211
+      setup-runner-wsl.sh    f5a39e92d5b6a53cca3646dcd35fd9cbcac31ec0   aa44b9c93310e114ef1412a9e79e420d5c20c87c
+      self-hosted-runner.md  f047f6fb2733c904a071c21556a345d07981b366   ef6ef198bcfdc5d7a3aaa65019a40c06a7efc3d2
+      REFERENCE.md           831dd292dd48585dde663ee8152a6caa1d745ef0   64a31902842ae51268978e1d053041e4d1b49902
 
   S. sdlc/actions-runner/setup-runner.ps1, ten hunks: the header, the description, Set-RunsOn, its call for -Repo,
      its call for the test repository of an organization runner, runs-on of the test workflow, the gh step of the
@@ -152,12 +171,13 @@ contract: |
     -Ok "self-hosted runner '$RunnerName' takes runs-on: ubuntu-latest jobs"
     +Ok "self-hosted runner '$RunnerName' takes the jobs of $Org/$TestRepo (runner label from SDLC_RUNS_ON)"
 
-  C. sdlc/actions-runner/check-runner.ps1, three hunks: the header, the row, the message of the test job
+  C. sdlc/actions-runner/check-runner.ps1, four hunks: the header, the row runs-on variable, the new row gh inside WSL
+     after the row docker inside WSL, the message of the test job
 
     @@ -4 +4,2 @@
     -  its organization, online, labelled ubuntu-latest, WSL kept alive, service running, docker reachable, test job green.
     +  its organization, online, named by the variable SDLC_RUNS_ON of the repository, WSL kept alive, service running,
-    +  docker reachable, test job green.
+    +  docker reachable, gh 2.21 or later in WSL, test job green.
     @@ -54 +55,10 @@
     -    if ($labels -contains 'ubuntu-latest') { Row OK 'runner label' ($labels -join ',') } else { Row FAIL 'runner label' "no ubuntu-latest in $($labels -join ',')" }
     +    # the label the repository's workflows ask for: its own variable SDLC_RUNS_ON, else the one its organization shares
@@ -170,18 +190,43 @@ contract: |
     +    if (-not $runsOn) { Row FAIL 'runs-on variable' "SDLC_RUNS_ON is not set for ${full}, so its jobs ask for ubuntu-latest and GitHub-hosted runners take them: $setIt" }
     +    elseif ($labels -contains $runsOn) { Row OK 'runs-on variable' "SDLC_RUNS_ON=$runsOn, runner labels: $($labels -join ',')" }
     +    else { Row FAIL 'runs-on variable' "SDLC_RUNS_ON=$runsOn is not a label of this runner ($($labels -join ',')): $setIt" }
-    @@ -107 +117 @@
+    @@ -85,0 +96,7 @@
+    +# release-tag.yml calls gh release create --verify-tag, which gh has since 2.21 (Ubuntu's archive from 24.04 on)
+    +$ghWsl = (& wsl.exe -d $Distro --exec gh --version 2>$null | Out-String)
+    +$ghVer = if ($ghWsl -match 'gh version (\d+\.\d+(\.\d+)?)') { [version]$Matches[1] } else { $null }
+    +$getGh = "install gh 2.21 or later in $Distro from GitHub's packages: https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+    +if (-not $ghVer) { Row FAIL 'gh inside WSL' "not installed: $getGh" }
+    +elseif ($ghVer -lt [version]'2.21') { Row FAIL 'gh inside WSL' "$ghVer is older than 2.21: $getGh" }
+    +else { Row OK 'gh inside WSL' "$ghVer" }
+    @@ -107 +124 @@
     -            elseif ($on -ne $RunnerName) { Row FAIL 'test job on the runner' "ran on '$on' (GitHub-hosted): an organization admin must disable them, or the workflows need runs-on: self-hosted" }
     +            elseif ($on -ne $RunnerName) { Row FAIL 'test job on the runner' "ran on '$on', not on this runner: run setup-runner.ps1 with -TestRepo $TestRepo again (it sets SDLC_RUNS_ON there and pushes the current test workflow)" }
 
-  W. sdlc/actions-runner/setup-runner-wsl.sh, two hunks: root-prep, check
+  W. sdlc/actions-runner/setup-runner-wsl.sh, three hunks: the function gh_problem, root-prep, check
 
-    @@ -14,0 +15,2 @@
-    +    # gh from Ubuntu's own archive: release-tag.yml and deployment workflows call it; the set-up goes on without it
-    +    apt-get install -y -qq gh >/dev/null || echo "WARNING: the package gh was not installed; workflows that call gh fail on this runner"
-    @@ -64 +66 @@
-    -    for t in git curl tar python3 jq; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
-    +    for t in git curl tar python3 jq gh; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+    @@ -7,0 +8,8 @@
+    +
+    +gh_problem() {            # why gh cannot serve release-tag.yml (gh release create --verify-tag: 2.21 or later); nothing when it can
+    +  local v; v="$(gh --version 2>/dev/null | sed -n 's/^gh version \([0-9][0-9.]*\).*/\1/p')" || true
+    +  local fix="install gh 2.21 or later from GitHub's packages: https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+    +  if [ -z "$v" ]; then echo "not installed; $fix"
+    +  elif ! printf '%s\n' 2.21 "$v" | sort -C -V; then echo "$v is older than 2.21; $fix"
+    +  fi
+    +}
+    @@ -14,0 +23,3 @@
+    +    # gh from the distro's archive (2.21 or later from Ubuntu 24.04 on); the set-up goes on without it or with an older one
+    +    apt-get install -y -qq gh >/dev/null || true
+    +    bad="$(gh_problem)"; [ -z "$bad" ] || echo "WARNING: gh $bad"
+    @@ -64,0 +76,2 @@
+    +    bad="$(gh_problem)"
+    +    if [ -z "$bad" ]; then printf '%-8s %s\n' gh "$(command -v gh)"; else printf '%-8s FAIL: %s\n' gh "$bad"; fi
+
+    What gh_problem prints (sort -C -V exits 0 when 2.21 sorts before or equal to the version; GNU coreutils):
+        gh missing (command not found, no output)          not installed; install gh 2.21 or later from ...
+        gh version 2.4.0+dfsg1 (2022-03-23 Debian ...)     2.4.0 is older than 2.21; install gh 2.21 or later from ...
+        gh version 2.20.2 (2022-11-15)                     2.20.2 is older than 2.21; install ...
+        gh version 2.21.0 (2022-12-13), 2.45.0, 10.0.0     nothing
+    It always returns 0, also under set -euo pipefail (the || true after the pipeline that runs gh).
 
   D. sdlc/standards/self-hosted-runner.md (every paragraph is one line; keep it so)
 
@@ -193,7 +238,7 @@ contract: |
     +An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). It sets `SDLC_RUNS_ON` in that test repository only; for the organization or for single repositories set the variable by hand (section The variable `SDLC_RUNS_ON`). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else: the script reads the group before and after the update and warns when any other setting differs. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
     @@ -51 +51 @@
     -Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
-    +Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries the label that `SDLC_RUNS_ON` of the repository names (`FAIL` with the command that sets the variable when it is not set), is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+    +Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries the label that `SDLC_RUNS_ON` of the repository names (`FAIL` with the command that sets the variable when it is not set), is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), `gh` in the distro is 2.21 or later (`FAIL` when it is missing or older, section Tools on the runner), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
     @@ -55 +55 @@
     -Create the project repository, run step 2 for it, and set `SDLC_RUNS_ON` for it (next section) before the first pull request. Every Linux job of every workflow the project adds keeps the `runs-on` line of the next section. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when the label its `runs-on` asks for is among them.
     +Create the project repository, then run step 2 for it before the first pull request: it registers the runner and sets `SDLC_RUNS_ON` in the repository. Every Linux job of every workflow the project adds keeps the `runs-on` line of the next section. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when the label its `runs-on` asks for is among them.
@@ -201,12 +246,14 @@ contract: |
     -A person sets and removes the variable; the factory guard refuses these commands to agents:
     +`setup-runner.ps1 -Repo` sets the variable in the repository it registers the runner for. By hand, a person sets and removes it; the factory guard refuses these commands to agents:
     @@ -85 +85 @@
-    -- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
-    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`, which the set-up installs in the runner's distro (section Tools on the runner).
-    @@ -88,0 +89,4 @@
+    -- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh` 2.21 or later (`gh release create --verify-tag`): install it in the runner's distro before the first release. Ubuntu 24.04 and later have it in their archive (`sudo apt-get install gh`); on an older distro install it from [GitHub's own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md).
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh` 2.21 or later (`gh release create --verify-tag`); the set-up installs `gh` and reports an older one (section Tools on the runner).
+    @@ -88,0 +89,6 @@
     +## Tools on the runner
     +
-    +The set-up installs `git`, `curl`, `tar`, `jq`, `unzip`, `python3`, and `gh` (the version in Ubuntu's archive) in the distro; Docker comes from Docker Desktop. That is far less than a GitHub-hosted runner has. Language toolchains come from setup actions (`actions/setup-python`, `actions/setup-node`), which download into the runner's tool cache; the factory's own workflows need nothing else. A workflow of the project brings every other tool with a setup action or a container: `sudo` asks for a password on the runner, so a job cannot install packages. The tool cache, the pip and npm caches, and Docker images stay between jobs.
+    +The set-up installs `git`, `curl`, `tar`, `jq`, `unzip`, `python3`, and `gh` from the distro's archive; Docker comes from Docker Desktop. That is far less than a GitHub-hosted runner has. Language toolchains come from setup actions (`actions/setup-python`, `actions/setup-node`), which download into the runner's tool cache; the factory's own workflows need nothing else. A workflow of the project brings every other tool with a setup action or a container: `sudo` asks for a password on the runner, so a job cannot install packages. The tool cache, the pip and npm caches, and Docker images stay between jobs.
+    +
+    +`release-tag` needs `gh` 2.21 or later. Ubuntu 24.04 and later have it in their archive; Ubuntu 22.04 has 2.4.0, with which `release-tag` pushes the tag and then fails. When `gh` is missing or older, the set-up says so and goes on, and `check-runner.ps1` reports `FAIL` in the row `gh inside WSL`. Then install `gh` in the distro from [GitHub's own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) before the first release.
     +
 
   R. sdlc/REFERENCE.md (Polish, the style of the file)
@@ -224,16 +271,30 @@ contract: |
     +| `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner-<org>`); zmienną `SDLC_RUNS_ON` ustawia tylko w `-TestRepo`, dla organizacji albo jej repozytoriów ustawiasz ją sam. `-FixGroup` ustawia w grupie Default dostęp dla wszystkich repozytoriów; dostępu dla repozytoriów publicznych nie zmienia. |
     @@ -327 +327 @@
     -| `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, etykieta, grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
-    +| `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, zmienna `SDLC_RUNS_ON` (ustawiona i równa etykiecie runnera), grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
+    +| `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, zmienna `SDLC_RUNS_ON` (ustawiona i równa etykiecie runnera), grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL, `gh` w WSL (co najmniej 2.21, którego wymaga `release-tag`) i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
 
   F. changes/unreleased/TASK-344-runner-scripts-runs-on.md
     Create it with: python sdlc/tools/changelog.py new TASK-344 runner-scripts-runs-on --type Changed
     Then replace its bullet by this one line:
-    - Self-hosted Actions runner: `setup-runner.ps1 -Repo` sets the variable `SDLC_RUNS_ON=self-hosted` in the repository it registers the runner for (a value that is already there stays), its test job has the `runs-on` line of the factory's workflows, and the set-up installs `gh` in the WSL distro. `check-runner.ps1` has the row `runs-on variable` in place of `runner label`: `FAIL` when the repository has no `SDLC_RUNS_ON` or the runner does not carry that label. Run the set-up once more for repositories registered earlier (TASK-344).
+    - Self-hosted Actions runner: `setup-runner.ps1 -Repo` sets the variable `SDLC_RUNS_ON=self-hosted` in the repository it registers the runner for (a value that is already there stays), its test job has the `runs-on` line of the factory's workflows, and the set-up installs `gh` in the WSL distro from its archive and warns when it is older than 2.21, which `release-tag.yml` needs (`gh release create --verify-tag`). `check-runner.ps1` has the row `runs-on variable` in place of `runner label`: `FAIL` when the repository has no `SDLC_RUNS_ON` or the runner does not carry that label; and the new row `gh inside WSL`: `FAIL` when `gh` in the distro is missing or older than 2.21. Run the set-up once more for repositories registered earlier (TASK-344).
 
-  Planner's proof on origin/main 70d77aa, without GitHub and without WSL
+  <GH> = bash -c 'eval "$(sed -n "/^gh_problem() {/,/^}/p" sdlc/actions-runner/setup-runner-wsl.sh)"; d="$(mktemp -d)"; for v in none 2.4.0+dfsg1 2.20.2 2.21.0 2.45.0; do if [ $v = none ]; then printf "#!/bin/sh\nexit 127\n"; else printf "#!/bin/sh\necho \"gh version $v (2024-03-04)\"\n"; fi > "$d/gh"; chmod +x "$d/gh"; bad="$(PATH="$d:$PATH" gh_problem)"; echo "$v: ${bad%%;*}"; done'
+    Run it from the repository root in Git Bash (never the bash.exe of Windows, which starts WSL). It loads
+    gh_problem from the helper and runs it against a stub gh in a new temporary folder, which it leaves there.
+
+  Planner's proof on origin/main 70d77aa with TASK-342 (standard f047f6fb), without GitHub and without WSL
+    - a script applied every hunk of S, C, W, D, and R to the before id, checked each removed line and each line
+      number, and got the after ids of the table; git hash-object agrees.
     - the two scripts with these bytes parse in pwsh 7.6 and Windows PowerShell 5.1 and are ASCII; the helper passes
       bash -n.
+    - the row gh inside WSL (third hunk of C), cut from the built file and run in both shells against a stand-in
+      wsl.exe (a function that requires the arguments -d Ubuntu --exec gh --version and prints the two lines of
+      gh --version): 5 of 5 in each shell. No output -> FAIL not installed; gh version 2.4.0+dfsg1 (2022-03-23
+      Debian 2.4.0+dfsg1-2) -> FAIL 2.4.0 is older than 2.21; 2.20.2 -> FAIL 2.20.2 is older than 2.21;
+      2.21.0 -> OK 2.21.0; 2.45.0 -> OK 2.45.0.
+    - gh_problem in Git Bash (GNU sed, GNU sort 8.32): <GH> prints the five lines of its acceptance; 2.21 and 10.0.0
+      print nothing too. The root-prep and check lines of W, run under set -euo pipefail with gh missing,
+      2.4.0+dfsg1, and 2.45.0, reach the end and print WARNING: gh <problem> and gh FAIL: <problem>, or gh <path>.
     - Set-RunsOn and the block of the row (second hunk of C) were loaded from the edited files and run in both shells against a stand-in gh
       (a function that answers by argument pattern and sets $LASTEXITCODE): 9 of 9 in each shell.
           Set-RunsOn: a value that is there is kept (one call, no update); a missing variable is set (second call is
@@ -244,8 +305,10 @@ contract: |
           not a label.
   Not provable here (no test may call GitHub or start WSL): that gh variable set works with the default gh scope
   repo, the two REST paths (repos/<org>/<repo>/actions/variables/SDLC_RUNS_ON and
-  repos/<org>/<repo>/actions/organization-variables), apt-get install gh on the distro, and the test job itself.
-  The proof is the owner's next run of setup-runner.ps1 -Repo runner-check -TestRepo runner-check.
+  repos/<org>/<repo>/actions/organization-variables), apt-get install gh on the distro, the gh version that Ubuntu
+  22.04 and 24.04 install and its gh --version line (the stand-ins use cli/cli's format, gh version X.Y.Z (...)),
+  and the test job itself. The proof is the owner's next run of setup-runner.ps1 -Repo runner-check
+  -TestRepo runner-check and of check-runner.ps1.
 
   When reality differs
     - a removed line of a hunk is not in the file: origin/main changed it; stop and report blocked with that line.
@@ -257,7 +320,7 @@ contract: |
       in the pull request.
 
 steps:
-  - "setup-runner.ps1: hunks S (ten). check-runner.ps1: hunks C. setup-runner-wsl.sh: hunks W; run bash -n on it."
+  - "setup-runner.ps1: hunks S (ten). check-runner.ps1: hunks C (four). setup-runner-wsl.sh: hunks W (three); run bash -n on it and <GH>."
   - "git add the three scripts and compare their blob ids with the contract."
   - "self-hosted-runner.md: hunks D. REFERENCE.md: hunks R. Compare their blob ids."
   - "Fragment F: create it with changelog.py new and replace its bullet."
@@ -269,6 +332,8 @@ acceptance:
     expect: "the five after ids of the contract"
   - run: "bash -n sdlc/actions-runner/setup-runner-wsl.sh"
     expect: "no output, exit 0"
+  - run: "<GH>"
+    expect: "five lines in this order: none: not installed; 2.4.0+dfsg1: 2.4.0 is older than 2.21; 2.20.2: 2.20.2 is older than 2.21; 2.21.0: and 2.45.0: with nothing after the colon"
   - run: "python sdlc/tools/run_capture.py --id selftest-TASK-344 -- python benchmark/e2e.py selftest"
     expect: "after the commit: success true, every row starts with ok, among them PowerShell scripts are ASCII and parse (pwsh, powershell)"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-344 -- python -m unittest discover -s sdlc/tools/tests"
@@ -289,7 +354,8 @@ out_of_scope:
   - "running setup-runner.ps1 or check-runner.ps1, starting wsl.exe, any call to GitHub, and any command that names gh variable set or delete (the guard refuses it to agents; the scripts are for a person)"
   - "the workflows and sdlc/tools/tests/test_workflows.py (TASK-342); sdlc/GUIDE.md, benchmark/, .claude/agents, .claude/skills (TASK-345); AGENTS.md, README.md"
   - "a new parameter (-RunsOn, -NoVariable), another default of -Labels, an organization variable set by the script, a removal of the variable"
-  - "GitHub's apt repository for gh, more packages in root-prep, sudo rights for the runner user"
+  - "GitHub's apt repository for gh in the scripts (the fix hint sends a person there), more packages in root-prep, sudo rights for the runner user, a set-up that fails on an old gh"
+  - ".github/workflows/release-tag.yml and its --verify-tag (TASK-342 Amendment 2); a version check in the test workflow runner-check.yml (its gh step only prints the version)"
   - "any change of the three scripts beyond the hunks: no refactoring, no fix of anything else you notice (report it in the pull request)"
   - "a committed test of the scripts beyond the parse row of the selftest (see notes)"
 
@@ -300,4 +366,4 @@ limits:
   timeout_minutes: 40
 
 review: deep
-notes: "Design: the variable has one writer (Set-RunsOn in setup-runner.ps1) and one reader (the row runs-on variable in check-runner.ps1); the rule itself stays in the standard that TASK-342 wrote. Simplest design, no new abstraction: one PowerShell function of seven lines, two calls, ten lines in the check, two lines in the helper; no new parameter, no new file besides the fragment. Budget: about 90 changed lines: setup-runner.ps1 35, check-runner.ps1 16, the helper 4, the standard 16, REFERENCE.md 10, the fragment 5. Why review deep: the script now changes a setting of a repository on GitHub and installs one more package as root inside WSL; the reviewer checks the blob ids, that the variable is only ever set for the repository named by -Repo or -TestRepo and never for an organization, that an existing value is never overwritten, that no call can delete a variable, and that the registration token path of TASK-337 is untouched. Why no committed test: the scripts act on GitHub and WSL, which no test may touch; the committed guard is the selftest row that parses every tracked .ps1 in both shells, and the behaviour of the two new blocks was proven on these bytes by the planner (contract). The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. For the owner after the merge: run the set-up again for runner-check and for every project repository registered earlier; it skips what is done, installs gh, and sets the variable. check-runner.ps1 reports RUNNER NOT READY for a repository without the variable from now on, also where GitHub-hosted runners are switched off."
+notes: "Design: the variable has one writer (Set-RunsOn in setup-runner.ps1) and one reader (the row runs-on variable in check-runner.ps1); the rule itself stays in the standard that TASK-342 wrote. The gh minimum (2.21, release-tag's gh release create --verify-tag) is the standard's too; the helper checks it in one function, gh_problem, for root-prep (WARNING, the set-up goes on) and check (FAIL line), and check-runner.ps1 in one row, gh inside WSL (FAIL). Simplest design, no new abstraction: one PowerShell function of seven lines, two calls, ten lines in the check for the variable and seven for gh, one bash function of seven lines with two callers; no new parameter, no new file besides the fragment. Budget: about 105 changed lines: setup-runner.ps1 35, check-runner.ps1 23, the helper 13, the standard 18, REFERENCE.md 10, the fragment 5. Why review deep: the script now changes a setting of a repository on GitHub and installs one more package as root inside WSL; the reviewer checks the blob ids, that the variable is only ever set for the repository named by -Repo or -TestRepo and never for an organization, that an existing value is never overwritten, that no call can delete a variable, that gh never fails the set-up and no apt source is added, and that the registration token path of TASK-337 is untouched. Why no committed test: the scripts act on GitHub and WSL, which no test may touch; the committed guard is the selftest row that parses every tracked .ps1 in both shells plus <GH> for gh_problem, and the behaviour of the new blocks was proven on these bytes by the planner (contract). The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. For the owner after the merge: run the set-up again for runner-check and for every project repository registered earlier; it skips what is done, installs gh, and sets the variable. check-runner.ps1 reports RUNNER NOT READY for a repository without the variable from now on, also where GitHub-hosted runners are switched off, and for a distro whose gh is missing or older than 2.21 (Ubuntu 22.04's archive), until a person installs gh from GitHub's packages; benchmark/preflight-run.ps1 passes that on in its row self-hosted runner."
