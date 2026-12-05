@@ -1,0 +1,199 @@
+# Third task of the chain TASK-342, TASK-344, TASK-345 (runner label of all CI from the variable SDLC_RUNS_ON). TASK-342 changed the
+# workflows and wrote the rule into the standard, TASK-344 made the runner scripts set and check the variable. This
+# task carries the rule to the two readers that are left: the agents that write application CI (the devops-engineer
+# role, the walking skeleton of sdlc-implementation, the pipelines of sdlc-deployment) and the people who follow the
+# Polish guides (sdlc/GUIDE.md, benchmark/INSTRUKCJA.md). Text only. This repository has no Backlog board, so covers
+# stays empty. The branch does not exist yet: create it from origin/main after TASK-344 is merged.
+# The benchmark needs no code for the variable: its step 2a already runs setup-runner.ps1 -Repo for the test
+# repository and for every application repository, and since TASK-344 that command sets the variable; the benchmark
+# preflight calls check-runner.ps1, which fails without it. e2e.py is not changed.
+
+id: TASK-345
+title: "Guides and agent rules for the runner variable SDLC_RUNS_ON"
+covers: []
+role: developer
+depends_on: [TASK-342, TASK-344]
+branch: feature/TASK-345-runs-on-guides-agents
+base: main
+goal: The devops-engineer role, the implementation skill, the deployment skill require the runs-on line with SDLC_RUNS_ON in every workflow agents write; GUIDE.md plus INSTRUKCJA.md describe the variable.
+
+context:
+  - path: .claude/agents/devops-engineer.md
+    why: "the bullet Pin versions (line 18): the new bullet goes below it; front matter stays"
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    why: "section 2, Walking skeleton: the sentence about ci.yml (line 18)"
+    lines: 16-19
+  - path: .claude/skills/sdlc-deployment/SKILL.md
+    why: "step 4, Pipelines (line 15)"
+    lines: 14-20
+  - path: sdlc/GUIDE.md
+    why: "chapter 7.4 (lines 202 and 213); the row of the troubleshooting table is line 655, the hunk quotes it"
+    lines: 200-214
+  - path: benchmark/INSTRUKCJA.md
+    why: "the quick path (line 22), step 0 (line 42), step 2a (lines 121 and 130)"
+    lines: 14-131
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "the owner of the rule (section The variable SDLC_RUNS_ON) and of the list of tools on the runner, to which the new texts point; read only"
+
+change:
+  - path: .claude/agents/devops-engineer.md
+    action: modify
+    what: "hunk A: one new bullet below Pin versions"
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "hunk B: the runs-on line in the sentence about ci.yml of the walking skeleton"
+  - path: .claude/skills/sdlc-deployment/SKILL.md
+    action: modify
+    what: "hunk C: the runs-on line in step 4, Pipelines"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "hunks G: chapter 7.4 (two paragraphs) and the troubleshooting row about checks that do not start"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "hunks I: the quick path, step 0, step 2a (two paragraphs)"
+  - path: changes/unreleased/TASK-345-runs-on-guides-agents.md
+    action: create
+    what: "F: changelog fragment, type Changed, one bullet"
+
+contract: |
+  Rule placement (do not reopen)
+    - The rule and its reasons live in sdlc/standards/self-hosted-runner.md (TASK-342) and are kept by
+      sdlc/tools/tests/test_workflows.py. The role and the two skills get one sentence each that quotes the line and
+      points to the standard; they do not repeat the table, the commands, or the reasons.
+    - Agents never set the variable (the factory guard refuses gh variable set and delete); the role says so.
+    - The guides for people show the command a person runs and link to the standard. Polish, the style of each file.
+    - benchmark/e2e.py gets no option for the variable: setup-runner.ps1 -Repo (step 2a) sets it for the test
+      repository and for the application repository before run, the same way on both machines. Rejected: a
+      --runs-on option of run recorded in manifest.json (code, a selftest row, and a second place that sets the
+      variable, for a setting that belongs to the runner set-up).
+
+  Notation of the hunks: a line that starts with - is removed, a line that starts with + is added; that first
+  character and the four spaces of indentation are not part of the line. Every bullet, step, and paragraph of these
+  files is one line; keep it so. Line numbers are those of origin/main 70d77aa (TASK-342 and TASK-344 do not touch
+  these five files). Blob ids (git add, then git ls-files -s):
+      file                                           before                                     after
+      .claude/agents/devops-engineer.md              c1ddd7d4bcbad41830125d17e6907cadd5013d4f   b62e4619748f8964c1c288a1c3f41a969041abd5
+      .claude/skills/sdlc-implementation/SKILL.md    3e45170c42ff58bc010c8a5454d6d6635886f903   5c2d53e70beb053858a61294610161f43931beae
+      .claude/skills/sdlc-deployment/SKILL.md        836687bc0bd1d9aa9c4f4b0e4b22027231cb5889   8622f2840b4642df8da2f0fb8ebfcb11258b8e97
+      sdlc/GUIDE.md                                  ffc05b8103e3ebd6e429a39df6b928729b616a3c   58757f6cbf38a8bdd2e17da502364a0de502d4b0
+      benchmark/INSTRUKCJA.md                        dbd6eeb402bba9213e6a0e472c33b3b11b918797   a576618116fe7bdf2d624abd85d3d4eb8b93e5ea
+
+  A. .claude/agents/devops-engineer.md
+
+    @@ -18,0 +19 @@
+    +- Every Linux job of a workflow has `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`, never a literal `ubuntu-latest`: that variable moves all CI of a project to a self-hosted runner (`sdlc/standards/self-hosted-runner.md`; `python -m unittest sdlc/tools/tests/test_workflows.py` checks it). Bring the tools a job needs with a setup action or a container: a self-hosted runner has only what that standard lists. Setting the variable is a human action.
+
+  B. .claude/skills/sdlc-implementation/SKILL.md
+
+    @@ -18 +18 @@
+    -Repository layout from the ADR, all application parts starting and talking to each other with one trivial endpoint/screen, `docker-compose.yml` for infrastructure, `.env.example`, `run.sh` and `run.ps1` from [assets/run.sh](assets/run.sh) and [assets/run.ps1](assets/run.ps1) adapted to the stack (contract: `sdlc/standards/run-script.md`), test projects for every level, CI workflow `ci.yml` (on PRs to `main` and `release/**`: build, lint, tests, security scans) whose job names a human adds to the required checks (`flow.py set --add-check <job>`, then `github_setup.py apply`), and `./run.sh setup && ./run.sh test`. Developer README with quick start.
+    +Repository layout from the ADR, all application parts starting and talking to each other with one trivial endpoint/screen, `docker-compose.yml` for infrastructure, `.env.example`, `run.sh` and `run.ps1` from [assets/run.sh](assets/run.sh) and [assets/run.ps1](assets/run.ps1) adapted to the stack (contract: `sdlc/standards/run-script.md`), test projects for every level, CI workflow `ci.yml` (on PRs to `main` and `release/**`: build, lint, tests, security scans; every Linux job with `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`, `sdlc/standards/self-hosted-runner.md`) whose job names a human adds to the required checks (`flow.py set --add-check <job>`, then `github_setup.py apply`), and `./run.sh setup && ./run.sh test`. Developer README with quick start.
+
+  C. .claude/skills/sdlc-deployment/SKILL.md
+
+    @@ -15 +15 @@
+    -4. **Pipelines** in `.github/workflows/` (the factory's `sdlc-checks.yml`, `backport.yml`, and `release-tag.yml` already exist):
+    +4. **Pipelines** in `.github/workflows/` (the factory's `sdlc-checks.yml`, `backport.yml`, and `release-tag.yml` already exist; every Linux job has `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`, `sdlc/standards/self-hosted-runner.md`):
+
+  Then run python sdlc/tools/sync_adapters.py: it writes seven generated copies, which you commit with the three files:
+      .github/agents/devops-engineer.agent.md, .factory/droids/devops-engineer.md, .codex/agents/devops-engineer.toml,
+      .agents/skills/sdlc-implementation/SKILL.md, .agents/skills/sdlc-deployment/SKILL.md,
+      .factory/skills/sdlc-implementation/SKILL.md, .factory/skills/sdlc-deployment/SKILL.md
+  Never edit those seven by hand.
+
+  G. sdlc/GUIDE.md
+
+    @@ -202 +202 @@
+    -Workflowy fabryki i CI aplikacji mają `runs-on: ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), zadania przejmuje własny runner w WSL2 na komputerze z Windows, zarejestrowany z etykietą `ubuntu-latest`; plików workflowów nie zmieniasz. Wystarczą prawa admina repozytorium. Skrypty uruchamiasz sam, w PowerShellu, z katalogu repozytorium (agent ich nie uruchamia):
+    +Workflowy fabryki i CI aplikacji biorą etykietę runnera ze zmiennej `SDLC_RUNS_ON` (`runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`): bez zmiennej zadania biegną na runnerach GitHuba. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), zadania przejmuje własny runner w WSL2 na komputerze z Windows: `setup-runner.ps1 -Repo` rejestruje go i ustawia w repozytorium `SDLC_RUNS_ON=self-hosted`; plików workflowów nie zmieniasz. Wystarczą prawa admina repozytorium. Skrypty uruchamiasz sam, w PowerShellu, z katalogu repozytorium (agent ich nie uruchamia):
+    @@ -213 +213 @@
+    -Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<org>-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
+    +Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<org>-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Zmienną można też ustawić samemu, np. dla wszystkich prywatnych repozytoriów organizacji: `gh variable set SDLC_RUNS_ON --body self-hosted --org <org>`; `gh variable delete SDLC_RUNS_ON -R <org>/<repozytorium>` przywraca runnery GitHuba. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
+    @@ -655 +655 @@
+    -| Checki PR nie startują albo czekają w kolejce | limit GitHub Actions organizacji albo runnery GitHuba wyłączone: zarejestruj własny runner (rozdział 7.4); gdy już jest: `.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>`, a po restarcie komputera `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly` |
+    +| Checki PR nie startują albo czekają w kolejce | limit GitHub Actions organizacji albo runnery GitHuba wyłączone: zarejestruj własny runner (rozdział 7.4); gdy już jest: `.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>` (wiersz `runs-on variable` mówi, czy repozytorium ma zmienną `SDLC_RUNS_ON`), a po restarcie komputera `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly` |
+
+  I. benchmark/INSTRUKCJA.md
+
+    @@ -22 +22 @@
+    -5. Runnery (krok 2a): najpierw `runner-check` z zadaniem próbnym, potem repozytorium aplikacji. Gdy zadanie próbne trafi na runner GitHuba zamiast Twojego, zatrzymaj się: administrator organizacji musi wyłączyć runnery GitHuba.
+    +5. Runnery (krok 2a): najpierw `runner-check` z zadaniem próbnym, potem repozytorium aplikacji. Skrypt ustawia w obu repozytoriach zmienną `SDLC_RUNS_ON=self-hosted`, więc ich zadania nie trafiają na runnery GitHuba. Gdy zadanie próbne się nie powiedzie, zatrzymaj się i napraw to, co wskazuje linia `FAIL`.
+    @@ -42 +42 @@
+    -Wymagane checki biegną na runnerach z etykietą `ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), po kroku 2 zarejestruj własny runner dla każdego repozytorium aplikacji: krok 2a.
+    +Wymagane checki biegną na runnerach GitHuba (`ubuntu-latest`), dopóki repozytorium nie ma zmiennej `SDLC_RUNS_ON`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), po kroku 2 zarejestruj własny runner dla każdego repozytorium aplikacji: krok 2a.
+    @@ -121 +121 @@
+    -Checki `factory` i `secrets` oraz CI budowanej aplikacji mają `runs-on: ubuntu-latest`. Własny runner w WSL2 na tej maszynie (Windows), zarejestrowany z etykietą `ubuntu-latest`, przejmuje te zadania bez zmian w workflowach. Wystarczą prawa admina repozytorium. Każde repozytorium aplikacji dostaje własną instancję runnera; rejestracja nie tworzy gałęzi ani commitów, więc repozytorium zostaje puste.
+    +Checki `factory` i `secrets` oraz CI budowanej aplikacji biorą etykietę runnera ze zmiennej `SDLC_RUNS_ON` (`runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`). `setup-runner.ps1 -Repo` rejestruje własny runner w WSL2 na tej maszynie (Windows) i ustawia w repozytorium `SDLC_RUNS_ON=self-hosted`: od tej chwili zadania tego repozytorium biegną tylko na własnym runnerze, bez zmian w workflowach. Wystarczą prawa admina repozytorium. Każde repozytorium aplikacji dostaje własną instancję runnera; rejestracja i zmienna nie tworzą gałęzi ani commitów, więc repozytorium zostaje puste.
+    @@ -130 +130 @@
+    -Repozytorium `runner-check` i jego runner zakładasz raz na maszynę: zadanie próbne dowodzi, że cały łańcuch działa (ostatnia linia zaczyna się od `OK:` i kończy na `takes runs-on: ubuntu-latest jobs`). Ostatnią komendę powtarzasz dla każdego repozytorium aplikacji, także przy kolejnym powtórzeniu. Po restarcie komputera albo wylogowaniu: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly`. Skrypty uruchamiasz sam, nie przez agenta. Wymagania (WSL2 z dystrybucją Ubuntu i zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa: [sdlc/standards/self-hosted-runner.md](../sdlc/standards/self-hosted-runner.md).
+    +Repozytorium `runner-check` i jego runner zakładasz raz na maszynę: zadanie próbne dowodzi, że cały łańcuch działa (ostatnia linia zaczyna się od `OK:` i zawiera `takes the jobs of`). Ostatnią komendę powtarzasz dla każdego repozytorium aplikacji, także przy kolejnym powtórzeniu. Zmienną pokazuje `gh variable list -R <org>/teamboard-copilot` (wiersz `SDLC_RUNS_ON`, wartość `self-hosted`); jej brak zgłasza `preflight-run.ps1` w wierszu `runs-on variable`. Po restarcie komputera albo wylogowaniu: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly`. Skrypty uruchamiasz sam, nie przez agenta. Wymagania (WSL2 z dystrybucją Ubuntu i zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa: [sdlc/standards/self-hosted-runner.md](../sdlc/standards/self-hosted-runner.md).
+
+  F. changes/unreleased/TASK-345-runs-on-guides-agents.md
+    Create it with: python sdlc/tools/changelog.py new TASK-345 runs-on-guides-agents --type Changed
+    Then replace its bullet by this one line (it does not name benchmark/: the fragment goes into every project):
+    - Workflows that agents write: the `devops-engineer` role and the skills `sdlc-implementation` (walking skeleton) and `sdlc-deployment` (pipelines) require `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}` for every Linux job, so application CI follows the variable `SDLC_RUNS_ON` like the factory's own workflows. The guide for people (`sdlc/GUIDE.md`, 7.4 and the troubleshooting table) describes the variable (TASK-345).
+
+  Facts the texts state (checked in the code after TASK-344; do not change them)
+    - setup-runner.ps1 -Repo sets SDLC_RUNS_ON=self-hosted in that repository and keeps a value that is there.
+    - its last line after a green test job is: OK:   self-hosted runner '<name>' takes the jobs of <org>/<repo> (runner label from SDLC_RUNS_ON)
+    - check-runner.ps1 has the row runs-on variable; benchmark/preflight-run.ps1 prints the rows of check-runner.ps1.
+    - gh variable set ... --org <org> without --visibility reaches the private repositories of the organization.
+    - a variable creates no branch and no commit, so the application repository stays empty for run.
+
+  When reality differs
+    - a removed line of a hunk is not in the file: origin/main changed it; stop and report blocked with that line.
+    - a before id differs: another change touched the file; apply the hunk by its removed line, skip the id of
+      that file, and name it in the pull request.
+    - an after id differs although the before id matched: compare git diff with the hunk (a space, a missed
+      character) and correct the file.
+    - sync_adapters.py writes another number of files than seven, or --check fails after it: stop and report
+      blocked with its output.
+    - setup-runner.ps1 on origin/main has no Set-RunsOn: TASK-344 is not merged; stop and report blocked.
+
+steps:
+  - "Hunks A, B, C in the role file and the two skills; compare the three blob ids."
+  - "Run python sdlc/tools/sync_adapters.py (seven files written) and python sdlc/tools/sync_adapters.py --check."
+  - "Hunks G in sdlc/GUIDE.md and hunks I in benchmark/INSTRUKCJA.md; compare the two blob ids."
+  - "Fragment F: create it with changelog.py new and replace its bullet."
+  - "Commit as docs(ci): guides and agent rules for the runner variable [TASK-345], then run the acceptance commands through run_capture and read the result files it prints."
+  - "Push and open the pull request with that title; do not wait for CI."
+
+acceptance:
+  - run: "git ls-files -s .claude/agents/devops-engineer.md .claude/skills/sdlc-implementation/SKILL.md .claude/skills/sdlc-deployment/SKILL.md sdlc/GUIDE.md benchmark/INSTRUKCJA.md"
+    expect: "the five after ids of the contract"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -c SDLC_RUNS_ON -- .claude/agents/devops-engineer.md .github/agents/devops-engineer.agent.md .factory/droids/devops-engineer.md .codex/agents/devops-engineer.toml .claude/skills/sdlc-implementation/SKILL.md .agents/skills/sdlc-implementation/SKILL.md .factory/skills/sdlc-implementation/SKILL.md .claude/skills/sdlc-deployment/SKILL.md .agents/skills/sdlc-deployment/SKILL.md .factory/skills/sdlc-deployment/SKILL.md"
+    expect: "ten lines, each file with the count 1"
+  - run: "git grep -n -F 'runs-on: ubuntu-latest' -- sdlc/GUIDE.md sdlc/REFERENCE.md benchmark .claude .agents .factory .codex .github/agents"
+    expect: "no output, exit 1"
+  - run: "git grep -n -i bench -- .claude/agents/devops-engineer.md .claude/skills/sdlc-implementation/SKILL.md .claude/skills/sdlc-deployment/SKILL.md changes/unreleased/TASK-345-runs-on-guides-agents.md"
+    expect: "no output, exit 1 (generic files do not mention the benchmark)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-345 -- python -m unittest discover -s sdlc/tools/tests"
+    expect: "success true, 0 failures, 0 errors"
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-345 -- python benchmark/e2e.py selftest"
+    expect: "after the commit: success true, every row starts with ok"
+  - run: "python sdlc/tools/trace_check.py --require feature/TASK-345-runs-on-guides-agents"
+    expect: "prints traceability ok, exit 0"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-345-runs-on-guides-agents"
+    expect: "exit 0"
+  - run: "python sdlc/tools/git_lint.py title \"docs(ci): guides and agent rules for the runner variable [TASK-345]\""
+    expect: "prints title ok; the commit header is the same text"
+  - check: "front matter (name, description, tools, model, effort) of the role file and of the two skills is unchanged"
+  - check: "git diff --stat origin/main...HEAD shows the six files of change and the seven generated copies only (and spec files under tasks/, when they are not on main yet)"
+
+out_of_scope:
+  - "benchmark/e2e.py, benchmark/e2e.json, benchmark/preflight-run.ps1, benchmark/run-unattended.ps1, benchmark/README.md: no change (see Rule placement)"
+  - "sdlc/standards/, sdlc/REFERENCE.md, sdlc/actions-runner/, .github/workflows/, sdlc/tools/ (TASK-342 and TASK-344)"
+  - "other role files and skills, AGENTS.md, README.md, sdlc/standards/quality.md: the rule has one owner, the standard"
+  - "new sentences beyond the hunks, rewording of neighbouring text, front matter of agents and skills"
+  - "any call to GitHub and any command that names gh variable set or delete"
+
+limits:
+  max_changed_lines: 60
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 40
+
+review: quick
+notes: "Text only, literal hunks; a removed line that is not found means blocked, not a rewrite. One sentence per reader: the role file reaches every workflow the devops-engineer writes, the implementation skill the first ci.yml, the deployment skill build-release.yml and deploy-production.yml; all three point to the standard instead of repeating it. Budget: about 30 changed lines by hand (the role 1, the skills 4, GUIDE.md 6, INSTRUKCJA.md 8, the fragment 5) plus 12 in the seven generated copies; the limits exclude the generated copies. Prototyped by the planner on origin/main 70d77aa with TASK-342 and TASK-344 applied: the five files with these hunks have the after ids, sync_adapters.py wrote seven files and --check passed, the generated .codex/agents/devops-engineer.toml loads with tomllib, the SyncAdapters tests passed. The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. Review quick: no code, no credentials; the reviewer reads the Polish texts against the standard and checks that no sentence tells an agent to set the variable."

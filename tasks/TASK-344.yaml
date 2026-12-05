@@ -1,0 +1,303 @@
+# Second task of the chain TASK-342, TASK-344, TASK-345 (runner label of all CI from the variable SDLC_RUNS_ON). TASK-342 made the
+# workflows read the variable and documented it as a manual setting. This task makes the runner tooling use it:
+# setup-runner.ps1 sets the variable in the repository it registers a runner for and tests with the workflows' own
+# runs-on line, check-runner.ps1 reports a repository without the variable, and the WSL helper installs gh, which
+# release-tag.yml calls and a plain Ubuntu does not have. This repository has no Backlog board, so covers stays empty.
+# The branch does not exist yet: create it from origin/main after TASK-342 is merged (the hunks of the standard
+# are against the text TASK-342 leaves). Amended with TASK-342 after the review of pull request 57: the standard's
+# before and after blob ids are new, and hunks D have one more hunk (the sentence about gh in line 85).
+
+id: TASK-344
+title: "Runner set-up and check use the variable SDLC_RUNS_ON"
+covers: []
+role: developer
+depends_on: [TASK-342]
+branch: feature/TASK-344-runner-scripts-runs-on
+base: main
+goal: setup-runner.ps1 sets SDLC_RUNS_ON in the repository it registers a runner for, its test job uses the workflows' runs-on line, check-runner.ps1 fails without the variable, the helper installs gh.
+
+context:
+  - path: sdlc/actions-runner/setup-runner.ps1
+    why: "the header (1-13) and the three message functions (42-44): the first three hunks of S"
+    lines: 1-45
+  - path: sdlc/actions-runner/setup-runner.ps1
+    why: "the end of the status step (196), the test section with the workflow text (204-235) and its messages (252-260): the other seven hunks of S"
+    lines: 187-260
+  - path: sdlc/actions-runner/check-runner.ps1
+    why: "the header (3-4), the row runner label (54), the row of the test job (107): the three hunks of C; Row and the lookup of the runner (30-52) are reused as they are"
+    lines: 1-110
+  - path: sdlc/actions-runner/setup-runner-wsl.sh
+    why: "root-prep (10-24) and check (63-71): the two hunks of W"
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "Set-up (the paragraphs One run installs and An organization admin), Check the runner, Every new factory project, the section The variable SDLC_RUNS_ON that TASK-342 wrote, the heading After a reboot or sign-out: hunks D"
+  - path: sdlc/REFERENCE.md
+    why: "the sentence about secrets and variables (316) and the chapter about the runner scripts (318-330): hunks R"
+    lines: 312-331
+
+change:
+  - path: sdlc/actions-runner/setup-runner.ps1
+    action: modify
+    what: "hunks S: the function Set-RunsOn and its two calls, the runs-on line and a gh step in the test workflow, the header and four messages"
+  - path: sdlc/actions-runner/check-runner.ps1
+    action: modify
+    what: "hunks C: the row runs-on variable in place of runner label, the header, the message of the test job"
+  - path: sdlc/actions-runner/setup-runner-wsl.sh
+    action: modify
+    what: "hunks W: root-prep installs gh without failing the set-up, check lists gh"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "hunks D: the set-up sets the variable, the check reads it, the sentence about gh, the new section Tools on the runner"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "hunks R: the variable among secrets and variables, the runs-on line, the three rows of the script table"
+  - path: changes/unreleased/TASK-344-runner-scripts-runs-on.md
+    action: create
+    what: "F: changelog fragment, type Changed, one bullet"
+
+contract: |
+  Rules and where they live (do not reopen)
+    1. Who sets the variable: setup-runner.ps1, in one function, Set-RunsOn <org>/<repo>.
+         the repository has a value (gh api repos/<org>/<repo>/actions/variables/SDLC_RUNS_ON --jq .value, exit 0
+         and not empty)                    -> keep it, OK: SDLC_RUNS_ON=<value> is already set in <org>/<repo> (kept)
+         no value                          -> gh variable set SDLC_RUNS_ON --body self-hosted -R <org>/<repo>
+         that command fails                -> FAIL with the command, exit 1
+       Called for -Repo after the runner is online, and for -TestRepo of an organization runner after the test
+       repository exists. With -Repo the test repository is that repository (the script enforces it), so one call
+       covers both. An organization runner never sets an organization variable: it prints the two commands.
+       Why the script sets it and not a person: registering a runner for a repository has no other purpose than
+       running that repository's jobs on it, the step is forgotten otherwise, and hours of an unattended run are
+       lost when the jobs wait for a GitHub-hosted runner. Why self-hosted: every self-hosted runner has that label,
+       whatever -Labels says. Why a value is kept: a person may have named a label of their own. What self-hosted
+       reaches (every self-hosted runner that serves the repository, organization runners included) and when to
+       name a label that only one machine carries is in the standard's Security list (TASK-342); the script keeps
+       such a value and does not decide it.
+    2. What the test job proves: the workflow that setup-runner.ps1 pushes has the runs-on line of the factory's
+       workflows, so the job reaches this runner through the variable, as every job of the project will.
+    3. What the check reports: check-runner.ps1, one row, runs-on variable, in place of runner label.
+         value = the repository's SDLC_RUNS_ON; when that call fails, the value of SDLC_RUNS_ON among the
+                 organization variables shared with the repository (lines NAME<tab>VALUE); else empty
+         empty                                        -> FAIL  SDLC_RUNS_ON is not set for <org>/<repo>, ... <command>
+         value is a label of the runner (any case)    -> OK    SDLC_RUNS_ON=<value>, runner labels: <labels>
+         otherwise                                    -> FAIL  SDLC_RUNS_ON=<value> is not a label of this runner (...)
+       FAIL and not WARN without the variable: the jobs then ask for ubuntu-latest, which GitHub-hosted runners take
+       wherever they are on, and the script cannot read whether they are on. Setting the variable is harmless where
+       they are off. The label ubuntu-latest itself is no longer checked.
+    4. gh in the distro comes from Ubuntu's own archive (apt-get install gh), in a command of its own that does not
+       stop the set-up when the package is missing. Rejected: GitHub's apt repository (a key and a source list
+       written as root for one tool). release-tag.yml calls gh api, gh release create --verify-tag, and
+       gh workflow run; the factory's other jobs need only git, curl, tar, bash, and the setup actions.
+    5. No new parameter. -Labels keeps its default ubuntu-latest: registered runners keep working, and a repository
+       without the variable still reaches the runner where GitHub-hosted runners are switched off.
+    6. No jq filter and no native argument with double quotes inside: Windows PowerShell 5.1 drops them. The
+       organization variables are filtered in PowerShell (-like), not in jq.
+
+  Notation of the hunks: a line that starts with - is removed, a line that starts with + is added; that first
+  character and the four spaces of indentation are not part of the line. Line numbers are those of origin/main
+  after TASK-342 (the three scripts are unchanged since 70d77aa). Blob ids (git add, then git ls-files -s; LF in
+  the index):
+      file                   before                                     after
+      setup-runner.ps1       a2acb19e980253ce8dc3385d36e6eee9a9ae76ee   c6d0962a291deee1eb027a3aa06354c6f98d8e7c
+      check-runner.ps1       abd5dbea8cd3b5cb8f4245460b8af16ed5c8a79a   4cae00624350c3f7c29282892d2cfd8ed20a26d4
+      setup-runner-wsl.sh    f5a39e92d5b6a53cca3646dcd35fd9cbcac31ec0   bae030d98475ae488fcf66faa0c85de3b89bce02
+      self-hosted-runner.md  1c79673674915ed06a9841756f83db225319a6d1   c5256452d0821d7c9ff90266f14d2a17a18cc697
+      REFERENCE.md           831dd292dd48585dde663ee8152a6caa1d745ef0   1dd0d7d1013ddb689c1b9be6c7a56d5e3d2c9d17
+
+  S. sdlc/actions-runner/setup-runner.ps1, ten hunks: the header, the description, Set-RunsOn, its call for -Repo,
+     its call for the test repository of an organization runner, runs-on of the test workflow, the gh step of the
+     test workflow, three hunks of messages
+
+    @@ -4,2 +4,2 @@
+    -  registers it for one repository (-Repo) or for the whole organization with the label ubuntu-latest, keeps WSL
+    -  alive, and checks it with a test workflow. A person runs it, never an agent.
+    +  registers it for one repository (-Repo) or for the whole organization, points the repository's workflows at it
+    +  (variable SDLC_RUNS_ON), keeps WSL alive, and checks it with a test workflow. A person runs it, never an agent.
+    @@ -8,2 +8,3 @@
+    -  The factory's workflows use `runs-on: ubuntu-latest`. A Linux runner with that label takes those jobs, so CI runs
+    -  without GitHub-hosted runners or minutes. Needs: WSL2 with the distro installed and a normal user in it, gh signed
+    +  The factory's workflows take the runner label from the variable SDLC_RUNS_ON (not set: ubuntu-latest). With -Repo
+    +  the script sets SDLC_RUNS_ON=self-hosted in that repository unless it has a value, so its jobs run on self-hosted
+    +  runners and never on a GitHub-hosted one. Needs: WSL2 with the distro installed and a normal user in it, gh signed
+    @@ -45,0 +47,9 @@
+    +function Set-RunsOn([string]$FullName) {
+    +    # the workflows read vars.SDLC_RUNS_ON as their runner label; a value that is already there is a person's choice
+    +    $now = (& gh api "repos/$FullName/actions/variables/SDLC_RUNS_ON" --jq .value 2>$null | Out-String).Trim()
+    +    if ($LASTEXITCODE -eq 0 -and $now) { Ok "SDLC_RUNS_ON=$now is already set in $FullName (kept)"; return }
+    +    & gh variable set SDLC_RUNS_ON --body self-hosted -R $FullName *> $null
+    +    if ($LASTEXITCODE -ne 0) { Fail "cannot set the variable SDLC_RUNS_ON in ${FullName}: gh variable set SDLC_RUNS_ON --body self-hosted -R $FullName" }
+    +    Ok "SDLC_RUNS_ON=self-hosted set in ${FullName}: its workflows run on self-hosted runners only"
+    +}
+    +
+    @@ -197,0 +208,4 @@
+    +Step 'runner label of the workflows (variable SDLC_RUNS_ON)'
+    +if ($Repo) { Set-RunsOn "$Org/$Repo" }
+    +else { Write-Host "   an organization runner sets no variable; set it yourself. All private repositories: gh variable set SDLC_RUNS_ON --body self-hosted --org $Org   One repository: gh variable set SDLC_RUNS_ON --body self-hosted -R $Org/<repo>" -ForegroundColor Yellow }
+    +
+    @@ -210,0 +225 @@
+    +if (-not $Repo) { Set-RunsOn "$Org/$TestRepo" }  # with -Repo the test repository is that repository and has the variable
+    @@ -221 +236 @@
+    -    runs-on: ubuntu-latest
+    +    runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
+    @@ -234,0 +250,2 @@
+    +      - name: gh (release-tag.yml and deployment workflows call it)
+    +        run: gh --version || echo "WARNING gh not installed"
+    @@ -252 +269 @@
+    -if (-not $run -or $run[0].status -ne 'completed') { Fail 'the test run did not finish in 10 minutes; is the runner busy, or did the job go to a GitHub-hosted runner queue?' }
+    +if (-not $run -or $run[0].status -ne 'completed') { Fail "the test run did not finish in 10 minutes: no runner with the label of SDLC_RUNS_ON took the job; is '$RunnerName' busy or offline? (gh variable list -R $Org/$TestRepo)" }
+    @@ -257,2 +274,2 @@
+    -& gh run view $runId -R "$Org/$TestRepo" --log 2>$null | Select-String -Pattern 'Linux |Python 3|v22|WARNING|ok$|^\S+\s+\S+\s+\d+\.\d+' | Select-Object -Last 12 | ForEach-Object { Write-Host "   $_" }
+    -if ($jobRunner -ne $RunnerName) { Fail "the job ran on '$jobRunner', not on '$RunnerName': GitHub-hosted runners took it; an organization admin must disable them, or the workflows need runs-on: self-hosted" }
+    +& gh run view $runId -R "$Org/$TestRepo" --log 2>$null | Select-String -Pattern 'Linux |Python 3|v22|gh version|WARNING|ok$|^\S+\s+\S+\s+\d+\.\d+' | Select-Object -Last 12 | ForEach-Object { Write-Host "   $_" }
+    +if ($jobRunner -ne $RunnerName) { Fail "the job ran on '$jobRunner', not on '$RunnerName': another runner serves $Org/$TestRepo, or the run did not get the variable SDLC_RUNS_ON (gh variable list -R $Org/$TestRepo)" }
+    @@ -260 +277 @@
+    -Ok "self-hosted runner '$RunnerName' takes runs-on: ubuntu-latest jobs"
+    +Ok "self-hosted runner '$RunnerName' takes the jobs of $Org/$TestRepo (runner label from SDLC_RUNS_ON)"
+
+  C. sdlc/actions-runner/check-runner.ps1, three hunks: the header, the row, the message of the test job
+
+    @@ -4 +4,2 @@
+    -  its organization, online, labelled ubuntu-latest, WSL kept alive, service running, docker reachable, test job green.
+    +  its organization, online, named by the variable SDLC_RUNS_ON of the repository, WSL kept alive, service running,
+    +  docker reachable, test job green.
+    @@ -54 +55,10 @@
+    -    if ($labels -contains 'ubuntu-latest') { Row OK 'runner label' ($labels -join ',') } else { Row FAIL 'runner label' "no ubuntu-latest in $($labels -join ',')" }
+    +    # the label the repository's workflows ask for: its own variable SDLC_RUNS_ON, else the one its organization shares
+    +    $runsOn = (& gh api "repos/$full/actions/variables/SDLC_RUNS_ON" --jq .value 2>$null | Out-String).Trim()
+    +    if ($LASTEXITCODE -ne 0) {
+    +        $shared = @(& gh api --paginate "repos/$full/actions/organization-variables?per_page=100" --jq '.variables[] | [.name, .value] | @tsv' 2>$null) -like "SDLC_RUNS_ON`t*"
+    +        $runsOn = if ($shared) { ("$($shared[0])" -split "`t")[1] } else { '' }
+    +    }
+    +    $setIt = "gh variable set SDLC_RUNS_ON --body self-hosted -R $full"
+    +    if (-not $runsOn) { Row FAIL 'runs-on variable' "SDLC_RUNS_ON is not set for ${full}, so its jobs ask for ubuntu-latest and GitHub-hosted runners take them: $setIt" }
+    +    elseif ($labels -contains $runsOn) { Row OK 'runs-on variable' "SDLC_RUNS_ON=$runsOn, runner labels: $($labels -join ',')" }
+    +    else { Row FAIL 'runs-on variable' "SDLC_RUNS_ON=$runsOn is not a label of this runner ($($labels -join ',')): $setIt" }
+    @@ -107 +117 @@
+    -            elseif ($on -ne $RunnerName) { Row FAIL 'test job on the runner' "ran on '$on' (GitHub-hosted): an organization admin must disable them, or the workflows need runs-on: self-hosted" }
+    +            elseif ($on -ne $RunnerName) { Row FAIL 'test job on the runner' "ran on '$on', not on this runner: run setup-runner.ps1 with -TestRepo $TestRepo again (it sets SDLC_RUNS_ON there and pushes the current test workflow)" }
+
+  W. sdlc/actions-runner/setup-runner-wsl.sh, two hunks: root-prep, check
+
+    @@ -14,0 +15,2 @@
+    +    # gh from Ubuntu's own archive: release-tag.yml and deployment workflows call it; the set-up goes on without it
+    +    apt-get install -y -qq gh >/dev/null || echo "WARNING: the package gh was not installed; workflows that call gh fail on this runner"
+    @@ -64 +66 @@
+    -    for t in git curl tar python3 jq; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+    +    for t in git curl tar python3 jq gh; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+
+  D. sdlc/standards/self-hosted-runner.md (every paragraph is one line; keep it so)
+
+    @@ -39 +39 @@
+    -One run installs packages and switches systemd on in the distro (restarting the distro once when systemd was off), downloads the current runner release into the runner folder, registers the runner as `<computer name>-wsl` (`-RunnerName`) with the label `ubuntu-latest` (`-Labels`), installs and starts its systemd service, starts the WSL keep-alive, and waits until GitHub shows the runner online. With `-TestRepo` it then pushes `.github/workflows/runner-check.yml` to that repository and fails unless the job succeeds on this runner.
+    +One run installs packages and switches systemd on in the distro (restarting the distro once when systemd was off), downloads the current runner release into the runner folder, registers the runner as `<computer name>-wsl` (`-RunnerName`) with the label `ubuntu-latest` (`-Labels`), installs and starts its systemd service, starts the WSL keep-alive, and waits until GitHub shows the runner online. With `-Repo` it then sets `SDLC_RUNS_ON=self-hosted` in that repository; a value the variable already has stays. With `-TestRepo` it then pushes `.github/workflows/runner-check.yml`, whose job has the `runs-on` line of the factory's workflows, to that repository and fails unless the job succeeds on this runner.
+    @@ -43 +43 @@
+    -An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else: the script reads the group before and after the update and warns when any other setting differs. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
+    +An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). It sets `SDLC_RUNS_ON` in that test repository only; for the organization or for single repositories set the variable by hand (section The variable `SDLC_RUNS_ON`). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else: the script reads the group before and after the update and warns when any other setting differs. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
+    @@ -51 +51 @@
+    -Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+    +Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries the label that `SDLC_RUNS_ON` of the repository names (`FAIL` with the command that sets the variable when it is not set), is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+    @@ -55 +55 @@
+    -Create the project repository, run step 2 for it, and set `SDLC_RUNS_ON` for it (next section) before the first pull request. Every Linux job of every workflow the project adds keeps the `runs-on` line of the next section. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when the label its `runs-on` asks for is among them.
+    +Create the project repository, then run step 2 for it before the first pull request: it registers the runner and sets `SDLC_RUNS_ON` in the repository. Every Linux job of every workflow the project adds keeps the `runs-on` line of the next section. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when the label its `runs-on` asks for is among them.
+    @@ -73 +73 @@
+    -A person sets and removes the variable; the factory guard refuses these commands to agents:
+    +`setup-runner.ps1 -Repo` sets the variable in the repository it registers the runner for. By hand, a person sets and removes it; the factory guard refuses these commands to agents:
+    @@ -85 +85 @@
+    -- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`, which the set-up installs in the runner's distro (section Tools on the runner).
+    @@ -88,0 +89,4 @@
+    +## Tools on the runner
+    +
+    +The set-up installs `git`, `curl`, `tar`, `jq`, `unzip`, `python3`, and `gh` (the version in Ubuntu's archive) in the distro; Docker comes from Docker Desktop. That is far less than a GitHub-hosted runner has. Language toolchains come from setup actions (`actions/setup-python`, `actions/setup-node`), which download into the runner's tool cache; the factory's own workflows need nothing else. A workflow of the project brings every other tool with a setup action or a container: `sudo` asks for a password on the runner, so a job cannot install packages. The tool cache, the pip and npm caches, and Docker images stay between jobs.
+    +
+
+  R. sdlc/REFERENCE.md (Polish, the style of the file)
+
+    @@ -316 +316 @@
+    -Sekrety i zmienne: `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_ID` (zmienna). Release app jest opcjonalna w repozytorium osobistym (profil solo), ale wymagana w repozytorium organizacji, jeśli tagi `v*` ma tworzyć workflow wydania.
+    +Sekrety i zmienne: `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_ID` (zmienna), `SDLC_RUNS_ON` (zmienna: etykieta runnera wszystkich zadań, opis niżej). Release app jest opcjonalna w repozytorium osobistym (profil solo), ale wymagana w repozytorium organizacji, jeśli tagi `v*` ma tworzyć workflow wydania.
+    @@ -320 +320 @@
+    -Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykietą przejmuje ich zadania bez zmian w plikach. Standard: [standards/self-hosted-runner.md](standards/self-hosted-runner.md). Skrypty PowerShell (5.1 i 7) dla Windows z WSL2. Host GitHuba: `-GhHost`, potem zmienna `GH_HOST`, potem `github.com`.
+    +Wszystkie workflowy mają `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`: bez zmiennej `SDLC_RUNS_ON` zadania biegną na runnerach GitHuba, a z `SDLC_RUNS_ON=self-hosted` (zmienna repozytorium albo organizacji) na własnym runnerze, bez zmian w plikach. Zmienną ustawia i usuwa człowiek: `gh variable set SDLC_RUNS_ON --body self-hosted -R <org>/<repo>`, `gh variable delete SDLC_RUNS_ON -R <org>/<repo>`. Tej linii w każdym workflowie pilnuje test `sdlc/tools/tests/test_workflows.py`. Standard: [standards/self-hosted-runner.md](standards/self-hosted-runner.md). Skrypty PowerShell (5.1 i 7) dla Windows z WSL2. Host GitHuba: `-GhHost`, potem zmienna `GH_HOST`, potem `github.com`.
+    @@ -324,2 +324,2 @@
+    -| `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<org>-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
+    -| `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner-<org>`). `-FixGroup` ustawia w grupie Default dostęp dla wszystkich repozytoriów; dostępu dla repozytoriów publicznych nie zmienia. |
+    +| `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<org>-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest`, ustawia w repozytorium zmienną `SDLC_RUNS_ON=self-hosted` (istniejącej wartości nie zmienia) i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
+    +| `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner-<org>`); zmienną `SDLC_RUNS_ON` ustawia tylko w `-TestRepo`, dla organizacji albo jej repozytoriów ustawiasz ją sam. `-FixGroup` ustawia w grupie Default dostęp dla wszystkich repozytoriów; dostępu dla repozytoriów publicznych nie zmienia. |
+    @@ -327 +327 @@
+    -| `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, etykieta, grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
+    +| `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, zmienna `SDLC_RUNS_ON` (ustawiona i równa etykiecie runnera), grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
+
+  F. changes/unreleased/TASK-344-runner-scripts-runs-on.md
+    Create it with: python sdlc/tools/changelog.py new TASK-344 runner-scripts-runs-on --type Changed
+    Then replace its bullet by this one line:
+    - Self-hosted Actions runner: `setup-runner.ps1 -Repo` sets the variable `SDLC_RUNS_ON=self-hosted` in the repository it registers the runner for (a value that is already there stays), its test job has the `runs-on` line of the factory's workflows, and the set-up installs `gh` in the WSL distro. `check-runner.ps1` has the row `runs-on variable` in place of `runner label`: `FAIL` when the repository has no `SDLC_RUNS_ON` or the runner does not carry that label. Run the set-up once more for repositories registered earlier (TASK-344).
+
+  Planner's proof on origin/main 70d77aa, without GitHub and without WSL
+    - the two scripts with these bytes parse in pwsh 7.6 and Windows PowerShell 5.1 and are ASCII; the helper passes
+      bash -n.
+    - Set-RunsOn and the block of the row (second hunk of C) were loaded from the edited files and run in both shells against a stand-in gh
+      (a function that answers by argument pattern and sets $LASTEXITCODE): 9 of 9 in each shell.
+          Set-RunsOn: a value that is there is kept (one call, no update); a missing variable is set (second call is
+          variable set SDLC_RUNS_ON --body self-hosted -R o/r); a refused update ends in FAIL with the command.
+          The row: repository variable self-hosted -> OK; value linux against the label Linux -> OK; no repository
+          variable and the organization lines OTHER<tab>x, SDLC_RUNS_ON<tab>self-hosted -> OK; the organization line
+          SDLC_RUNS_ON_OLD<tab>self-hosted alone -> FAIL not set; nothing anywhere -> FAIL not set; value gpu -> FAIL
+          not a label.
+  Not provable here (no test may call GitHub or start WSL): that gh variable set works with the default gh scope
+  repo, the two REST paths (repos/<org>/<repo>/actions/variables/SDLC_RUNS_ON and
+  repos/<org>/<repo>/actions/organization-variables), apt-get install gh on the distro, and the test job itself.
+  The proof is the owner's next run of setup-runner.ps1 -Repo runner-check -TestRepo runner-check.
+
+  When reality differs
+    - a removed line of a hunk is not in the file: origin/main changed it; stop and report blocked with that line.
+    - a blob id differs: compare git diff with the hunks (a space, a missed line) and correct the file; when every
+      hunk is in as written and the id still differs, keep the file and name the id in the pull request.
+    - the before id of the standard differs: TASK-342 was merged with another text; apply the hunks by their removed
+      lines, skip that id, and name it in the pull request.
+    - no Windows PowerShell, no PowerShell at all: the selftest row says which shells parsed; name the missing one
+      in the pull request.
+
+steps:
+  - "setup-runner.ps1: hunks S (ten). check-runner.ps1: hunks C. setup-runner-wsl.sh: hunks W; run bash -n on it."
+  - "git add the three scripts and compare their blob ids with the contract."
+  - "self-hosted-runner.md: hunks D. REFERENCE.md: hunks R. Compare their blob ids."
+  - "Fragment F: create it with changelog.py new and replace its bullet."
+  - "Commit as feat(ci): runner set-up and check use SDLC_RUNS_ON [TASK-344], then run the acceptance commands through run_capture and read the result files it prints."
+  - "Push and open the pull request with that title; name in it the shells that parsed the scripts and what only a run on the owner's machine proves (contract); do not wait for CI."
+
+acceptance:
+  - run: "git ls-files -s sdlc/actions-runner sdlc/standards/self-hosted-runner.md sdlc/REFERENCE.md"
+    expect: "the five after ids of the contract"
+  - run: "bash -n sdlc/actions-runner/setup-runner-wsl.sh"
+    expect: "no output, exit 0"
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-344 -- python benchmark/e2e.py selftest"
+    expect: "after the commit: success true, every row starts with ok, among them PowerShell scripts are ASCII and parse (pwsh, powershell)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-344 -- python -m unittest discover -s sdlc/tools/tests"
+    expect: "success true, 0 failures, 0 errors"
+  - run: "git grep -n -F ubuntu-latest -- sdlc/actions-runner"
+    expect: "four lines: the default of -Labels and the runs-on line of the test workflow in setup-runner.ps1, the description line that says not set means ubuntu-latest, and the FAIL text of the row runs-on variable in check-runner.ps1"
+  - run: "git grep -n -i bench -- sdlc/actions-runner sdlc/standards/self-hosted-runner.md"
+    expect: "no output, exit 1 (generic files do not mention the benchmark)"
+  - run: "python sdlc/tools/trace_check.py --require feature/TASK-344-runner-scripts-runs-on"
+    expect: "prints traceability ok, exit 0"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-344-runner-scripts-runs-on"
+    expect: "exit 0"
+  - run: "python sdlc/tools/git_lint.py title \"feat(ci): runner set-up and check use SDLC_RUNS_ON [TASK-344]\""
+    expect: "prints title ok; the commit header is the same text"
+  - check: "git diff --stat origin/main...HEAD shows the six files of change only (and spec files under tasks/, when they are not on main yet)"
+
+out_of_scope:
+  - "running setup-runner.ps1 or check-runner.ps1, starting wsl.exe, any call to GitHub, and any command that names gh variable set or delete (the guard refuses it to agents; the scripts are for a person)"
+  - "the workflows and sdlc/tools/tests/test_workflows.py (TASK-342); sdlc/GUIDE.md, benchmark/, .claude/agents, .claude/skills (TASK-345); AGENTS.md, README.md"
+  - "a new parameter (-RunsOn, -NoVariable), another default of -Labels, an organization variable set by the script, a removal of the variable"
+  - "GitHub's apt repository for gh, more packages in root-prep, sudo rights for the runner user"
+  - "any change of the three scripts beyond the hunks: no refactoring, no fix of anything else you notice (report it in the pull request)"
+  - "a committed test of the scripts beyond the parse row of the selftest (see notes)"
+
+limits:
+  max_changed_lines: 120
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 40
+
+review: deep
+notes: "Design: the variable has one writer (Set-RunsOn in setup-runner.ps1) and one reader (the row runs-on variable in check-runner.ps1); the rule itself stays in the standard that TASK-342 wrote. Simplest design, no new abstraction: one PowerShell function of seven lines, two calls, ten lines in the check, two lines in the helper; no new parameter, no new file besides the fragment. Budget: about 90 changed lines: setup-runner.ps1 35, check-runner.ps1 16, the helper 4, the standard 16, REFERENCE.md 10, the fragment 5. Why review deep: the script now changes a setting of a repository on GitHub and installs one more package as root inside WSL; the reviewer checks the blob ids, that the variable is only ever set for the repository named by -Repo or -TestRepo and never for an organization, that an existing value is never overwritten, that no call can delete a variable, and that the registration token path of TASK-337 is untouched. Why no committed test: the scripts act on GitHub and WSL, which no test may touch; the committed guard is the selftest row that parses every tracked .ps1 in both shells, and the behaviour of the two new blocks was proven on these bytes by the planner (contract). The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. For the owner after the merge: run the set-up again for runner-check and for every project repository registered earlier; it skips what is done, installs gh, and sets the variable. check-runner.ps1 reports RUNNER NOT READY for a repository without the variable from now on, also where GitHub-hosted runners are switched off."
