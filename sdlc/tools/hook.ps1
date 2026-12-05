@@ -17,7 +17,9 @@ foreach ($candidate in @(@('python3'), @('python'), @('py', '-3'))) {
         if ($LASTEXITCODE -eq 0) { $py = $candidate; break }
     }
 }
-$payload = [Console]::In.ReadToEnd()
+# The payload is UTF-8. [Console]::In would decode it with the console input code page (852 on Polish Windows)
+# and re-code every non-ASCII character; setting [Console]::InputEncoding instead leaves the console in 65001.
+$payload = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false)).ReadToEnd()
 $scripts = @{ guard = 'guard_command.py'; events = 'events.py'; stop = 'stop_check.py'; prompt = 'human_input.py'; usage = 'usage.py' }
 if (-not $scripts.ContainsKey($Kind)) { [Console]::Error.WriteLine("hook.ps1: unknown hook '$Kind'"); exit 0 }
 if (-not $py) {
