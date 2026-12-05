@@ -5,6 +5,7 @@ the repository root from their own location.
 """
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import shutil
@@ -560,6 +561,127 @@ class GuardTests(ToolTestCase):
             self.assertEqual(p.returncode, 2, p.stderr)
             self.assertIn("Python 3.11+ not found", p.stderr)
 
+    def copilot_guard(self, stdin: str, platform: str | None = "copilot") -> subprocess.CompletedProcess:
+        """guard_command.py as the hook of a platform (None: SDLC_PLATFORM is not set); the root comes from the payload."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SDLC_PLATFORM", "CLAUDE_PROJECT_DIR", "FACTORY_PROJECT_DIR")}
+        if platform is not None:
+            env["SDLC_PLATFORM"] = platform
+        return subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / "guard_command.py")],
+                              input=stdin, cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8",
+                              timeout=120)
+
+    def copilot_call(self, tool: str, **args: str) -> str:
+        return json.dumps({"toolName": tool, "toolArgs": json.dumps(args), "cwd": str(self.root)})
+
+    def test_copilot_gets_the_refusal_as_a_decision_on_stdout(self) -> None:
+        tag = self.copilot_call("powershell", command="git tag v9.9.9-x")
+        p = self.copilot_guard(tag)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        decision = json.loads(p.stdout)  # one JSON document, or this raises
+        self.assertEqual(sorted(decision), ["permissionDecision", "permissionDecisionReason"])
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertTrue(decision["permissionDecisionReason"].startswith("Blocked by factory guard: release tags v*"),
+                        p.stdout)
+        self.assertEqual(decision["permissionDecisionReason"], p.stderr.strip())
+        self.assertEqual(p.stdout.count("\n"), 1)
+        for platform in (None, "", "claude-code", "codex", "factory", "Copilot", "github-copilot"):
+            p = self.copilot_guard(tag, platform)
+            self.assertEqual((p.returncode, p.stdout), (2, ""), platform)
+            self.assertIn("Blocked by factory guard: release tags v*", p.stderr)
+        p = self.copilot_guard(self.copilot_call("powershell", command="git status"))
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+        p = self.copilot_guard("not json")
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(json.loads(p.stdout), {"permissionDecision": "deny", "permissionDecisionReason":
+                                                "Blocked by factory guard: unreadable hook payload."})
+        self.assertEqual(self.copilot_guard("not json", None).stdout, "")
+        p = self.copilot_guard(self.copilot_call("create", path=str(self.root / ".sdlc" / "usage" / "\u65e5\u672c.json")))
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertTrue(p.stdout.isascii(), p.stdout)
+        self.assertIn(".sdlc/usage/\u65e5\u672c.json is not edited directly",
+                      json.loads(p.stdout)["permissionDecisionReason"])
+
+    def test_guard_reads_a_payload_with_a_byte_order_mark(self) -> None:
+        """Windows PowerShell 5.1 pipes the payload with a leading UTF-8 byte order mark when the console code page is
+        65001: the guard decides as for the same bytes without it, and reads UTF-8 whatever the locale is."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SDLC_PLATFORM", "CLAUDE_PROJECT_DIR", "FACTORY_PROJECT_DIR", "PYTHONUTF8")}
+
+        def guard(data: bytes, platform: str = "copilot") -> tuple[int, bytes, bytes]:
+            p = subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / "guard_command.py")],
+                               input=data, cwd=self.root, env={**env, "SDLC_PLATFORM": platform},
+                               capture_output=True, timeout=120)
+            return p.returncode, p.stdout, p.stderr
+
+        def reason(out: bytes) -> str:
+            return json.loads(out)["permissionDecisionReason"]
+
+        bom = codecs.BOM_UTF8
+        code, out, err = guard(bom + self.copilot_call("powershell", command="git tag v9.9.9-x").encode())
+        self.assertEqual(code, 2, err)
+        self.assertTrue(reason(out).startswith("Blocked by factory guard: release tags v*"), out)
+        self.assertEqual(guard(bom + self.copilot_call("powershell", command="git status").encode()), (0, b"", b""))
+        claude = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git tag v9.9.9-x"}}).encode()
+        code, out, err = guard(bom + claude, "claude-code")
+        self.assertEqual((code, out), (2, b""), err)
+        self.assertIn(b"Blocked by factory guard: release tags v*", err)
+        name = "za\u017c\u00f3\u0142\u0107.json"
+        raw = json.dumps({"toolName": "create", "toolArgs": {"path": str(self.root / ".sdlc" / "usage" / name)},
+                          "cwd": str(self.root)}, ensure_ascii=False).encode("utf-8")
+        for data in (raw, bom + raw):  # the characters themselves, not escapes, and no PYTHONUTF8
+            code, out, err = guard(data)
+            self.assertEqual(code, 2, err)
+            self.assertIn(f".sdlc/usage/{name} is not edited directly", reason(out))
+        for data in (b"", bom, bom + b"not json", bom + bom + b"{}", b"{}" + bom, b"\xff\xfe{}"):
+            code, out, err = guard(data)
+            self.assertEqual((code, reason(out)), (2, "Blocked by factory guard: unreadable hook payload."), data)
+            self.assertNotIn(b"Traceback", err, data)
+
+    def test_hook_wrappers_hand_copilot_the_decision(self) -> None:
+        """hook.sh and hook.ps1 pass the guard's stdout decision on and print their own when they refuse themselves."""
+        tools = self.root / "sdlc" / "tools"
+        wrappers: dict = {}
+        if sh := shutil.which("sh"):
+            wrappers["hook.sh"] = [sh, str(tools / "hook.sh")]
+        for ps in (shutil.which("pwsh"), shutil.which("powershell")):
+            if ps and os.name == "nt":
+                wrappers[f"hook.ps1 in {Path(ps).stem}"] = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                                            str(tools / "hook.ps1")]
+        if not wrappers:
+            self.skipTest("no sh and no PowerShell on this machine")
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("SDLC_PLATFORM", "CLAUDE_PROJECT_DIR", "FACTORY_PROJECT_DIR")}
+        no_python = {**base, "PATH": str(self.root / "empty")}
+        tag = self.copilot_call("powershell", command="git tag v9.9.9-x")
+
+        def run(cmd: list, env: dict, platform: str = "copilot", kind: str = "guard", stdin: str = tag) -> tuple:
+            p = subprocess.run([*cmd, kind], input=stdin, cwd=self.root, env={**env, "SDLC_PLATFORM": platform},
+                               capture_output=True, text=True, encoding="utf-8", timeout=120)
+            return p.returncode, p.stdout, p.stderr
+
+        def decision(why: str) -> dict:
+            return {"permissionDecision": "deny", "permissionDecisionReason": f"Blocked by factory guard: {why}"}
+
+        missing = "Python 3.11+ not found, so the command cannot be checked."
+        for name, cmd in wrappers.items():
+            code, out, err = run(cmd, base)
+            self.assertEqual(code, 2, f"{name}: {err}")
+            self.assertTrue(json.loads(out)["permissionDecisionReason"].startswith(
+                "Blocked by factory guard: release tags v*"), f"{name}: {out}")
+            self.assertEqual(run(cmd, base, "codex")[:2], (2, ""), name)
+            self.assertEqual(run(cmd, base, stdin=self.copilot_call("powershell", command="git status"))[:2], (0, ""), name)
+            code, out, err = run(cmd, no_python)
+            self.assertEqual((code, json.loads(out)), (2, decision(missing)), f"{name}: {err}")
+            self.assertIn(missing, err, name)
+            self.assertEqual(run(cmd, no_python, "codex")[:2], (2, ""), name)
+            self.assertEqual(run(cmd, no_python, kind="events", stdin="{}")[:2], (0, ""), name)
+        (tools / "guard_command.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+        for name, cmd in wrappers.items():
+            code, out, err = run(cmd, base)
+            self.assertEqual((code, json.loads(out)), (2, decision("the guard failed (exit 3).")), f"{name}: {err}")
+            self.assertEqual(run(cmd, base, "codex")[:2], (2, ""), name)
+
 
 class StopHookTests(ToolTestCase):
     def stop(self, **payload: object) -> str:
@@ -767,7 +889,7 @@ class HumanInputBudgetTests(unittest.TestCase):
 
     def test_recorded_decisions_skip_the_intent_check(self) -> None:
         import human_input
-        stdin = io.StringIO(json.dumps({"prompt": "Q-004: A\n" + self.LONG}))
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps({"prompt": "Q-004: A\n" + self.LONG}).encode()))
         out = io.StringIO()
         env = {k: v for k, v in os.environ.items() if k not in ("SDLC_INTENT_CHILD", "SDLC_RUNNER_TASK")}
         with mock.patch.object(human_input, "record", return_value=["recorded answer to Q-004"]), \
@@ -779,10 +901,46 @@ class HumanInputBudgetTests(unittest.TestCase):
         self.assertIn("recorded answer to Q-004", out.getvalue())
         with mock.patch.object(human_input, "record", return_value=[]), \
                 mock.patch.object(human_input, "intent_check", return_value="") as check, \
-                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"prompt": self.LONG}))), \
+                mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"prompt": self.LONG}).encode()))), \
                 mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()):
             human_input.main()
         check.assert_called_once()
+
+
+class HookPayloadTests(ToolTestCase):
+    """Windows PowerShell 5.1 pipes a hook's payload with a leading UTF-8 byte order mark when the console code page
+    is 65001: the scripts hook.ps1 starts read it like the same payload without the mark."""
+
+    def hook(self, tool: str, *args: str, payload: dict, env: dict | None = None) -> str:
+        p = subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / tool), *args],
+                           input=codecs.BOM_UTF8 + json.dumps(payload).encode(), cwd=self.root, env=env,
+                           capture_output=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.decode("utf-8", "replace")
+
+    def test_events_hook_records_the_event(self) -> None:
+        self.hook("events.py", "hook", payload={"hook_event_name": "SubagentStart", "session_id": "abc123",
+                                                "agent_id": "a1", "agent_type": "developer"})
+        events = [json.loads(line) for line in self.run_tool("events.py", "tail")[1].splitlines()]
+        self.assertEqual([(e["type"], e["agent"]) for e in events], [("subagent.start", "a1")])
+
+    def test_stop_hook_blocks_on_open_tasks(self) -> None:
+        self.init()
+        self.run_tool("state.py", "set-phase", "requirements")
+        self.task(1, "To Do", ["phase:requirements"])
+        self.assertEqual(json.loads(self.hook("stop_check.py", payload={}))["decision"], "block")
+        self.assertEqual(self.hook("stop_check.py", payload={"stop_hook_active": True}), "")
+
+    def test_prompt_hook_records_the_decision(self) -> None:
+        self.init()
+        self.run_tool("state.py", "set-phase", "ux")
+        env = {k: v for k, v in os.environ.items() if k not in ("SDLC_INTENT_CHILD", "SDLC_RUNNER_TASK")}
+        self.assertIn("recorded G1 approved", self.hook("human_input.py", payload={"prompt": "G1 approved"}, env=env))
+
+    def test_usage_hook_records_the_limit(self) -> None:
+        self.hook("usage.py", "hook", payload={"hook_event_name": "StopFailure", "error": "rate_limit",
+                                               "session_id": "s1"})
+        self.assertIn("usage.limit", self.run_tool("events.py", "tail")[1])
 
 
 class PathsTests(ToolTestCase):
@@ -938,6 +1096,60 @@ class SyncAdaptersTests(ToolTestCase):
         (self.root / "sdlc" / "tools" / "hook.ps1").unlink()
         for shell in shells:  # hook.ps1 did not run: never 0, the guard fails closed
             self.assertEqual(run(shell, "git tag v9.9.9-x").returncode, 1, shell)
+
+    def test_copilot_powershell_hook_prints_the_guard_reason_on_stdout(self) -> None:
+        shells = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+        if not shells:
+            self.skipTest("no PowerShell (pwsh, powershell) on this machine")
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        copilot = json.loads((self.root / ".github" / "hooks" / "sdlc.json").read_text(encoding="utf-8"))
+        hook = copilot["hooks"]["PreToolUse"][0]
+        env = {**os.environ, **hook["env"]}  # what Copilot adds to the environment of the hook
+
+        def run(shell: str, typed: str) -> subprocess.CompletedProcess:
+            payload = json.dumps({"toolName": "powershell", "toolArgs": json.dumps({"command": typed})})
+            return subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", hook["powershell"]],
+                                  input=payload, cwd=self.root, env=env, capture_output=True, text=True,
+                                  encoding="utf-8", timeout=120)
+
+        for shell in shells:
+            p = run(shell, "git tag v9.9.9-x")
+            self.assertEqual(p.returncode, 2, f"{shell}: {p.stderr}")
+            decision = json.loads(p.stdout)  # one JSON document without a byte order mark, or this raises
+            self.assertEqual(decision["permissionDecision"], "deny", shell)
+            self.assertTrue(decision["permissionDecisionReason"].startswith(
+                "Blocked by factory guard: release tags v*"), f"{shell}: {p.stdout}")
+            p = run(shell, "git status")
+            self.assertEqual((p.returncode, p.stdout), (0, ""), f"{shell}: {p.stderr}")
+
+    def test_copilot_powershell_hook_reads_the_payload_in_a_utf8_console(self) -> None:
+        """In a console with code page 65001 Windows PowerShell 5.1 puts a UTF-8 byte order mark before the payload it
+        pipes to Python: the guard still decides on the payload. The code page is set in a hidden console of the
+        test's own (CREATE_NO_WINDOW), so the console the tests run in keeps its code page."""
+        shells = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+        if os.name != "nt" or not shells:
+            self.skipTest("needs Windows with PowerShell (pwsh, powershell)")
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        copilot = json.loads((self.root / ".github" / "hooks" / "sdlc.json").read_text(encoding="utf-8"))
+        hook = copilot["hooks"]["PreToolUse"][0]
+        env = {**os.environ, **hook["env"]}
+
+        def run(shell: str, typed: str) -> tuple[int, str]:
+            payload = json.dumps({"toolName": "powershell", "toolArgs": json.dumps({"command": typed})})
+            p = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                                "chcp 65001 >$null; " + hook["powershell"]],
+                               input=payload, cwd=self.root, env=env, capture_output=True, text=True,
+                               encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
+            return p.returncode, p.stdout
+
+        for shell in shells:
+            code, out = run(shell, "git tag v9.9.9-x")
+            self.assertEqual(code, 2, shell)
+            self.assertTrue(json.loads(out)["permissionDecisionReason"].startswith(
+                "Blocked by factory guard: release tags v*"), f"{shell}: {out}")
+            self.assertEqual(run(shell, "git status"), (0, ""), shell)
 
     def test_agents_cannot_spawn_agents(self) -> None:
         for agent in (self.root / ".claude" / "agents").glob("*.md"):

@@ -9,7 +9,8 @@ Claude Code PreToolUse hook (via sdlc/tools/hook.sh guard). Reads the hook paylo
 Manual test:  guard_command.py "<command>"
 Scoped write: guard_command.py --only-write <prefix>...  (frontmatter hook of a subagent that may
               write only some documents, e.g. the security-auditor)
-Exit 2 blocks the action and explains why on stderr.
+Exit 2 blocks the action and explains why on stderr; under SDLC_PLATFORM=copilot the reason also goes to stdout as
+GitHub Copilot's decision JSON (refuse).
 
 This is defense in depth. The real controls are the GitHub rulesets and environments set up by
 sdlc/tools/github_setup.py: nothing reaches main, release/*, a v* tag, or production without them.
@@ -712,6 +713,17 @@ def evaluate(payload: dict, only_write: list[str] | None) -> str | None:
     return None
 
 
+def refuse(message: str) -> None:
+    """Refuse the tool call and end the process: the reason on stderr and exit 2, which Claude Code, Codex, and
+    Factory Droid read. GitHub Copilot shows the agent only the decision a preToolUse hook prints on stdout, so under
+    SDLC_PLATFORM=copilot (set by .github/hooks/sdlc.json) the same reason also goes there, as one JSON object.
+    json.dumps keeps it ASCII, so no console code page can break it."""
+    print(message, file=sys.stderr)
+    if os.environ.get("SDLC_PLATFORM") == "copilot":
+        print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": message}))
+    sys.exit(2)
+
+
 def main() -> None:
     argv = sys.argv[1:]
     only_write = None
@@ -721,15 +733,15 @@ def main() -> None:
         reason = check_command(" ".join(argv))
     else:
         try:
-            payload = json.load(sys.stdin)
+            # The payload is UTF-8 whatever the locale is; utf-8-sig drops the byte order mark that Windows PowerShell
+            # 5.1 puts first when the console code page is 65001. Bytes that are not UTF-8 are a ValueError as well.
+            payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         except ValueError:
-            print("Blocked by factory guard: unreadable hook payload.", file=sys.stderr)
-            sys.exit(2)
+            refuse("Blocked by factory guard: unreadable hook payload.")
         reason = evaluate(payload if isinstance(payload, dict) else {}, only_write)
     if reason:
-        print(f"Blocked by factory guard: {reason}. If this is required, add a Q-### entry to "
-              ".sdlc/decisions-pending.md and continue with work that does not depend on it.", file=sys.stderr)
-        sys.exit(2)
+        refuse(f"Blocked by factory guard: {reason}. If this is required, add a Q-### entry to "
+               ".sdlc/decisions-pending.md and continue with work that does not depend on it.")
     sys.exit(0)
 
 

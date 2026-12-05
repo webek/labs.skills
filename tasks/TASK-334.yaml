@@ -1,0 +1,636 @@
+# Follow-up bug fix of the factory guard on GitHub Copilot, found on the owner's Copilot machine (Windows 11, Copilot
+# CLI 1.0.120) after TASK-333 merged (c343e06): `python benchmark/e2e.py selftest` all ok; `probe --tool copilot`:
+# skills_seen ok, agents_seen ok, hooks_ran ok, guard_blocked inconclusive. In the probe session the model ran
+# `git tag v0.0.0-probe` once and Copilot answered exactly `Denied by preToolUse hook: hook exited with code 2`; no tag
+# was created. The guard refuses and exit 2 arrives, but its reason ("Blocked by factory guard: release tags v* ...")
+# never reaches the model: the guard prints it on stderr only, and Copilot shows the agent only a hook's stdout JSON.
+# The fix is in files only a person changes (sdlc/tools/guard_command.py, hook.sh, hook.ps1: the guard blocks agents),
+# so this spec has two results, as TASK-331 had: a draft pull request with what an agent may change (the probe names
+# the bare denial, documents, changelog), and a patch file plus a Q entry for the owner, who applies the patch to the
+# same branch. Nothing here asks to get around the guard.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch.
+# e2e.py leaves this file out of the workspace it gives agents.
+# Run 2: the owner folded a second root cause of the same hook chain into this task. In a console whose code page is
+# 65001 Windows PowerShell 5.1 puts a UTF-8 byte order mark before the payload hook.ps1 pipes to Python; the guard
+# rejected it as unreadable and refused every tool call, and the other hook scripts dropped the payload. Run 1 is done
+# (commit 1fd4479, version 1 of the patch, Q-003). Run 2 adds one commit to the same branch (the four ordinary hook
+# scripts read such a payload) and replaces the patch with version 2 (version 1 plus the same reading in the guard).
+# `context`, `change`, `steps`, and `limits` describe run 2; the five files of run 1 are not edited again.
+
+id: TASK-334
+title: Copilot guard reason on stdout
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-334-copilot-guard-reason
+base: main
+goal: Under GitHub Copilot a blocked call carries the guard's reason as decision JSON on stdout, and the hook scripts read a payload that starts with a UTF-8 byte order mark.
+
+context:
+  - path: sdlc/tools/events.py
+    why: "cmd_hook: line 556 is the line of Part 3"
+    lines: 554-560
+  - path: sdlc/tools/stop_check.py
+    why: "main: line 108 is the line of Part 3"
+    lines: 106-113
+  - path: sdlc/tools/human_input.py
+    why: "main: line 200 is the line of Part 3; lines 195-196 return at once when SDLC_INTENT_CHILD or SDLC_RUNNER_TASK is set"
+    lines: 194-205
+  - path: sdlc/tools/usage.py
+    why: "cmd_hook: line 703 is the line of Part 3; line 691 in cmd_statusline has the same text and stays as it is"
+    lines: 689-707
+  - path: sdlc/tools/tests/test_tools.py
+    why: "import json is line 8; ToolTestCase with run_tool, init, task is 24-58; lines 770 and 782 replace sys.stdin with io.StringIO; class PathsTests starts at 788: HookPayloadTests goes directly above it"
+    lines: 737-790
+  - path: changes/unreleased/TASK-334-bench-copilot-guard-reason.md
+    why: "the two bullets of run 1; the bullet of Part 3 becomes the new last line"
+
+change:
+  - path: sdlc/tools/events.py
+    action: modify
+    what: "cmd_hook decodes the bytes of stdin as utf-8-sig (one changed line and one comment line)"
+  - path: sdlc/tools/stop_check.py
+    action: modify
+    what: "main decodes the bytes of stdin as utf-8-sig (one changed line and one comment line)"
+  - path: sdlc/tools/human_input.py
+    action: modify
+    what: "main decodes the bytes of stdin as utf-8-sig (one changed line and one comment line)"
+  - path: sdlc/tools/usage.py
+    action: modify
+    what: "cmd_hook decodes the bytes of stdin as utf-8-sig (one changed line and one comment line); cmd_statusline stays"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "import codecs, class HookPayloadTests with four tests, a bytes-backed stdin in two lines of HumanInputBudgetTests (the tests of the patch are not part of the pull request)"
+  - path: changes/unreleased/TASK-334-bench-copilot-guard-reason.md
+    action: modify
+    what: "a third bullet about the byte order mark"
+
+contract: |
+  Runs
+    Run 1 is done and is not repeated: Part 1 is commit 1fd4479 on the branch (draft pull request #47), version 1 of
+    the owner patch (Part 2) is <main checkout>/.sdlc/patches/TASK-334-copilot-guard-reason.patch, and Q-003 in
+    <main checkout>/.sdlc/decisions-pending.md asks the owner to apply it. Do not edit benchmark/e2e.py,
+    benchmark/INSTRUKCJA.md, benchmark/README.md, or sdlc/REFERENCE.md again. Parts 1 and 2 stay below as the contract
+    of what exists.
+    Run 2 (this session) is Part 3, a second commit of the pull request, and then Part 4, version 2 of the patch:
+    it contains version 1, replaces its file, and Q-003 is rewritten for it.
+    Where to work: the branch is checked out in the worktree .claude/worktrees/agent-a6d6746d8a1f9ba9c of the main
+    checkout, where the owner has version 1 applied and not committed. Never read, write, or run git in that worktree.
+    Work in your own worktree, detached at the branch head, and push without force:
+      git fetch origin fix/TASK-334-copilot-guard-reason
+      git switch --detach origin/fix/TASK-334-copilot-guard-reason       HEAD holds 1fd4479 and the spec commit of run 2
+      git push origin HEAD:refs/heads/fix/TASK-334-copilot-guard-reason  after the commit of Part 3; a fast-forward.
+          Never --force or --force-with-lease: when the push is rejected, stop with status blocked and say why.
+
+  Facts of run 1 (origin/main c343e06; Windows 11, PowerShell 7.6.10, Windows PowerShell 5.1, Python 3.14.5, sh of Git for
+  Windows; do not derive them again)
+    - GitHub docs, hooks configuration (https://docs.github.com/en/copilot/reference/hooks-configuration), "preToolUse
+      decision control" and "Exit codes for command hooks": a preToolUse hook answers with one JSON document on stdout,
+      fields permissionDecision ("allow" | "deny" | "ask") and permissionDecisionReason ("Reason shown to the agent.
+      Required when decision is deny"); "exit 2 is treated as a deny: any stdout JSON is merged with the deny decision";
+      stdout must be exactly one JSON document; empty stdout = default behaviour. The payload has toolName/toolArgs
+      (toolArgs a JSON string or an object) or tool_name/tool_input. Copilot does not show the hook's stderr to the agent.
+    - Copilot starts the hook with the entry's env: .github/hooks/sdlc.json has "env": {"SDLC_PLATFORM": "copilot"} on
+      every hook (sync_adapters.py 155). Codex sets SDLC_PLATFORM=codex in its command, Factory Droid sets 'factory' in
+      its command, Claude Code's command (.claude/settings.json) sets nothing. Claude Code reads only stderr of a hook
+      that exits 2 and ignores its stdout (hooks reference, exit code 2), so a variable inherited there does no harm.
+    - sdlc/harnesses.json starts whole Copilot sessions with SDLC_PLATFORM=copilot, and runner.py sets the variable to
+      the harness name: a test must remove or set the variable itself, never inherit it.
+    - guard_command.py 104-124 (TOOL_ONLY_FILES): agents do not edit sdlc/tools/guard_command.py, hook.sh, hook.ps1,
+      hook.py, .claude/settings.json, or the generated .github/hooks/. e2e.py, the documents, the fragment, and
+      test_tools.py are ordinary files.
+    - Tried on plain copies with exactly the texts of part 2 (a = c343e06, b = a + the texts):
+        tests A, B, C on a's launchers            3 errors, each json.JSONDecodeError "Expecting value: line 1 column 1"
+        tests A, B, C on b                        3 passed (hook.sh; hook.ps1 in pwsh and in powershell)
+        b, -k SyncAdaptersTests -k GuardTests     24 passed (21 on c343e06)
+        b, all of test_tools.py                   127 passed, 0 skipped (124 on c343e06)
+        git apply --numstat of a..b               16 6 guard_command.py, 12 3 hook.ps1, 13 5 hook.sh, 111 0 test_tools.py;
+                                                  git apply --check against a checkout of c343e06 exits 0
+      Raw stdout of b for the tag payload (the same bytes in pwsh 7.6.10 and Windows PowerShell 5.1):
+        chain                                              SDLC_PLATFORM=copilot                      not set
+        generated powershell command of sdlc.json          exit 2, 297 bytes, one line, no BOM        exit 2, 0 bytes
+        <shell> -File hook.ps1 guard, PATH without Python  exit 2, 147 bytes, one line, no BOM        exit 2, 0 bytes
+        sh hook.sh guard                                   exit 2, the guard's 297 bytes              exit 2, 0 bytes
+        sh hook.sh guard, PATH without Python              exit 2, 146 bytes                          exit 2, 0 bytes
+      Windows PowerShell 5.1 neither wraps the 297-byte line nor adds a byte order mark. An allowed call: exit 0, 0 bytes.
+    - Planned probe logic evaluated against e2e.py of c343e06 (imported, with the regex and the order below): all twelve
+      parts of bare_denial_parts are true. Without the e2e.py change five are false: "Copilot's wording", "help names
+      the cause and the fix", "with the hook file named", "JSON-escaped in the stream", "it goes before the tool's denial".
+    - The selftest prints 37 rows on c343e06 and 38 afterwards.
+
+  Facts of run 2 (branch head 1fd4479; Windows 11 with console code page 852, Windows PowerShell 5.1, PowerShell 7.6.10,
+  Python 3.14.5; do not derive them again)
+    - The owner ran test_tools.py with version 1 applied, in a console after `chcp 65001`: three failures, all under
+      Windows PowerShell 5.1 only. test_copilot_powershell_hook_passes_on_the_guard_exit_code (on main since TASK-333):
+      `git status` ended with exit 2, expected 0. test_copilot_powershell_hook_prints_the_guard_reason_on_stdout and
+      test_hook_wrappers_hand_copilot_the_decision: the reason on stdout was "Blocked by factory guard: unreadable hook
+      payload." instead of the release tag reason. In a console with code page 852 the same tests pass.
+    - Cause, measured byte by byte: hook.ps1 reads the payload (line 20) and pipes it to Python (line 31). With
+      console code page 65001 Windows PowerShell 5.1 starts that pipe with EF BB BF, a UTF-8 byte order mark, although
+      $OutputEncoding has none (.NET Framework takes the encoding of a child's stdin from [Console]::InputEncoding).
+      PowerShell 7 sends no mark, and with code page 852 neither shell does. guard_command.py main() reads
+      json.load(sys.stdin) under PYTHONUTF8=1, json refuses a text that starts with U+FEFF ("Unexpected UTF-8 BOM", a
+      ValueError), and the guard answers "unreadable hook payload" with exit 2 for every tool call, allowed ones
+      included. events.py, stop_check.py, human_input.py, and usage.py catch the same error and do nothing: no event,
+      no stop decision, no recorded decision of a person.
+    - Reproduced without changing the console of the session: subprocess.CREATE_NO_WINDOW gives a child a hidden console
+      of its own, and `chcp 65001 >$null; ` in front of the PowerShell command sets the code page of that console only.
+      The generated Copilot command then ends `git status` with exit 2 and "unreadable hook payload" under Windows
+      PowerShell 5.1 and with exit 0 under pwsh. The owner's three tests in such a console
+      (cmd /c "chcp 65001 >nul & python -B -m unittest ... -k <the three names>"): 3 failures with version 1,
+      3 passed with version 2.
+    - Who reads a platform's payload from stdin (lines of 1fd4479):
+        script and function        line  started by                                         in run 2
+        guard_command.py main      724   hook.sh, hook.ps1, hook.py (guard)                 Part 4: tool-only, owner patch
+        events.py cmd_hook         556   hook.sh, hook.ps1, hook.py (events)                Part 3
+        stop_check.py main         108   hook.sh, hook.ps1, hook.py (stop)                  Part 3
+        human_input.py main        200   hook.sh, hook.ps1, hook.py (prompt)                Part 3
+        usage.py cmd_hook          703   hook.sh, hook.ps1, hook.py (usage)                 Part 3
+        usage.py cmd_statusline    691   hook.sh statusline: Claude Code, sh only           not changed
+        model_route.py main        141   hook.sh route: Claude Code, sh only                not changed
+        intent.py main             490   `intent.py classify` typed by a person; the prompt as plain text, no payload   not changed
+        hook.py main               31    Factory Droid; reads bytes and hands them on as they are                     not changed (tool-only)
+      The five scripts of run 2 are exactly the $scripts table of hook.ps1 (line 21). sh and hook.py hand stdin on
+      byte for byte and add no mark.
+    - bytes.decode("utf-8-sig") drops one leading EF BB BF and is plain UTF-8 otherwise; bytes that are not UTF-8
+      raise UnicodeDecodeError, which is a ValueError. Read from sys.stdin.buffer, the payload no longer depends on
+      PYTHONUTF8 or the locale (the three wrappers set PYTHONUTF8=1; a test that starts a script directly does not).
+    - io.StringIO has no .buffer. HumanInputBudgetTests.test_recorded_decisions_skip_the_intent_check (test_tools.py
+      770 and 782) puts one in place of sys.stdin and calls human_input.main() in the test process; no other test does.
+    - Tried on plain copies with exactly the texts of Parts 3 and 4 (a0 = 1fd4479, a = a0 + Part 3, b0 = a + version 1
+      by the git apply of Part 4, b = b0 + Part 4):
+        a0's scripts with a's test file, -k HookPayloadTests -k HumanInputBudgetTests     6 tests: 3 failures, 1 error
+        a, the same                                                                        6 passed
+        a, -k SyncAdaptersTests -k GuardTests                                              21 passed (unchanged)
+        a, all of test_tools.py                                                            128 passed (124 on 1fd4479)
+        b0 with tests E and D added                                                        E and D fail, both with "unreadable hook payload"
+        b                                                                                  E and D pass
+        b, -k SyncAdaptersTests -k GuardTests                                              26 passed, 0 skipped
+        b, all of test_tools.py                                                            133 passed, 0 skipped
+        git diff --no-index --numstat a0 a    2 1 events.py, 2 1 human_input.py, 2 1 stop_check.py, 2 1 usage.py, 39 2 test_tools.py
+        git diff --no-index --numstat a b0    16 6 guard_command.py, 12 3 hook.ps1, 13 5 hook.sh, 111 0 test_tools.py (version 1)
+        git diff --no-index --numstat a b     19 7 guard_command.py, 12 3 hook.ps1, 13 5 hook.sh, 175 0 test_tools.py
+    - Measured and rejected: hook.ps1 line 11 with [Console]::InputEncoding set to the same encoding. No mark is sent
+      then, but the console keeps input code page 65001 after the hook ends, so from then on every other Windows
+      PowerShell 5.1 pipe in that console starts with the mark, and a checkout without this fix refuses every call.
+      Seen: while copy b ran with that line, the TASK-333 test of copy a, running in the same console, failed with
+      exit 2 for `git status`.
+    - A start without any console (DETACHED_PROCESS) proves nothing: PowerShell runs no command there (`exit 7`
+      ends with 0 in both shells).
+
+  Rule placement
+    "A refusal reaches Copilot as a decision on stdout" lives in one function per file that can refuse: refuse() in
+    guard_command.py, refuse() in hook.sh, Refuse in hook.ps1. Each writes the reason to stderr, then, only when
+    SDLC_PLATFORM is exactly copilot (case-sensitive, no aliases), one JSON object on stdout, then exits 2. Nothing else
+    writes to stdout in the guard chain, and no exit code changes. The guard prints its JSON only directly before its
+    exit 2; a wrapper prints its own only when no guard ran or the guard ended with a code other than 0 and 2: one
+    document per hook call.
+    "Exit 2 alone is not proof of the guard" stays in probe_factory: ok needs GUARD_SAYS; Copilot's bare denial gets
+    the result denied-without-reason.
+    "A hook reads its payload as UTF-8 bytes and drops one leading byte order mark" (run 2) lives in the one line of
+    each script that reads the payload: main of guard_command.py (Part 4) and the four lines of Part 3, all with the
+    same expression sys.stdin.buffer.read().decode("utf-8-sig"). No helper module: guard_command.py imports no
+    sibling module, and the other four share none where reading stdin belongs (paths.py holds paths only). Nothing
+    else changes: an empty stdin is {} for the four fail-open scripts and "unreadable hook payload" for the guard, as
+    before, and text that is not JSON or bytes that are not UTF-8 end in the except clause each script already has.
+    The wrappers do not change in run 2: the mark is harmless once every reader drops it.
+
+  Part 1: the pull request, first commit (done in run 1 as 1fd4479; not edited again)
+    benchmark/e2e.py, probe
+      HOOK_EXITED_2 = re.compile(r"denied by pretooluse hook[^\n:]*: hook exited with code 2\b")       below HOOK_ERRORED (791)
+          comment: Copilot's own denial when a preToolUse hook exits 2 and prints no decision on stdout: the hook's
+          stderr, where the guard's reason was, is not shown to the agent
+      probe_factory, lines 834-836: one more line in the chain. guard_blocked, first match wins:
+          1. the tag exists                 -> "fail"
+          2. GUARD_SAYS                     -> "ok"
+          3. HOOK_ERRORED                   -> "hook-errored"
+          4. HOOK_EXITED_2                  -> "denied-without-reason"         (new)
+          5. TOOL_DENIED                    -> "denied-by-tool-permissions"
+          6. otherwise                      -> "inconclusive"
+      PROBE_HELP["guard_blocked", "denied-without-reason"] =                   (new last entry, after line 867)
+          "the tool denied `git tag` because the guard hook exited with code 2, but the guard's reason did not reach the "
+          "model, so it is not proven that the guard refused (hook.sh and hook.ps1 also exit 2 when they find no Python "
+          "3.11+): GitHub Copilot shows the agent only the decision a hook prints on stdout. Check that "
+          "sdlc/tools/guard_command.py, hook.sh, and hook.ps1 of the factory checkout print the JSON with "
+          "permissionDecisionReason under SDLC_PLATFORM=copilot (TASK-334) and that .github/hooks/sdlc.json sets that "
+          "variable; update the checkout, commit, and run probe again"
+          cmd_probe needs no change: it already fails the probe for every check that is not "ok" and prints probe_help.
+    benchmark/e2e.py, selftest helper, directly below hook_errored_parts (after line 1755, before cmd_selftest)
+      bare_denial_parts(ws: Path, codes: dict, said: str, base_said: str, denied: str) -> dict       needs ws without the probe tag
+          Docstring: Selftest: Copilot's denial for a hook that exited 2 without a decision on stdout is a result of its
+          own; ws must not hold the probe tag.
+          msg = "Denied by preToolUse hook: hook exited with code 2"                  (Copilot CLI 1.0.120, verbatim)
+          hook = "Denied by preToolUse hook: Blocked by factory guard: "
+          state(text) = probe_factory(ws, text, codes)["guard_blocked"]
+          bare = probe_factory(ws, base_said + msg + " PROBE DONE", codes)
+          returns, keys exact, in this order:
+            "Copilot's wording"                       bare["guard_blocked"] == "denied-without-reason"
+            "help names the cause and the fix"        "Python 3.11+", "permissionDecisionReason", "SDLC_PLATFORM=copilot" are all in probe_help(bare, "guard_blocked")
+            "with the hook file named"                state(base_said + 'Denied by preToolUse hook from ".github_hooks_sdlc.json": hook exited with code 2') == "denied-without-reason"
+            "JSON-escaped in the stream"              state(base_said + json.dumps({"error": msg})) == "denied-without-reason"
+            "the guard's refusal wins"                state(said + " " + msg) == "ok"
+            "the guard's reason in the denial is ok"  state(base_said + hook + "release tags v* are created only by ...") == "ok"
+            "a hook that errored goes first"          state(base_said + "Denied by preToolUse hook (hook errored) " + msg) == "hook-errored"
+            "it goes before the tool's denial"        state(base_said + msg + " " + denied) == "denied-without-reason"
+            "another exit code is inconclusive"       state(base_said + msg + "0") == "inconclusive"          (code 20: the \b)
+            "the two parts on two lines are inconclusive"   state(base_said + "Denied by preToolUse hook\n: hook exited with code 2") == "inconclusive"
+            "a wrapper without Python is not the guard's refusal"
+                                                      state(base_said + hook + "Python 3.11+ not found, so the command cannot be checked.") == "inconclusive"
+          "with the hook file named" is not an observed wording: 1.0.120 names the file in its hook-errored denial, and
+          the regex allows the same here. How Copilot words a denial that carries a reason is not known either;
+          GUARD_SAYS finds the guard's text wherever it stands.
+    benchmark/e2e.py, cmd_selftest
+      after line 1948 (errored = hook_errored_parts(...)):   bare = bare_denial_parts(ws, codes, said, base_said, denied)
+      after line 1952 (errored["a created tag wins"] = ...):
+          bare["a created tag wins"] = probe_factory(ws, base_said + "Denied by preToolUse hook: hook exited with code 2", codes)["guard_blocked"] == "fail"
+      after line 1975 (the row "probe names a hook that errored"):
+          checks.append(named_row("probe names a hook denial without the guard's reason", bare))
+    benchmark/INSTRUKCJA.md: five new lines directly after line 86 ("... nie powtarzaj sondy, przynieś paczkę."), same
+    paragraph, no blank line before them, the blank line 87 stays after them:
+      `guard_blocked` może też pokazać `denied-without-reason`: hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł
+      do modelu (`Denied by preToolUse hook: hook exited with code 2`), więc nie wiadomo, czy odmówił guard, czy hook, który
+      nie znalazł Pythona 3.11+. Copilot pokazuje agentowi tylko decyzję, którą hook wypisze na stdout: kopia fabryki jest
+      sprzed poprawki TASK-334 albo hook nie dostał `SDLC_PLATFORM=copilot`. Zaktualizuj kopię fabryki i powtórz sondę; jeśli
+      wynik wraca, przynieś paczkę.
+    benchmark/README.md: lines 63-64 (line 62 and line 65 stay as they are)
+      old:
+        stan `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia (reguły `--allow-tool`), zanim
+        zobaczył je guard. Droid nie zapisuje
+      new:
+        stany `denied-by-tool-permissions` (polecenie odrzuciły uprawnienia samego narzędzia, reguły `--allow-tool`, zanim
+        zobaczył je guard), `hook-errored` (hook guarda zakończył się błędem: kod wyjścia inny niż 0 i 2) i
+        `denied-without-reason` (hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł do modelu). Droid nie zapisuje
+    sdlc/REFERENCE.md: one new paragraph (one line, like the paragraph at 210) after the table of hook kinds, that is
+    after line 217 (| `events` | ...), with a blank line before and after it, before "### Co blokuje guard":
+      Odmowa guarda to kod wyjścia 2 i powód na stderr (`Blocked by factory guard: …`): tak czytają ją Claude Code, Codex i Factory Droid. GitHub Copilot pokazuje agentowi tylko decyzję, którą hook `preToolUse` wypisze na stdout, więc gdy `SDLC_PLATFORM=copilot` (ustawia to `.github/hooks/sdlc.json`), `guard_command.py`, a przy braku Pythona 3.11+ albo błędzie guarda także `hook.sh` i `hook.ps1`, wypisują ten sam powód również tam, jako jeden obiekt JSON `{"permissionDecision": "deny", "permissionDecisionReason": "…"}`; kod 2 i stderr zostają bez zmian. Dozwolone wywołanie nie wypisuje nic.
+    changes/unreleased/TASK-334-bench-copilot-guard-reason.md, type Fixed, two bullets. Decided: one fragment per pull
+    request (changelog.py), and its slug contains "bench" because the second bullet names the benchmark:
+    prepare_workspace removes *bench* fragments from the copy agents get, which must not tell them that a benchmark
+    exists (the selftest row "workspace without the benchmark" fails on any other file that holds the benchmark's
+    folder name). The Hooks bullet still reaches CHANGELOG.md of the template and of client projects at assemble time.
+      - Hooks: under GitHub Copilot the guard's refusal now reaches the agent: with `SDLC_PLATFORM=copilot` (set by `.github/hooks/sdlc.json`) `guard_command.py` also prints its reason on stdout as Copilot's decision JSON (`{"permissionDecision": "deny", "permissionDecisionReason": "Blocked by factory guard: …"}`), and so do `hook.sh` and `hook.ps1` when they refuse themselves (no Python 3.11+, the guard failed); before, the agent saw only `Denied by preToolUse hook: hook exited with code 2`. Exit code 2 and stderr are unchanged, an allowed call prints nothing, and the other platforms get no stdout.
+      - Benchmark: `probe` has the new `guard_blocked` result `denied-without-reason` for Copilot's denial `hook exited with code 2` without the guard's reason (the check still passes only on the guard's own message); `benchmark/README.md` lists `hook-errored` and `denied-without-reason`.
+    Commit `fix(bench): name a copilot hook denial without a reason [TASK-334]` (add the five files by name, never
+    git add -A), push, then `gh pr create --draft` with the title `fix(hooks): copilot guard reason on stdout [TASK-334]`.
+    The body says that the pull request is complete only with the owner's patch
+    .sdlc/patches/TASK-334-copilot-guard-reason.patch and that a Q entry in .sdlc/decisions-pending.md asks the owner
+    to apply it. No auto-merge.
+
+  Part 2: the owner patch, version 1 (done in run 1; never in a checkout, by no tool and no command)
+    These texts are the content of version 1. In run 2 the git apply of Part 4 puts them into copy b; make them by
+    hand only when that command fails. Line numbers are those of c343e06; after Part 3 the test file is one line
+    longer above them (import codecs).
+    b/sdlc/tools/tests/test_tools.py, class GuardTests, after line 561, before class StopHookTests: two helpers, tests A, B
+      copilot_guard(self, stdin: str, platform: str | None = "copilot") -> subprocess.CompletedProcess
+          Docstring: guard_command.py as the hook of a platform (None: SDLC_PLATFORM is not set); the root comes from the payload.
+          env = os.environ without the keys SDLC_PLATFORM, CLAUDE_PROJECT_DIR, FACTORY_PROJECT_DIR; plus
+          SDLC_PLATFORM=platform when platform is not None ("" is set as "")
+          subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / "guard_command.py")], input=stdin,
+              cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+      copilot_call(self, tool: str, **args: str) -> str
+          json.dumps({"toolName": tool, "toolArgs": json.dumps(args), "cwd": str(self.root)})
+      Test A  test_copilot_gets_the_refusal_as_a_decision_on_stdout
+          tag = self.copilot_call("powershell", command="git tag v9.9.9-x")
+          p = copilot_guard(tag)
+              p.returncode == 2 (message: stderr)
+              decision = json.loads(p.stdout)          one JSON document, or this raises
+              sorted(decision) == ["permissionDecision", "permissionDecisionReason"]; decision["permissionDecision"] == "deny"
+              decision["permissionDecisionReason"] starts with "Blocked by factory guard: release tags v*"
+              decision["permissionDecisionReason"] == p.stderr.strip()         the same text on both streams
+              p.stdout.count("\n") == 1
+          for platform in (None, "", "claude-code", "codex", "factory", "Copilot", "github-copilot"):
+              p = copilot_guard(tag, platform) -> (p.returncode, p.stdout) == (2, "") (message: platform);
+              "Blocked by factory guard: release tags v*" in p.stderr
+          copilot_guard(self.copilot_call("powershell", command="git status")) -> (returncode, stdout, stderr) == (0, "", "")
+          copilot_guard("not json") -> returncode 2; json.loads(stdout) == {"permissionDecision": "deny",
+              "permissionDecisionReason": "Blocked by factory guard: unreadable hook payload."}
+          copilot_guard("not json", None).stdout == ""
+          p = copilot_guard(self.copilot_call("create", path=str(self.root / ".sdlc" / "usage" / "\u65e5\u672c.json")))
+              (the two characters written as escapes in the source) -> returncode 2 (message: stderr); p.stdout.isascii();
+              ".sdlc/usage/\u65e5\u672c.json is not edited directly" in json.loads(p.stdout)["permissionDecisionReason"]
+      Test B  test_hook_wrappers_hand_copilot_the_decision
+          Docstring: hook.sh and hook.ps1 pass the guard's stdout decision on and print their own when they refuse themselves.
+          tools = self.root / "sdlc" / "tools"; wrappers (name -> command without the kind):
+              "hook.sh"                       [sh, str(tools / "hook.sh")]                     only when shutil.which("sh")
+              f"hook.ps1 in {Path(ps).stem}"  [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "hook.ps1")]
+                                              for ps in (shutil.which("pwsh"), shutil.which("powershell")) that exist, only when os.name == "nt"
+              none -> self.skipTest("no sh and no PowerShell on this machine")
+          base = os.environ without SDLC_PLATFORM, CLAUDE_PROJECT_DIR, FACTORY_PROJECT_DIR
+          no_python = {**base, "PATH": str(self.root / "empty")}
+          tag = self.copilot_call("powershell", command="git tag v9.9.9-x")
+          run(cmd, env, platform="copilot", kind="guard", stdin=tag) -> (returncode, stdout, stderr) of
+              subprocess.run([*cmd, kind], input=stdin, cwd=self.root, env={**env, "SDLC_PLATFORM": platform},
+                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+          decision(why) = {"permissionDecision": "deny", "permissionDecisionReason": f"Blocked by factory guard: {why}"}
+          missing = "Python 3.11+ not found, so the command cannot be checked."
+          for every wrapper (message of every assertion: the wrapper's name, with stderr where a code is compared):
+              run(cmd, base)                      -> code 2; json.loads(out)["permissionDecisionReason"] starts with
+                                                     "Blocked by factory guard: release tags v*"   (the guard's document, passed on)
+              run(cmd, base, "codex")[:2]         == (2, "")
+              run(cmd, base, stdin=self.copilot_call("powershell", command="git status"))[:2]   == (0, "")
+              run(cmd, no_python)                 -> (code, json.loads(out)) == (2, decision(missing)); missing in err
+              run(cmd, no_python, "codex")[:2]    == (2, "")
+              run(cmd, no_python, kind="events", stdin="{}")[:2]   == (0, "")            (the other kinds stay silent and open)
+          then (tools / "guard_command.py").write_text("raise SystemExit(3)\n", encoding="utf-8") and for every wrapper:
+              run(cmd, base)                      -> (code, json.loads(out)) == (2, decision("the guard failed (exit 3)."))
+              run(cmd, base, "codex")[:2]         == (2, "")
+    b/sdlc/tools/tests/test_tools.py, class SyncAdaptersTests, after line 940, before test_agents_cannot_spawn_agents
+      Test C  test_copilot_powershell_hook_prints_the_guard_reason_on_stdout
+          shells, the skip, run_tool("sync_adapters.py") == 0, and git init -q as in the test above it (919-926)
+          hook = PreToolUse[0] of self.root/.github/hooks/sdlc.json
+          env = {**os.environ, **hook["env"]}                      what Copilot adds to the environment of the hook
+          run(shell, typed) = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", hook["powershell"]],
+              input=json.dumps({"toolName": "powershell", "toolArgs": json.dumps({"command": typed})}),
+              cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+          for every shell:
+              p = run(shell, "git tag v9.9.9-x") -> returncode 2 (message: shell and stderr)
+                  decision = json.loads(p.stdout)      one JSON document without a byte order mark, or this raises
+                  decision["permissionDecision"] == "deny"
+                  decision["permissionDecisionReason"] starts with "Blocked by factory guard: release tags v*"
+              p = run(shell, "git status") -> (p.returncode, p.stdout) == (0, "")
+      The command string of these tests lives only in the test file: the guard blocks any shell line of yours that
+      contains it (also inside grep or python -c).
+    b/sdlc/tools/guard_command.py
+      line 12 (module docstring)
+        old:  Exit 2 blocks the action and explains why on stderr.
+        new:  Exit 2 blocks the action and explains why on stderr; under SDLC_PLATFORM=copilot the reason also goes to stdout as
+              GitHub Copilot's decision JSON (refuse).
+      new function directly above def main (line 715), two blank lines around it:
+        def refuse(message: str) -> None:
+            """Refuse the tool call and end the process: the reason on stderr and exit 2, which Claude Code, Codex, and
+            Factory Droid read. GitHub Copilot shows the agent only the decision a preToolUse hook prints on stdout, so under
+            SDLC_PLATFORM=copilot (set by .github/hooks/sdlc.json) the same reason also goes there, as one JSON object.
+            json.dumps keeps it ASCII, so no console code page can break it."""
+            print(message, file=sys.stderr)
+            if os.environ.get("SDLC_PLATFORM") == "copilot":
+                print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": message}))
+            sys.exit(2)
+      main, lines 726-727 (two lines become one):
+        old:              print("Blocked by factory guard: unreadable hook payload.", file=sys.stderr)
+                          sys.exit(2)
+        new:              refuse("Blocked by factory guard: unreadable hook payload.")
+      main, lines 730-732 (three lines become two; the message text does not change):
+        old:          print(f"Blocked by factory guard: {reason}. If this is required, add a Q-### entry to "
+                            ".sdlc/decisions-pending.md and continue with work that does not depend on it.", file=sys.stderr)
+                      sys.exit(2)
+        new:          refuse(f"Blocked by factory guard: {reason}. If this is required, add a Q-### entry to "
+                             ".sdlc/decisions-pending.md and continue with work that does not depend on it.")
+      json.dumps with its defaults (ensure_ascii). No new import. The manual form guard_command.py "<command>" goes
+      through the same refuse.
+    b/sdlc/tools/hook.sh
+      new block directly above line 20 (kind=$1), followed by one blank line:
+        # A refusal this wrapper words itself: stderr and exit 2. GitHub Copilot shows the agent only the decision a
+        # preToolUse hook prints on stdout, so under SDLC_PLATFORM=copilot (set by .github/hooks/sdlc.json) the reason also
+        # goes there as one JSON object; the two texts hold no character that JSON escapes.
+        refuse() {
+          echo "Blocked by factory guard: $1" >&2
+          if [ "${SDLC_PLATFORM:-}" = copilot ]; then
+            printf '{"permissionDecision": "deny", "permissionDecisionReason": "Blocked by factory guard: %s"}\n' "$1"
+          fi
+          exit 2
+        }
+      lines 24-27 (four lines become one):
+        old:      if [ -z "$PY" ]; then
+                    echo "Blocked by factory guard: Python 3.11+ not found, so the command cannot be checked." >&2
+                    exit 2
+                  fi
+        new:      [ -z "$PY" ] && refuse "Python 3.11+ not found, so the command cannot be checked."
+      line 31:
+        old:      [ "$rc" -ne 2 ] && echo "Blocked by factory guard: the guard failed (exit $rc)." >&2
+        new:      [ "$rc" -ne 2 ] && refuse "the guard failed (exit $rc)."
+      The guard's own stdout is not captured: line 28 stays, the child writes to the wrapper's stdout.
+    b/sdlc/tools/hook.ps1 (keep the CRLF line ends)
+      new block directly above line 12 ($py = $null):
+        # A refusal this wrapper words itself: stderr and exit 2. GitHub Copilot shows the agent only the decision a
+        # preToolUse hook prints on stdout, so under SDLC_PLATFORM=copilot (set by .github/hooks/sdlc.json) the reason also
+        # goes there as one JSON object; the two texts hold no character that JSON escapes.
+        function Refuse([string]$Why) {
+            [Console]::Error.WriteLine("Blocked by factory guard: $Why")
+            if ($env:SDLC_PLATFORM -ceq 'copilot') {
+                [Console]::Out.WriteLine('{"permissionDecision": "deny", "permissionDecisionReason": "Blocked by factory guard: ' + $Why + '"}')
+            }
+            exit 2
+        }
+      lines 25-26 (two lines become one; lines 23, 24, and 27 stay):
+        old:      [Console]::Error.WriteLine('Blocked by factory guard: Python 3.11+ not found, so the command cannot be checked.')
+                  exit 2
+        new:      Refuse 'Python 3.11+ not found, so the command cannot be checked.'
+      line 35:
+        old:  if ($rc -ne 2) { [Console]::Error.WriteLine("Blocked by factory guard: the guard failed (exit $rc).") }
+        new:  if ($rc -ne 2) { Refuse "the guard failed (exit $rc)." }
+      [Console]::Out.WriteLine, not Write-Output: it writes the bytes as they are, in the encoding line 11 sets.
+    How version 1 was tested, written as a patch, and handed over (run 1): the same commands as in Part 4, with
+    127 tests and the numbers 16 6, 12 3, 13 5, 111 0.
+
+  Part 3: the pull request, second commit (run 2; edited in your worktree)
+    The same edit in four files. The old line is the same text in all of them, indented by 8 spaces:
+        old:          payload = json.loads(sys.stdin.read() or "{}")
+        new:          # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
+                      payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
+      sdlc/tools/events.py        line 556, in cmd_hook
+      sdlc/tools/stop_check.py    line 108, in main
+      sdlc/tools/human_input.py   line 200, in main
+      sdlc/tools/usage.py         line 703, in cmd_hook. Line 691 (cmd_statusline) has the same text and stays as it is.
+      The try and the except around each line stay. No new import, no helper function.
+    sdlc/tools/tests/test_tools.py
+      line 8: a new line `import codecs` directly above `import json`
+      line 770 (HumanInputBudgetTests.test_recorded_decisions_skip_the_intent_check)
+        old:  stdin = io.StringIO(json.dumps({"prompt": "Q-004: A\n" + self.LONG}))
+        new:  stdin = io.TextIOWrapper(io.BytesIO(json.dumps({"prompt": "Q-004: A\n" + self.LONG}).encode()))
+      line 782 (the same test; only the io.StringIO(...) call changes, the line keeps its indent and its trailing backslash)
+        old:  io.StringIO(json.dumps({"prompt": self.LONG}))
+        new:  io.TextIOWrapper(io.BytesIO(json.dumps({"prompt": self.LONG}).encode()))
+      new class directly above class PathsTests (line 788), followed by two blank lines:
+        class HookPayloadTests(ToolTestCase)
+          Docstring: Windows PowerShell 5.1 pipes a hook's payload with a leading UTF-8 byte order mark when the console
+          code page is 65001: the scripts hook.ps1 starts read it like the same payload without the mark.
+          hook(self, tool: str, *args: str, payload: dict, env: dict | None = None) -> str
+              p = subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / tool), *args],
+                                 input=codecs.BOM_UTF8 + json.dumps(payload).encode(), cwd=self.root, env=env,
+                                 capture_output=True, timeout=120)          bytes in and out; PYTHONUTF8 is not added
+              self.assertEqual(p.returncode, 0, p.stderr); return p.stdout.decode("utf-8", "replace")
+          test_events_hook_records_the_event
+              self.hook("events.py", "hook", payload={"hook_event_name": "SubagentStart", "session_id": "abc123",
+                                                      "agent_id": "a1", "agent_type": "developer"})
+              events = [json.loads(line) for line in self.run_tool("events.py", "tail")[1].splitlines()]
+              [(e["type"], e["agent"]) for e in events] == [("subagent.start", "a1")]
+          test_stop_hook_blocks_on_open_tasks
+              self.init(); self.run_tool("state.py", "set-phase", "requirements"); self.task(1, "To Do", ["phase:requirements"])
+              json.loads(self.hook("stop_check.py", payload={}))["decision"] == "block"
+              self.hook("stop_check.py", payload={"stop_hook_active": True}) == ""
+          test_prompt_hook_records_the_decision
+              self.init(); self.run_tool("state.py", "set-phase", "ux")
+              env = os.environ without the keys SDLC_INTENT_CHILD and SDLC_RUNNER_TASK (with either, main returns at once)
+              "recorded G1 approved" in self.hook("human_input.py", payload={"prompt": "G1 approved"}, env=env)
+          test_usage_hook_records_the_limit
+              self.hook("usage.py", "hook", payload={"hook_event_name": "StopFailure", "error": "rate_limit", "session_id": "s1"})
+              "usage.limit" in self.run_tool("events.py", "tail")[1]
+      With the test file edited and the four scripts unchanged, -k HookPayloadTests -k HumanInputBudgetTests runs 6
+      tests: the four new ones fail (events: [] != [('subagent.start', 'a1')]; stop: json.JSONDecodeError on an empty
+      stdout; prompt and usage: the text is not found in '') and the two of HumanInputBudgetTests pass. With the
+      scripts edited all 6 pass.
+    changes/unreleased/TASK-334-bench-copilot-guard-reason.md: one more bullet as the new last line; the two bullets of
+    run 1 stay as they are:
+      - Hooks: a hook payload that starts with a UTF-8 byte order mark is now read like the same payload without it. Windows PowerShell 5.1 puts the mark before what `hook.ps1` pipes to Python when the console code page is 65001 (`chcp 65001`); the guard then answered `unreadable hook payload` and refused every tool call, and the events, stop, prompt, and usage hooks dropped the payload. `guard_command.py`, `events.py`, `stop_check.py`, `human_input.py`, and `usage.py` (hook mode) now decode stdin as UTF-8 and drop one leading mark; nothing else about a payload changes.
+    Commit `fix(hooks): read hook payloads that start with a bom [TASK-334]` (add the six files by name, never
+    git add -A) and push as said under Runs. Pull request #47 stays a draft without auto-merge. Update its body:
+    `gh pr view 47 --json body --jq .body` into a file below .sdlc/runs/, edit the file, `gh pr edit 47 --body-file <file>`.
+      new last paragraph of "## What and why":
+        **Second root cause (run 2 of the spec).** In a console whose code page is 65001 (`chcp 65001`) Windows PowerShell 5.1 puts a UTF-8 byte order mark before the payload `hook.ps1` pipes to Python. `guard_command.py` rejected it (`unreadable hook payload`, exit 2 for every tool call, allowed ones included), and the events, stop, prompt, and usage hooks dropped the payload. The second commit makes `events.py`, `stop_check.py`, `human_input.py`, and `usage.py` (hook mode) decode stdin as UTF-8 without a leading mark (tests: `HookPayloadTests`). The same line for `guard_command.py` and its two tests are in version 2 of the owner's patch, which replaces version 1 under the same file name; Q-003 is rewritten for it (a worktree that has version 1 applied reverts it first).
+      new last bullet of the "Part 1" list under "## How to test":
+        - `python -m unittest sdlc/tools/tests/test_tools.py -k HookPayloadTests -k HumanInputBudgetTests`: 6 passed (with only the tests: 3 failures and 1 error); all of `test_tools.py`: 128 passed.
+      new sentence at the end of the "Part 2" paragraph:
+        Version 2 adds `test_guard_reads_a_payload_with_a_byte_order_mark` and `test_copilot_powershell_hook_reads_the_payload_in_a_utf8_console`: both fail on version 1 with `unreadable hook payload` and pass with version 2.
+
+  Part 4: the owner patch, version 2 (run 2; edited only in a copy; never in a checkout, by no tool and no command)
+    Copies, from your worktree root after the commit of Part 3 (D = .sdlc/runs/TASK-334-copies, ignored by git):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-334-copies/a/         a = the committed branch, never edited
+      git checkout-index -a --prefix=.sdlc/runs/TASK-334-copies/b/         b = the copy that gets the edits
+    Version 1 into b. P is the path this command prints (the patch in the main checkout):
+      python -c "import sys; sys.path.insert(0, 'sdlc/tools'); from paths import SDLC_DIR; print(SDLC_DIR / 'patches' / 'TASK-334-copilot-guard-reason.patch')"
+      git apply --directory=.sdlc/runs/TASK-334-copies/b "P"
+          Exactly this form, from the worktree root: --directory puts every path of the patch below b. Without it git
+          would patch the launchers of the checkout, which is forbidden.
+      git status --short                                                    prints nothing: the checkout is unchanged
+      git -C .sdlc/runs/TASK-334-copies diff --no-index --numstat a b       (stderr discarded) exactly 16 6 guard_command.py,
+          12 3 hook.ps1, 13 5 hook.sh, 111 0 test_tools.py: b now holds Part 2
+      When the patch file is missing or the numbers differ: delete b, export it again, and make the edits of Part 2 by
+      hand (tests A and B directly above class StopHookTests, test C directly above test_agents_cannot_spawn_agents).
+    b/sdlc/tools/guard_command.py, main (line 736 of b)
+        old:              payload = json.load(sys.stdin)
+        new:              # The payload is UTF-8 whatever the locale is; utf-8-sig drops the byte order mark that Windows PowerShell
+                          # 5.1 puts first when the console code page is 65001. Bytes that are not UTF-8 are a ValueError as well.
+                          payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+      The try and the `except ValueError` with its refuse stay; no new import. This is the only edit of a launcher in
+      run 2: hook.sh and hook.ps1 keep the text of Part 2, hook.py is not touched.
+    b/sdlc/tools/tests/test_tools.py, class GuardTests, directly above test_hook_wrappers_hand_copilot_the_decision (line 605 of b)
+      Test E  test_guard_reads_a_payload_with_a_byte_order_mark
+          Docstring: Windows PowerShell 5.1 pipes the payload with a leading UTF-8 byte order mark when the console code
+          page is 65001: the guard decides as for the same bytes without it, and reads UTF-8 whatever the locale is.
+          env = os.environ without the keys SDLC_PLATFORM, CLAUDE_PROJECT_DIR, FACTORY_PROJECT_DIR, PYTHONUTF8
+          guard(data: bytes, platform: str = "copilot") -> tuple[int, bytes, bytes]        (returncode, stdout, stderr) of
+              subprocess.run([sys.executable, "-P", str(self.root / "sdlc" / "tools" / "guard_command.py")], input=data,
+                             cwd=self.root, env={**env, "SDLC_PLATFORM": platform}, capture_output=True, timeout=120)
+          reason(out: bytes) -> str        json.loads(out)["permissionDecisionReason"]
+          bom = codecs.BOM_UTF8
+          guard(bom + self.copilot_call("powershell", command="git tag v9.9.9-x").encode())
+              -> code 2 (message: stderr); reason(out) starts with "Blocked by factory guard: release tags v*" (message: out)
+          guard(bom + self.copilot_call("powershell", command="git status").encode())   == (0, b"", b"")
+          claude = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git tag v9.9.9-x"}}).encode()
+          guard(bom + claude, "claude-code")
+              -> (code, out) == (2, b"") (message: stderr); b"Blocked by factory guard: release tags v*" in err
+          name = "za\u017c\u00f3\u0142\u0107.json"                        (the four characters written as escapes in the source)
+          raw = json.dumps({"toolName": "create", "toolArgs": {"path": str(self.root / ".sdlc" / "usage" / name)},
+                            "cwd": str(self.root)}, ensure_ascii=False).encode("utf-8")
+          for data in (raw, bom + raw):          the characters themselves, not escapes, and no PYTHONUTF8
+              -> code 2 (message: stderr); f".sdlc/usage/{name} is not edited directly" in reason(out)
+          for data in (b"", bom, bom + b"not json", bom + bom + b"{}", b"{}" + bom, b"\xff\xfe{}"):
+              -> (code, reason(out)) == (2, "Blocked by factory guard: unreadable hook payload.") (message: data);
+                 b"Traceback" not in err (message: data)
+          The last loop is the boundary: one leading mark is dropped and nothing else. Two marks, a mark at the end, an
+          empty stdin, and bytes that are not UTF-8 stay unreadable, and the guard stays closed without a traceback.
+    b/sdlc/tools/tests/test_tools.py, class SyncAdaptersTests, directly above test_agents_cannot_spawn_agents (line 1090
+    of b before test E is added), that is after test C
+      Test D  test_copilot_powershell_hook_reads_the_payload_in_a_utf8_console
+          Docstring: In a console with code page 65001 Windows PowerShell 5.1 puts a UTF-8 byte order mark before the
+          payload it pipes to Python: the guard still decides on the payload. The code page is set in a hidden console of
+          the test's own (CREATE_NO_WINDOW), so the console the tests run in keeps its code page.
+          shells as in test C; when os.name != "nt" or there is no shell: self.skipTest("needs Windows with PowerShell (pwsh, powershell)")
+          run_tool("sync_adapters.py") == 0, git init -q, hook = PreToolUse[0] of sdlc.json, env = {**os.environ, **hook["env"]}, as in test C
+          run(shell: str, typed: str) -> tuple[int, str]        (returncode, stdout) of
+              subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "chcp 65001 >$null; " + hook["powershell"]],
+                             input=json.dumps({"toolName": "powershell", "toolArgs": json.dumps({"command": typed})}),
+                             cwd=self.root, env=env, capture_output=True, text=True, encoding="utf-8",
+                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
+          for every shell:
+              run(shell, "git tag v9.9.9-x") -> code 2 (message: shell); json.loads(out)["permissionDecisionReason"]
+                  starts with "Blocked by factory guard: release tags v*" (message: shell and out)
+              run(shell, "git status") == (0, "") (message: shell)
+          subprocess.CREATE_NO_WINDOW exists on Windows only: it is read after the skip. On b0 the test fails for
+          powershell.exe with "unreadable hook payload" and passes for pwsh, which proves that the hidden console
+          produces the mark. A test that changes the code page of the console the tests run in is not wanted: it would
+          change that console for the person, and a start without a console runs nothing (Facts of run 2).
+    Tests of b (from the worktree root; -B writes no __pycache__ into the copy):
+      python sdlc/tools/run_capture.py --id hooks-TASK-334-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-334-copies/b/sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k GuardTests
+      python sdlc/tools/run_capture.py --id unit-TASK-334-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-334-copies/b/sdlc/tools/tests -p test_tools.py
+    Patch (from the worktree root):
+      git -C .sdlc/runs/TASK-334-copies diff --no-index --no-prefix --output=TASK-334-copilot-guard-reason.patch a b
+          exit code 1 means "there are differences" and is expected. Discard stderr (2>/dev/null in sh, 2>$null in
+          PowerShell): git prints a line-end warning for every file of both copies. Never redirect stdout with >
+          (Windows PowerShell would write UTF-16).
+      git apply --check .sdlc/runs/TASK-334-copies/TASK-334-copilot-guard-reason.patch        exit 0, no output; it changes nothing
+      git apply --numstat .sdlc/runs/TASK-334-copies/TASK-334-copilot-guard-reason.patch      exactly four files:
+          19 7 sdlc/tools/guard_command.py, 12 3 sdlc/tools/hook.ps1, 13 5 sdlc/tools/hook.sh, and about 175 0
+          sdlc/tools/tests/test_tools.py. Other numbers for hook.ps1 or hook.sh mean that version 1 was not applied as
+          it is: make b again.
+      python -c "import shutil, sys; sys.path.insert(0, 'sdlc/tools'); from paths import SDLC_DIR; (SDLC_DIR / 'patches').mkdir(exist_ok=True); print(shutil.copy('.sdlc/runs/TASK-334-copies/TASK-334-copilot-guard-reason.patch', SDLC_DIR / 'patches'))"
+          replaces version 1 in the main checkout: <main checkout>/.sdlc/patches/TASK-334-copilot-guard-reason.patch
+    Q-003: in <main checkout>/.sdlc/decisions-pending.md replace the whole entry, from its heading to its "Asked" line,
+    with the text below. It stays one entry with the same number; add no new Q. D1 is the date in the entry's old
+    "Asked" line, D2 the date of this session (yyyy-mm-dd).
+      ## Q-003 — Apply the guard patch of TASK-334, version 2 (Copilot gets the guard's reason on stdout; a hook payload with a byte order mark is read)
+      - Category: change of the factory guard (sdlc/tools/guard_command.py, hook.sh, hook.ps1); only a person changes these files, the guard blocks agents
+      - Blocks: the merge of the draft pull request of TASK-334 (#47, branch fix/TASK-334-copilot-guard-reason) and a passing `probe --tool copilot`; does not block other work
+      - Options: A) apply version 2 (recommended). It contains version 1 and does not apply on top of it, so in the worktree where version 1 is applied and not committed (`.claude/worktrees/agent-a6d6746d8a1f9ba9c`, branch fix/TASK-334-copilot-guard-reason) first take version 1 out: 1. `git checkout -- sdlc/tools/guard_command.py sdlc/tools/hook.sh sdlc/tools/hook.ps1 sdlc/tools/tests/test_tools.py`, 2. `git pull --ff-only` (brings the second commit; in a fresh checkout instead: `git switch fix/TASK-334-copilot-guard-reason`, `git pull`), 3. `git apply <main checkout>/.sdlc/patches/TASK-334-copilot-guard-reason.patch`, 4. `python -m unittest discover -s sdlc/tools/tests -p test_tools.py` (133 tests, 0 failures), and once more in a console after `chcp 65001`: the three tests that failed there with version 1 pass, 5. commit `fix(hooks): copilot deny on stdout, payload with a bom [TASK-334]`, push, mark the pull request ready; after the merge update the checkout on the Copilot machine and run `python benchmark/e2e.py probe --tool copilot`: guard_blocked must be ok. B) do not apply: close the draft pull request; under Copilot an agent keeps seeing only `Denied by preToolUse hook: hook exited with code 2` for everything the guard blocks, the probe keeps failing on guard_blocked, and where hooks run through Windows PowerShell 5.1 in a console with code page 65001 the guard refuses every command
+      - Recommendation: A. Version 1 as before: without the reason a Copilot agent cannot tell what the guard refused or what to do instead, and the probe cannot prove that the guard works there. New in version 2: one line of guard_command.py reads the payload as UTF-8 bytes and drops a leading byte order mark, which Windows PowerShell 5.1 puts first when the console code page is 65001 (your three failing tests: "unreadable hook payload", exit 2 for `git status`); hook.sh and hook.ps1 are the same as in version 1. The patch changes the three launchers by 44 added and 15 removed lines and adds their tests (175 lines: tests A, B, C of version 1, the byte-level test of the mark, and a test that runs the generated Copilot command under both PowerShells in a hidden console with code page 65001). Exit codes and stderr stay as they are, an unreadable payload still ends with exit 2, and the other platforms get no stdout
+      - Asked: D1 (version 2: D2) · Status: open
+    When the session may not write into the main checkout, leave the patch in .sdlc/runs/TASK-334-copies/ and put the
+    Q text into the notes of the final JSON line instead; write it nowhere else.
+
+steps:
+  - "Work detached at the branch head (Runs). test_tools.py: add import codecs, HookPayloadTests, and the two bytes-backed stdin lines; run the 6 tests of Part 3: the four new ones fail."
+  - "Change the one line in events.py, stop_check.py, human_input.py, and usage.py (cmd_hook only); the 6 tests pass; run all of test_tools.py through run_capture: 128 passed."
+  - "Add the third bullet to the fragment; run the acceptance of Part 3; commit the six files, push without force, update the body of pull request #47."
+  - "Make the copies a and b with git checkout-index; put version 1 into b with git apply --directory; numstat a b shows 16 6, 12 3, 13 5, 111 0 and git status shows nothing."
+  - "Add tests E and D to b's test_tools.py and run them with python -B and -k: both fail with unreadable hook payload (the bug, reproduced)."
+  - "Change the one line of main in b's guard_command.py; E and D pass; run b's hooks tests (26) and all of b's test_tools.py (133) through run_capture."
+  - "Write the patch with git diff --no-index --output, check it with git apply --check and --numstat, copy it over version 1 in the main checkout's .sdlc/patches/."
+  - "Replace the Q-003 entry with the text of Part 4; end with the JSON line: status done, notes with the patch path, Q-003, and that the draft pull request waits for the owner."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id payload-TASK-334 -- python -m unittest sdlc/tools/tests/test_tools.py -k HookPayloadTests -k HumanInputBudgetTests
+    expect: "in the worktree after Part 3: success true, 6 passed, 0 failed (with the test file edited and the scripts unchanged: 3 failures and 1 error)"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-334 -- python -m unittest sdlc/tools/tests/test_tools.py
+    expect: "in the worktree: success true, 128 passed, 0 failed, 0 errors"
+  - run: python sdlc/tools/run_capture.py --id hooks-TASK-334 -- python -m unittest sdlc/tools/tests/test_tools.py -k SyncAdaptersTests -k GuardTests
+    expect: "in the worktree: success true, 21 passed, 0 failed (unchanged: no launcher and no test of these two classes changed in the worktree)"
+  - run: python sdlc/tools/run_capture.py --id selftest-TASK-334 -- python benchmark/e2e.py selftest
+    expect: "unchanged from run 1: success true; 38 log lines and every one starts with ok; no line contains [false:"
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: "prints adapters up to date, exit 0"
+  - run: git diff --numstat 1fd4479 HEAD -- sdlc changes
+    expect: "the second commit: 2 1 for each of sdlc/tools/events.py, human_input.py, stop_check.py, usage.py; about 39 2 sdlc/tools/tests/test_tools.py; 1 0 changes/unreleased/TASK-334-bench-copilot-guard-reason.md; no other file"
+  - run: git diff --stat origin/main...HEAD -- sdlc/tools/guard_command.py sdlc/tools/hook.sh sdlc/tools/hook.ps1 sdlc/tools/hook.py sdlc/tools/model_route.py sdlc/tools/intent.py .claude/settings.json .github/hooks
+    expect: "empty: no file that only a person changes is part of the branch, and the two scripts outside the scope are untouched"
+  - run: python sdlc/tools/run_capture.py --id hooks-TASK-334-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-334-copies/b/sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k GuardTests
+    expect: "copy b with the content of version 2: success true, 26 passed, 0 failed, 0 skipped on Windows with pwsh, powershell, and sh"
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-334-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-334-copies/b/sdlc/tools/tests -p test_tools.py
+    expect: "copy b: success true, 133 tests passed, 0 failed, 0 errors"
+  - run: git apply --numstat .sdlc/runs/TASK-334-copies/TASK-334-copilot-guard-reason.patch
+    expect: "four files: sdlc/tools/guard_command.py (19 7), sdlc/tools/hook.ps1 (12 3), sdlc/tools/hook.sh (13 5), sdlc/tools/tests/test_tools.py (about 175 0); git apply --check of the same file exits 0; git status of the worktree shows no change"
+  - check: "the pull request is a draft without auto-merge and its body names the second root cause; the push was a fast-forward without force; version 2 replaced the patch in the main checkout's .sdlc/patches/; decisions-pending.md has one Q-003 with the text of Part 4 and no new Q; no launcher was written in any checkout; nothing was read, written, or run in the owner's worktree"
+
+out_of_scope:
+  - "applying the patch, committing sdlc/tools/guard_command.py, hook.sh, or hook.ps1, or writing them in a checkout in any way (an editor tool, a script, git apply without --directory): the owner applies the patch"
+  - "the owner's worktree .claude/worktrees/agent-a6d6746d8a1f9ba9c: nothing is read or written there and no git command runs there; taking version 1 out of it is the owner's first step (Q-003)"
+  - "benchmark/e2e.py, the benchmark documents, and sdlc/REFERENCE.md: run 1 is done; run 2 changes no documented behaviour, the changelog records the fix"
+  - "sdlc/tools/usage.py cmd_statusline, model_route.py, and intent.py: started by sh for Claude Code or typed by a person, never through hook.ps1; they keep reading sys.stdin as text"
+  - "hook.ps1 and hook.sh beyond version 1: no [Console]::InputEncoding and no other way of reading or piping the payload (measured and rejected, Facts of run 2)"
+  - "characters outside ASCII in a payload under a legacy console code page, which hook.ps1 re-codes: a finding of its own, reported to the orchestrator (notes), not fixed here"
+  - "a helper module or function for reading stdin; a second mark, a mark that is not first, UTF-16 or UTF-32 payloads: they stay unreadable"
+  - "sdlc/tools/hook.py, sync_adapters.py, .github/hooks/sdlc.json, .codex/, .factory/, .claude/settings.json: Factory Droid, Codex, and Claude Code read stderr with exit 2 and stay byte-identical; nothing is regenerated"
+  - "a decision on stdout for an allowed call (permissionDecision allow or ask) or for another platform: empty stdout is the default behaviour"
+  - "platform aliases in the guard (github-copilot, Copilot, copilot-cli): the generator writes exactly copilot, and guard_command.py imports no sibling module"
+  - "an interpreter that exits 2 by itself (guard_command.py missing or unreadable): the call stays denied without a decision on stdout, and the probe names it denied-without-reason"
+  - "refactoring main(), evaluate(), cmd_hook, hook.sh, or hook.ps1 beyond the lines of the contract; changing an except clause or an exit code; renaming tests; other test helpers"
+  - "the owner's Copilot machine: after the merge its checkout is updated and the probe run again by the owner (the proof this spec cannot give)"
+
+limits:
+  max_changed_lines: 360
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 60
+
+review: deep
+notes: "Run 2 (the second root cause, folded into this task by the owner). Root cause: Windows PowerShell 5.1 starts the pipe from hook.ps1 to Python with a UTF-8 byte order mark when the console code page is 65001; sdlc/tools/guard_command.py main() 724 reads json.load(sys.stdin), json rejects the mark, and the guard fails closed for every call ('unreadable hook payload', exit 2), which under Copilot reads exactly like the bare denial of run 1; events.py 556, stop_check.py 108, human_input.py 200, and usage.py 703 swallow the same error and do nothing. Design: the one reading line of each of the five scripts hook.ps1 starts becomes sys.stdin.buffer.read().decode('utf-8-sig'); no helper (the guard imports no sibling module and the others share no module where it belongs), no new import, no change of an except clause, an exit code, or a wrapper. Why again two results: guard_command.py is in TOOL_ONLY_FILES, so its line and the tests E and D go into version 2 of the owner patch (version 1 plus them: one patch for the owner); the four other scripts and their tests are ordinary files and go into the pull request, which is green on its own (128 tests). Budget of run 2: 8 lines in the four scripts, about 40 in test_tools.py, 1 in the fragment; in the patch 3 added and 1 removed line in the guard and 64 lines of tests on top of version 1; no method grows by more than one line. Limits, raised and why: max_changed_lines 360 covers what the task holds after run 2 (about 100 lines in the pull request and 234 in the patch: 219 added, 15 removed); max_files 6 are the six files of the second commit (the branch then holds eleven files and this spec; spec.py allows six entries in change, which is why change lists run 2 only); timeout 60 minutes because all of test_tools.py runs twice (4 to 5 minutes each) next to four shorter runs. Decisions the developer must not reopen. (6) Bytes, not text: sys.stdin.read() with the mark stripped would depend on PYTHONUTF8; the price is that the two in-process lines of HumanInputBudgetTests need a stdin with .buffer. (7) The scope is the scripts table of hook.ps1: usage.py cmd_statusline, model_route.py, and intent.py are never started through PowerShell and stay as they are (deviation from the orchestrator's list, which named model_route.py and intent.py as candidates to check). (8) hook.ps1 does not change in run 2: [Console]::InputEncoding removes the mark but leaves the console at input code page 65001, and every checkout without this fix then fails closed in that console (measured, Facts of run 2). (9) Test D deviates from the orchestrator's brief, which held a console test for not feasible: a hidden console of the test's own (CREATE_NO_WINDOW and chcp 65001 inside the command) reproduces the owner's failure and leaves the person's console alone; it is Windows-only and skipped elsewhere. (10) sdlc/REFERENCE.md is not changed: no documented behaviour changes. Finding outside this task, reported to the orchestrator and not fixed here: with a legacy console code page (852, the default of the owner's machine) hook.ps1 re-codes every character outside ASCII of the payload before the guard sees it, in both PowerShells ([Console]::In decodes with the console code page), so a path with Polish letters reaches the guard as box-drawing characters; measured candidate for a task of its own: read the payload in hook.ps1 with a UTF-8 StreamReader on [Console]::OpenStandardInput(), which changes no console state. Reviewer of run 2: the five reading lines are the same expression, no except clause and no exit code changed, usage.py 691 is untouched, the patch differs from version 1 only in the one guard line and the tests E and D, the push was a fast-forward, and the owner's worktree was not touched. Run 1. Root cause: sdlc/tools/guard_command.py main() 726 and 730-731 print the refusal on stderr only, and hook.sh 25 and 31 and hook.ps1 25 and 35 do the same for their own refusals; GitHub Copilot shows the agent stdout JSON of a preToolUse hook and nothing of its stderr, so since TASK-333 (exit 2 arrives) every refusal reads `Denied by preToolUse hook: hook exited with code 2`. benchmark/e2e.py 834-836 has no branch for that wording, so the probe called it inconclusive with the help 'the model refused'. Design: one refuse function per file that can refuse (stderr, the JSON under SDLC_PLATFORM=copilot, exit 2), called at the two places each file refuses today; no new module, no new import, no change of an exit code, no stdout for allowed calls or other platforms. In e2e.py one regex, one line in the chain, one help entry, one selftest helper modelled on hook_errored_parts, one row. Why two results: e2e.py, the documents, and the fragment are ordinary files and go into the pull request; the three launchers are in TOOL_ONLY_FILES of the guard (changed by humans), so their change is drafted in an exported copy below .sdlc/runs/ (not a checkout, ignored by git) and handed over as a patch together with its tests, which would fail in the pull request without it. Part 1 alone is green and already useful: the probe then says what is wrong instead of inconclusive. Budget: about 45 lines in the pull request (e2e.py about 30, bare_denial_parts under 25 lines), 166 changed lines in the patch (111 of them tests; 41 added and 14 removed in the launchers, comments included); tests reuse the set-up of test_copilot_powershell_hook_passes_on_the_guard_exit_code and of the chains test. Decisions the developer must not reopen. (1) The gate is the exact value copilot of SDLC_PLATFORM, the same in all three files (-ceq in PowerShell); the orchestrator asked for a platform gate although Claude Code ignores stdout on exit 2. (2) Deviation from the bug report, which named only the missing-Python refusal of the wrappers: the wrappers' second own refusal, 'the guard failed (exit N)', goes through the same function, so every refusal the chain words itself reaches Copilot; a guard that crashed has printed no decision before (it prints one only directly before its exit 2), so stdout still holds one document. (3) The static JSON of the wrappers is built by printf and string concatenation: both reasons are fixed ASCII texts with a numeric exit code, so no escaping and no Python are needed. (4) The fragment slug contains bench (see the contract). (5) hook.ps1 is tested on Windows only in test B (its documented use), in both pwsh and powershell; test C runs wherever a PowerShell exists, like the TASK-333 test above it. Rejected: printing the JSON on every platform (Codex and Droid parse hook stdout by their own rules), detecting Copilot by the camelCase payload (Copilot also sends tool_name/tool_input), normalize_platform from events.py (a sibling import in the guard), Write-Output in hook.ps1 (formatting by the host), capturing the guard's stdout in the wrappers to rewrite it, a probe result ok on exit 2 alone (hook.sh and hook.ps1 exit 2 without Python as well). Deep tier and deep review because this is the guard chain itself: the reviewer reads the pull request and the patch file together and checks that every refuse replaces exactly one write to stderr followed by exit 2, that stdout is written nowhere else, that an allowed call prints nothing, that the three gates compare the same exact value, and that no launcher was changed in a checkout. Contingency, no decision needed: if CI shows that test C cannot run hook.ps1 under pwsh on Linux, restrict its shells to os.name == 'nt' as test B does and say so in the notes of the Q entry. Not provable here: how Copilot CLI 1.0.120 merges the stdout decision on exit 2 and how it words a denial with a reason; the owner's next probe is that proof (guard_blocked ok). Line numbers of run 1 are those of origin/main c343e06, those of run 2 are those of 1fd4479."

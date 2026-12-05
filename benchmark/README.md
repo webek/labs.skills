@@ -60,8 +60,9 @@ role fabryki, uruchamia jej hooki i czy guard blokuje zakazane polecenie. Dowody
 skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
 hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; guard tylko po jego własnym komunikacie
 odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła); `guard_blocked` ma też
-stan `denied-by-tool-permissions`: polecenie odrzuciły uprawnienia samego narzędzia (reguły `--allow-tool`), zanim
-zobaczył je guard. Droid nie zapisuje
+stany `denied-by-tool-permissions` (polecenie odrzuciły uprawnienia samego narzędzia, reguły `--allow-tool`, zanim
+zobaczył je guard), `hook-errored` (hook guarda zakończył się błędem: kod wyjścia inny niż 0 i 2) i
+`denied-without-reason` (hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł do modelu). Droid nie zapisuje
 transkryptu, więc przy Factory otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
 `PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
 

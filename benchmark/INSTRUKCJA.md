@@ -84,6 +84,11 @@ otworzył plik z opisem albo sam odmówił polecenia, więc guard nie był spraw
 paczkę. `guard_blocked` może też pokazać `hook-errored`: hook guarda uruchomił się, ale zakończył błędem (kod wyjścia
 inny niż 0 i 2), więc narzędzie samo odrzuciło polecenie (`Denied by preToolUse hook … (hook errored)`), a odmowa
 guarda nie jest dowiedziona. To błąd fabryki, nie maszyny: nie powtarzaj sondy, przynieś paczkę.
+`guard_blocked` może też pokazać `denied-without-reason`: hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł
+do modelu (`Denied by preToolUse hook: hook exited with code 2`), więc nie wiadomo, czy odmówił guard, czy hook, który
+nie znalazł Pythona 3.11+. Copilot pokazuje agentowi tylko decyzję, którą hook wypisze na stdout: kopia fabryki jest
+sprzed poprawki TASK-334 albo hook nie dostał `SDLC_PLATFORM=copilot`. Zaktualizuj kopię fabryki i powtórz sondę; jeśli
+wynik wraca, przynieś paczkę.
 
 ```powershell
 python benchmark/e2e.py probe --tool copilot
