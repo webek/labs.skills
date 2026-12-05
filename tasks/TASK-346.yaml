@@ -1,0 +1,278 @@
+# Defect found by the owner on the Copilot machine (GitHub Copilot CLI 1.0.120, Windows): a Copilot benchmark run did
+# nothing for 10 rounds and stopped with exit 3. Copilot CLI runs two sets of hooks: .github/hooks/sdlc.json and the
+# hooks of .claude/settings.json ("repo settings" in ~/.copilot/logs/process-*.log), and it runs the `command` strings
+# of the second set in PowerShell. Every command there is sh-only:
+#     sh "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh" guard
+# PowerShell exits 1 on it, and a preToolUse hook that exits 1 is fail-closed in Copilot, so every tool call is denied
+# with "Denied by preToolUse hook from "repo settings" (hook errored)", the calls the guard allows too.
+# The fix changes .claude/settings.json, a file only a person changes (the guard blocks agents), so this spec has two
+# results, as TASK-331, TASK-334 and TASK-336 had: a draft pull request with what an agent may change, and an owner
+# patch of .claude/settings.json plus a Q entry. Nothing here asks to get around the guard.
+
+id: TASK-346
+title: Run the Claude hook commands in sh and in PowerShell
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-346-copilot-claude-hooks
+base: main
+goal: "Every factory hook command of .claude/settings.json and the role frontmatter runs the same hook whether sh or PowerShell runs it, so Copilot CLI on Windows stops denying allowed tool calls."
+
+context:
+  - path: sdlc/tools/sync_adapters.py
+    why: "hook part: HOOK_CALL (73), copilot_hook_command (116-125), hook_files (128-167); edits A-D go here"
+    lines: 65-167
+  - path: sdlc/tools/tests/test_tools.py
+    why: "SyncAdaptersTests; test_copilot_powershell_hook_passes_on_the_guard_exit_code (1077-1098) is the pattern; T1 and T2 go after the last test of the class (ends 1186), before class GithubSetupTests (1189)"
+    lines: 1077-1189
+  - path: .claude/settings.json
+    why: "READ ONLY in every checkout: the 12 hook commands the owner patch replaces (only in copy b)"
+    lines: 44-170
+  - path: .claude/agents/security-auditor.md
+    why: "frontmatter hook command at line 13 (edit E); code-reviewer.md has the same at line 14"
+    lines: 1-15
+  - path: sdlc/tools/hook.ps1
+    why: "read only: the PowerShell launcher the new commands call; guard passes --only-write args on, unknown kinds (route) exit 0"
+    lines: 1-50
+  - path: sdlc/REFERENCE.md
+    why: "hook section (Polish): the new paragraph goes after the table that ends with the `events` row (line 217)"
+    lines: 200-220
+
+change:
+  - path: sdlc/tools/sync_adapters.py
+    action: modify
+    what: "edits A-D: new claude_hook_command, copilot_hook_command gets a root parameter, HOOK_CALL stops at ';', hook_files reports a settings hook in another form"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "tests T1 and T2 in SyncAdaptersTests"
+  - path: .claude/agents/code-reviewer.md
+    action: modify
+    what: "edit E: line 14, the frontmatter hook command becomes claude_hook_command('guard --only-write .claude/agent-memory/code-reviewer/')"
+  - path: .claude/agents/security-auditor.md
+    action: modify
+    what: "edit E: line 13, the frontmatter hook command becomes claude_hook_command(<its guard --only-write args>)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit F: one paragraph (Polish) on the sh/PowerShell hook commands"
+  - path: changes/unreleased/TASK-346-copilot-claude-hooks.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (verified by the planner on origin/main 54ff298, Windows 11; do not derive them again)
+  - docs.github.com/en/copilot/reference/hooks-reference: Copilot CLI loads repository hooks from .github/hooks/*.json
+    and inline hooks of repository settings; "Cross-tool .claude/settings.json and .claude/settings.local.json files in
+    the repository are also read". All sources run ("all hook entries from all sources are run"). `command` is
+    "copied to both bash and powershell"; preToolUse command hooks fail closed on every exit code other than 0 (exit 2
+    = deny, other = "Denied by preToolUse hook (hook errored)"); timeouts fail open. There is NO documented setting
+    that skips only the .claude hooks (disableAllHooks skips every source, ours included). The CLI config reference
+    lists hooks and disableAllHooks in the "shared cross-tool subset" it reads from .claude/settings.json.
+  - code.claude.com/docs/en/hooks: Claude Code runs shell-form hooks in sh on macOS/Linux and in Git Bash on Windows,
+    and in PowerShell on Windows when Git Bash is not installed (there it blocks on any exit other than 0 and 2).
+  - Factory Droid reads hooks only from .factory/ (docs.factory.com/harness/hooks); Codex only from .codex/hooks.json
+    and config.toml (learn.chatgpt.com/docs/hooks). Neither reads .claude/settings.json.
+  - The guard's decision does not depend on SDLC_PLATFORM (guard_command.py evaluate); only the output form does.
+  - Measured: today's command under pwsh 7.6 and Windows PowerShell 5.1 exits 1 ("sh" not recognized, or with sh on
+    PATH: "/sdlc/tools/hook.sh: No such file", because PowerShell expands ${CLAUDE_PROJECT_DIR:-...} to nothing).
+  - Measured with the new command (prototype of this contract): dash, Git sh, Git bash, pwsh 7.6, PowerShell 5.1
+    (-ExecutionPolicy Bypass): `git status --short` -> exit 0 and empty stdout; `git tag v0.0.0-probe` -> exit 2 with
+    "Blocked by factory guard: release tags v* ..." on stderr; with and without CLAUDE_PROJECT_DIR; pwsh with no sh on
+    PATH too. Claude Code 2.1.335 on Windows (Git Bash, claude -p in a scratch repo with only this guard hook): git
+    status ran without a hook error, git tag was refused with the guard's reason, no tag was created. The full
+    test_tools.py suite and `e2e.py selftest` pass with the patched settings; sync_adapters --check stays "up to date"
+    (.github/hooks/sdlc.json, .factory/hooks.json, .codex/hooks.json and the generated agents do not change).
+  - Windows PowerShell 5.1 on the owner's machine has LocalMachine policy AllSigned: hook.ps1 runs there only with
+    -ExecutionPolicy Bypass (the tests pass it, as the existing Copilot tests do); without it the command exits 1,
+    fail-closed, exactly like the generated .github/hooks command.
+  - Guard (guard_command.py TOOL_ONLY_FILES): .claude/settings.json, hook.sh, hook.ps1, hook.py, guard_command.py and
+    .github/hooks/ are human-only. sync_adapters.py, test_tools.py, .claude/agents/*.md and sdlc/REFERENCE.md are not.
+    hook.sh and hook.ps1 do NOT change in this task.
+
+  Edit A - sdlc/tools/sync_adapters.py, line 73. Replace
+      HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>.+)$')
+    with the two lines
+      HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>[^;]+?)\s*(?:;|$)')
+      CLAUDE_PS_ROOT = "$(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel })"
+    (args = the text after `hook.sh" ` up to the first ';' or the end, trimmed: "guard", "route pre",
+    "guard --only-write docs/a.md docs/b/"; the old sh-only form still parses to the same args.)
+    Extend the comment block at 65-69 with one sentence: GitHub Copilot CLI also reads the hooks of .claude/settings.json
+    and runs them in PowerShell on Windows (github/copilot-cli#4001), so every command there is claude_hook_command(args).
+
+  Edit B - copilot_hook_command gets a root parameter; its output for the default is byte-identical to today:
+      def copilot_hook_command(args: str, root: str = "(git rev-parse --show-toplevel)") -> str:
+          ...docstring unchanged, plus one line: root is the PowerShell expression of the repository root...
+          return (f"& (Join-Path {root} 'sdlc/tools/hook.ps1') {args}"
+                  "; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1")
+
+  Edit C - new function directly before copilot_hook_command:
+      def claude_hook_command(args: str) -> str:
+          """<docstring, content below>"""
+          sh = f'sh "${{CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}}/sdlc/tools/hook.sh" {args}'
+          return f"echo `# >$null <#` >/dev/null; {sh}; exit $? #>; {copilot_hook_command(args, CLAUDE_PS_ROOT)}"
+    Docstring content (wording may be tightened, every point stays): the command of a factory hook in
+    .claude/settings.json and in a role's frontmatter, one line that runs the same hook in sh and in PowerShell, so it
+    never depends on the shell a harness picks. Claude Code runs it in sh (Git Bash on Windows; PowerShell only on
+    Windows without Git Bash); GitHub Copilot CLI also reads .claude/settings.json and runs it in PowerShell on Windows,
+    where the sh-only command exited 1 and Copilot denied every tool call. sh: `# ...` inside the backticks is a
+    comment, so echo prints an empty line to /dev/null; then hook.sh runs, `exit $?` ends with its code, and ` #>...`
+    is a comment. PowerShell: `` `# `` is the text "#" sent to $null, `<# ... #>` hides the sh part, then hook.ps1 runs
+    as in the Copilot command. Both prefer CLAUDE_PROJECT_DIR and fall back to the git top level; only the hook's own
+    output reaches stdout.
+    Exact result for args "guard" (T2 pins it):
+      echo `# >$null <#` >/dev/null; sh "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh" guard; exit $? #>; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1
+
+  Edit D - hook_files, directly after `args, timeout = m["args"], hook.get("timeout", 30)` (before the route skip, so
+    route hooks are checked too):
+      if hook["command"] != claude_hook_command(args):
+          errors.append(f"settings.json hook for {event} ({args}) must be claude_hook_command({args!r}) of "
+                        "sdlc/tools/sync_adapters.py: GitHub Copilot CLI also runs it, in PowerShell on Windows")
+    No `continue`: errors make main() exit 1 before anything is written. Nothing else in the generation changes.
+
+  Edit E - .claude/agents/code-reviewer.md line 14 and security-auditor.md line 13 (LF files): the value of `command:`
+    becomes json.dumps(claude_hook_command(<args of the old command>)), the YAML double-quoted form the files use now
+    (only `"` is escaped, as \"). Exact new lines (10 spaces of indentation, as today):
+      code-reviewer.md:
+          command: "echo `# >$null <#` >/dev/null; sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard --only-write .claude/agent-memory/code-reviewer/; exit $? #>; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard --only-write .claude/agent-memory/code-reviewer/; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"
+      security-auditor.md:
+          command: "echo `# >$null <#` >/dev/null; sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard --only-write docs/03-architecture/threat-model.md docs/06-quality/security-report.md docs/06-quality/compliance/; exit $? #>; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard --only-write docs/03-architecture/threat-model.md docs/06-quality/security-report.md docs/06-quality/compliance/; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"
+    Why: Copilot CLI also loads .claude/agents/*.md (its loader warns about their fields) and supports hooks in agent
+    frontmatter; under PowerShell these sh-only commands would deny the role's edits the same way.
+
+  Edit F - sdlc/REFERENCE.md, a new paragraph directly after the table whose last row is `events` (line 217):
+    Komendy hooków w `.claude/settings.json` i we frontmatterze ról w `.claude/agents/` to jedna linia, która działa w `sh` i w PowerShellu (`claude_hook_command` w `sync_adapters.py`). `sh` (Claude Code w Git Bashu, na Linuksie i macOS) uruchamia `hook.sh`, a resztę linii czyta jako komentarz; PowerShell pomija część dla `sh` jako komentarz blokowy `<# … #>` i uruchamia `hook.ps1`. PowerShella używają GitHub Copilot CLI na Windows, który oprócz `.github/hooks/sdlc.json` uruchamia też hooki z `.claude/settings.json` (w swoim logu „repo settings”), oraz Claude Code na Windows bez Git Basha. Guard decyduje więc tak samo w każdej powłoce; pod Copilotem działa dwa razy, z tą samą decyzją. `sync_adapters.py --check` zgłasza hook w `.claude/settings.json` w innej postaci.
+
+  T1 - SyncAdaptersTests.test_claude_hook_commands_run_the_hook_in_sh_and_in_powershell
+    shells = [[sh, "-c"]] for shutil.which("sh") + [[ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]] for
+      shutil.which("pwsh") and shutil.which("powershell"); skipTest when the list is empty
+    git init -q in self.root; settings = json of self.root/.claude/settings.json; guard = PreToolUse[0].hooks[0].command,
+      route = PreToolUse[1].hooks[0].command; auditor = the `command:` value of self.root/.claude/agents/security-auditor.md
+      (json.loads of the text after "command: " on the line that contains hook.sh)
+    bare = os.environ without CLAUDE_PROJECT_DIR and SDLC_PLATFORM; payload {"hook_event_name": "PreToolUse",
+      "tool_name": "Bash", "tool_input": {"command": <typed>}} (Write payloads: tool_name "Write", tool_input
+      {"file_path": str(self.root / <path>), "content": "x"}); subprocess.run([*shell, command], input=payload,
+      cwd=self.root, env=..., capture_output=True, text=True, timeout=120)
+    for each shell, for env in ({**bare, "CLAUDE_PROJECT_DIR": str(self.root)}, bare):
+      guard + "git status --short"   -> (returncode, stdout) == (0, "")
+      guard + "git tag v9.9.9-x"     -> returncode 2, "Blocked by factory guard" in stderr
+    for each shell with bare: route + "git status" -> 0 (hook.ps1 knows no route: exit 0; hook.sh routes as today)
+    for each shell with {**bare, "CLAUDE_PROJECT_DIR": str(self.root)}: auditor + Write docs/06-quality/security-report.md
+      -> 0; auditor + Write src/app.py -> 2
+    then unlink self.root/sdlc/tools/hook.sh and hook.ps1: for each shell guard + "git status --short" with bare -> != 0
+      (the launcher did not run: never 0, the guard fails closed)
+    Today (before the owner patch): fails at the first PowerShell with (1, '') != (0, '').
+  T2 - SyncAdaptersTests.test_claude_hook_commands_are_the_sh_and_powershell_command
+    import sync_adapters (sys.path already holds sdlc/tools); claude_hook_command("guard") == the exact string of edit C
+    for every self.root/.claude/agents/*.md line that contains "command: " and hook.sh: json.loads(the value) ==
+      claude_hook_command(HOOK_CALL.search(value)["args"]); at least 2 such lines in total
+    set settings["hooks"]["Stop"][0]["hooks"][0]["command"] to the old form
+      'sh "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh" stop', write it back
+      (json.dumps(indent=2) + "\n"), run_tool("sync_adapters.py", "--check") -> code 1 and the output contains
+      "settings.json hook for Stop (stop) must be claude_hook_command('stop')"
+    No new import in test_tools.py (no `re`: find the lines with str methods).
+
+  Changelog fragment changes/unreleased/TASK-346-copilot-claude-hooks.md (create with
+  `python sdlc/tools/changelog.py new TASK-346 copilot-claude-hooks --type Fixed`, then replace the bullet):
+    - Hooks on Windows (GitHub Copilot CLI): every factory hook command of `.claude/settings.json` and of the role frontmatter in `.claude/agents/` now runs the same hook in sh and in PowerShell (`claude_hook_command` in `sync_adapters.py`). Copilot CLI also runs the hooks of `.claude/settings.json` ("repo settings"), in PowerShell on Windows, where the sh-only command exited 1, so Copilot denied every tool call as "hook errored", the allowed ones too. Under Claude Code with Git Bash, on Linux and macOS the same `hook.sh` call runs as before; Claude Code on Windows without Git Bash now runs the guard through `hook.ps1`. `sync_adapters.py --check` reports a settings hook in another form.
+
+  Part 1: the pull request (this worktree, branch fix/TASK-346-copilot-claude-hooks)
+    Edits A-F, T1, T2, the fragment. Before the owner patch T1, T2 and every test that runs sync_adapters.py fail in
+    this checkout (its .claude/settings.json is still sh-only): expected, do not "fix" it here.
+    Commit the spec first: `docs(spec): run the claude hook commands in sh and powershell [TASK-346]` (already on the
+    branch when the planner pushed it), then `fix(hooks): run the claude hook commands in sh and powershell [TASK-346]`
+    with the six files by name (never git add -A); check each message with `python sdlc/tools/git_lint.py commit <file>`;
+    body lines <= 100 characters. Push with the explicit branch name. `gh pr create --draft`, title
+    `fix(hooks): run the claude hook commands in sh and powershell [TASK-346]`; the body says the pull request is
+    complete only with the owner patch .sdlc/patches/TASK-346-claude-hooks-sh-powershell.patch, names Q-006, and lists
+    the facts above. No auto-merge.
+
+  Part 2: the owner patch (edited only in copy b, never in a checkout)
+    Copies from the worktree root after part 1 (.sdlc/runs/ is gitignored):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-346-copies/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-346-copies/b/
+    a is never edited. In b, rewrite every hook command of .claude/settings.json with this script, saved as
+    .sdlc/runs/TASK-346-copies/rewrite_hooks.py and run as `python -B .sdlc/runs/TASK-346-copies/rewrite_hooks.py .sdlc/runs/TASK-346-copies/b`:
+      import json, sys
+      from pathlib import Path
+      root = Path(sys.argv[1])
+      sys.path.insert(0, str(root / "sdlc" / "tools"))
+      import sync_adapters as sa
+      path = root / ".claude" / "settings.json"
+      data = json.loads(path.read_text(encoding="utf-8"))
+      for groups in data["hooks"].values():
+          for group in groups:
+              for hook in group["hooks"]:
+                  hook["command"] = sa.claude_hook_command(sa.HOOK_CALL.search(hook["command"])["args"])
+      path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    json.dumps(indent=2, ensure_ascii=False) + "\n" reproduces today's file byte for byte, so only the 12 command
+    lines change; statusLine, permissions, env, matchers and timeouts stay.
+    Patch (exit 1 of diff = differences):
+      git -C .sdlc/runs/TASK-346-copies diff --no-index --no-prefix --output=TASK-346-claude-hooks-sh-powershell.patch a/.claude/settings.json b/.claude/settings.json
+    Its paths read a/.claude/settings.json and b/.claude/settings.json; git apply strips the first component, so it
+    applies from the worktree root as it is (checked: --check passes, --stat 12 insertions, 12 deletions). Copy it to
+    <main checkout>/.sdlc/patches/ (<main checkout> = output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`).
+    Q entry appended to <main checkout>/.sdlc/decisions-pending.md with the next free number (Q-006 when this spec was
+    written; Q-001..Q-005 exist), in the form of Q-004:
+      ## Q-006 — Apply the .claude/settings.json patch of TASK-346 (hook commands that run in sh and in PowerShell)
+      - Category: change of the factory hook configuration (.claude/settings.json); only a person changes this file, the guard blocks agents
+      - Blocks: the merge of the draft pull request of TASK-346 (branch fix/TASK-346-copilot-claude-hooks; its checks fail until the patch is on the branch) and every GitHub Copilot CLI session on Windows (each tool call is denied until then); does not block other work
+      - Options: A) apply the patch (recommended): `git switch fix/TASK-346-copilot-claude-hooks`, `git pull`, `git apply .sdlc/patches/TASK-346-claude-hooks-sh-powershell.patch` (path in the main checkout), `python sdlc/tools/sync_adapters.py --check` (adapters up to date), `python -m unittest discover -s sdlc/tools/tests -p test_tools.py` (0 failures), commit `fix(hooks): apply the sh and powershell hook commands [TASK-346]`, push, mark the pull request ready; after the merge `git pull` in the factory clone of the Copilot machine and `python benchmark/e2e.py probe --tool copilot`. B) do not apply: close the draft pull request; Copilot CLI on Windows keeps denying every tool call
+      - Recommendation: A. The patch replaces only the 12 hook `command` strings, each with claude_hook_command(<same arguments>); under Claude Code with Git Bash the same hook.sh call runs (checked with Claude Code 2.1.335 on Windows: git status ran, git tag was refused by the guard)
+      - Asked: <today's date> · Status: open
+
+steps:
+  - "Edits A-D in sync_adapters.py; run `python sdlc/tools/sync_adapters.py --check`: it must now list the 12 settings hooks as 'must be claude_hook_command(...)' (proof of edit D)."
+  - "Edit E with the exact lines of the contract; edit F; create the changelog fragment."
+  - "Write T1 and T2; run them alone in the worktree: both fail only because .claude/settings.json is still sh-only (T1 with (1, '') != (0, '') at a PowerShell)."
+  - "Commit the code commit (six files by name), push with the explicit branch name, open the draft pull request."
+  - "Make copies a and b; save and run rewrite_hooks.py on b; from here on edit only files below .sdlc/runs/TASK-346-copies/."
+  - "Run b's test_tools.py and b's sync_adapters.py --check through run_capture (acceptance 1 and 2)."
+  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it to the main checkout's .sdlc/patches/, append the Q entry."
+  - "Report the pull request URL, the patch path and the Q number; status done."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-346-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-346-copies/b/sdlc/tools/tests -p test_tools.py"
+    expect: "copy b with the patched settings: success true, 0 failed, 0 errors; T1 and T2 ran (not skipped) on Windows"
+  - run: "python .sdlc/runs/TASK-346-copies/b/sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date (exit 0): the generated .github/hooks, .factory, .codex files and agents do not change"
+  - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-346-claude-hooks-sh-powershell.patch"
+    expect: "one file, .claude/settings.json, 12 insertions(+), 12 deletions(-); git apply --check of the same file from the worktree root exits 0"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "tasks/TASK-346.yaml and the six files of change, nothing else; .claude/settings.json is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-346-copilot-claude-hooks"
+    expect: ok
+  - run: "python sdlc/tools/git_lint.py title \"fix(hooks): run the claude hook commands in sh and powershell [TASK-346]\""
+    expect: title ok
+  - check: "the pull request is a draft without auto-merge; the patch is in the main checkout's .sdlc/patches/; decisions-pending.md has the Q entry; .claude/settings.json was not written in any checkout"
+
+out_of_scope:
+  - "writing .claude/settings.json, hook.sh, hook.ps1, hook.py or guard_command.py in any checkout: the owner applies the patch; hook.sh and hook.ps1 need no change"
+  - "statusLine in .claude/settings.json: not a hook, Copilot's cross-tool subset does not list it; it stays sh-only"
+  - "adding `shell`, `onFailure` or other new keys to the settings hooks: Copilot validates inline settings hooks strictly (an item error rejects the whole hooks field) and its handling of these keys is undocumented"
+  - "skipping the second guard run under Copilot (about 1 s per tool call on Windows, as on Linux today): no harness detection in the hook command"
+  - "platform detection of the .claude hooks under Copilot (events.detect_platform sees CLAUDE_PROJECT_DIR and says claude-code unless SDLC_PLATFORM is set, which the benchmark sets): follow-up, needs a verified Copilot-only variable"
+  - "the benchmark probe: TASK-347"
+  - "a missing hook.sh under Claude Code (exit 127 is non-blocking there); unchanged behaviour"
+
+limits:
+  max_changed_lines: 170
+  max_files: 6
+  max_turns: 45
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  Design (decided, do not reopen): one polyglot command per hook, generated by one function. Chosen over
+  (a) a Copilot setting that skips .claude hooks: none exists (disableAllHooks skips our .github/hooks too);
+  (b) a PowerShell branch that exits 0 and defers to .github/hooks: Claude Code on Windows without Git Bash runs the
+  same command in PowerShell, so the guard would become a no-op there;
+  (c) bash -c '...' wrappers (github/copilot-cli#4001 workaround): `bash`/`sh` are often not on the PowerShell PATH on
+  Windows or resolve to the WSL launcher.
+  The sh part is byte-identical to today's command, so Claude Code with Git Bash, Linux and macOS keep their
+  behaviour; the PowerShell part is the generated Copilot command with CLAUDE_PROJECT_DIR first, like the sh part.
+  Complexity budget: no new module, no new helper beyond claude_hook_command; copilot_hook_command keeps its output
+  for the default root (test_hooks_for_factory_and_copilot pins it); T1 under 45 lines, T2 under 25.
+  Rule placement: the command form lives only in claude_hook_command; hook_files is the only place that enforces it for
+  settings.json, T2 for the agent frontmatter (sync_adapters reads only top-level frontmatter keys).
+  Tier deep and deep review: the change replaces the command of every guard hook of the factory.
