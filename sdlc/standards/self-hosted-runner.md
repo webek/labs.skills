@@ -40,6 +40,14 @@ One run installs packages and switches systemd on in the distro (restarting the 
 
 An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
 
+## Check the runner
+
+```powershell
+.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repo>
+```
+
+Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+
 ## Every new factory project
 
 Create the project repository, then run step 2 for it before the first pull request. Keep `runs-on: ubuntu-latest` in every workflow the project adds. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when every label of its `runs-on` is among them.

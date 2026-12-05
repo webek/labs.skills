@@ -129,6 +129,7 @@ python sdlc/tools/git_lint.py branch         # validate current branch name
 python sdlc/tools/flow.py show               # collaboration profile (team/solo) and its rules
 python sdlc/tools/github_setup.py check      # GitHub rulesets/environments match the profile (read-only)
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository (sdlc/standards/self-hosted-runner.md)
+.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repo> -SkipRunnerTest   # read-only: is the self-hosted runner of this repository registered, online, and running (the test job without -SkipRunnerTest is for a person)
 python sdlc/tools/sync_adapters.py           # regenerate .factory/ and .github/agents/ from .claude/ after editing skills/agents
 python sdlc/tools/platform_watch.py status   # how long since each platform (Claude/Copilot/Factory) was last audited
 python sdlc/tools/run_capture.py --id test -- ./run.sh test   # captured run: JSON status + full log in .sdlc/runs/, no console streaming

@@ -315,6 +315,20 @@ Pliki (zawsze w głównym checkoucie, także z worktree subagenta): `.sdlc/runs/
 
 Sekrety i zmienne: `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_ID` (zmienna). Release app jest opcjonalna w repozytorium osobistym (profil solo), ale wymagana w repozytorium organizacji, jeśli tagi `v*` ma tworzyć workflow wydania.
 
+### Własny runner: `sdlc/actions-runner/`
+
+Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykietą przejmuje ich zadania bez zmian w plikach. Standard: [standards/self-hosted-runner.md](standards/self-hosted-runner.md). Skrypty PowerShell (5.1 i 7) dla Windows z WSL2. Host GitHuba: `-GhHost`, potem zmienna `GH_HOST`, potem `github.com`.
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<org>-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
+| `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner-<org>`). `-FixGroup` ustawia w grupie Default dostęp dla wszystkich repozytoriów; dostępu dla repozytoriów publicznych nie zmienia. |
+| `setup-runner.ps1 -Org <org> -KeepAliveOnly` | **tylko C** | Po restarcie lub wylogowaniu wznawia ukryty proces `wsl.exe -d <dystrybucja> --exec sleep infinity`, bez którego WSL zatrzymuje usługę runnera. |
+| `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, etykieta, grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
+| `setup-runner-wsl.sh` | — | Pomocnik, który `setup-runner.ps1` uruchamia wewnątrz WSL; nie uruchamia się go ręcznie. |
+
+Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie `<nazwa komputera>-wsl`), `-Labels` (domyślnie `ubuntu-latest`, tylko `setup-runner.ps1`).
+
 ## 16. Komendy gh i git używane w procesie
 
 | Komenda | Kto | Po co |
@@ -362,6 +376,7 @@ Sekrety i zmienne: `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_I
 | `sdlc/GUIDE.md`, `sdlc/REFERENCE.md` | C | ten podręcznik i referencja |
 | `sdlc/process.md`, `sdlc/standards/*.md` | C | proces, Definition of Done, standardy |
 | `sdlc/tools/*.py`, `hook.sh`, `hook.ps1` | C | narzędzia (testy w `sdlc/tools/tests/`) |
+| `sdlc/actions-runner/` | C | skrypty własnego runnera GitHub Actions (Windows z WSL2) |
 | `sdlc/hooks/` | C | hooki gita |
 | `sdlc/dashboard/` | C | panel (serwer FastAPI, UI React) |
 | `sdlc/eval/` | C | projekt referencyjny ewaluacji |
