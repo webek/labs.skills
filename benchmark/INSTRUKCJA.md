@@ -11,7 +11,25 @@ role (`.github/agents`, `.factory/droids`), hooki z guardem (`.github/hooks`, `.
 więc oba narzędzia pracują na tej samej fabryce. Narzędzie musi być tylko zainstalowane i zalogowane. Plików fabryki
 nie kopiujesz ręcznie do repozytorium aplikacji: robi to `run`.
 
+## Skrót: maszyna z Copilotem i własnym runnerem, od `git pull` do wyniku
+
+Kolejność kroków na maszynie A, gdy checki biegną na własnym runnerze (krok 2a). Szczegóły każdego kroku są niżej.
+
+1. W klonie fabryki: `git pull`, potem `python benchmark/e2e.py check --tool copilot` (ostatnia linia `READY`) i `python benchmark/e2e.py probe --tool copilot` (`PROBE OK`). Sondę powtarzasz po każdym `git pull`, który przesunął `HEAD` (kontrola z punktu 7 wymaga sondy nowszej niż commit `HEAD`).
+2. Host, uprawnienia i nazwa organizacji (krok 0, „Z terminala”): `$env:GH_HOST`, `gh auth refresh --hostname <host> --scopes workflow`, `$org`.
+3. Dwa nowe, puste, prywatne repozytoria: aplikacji (np. `teamboard-copilot`) i `runner-check`.
+4. Docker Desktop: Settings > Resources > WSL integration włączone dla dystrybucji Ubuntu; Docker startuje przy logowaniu.
+5. Runnery (krok 2a): najpierw `runner-check` z zadaniem próbnym, potem repozytorium aplikacji. Gdy zadanie próbne trafi na runner GitHuba zamiast Twojego, zatrzymaj się: administrator organizacji musi wyłączyć runnery GitHuba.
+6. Zasilanie: `powercfg /change standby-timeout-ac 0` i `powercfg /change hibernate-timeout-ac 0`, Windows Update wstrzymany (Ustawienia > Windows Update).
+7. `.\benchmark\preflight-run.ps1 -Org $org -Repo teamboard-copilot` aż do `READY` (krok 4, „Przebieg bez nadzoru”).
+8. `.\benchmark\run-unattended.ps1 -Remote https://$env:GH_HOST/$org/teamboard-copilot.git -Name v1 -BudgetUsd <limit>` i czekasz na `benchmark\runs\unattended-copilot-v1.result.txt`. Ocena i paczka (kroki 5 i 6) wykonają się same; raport (krok 7) robisz, gdy masz też paczkę z maszyny B.
+
+Po restarcie komputera: `.\sdlc\actions-runner\setup-runner.ps1 -Org $org -KeepAliveOnly`, potem ta sama komenda z punktu 8.
+
 ## 0. Raz, przed startem (na GitHubie)
+
+Repozytorium, z którego uruchamiasz benchmark (Twój klon fabryki, `<org>/<klon-fabryki>`), nie jest repozytorium
+aplikacji. Aplikacja trafia do osobnego, nowego repozytorium.
 
 Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot` i
 `teamboard-factory`. Do nich agenci wypychają budowane aplikacje. Warunki, które `run` sprawdza przed startem:
@@ -27,6 +45,38 @@ Repozytoria mogą leżeć na github.com albo na firmowym hoście GitHuba (GitHub
 czyli `<firma>.ghe.com`, albo GitHub Enterprise Server). Skrypt bierze host z adresu `--remote` i ustawia go dla
 `gh` (`GH_HOST`) we własnych wywołaniach i w sesjach narzędzia; `gh` musi być zalogowany na tym hoście:
 `gh auth login --hostname <host>`.
+
+### Z terminala: host, nazwa organizacji, repozytoria
+
+W katalogu klonu fabryki (jego `origin` leży w tej samej organizacji):
+
+```powershell
+$env:GH_HOST = '<firma>.ghe.com'      # tylko dla hosta firmowego; najlepiej też w profilu PowerShell ($PROFILE)
+$ghHost = if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }
+gh auth refresh --hostname $ghHost --scopes workflow   # zakres workflow: zadanie próbne runnera wypycha plik workflowu
+$org = gh repo view --json owner --jq .owner.login
+$org
+gh repo create "$org/teamboard-copilot" --private
+gh repo create "$org/runner-check" --private      # tylko z własnym runnerem (krok 2a)
+```
+
+`$org` to nazwa organizacji: wpisujesz ją zamiast `<org>` w dalszych komendach (albo używasz samej zmiennej w tym
+samym oknie PowerShell). Tę samą nazwę widać w `git remote get-url origin`: część adresu między hostem a nazwą
+repozytorium. Gdy `gh repo create` odpowie błędem uprawnień, Twoje konto nie zakłada repozytoriów w tej organizacji:
+administrator organizacji zakłada oba puste repozytoria i nadaje Ci w nich rolę **Admin**.
+
+### Repozytorium aplikacji nie jest puste (po wcześniejszych próbach)
+
+`run` przyjmuje tylko repozytorium bez gałęzi (komunikat `... is not empty: give each run a new empty repository`).
+Nie czyść starego: załóż nowe pod inną nazwą, np. `teamboard-copilot-2`, i podaj je w `-Remote` oraz w `-Repo`
+(runner z kroku 2a rejestrujesz dla nowego repozytorium). Usunięcie gałęzi nie wystarcza: zostają rulesety,
+zamknięte PR-y, przebiegi Actions, tagi i sekrety z poprzedniej próby, a gałęzi `main` rulesety nie pozwalają
+usunąć. Gdy chcesz zachować nazwę, usuń całe repozytorium na GitHubie (Settings > General > Delete this
+repository; robisz to sam, to nieodwracalne) i załóż je ponownie puste.
+
+Wcześniejsza próba zostawia też lokalny workspace `~/sdlc-bench/e2e/<nazwa>/copilot/rep-1/` i pomiary
+`benchmark/runs/<nazwa>/copilot/rep-1/`: nowy przebieg uruchom z inną nazwą (`-Name v2`) albo z `-Rep 2`, bo dla
+istniejącego workspace'u `run` wznawia starą próbę zamiast zaczynać nową.
 
 ## 1. Sklonuj repozytorium fabryki
 
