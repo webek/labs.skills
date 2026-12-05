@@ -1,0 +1,276 @@
+# Second of three slices of the self-hosted Actions runner (337 set-up and standard, 338 this, 339 benchmark).
+# The owner's preflight script for the benchmark (untracked, .sdlc/runner-setup/preflight-run.ps1 in the main
+# checkout) mixes two things: checks of the runner that every factory project needs, and checks of the benchmark.
+# This task takes the runner part out as a script of its own, sdlc/actions-runner/check-runner.ps1, and adds the
+# instructions for people (sdlc/GUIDE.md, sdlc/REFERENCE.md, both Polish). TASK-339 keeps the benchmark part and
+# calls this script. It copies tested code; it does not redesign.
+# Until TASK-337 is merged, `spec.py validate` reports one error for this spec: sdlc/standards/self-hosted-runner.md
+# does not exist yet (TASK-337 creates it). That is the dependency, not a defect of the spec.
+
+id: TASK-338
+title: "Read-only check of the self-hosted runner and the guide for people"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-337]
+branch: feature/TASK-338-runner-check
+base: main
+goal: check-runner.ps1 under sdlc/actions-runner/ tells read-only whether a repository's self-hosted runner works, with the standard, GUIDE.md, REFERENCE.md, and AGENTS.md describing the runner scripts.
+
+context:
+  - path: .sdlc/runner-setup/preflight-run.ps1
+    why: "the source (untracked, main checkout only, see <SRC> in the contract): lines 24-32 are Part B of the new script (settings and the Row function)"
+    lines: 13-32
+  - path: .sdlc/runner-setup/preflight-run.ps1
+    why: "lines 105-172 are Part D of the new script (the runner rows); 103-104 and 173-178 stay out"
+    lines: 103-178
+  - path: sdlc/GUIDE.md
+    why: "the end of 7.3 (198) and the heading of chapter 8 (200): the new subsection 7.4 goes between them"
+    lines: 190-200
+  - path: sdlc/GUIDE.md
+    why: "chapter 20, the table of symptoms: the new row goes directly above the row that starts with CI: adapters out of date (640)"
+    lines: 621-642
+  - path: sdlc/REFERENCE.md
+    why: "chapter 15 (305-316): the new subsection goes directly above the heading of chapter 16 (318); the file map row for sdlc/tools is line 364"
+    lines: 305-318
+  - path: AGENTS.md
+    why: "the Commands block: the new line goes directly below the setup-runner.ps1 line that TASK-337 added (below github_setup.py check)"
+    lines: 108-136
+
+change:
+  - path: sdlc/actions-runner/check-runner.ps1
+    action: create
+    what: "the runner rows of <SRC>/preflight-run.ps1 as a script of its own, assembled from the five parts of the contract"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "one new section, Check the runner, directly above the heading Every new factory project"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "new subsection 7.4 and one row in the table of chapter 20 (Polish)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "new subsection in chapter 15 and one row in the file map of chapter 18 (Polish)"
+  - path: AGENTS.md
+    action: modify
+    what: "one line in Commands"
+  - path: changes/unreleased/TASK-338-runner-check.md
+    action: create
+    what: "changelog fragment, type Added, one bullet"
+
+contract: |
+  Source
+    <SRC> = the folder .sdlc/runner-setup of the MAIN checkout: the first path that `git worktree list` prints, plus
+            /.sdlc/runner-setup (on the owner's machine C:/work/repository/labs.skills/.sdlc/runner-setup). Untracked,
+            so a worktree does not have it. Read it there; never edit, move, or delete it (TASK-339 reads it too).
+    SHA-256 of <SRC>/preflight-run.ps1 (LF, ASCII, 178 lines):
+        86cd1b0e4ad6788c4f757edbaf0583d15ee9d854d93a9aa68aee34806258a967
+
+  sdlc/actions-runner/check-runner.ps1 = five parts in this order, 112 lines, ASCII, ends with one newline
+    Part A, 25 lines, literal. Shown indented: remove the same indentation from every line so that `<#`, `#>`,
+    `.SYNOPSIS`, `.DESCRIPTION`, `.EXAMPLE`, `param(`, and the closing `)` start in column 1; the help text lines
+    then start with two spaces and the seven parameter lines with four. The two empty lines are empty.
+        <#
+        .SYNOPSIS
+          Read-only check that the self-hosted runner on this machine serves a repository: registered for the repository or
+          its organization, online, labelled ubuntu-latest, WSL kept alive, service running, docker reachable, test job green.
+
+        .DESCRIPTION
+          Changes nothing on GitHub or on this machine, except one run of the runner-check workflow in -TestRepo (a separate
+          repository, never the project repository); -SkipRunnerTest leaves that run out. Prints OK / WARN / FAIL per line
+          and ends with RUNNER READY (exit 0) or RUNNER NOT READY (exit 1). The host is -GhHost, else the environment
+          variable GH_HOST, else github.com. Standard: sdlc/standards/self-hosted-runner.md.
+
+        .EXAMPLE
+          .\check-runner.ps1 -Org my-org -Repo my-app
+        .EXAMPLE
+          .\check-runner.ps1 -Org my-org -Repo my-app -SkipRunnerTest
+        #>
+        param(
+            [Parameter(Mandatory = $true)][string]$Org,
+            [Parameter(Mandatory = $true)][string]$Repo,
+            [string]$TestRepo = 'runner-check',
+            [string]$GhHost = $(if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }),
+            [string]$Distro = 'Ubuntu',
+            [string]$RunnerName = "$($env:COMPUTERNAME.ToLower())-wsl",
+            [switch]$SkipRunnerTest
+        )
+    Part B, 9 lines: source lines 24-32, unchanged ($ErrorActionPreference, the two $env: lines, the two counters,
+    the Row function).
+    Part C, 5 lines, literal, all starting in column 1 (the second line is empty):
+        $full = "$Org/$Repo"
+
+        Write-Host "`n-- self-hosted runner '$RunnerName' for $full on $GhHost" -ForegroundColor Cyan
+        & gh auth status --hostname $GhHost *> $null
+        $ghOk = $LASTEXITCODE -eq 0
+    Part D, 68 lines: source lines 105-172, each with its first four spaces removed (line 150 is empty and stays
+    empty; deeper indentation stays as it is, also where the source is uneven), then two replacements of text inside
+    a line:
+        in the line that starts `if (-not $ghOk) { Row FAIL 'runner registered'`:
+            'not checked: gh is not signed in'
+        becomes (double quotes, so the variables expand)
+            "gh is not signed in on ${GhHost}: gh auth login --hostname $GhHost"
+        in the line that ends the `docker inside WSL` rows:
+            'not reachable: app CI with containers or services: would fail (Docker Desktop > WSL integration)'
+        becomes
+            'not reachable: app CI with containers or services would fail (Docker Desktop > Settings > Resources > WSL integration)'
+    Part E, 5 lines, literal, all starting in column 1 (the first line is empty):
+
+        Write-Host ''
+        if ($script:fails) { Write-Host "RUNNER NOT READY: $($script:fails) failed, $($script:warns) warnings" -ForegroundColor Red; exit 1 }
+        Write-Host "RUNNER READY: 0 failed, $($script:warns) warnings" -ForegroundColor Green
+        exit 0
+    Blob id after git add: 98ee2024252042b84536390fdf6a416498341e63
+    This id is the planner's prototype, which parses without errors in pwsh 7 and Windows PowerShell 5.1. When your
+    id differs, compare the parts with the text above character by character; do not change anything else.
+
+  What the script is (for the documents and the review; all of it comes from the source, nothing is new)
+    Parameters: -Org and -Repo (mandatory), -TestRepo (default runner-check), -GhHost (the host rule of TASK-337:
+    parameter, else GH_HOST, else github.com), -Distro (Ubuntu), -RunnerName (<computer name>-wsl), -SkipRunnerTest.
+    Rows, in this order: runner registered (for the repository, else for the organization) | runner online | runner
+    label (ubuntu-latest) | runner group reaches the repo and runner group and public repo (organization runner only)
+    | WSL keep-alive | runner service in WSL | docker inside WSL (WARN, not FAIL) | test job on the runner (left out
+    with -SkipRunnerTest or when gh is not signed in).
+    Without a gh session there is no separate row: runner registered fails with the gh auth login hint.
+    Last line and exit code: RUNNER READY ... exit 0, or RUNNER NOT READY ... exit 1. The words differ from the
+    READY / NOT READY of the benchmark preflight on purpose: TASK-339 calls this script from that preflight with
+    `& <path> ...` and reads $LASTEXITCODE, and both summaries then appear in one output.
+    It writes nothing and changes nothing except `gh workflow run runner-check.yml` in -TestRepo.
+
+  sdlc/standards/self-hosted-runner.md: one new section directly above the heading `## Every new factory project`
+    (one empty line before and after it). Shown indented; `##` starts in column 1. The code fence is written here as
+    ~~~ because the task brief wraps this contract in a code fence: in the file write three backticks.
+
+    ## Check the runner
+
+    ~~~powershell
+    .\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repo>
+    ~~~
+
+    Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+
+  sdlc/GUIDE.md (Polish; two additions; the table of contents lists only chapters and does not change)
+    a) a new subsection between the last line of 7.3 and `## 8. Praca z agentem na co dzień`, one empty line before
+       and after it. Shown indented; `###` starts in column 1; ~~~ stands for three backticks.
+
+    ### 7.4. Własny runner GitHub Actions (opcjonalnie)
+
+    Workflowy fabryki i CI aplikacji mają `runs-on: ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), zadania przejmuje własny runner w WSL2 na komputerze z Windows, zarejestrowany z etykietą `ubuntu-latest`; plików workflowów nie zmieniasz. Wystarczą prawa admina repozytorium. Skrypty uruchamiasz sam, w PowerShellu, z katalogu repozytorium (agent ich nie uruchamia):
+
+    ~~~powershell
+    $env:GH_HOST = '<firma>.ghe.com'                                                              # tylko dla hosta firmowego; domyślnie github.com
+    gh repo create <org>/runner-check --private                                                   # raz na komputer: puste repozytorium na zadanie próbne
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo runner-check -TestRepo runner-check   # raz na komputer: runner testowy i zadanie próbne
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repozytorium>                        # raz na każde repozytorium projektu (może być puste)
+    .\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>                        # tylko odczyt: RUNNER READY albo wiersze FAIL z naprawą
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly                              # po restarcie komputera albo wylogowaniu
+    ~~~
+
+    Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
+
+    b) one new table row in chapter 20, directly above the row that starts `| CI: `adapters out of date` |`:
+    | Checki PR nie startują albo czekają w kolejce | limit GitHub Actions organizacji albo runnery GitHuba wyłączone: zarejestruj własny runner (rozdział 7.4); gdy już jest: `.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>`, a po restarcie komputera `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly` |
+
+  sdlc/REFERENCE.md (Polish; two additions; the table of contents does not change)
+    a) a new subsection at the end of chapter 15, directly above `## 16. Komendy gh i git używane w procesie`, one
+       empty line before and after it. Shown indented; `###` and the table rows start in column 1.
+
+    ### Własny runner: `sdlc/actions-runner/`
+
+    Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykietą przejmuje ich zadania bez zmian w plikach. Standard: [standards/self-hosted-runner.md](standards/self-hosted-runner.md). Skrypty PowerShell (5.1 i 7) dla Windows z WSL2. Host GitHuba: `-GhHost`, potem zmienna `GH_HOST`, potem `github.com`.
+
+    | Komenda | Kto | Co robi |
+    |---|---|---|
+    | `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
+    | `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner`). `-FixGroup` otwiera grupę Default na wszystkie repozytoria. |
+    | `setup-runner.ps1 -Org <org> -KeepAliveOnly` | **tylko C** | Po restarcie lub wylogowaniu wznawia ukryty proces `wsl.exe -d <dystrybucja> --exec sleep infinity`, bez którego WSL zatrzymuje usługę runnera. |
+    | `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, etykieta, grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
+    | `setup-runner-wsl.sh` | — | Pomocnik, który `setup-runner.ps1` uruchamia wewnątrz WSL; nie uruchamia się go ręcznie. |
+
+    Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie `<nazwa komputera>-wsl`), `-Labels` (domyślnie `ubuntu-latest`, tylko `setup-runner.ps1`).
+
+    b) one new row in the file map of chapter 18, directly below the row that starts `| `sdlc/tools/*.py`, `hook.sh`, `hook.ps1` |`:
+    | `sdlc/actions-runner/` | C | skrypty własnego runnera GitHub Actions (Windows z WSL2) |
+
+  AGENTS.md: in the Commands block, directly below the setup-runner.ps1 line of TASK-337, one new line:
+    .\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repo> -SkipRunnerTest   # read-only: is the self-hosted runner of this repository registered, online, and running (the test job without -SkipRunnerTest is for a person)
+
+  changes/unreleased/TASK-338-runner-check.md, type Added, ids TASK-338, one bullet on one line:
+    - Self-hosted Actions runner: `sdlc/actions-runner/check-runner.ps1` checks, read-only, that the runner of a repository is registered, online, labelled `ubuntu-latest`, kept alive, and running, and that a test job lands on it; it ends with `RUNNER READY` or `RUNNER NOT READY`. The guide for people (`sdlc/GUIDE.md`, 7.4 and chapter 20) and the reference (`sdlc/REFERENCE.md`, chapters 15 and 18) now describe the runner scripts.
+
+  Proof commands (each works from bash and from PowerShell; run them from the repository root)
+    <PARSE>   = '$n=0; foreach ($f in Get-ChildItem sdlc/actions-runner/*.ps1) { $e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e); Write-Host $f.Name $e.Count; $n += $e.Count }; exit $n'
+                the single quotes are part of the command: `pwsh -NoProfile -Command <PARSE>`
+    <ASCII>   = python -c "import sys,pathlib; bad=[p for p in sys.argv[1:] if not pathlib.Path(p).read_bytes().isascii()]; print(bad or 'ascii ok'); sys.exit(bool(bad))" sdlc/actions-runner/check-runner.ps1
+    <LINKS>   = python -c "import re,sys,pathlib as P; bad=[(f,l) for f in sys.argv[1:] for l in re.findall(r'\]\(([^)#: ]+)[)#]', P.Path(f).read_text(encoding='utf-8')) if not (P.Path(f).parent/l).exists()]; print(bad or 'links ok'); sys.exit(bool(bad))" sdlc/standards/self-hosted-runner.md sdlc/GUIDE.md sdlc/REFERENCE.md AGENTS.md
+    <NOBENCH> = git grep -n -i -E "benchmark|[a-z0-9]+\.ghe\.com|~~~" -- sdlc/actions-runner sdlc/standards/self-hosted-runner.md changes/unreleased/TASK-338-runner-check.md
+                why: benchmark/e2e.py copies HEAD into application workspaces and its selftest row `workspace without the
+                benchmark` fails when any copied file contains the bytes `benchmark/` (that also holds for GUIDE.md and
+                REFERENCE.md: the selftest below proves it); no tenant host; no leftover ~~~.
+    A machine without pwsh or without Windows PowerShell: run what exists and name the missing shell in the PR.
+    Nothing in this task runs check-runner.ps1 or setup-runner.ps1, calls gh against GitHub, or starts wsl.exe, not
+    even with -SkipRunnerTest: the proof of the rows is the owner's run on the target machine.
+
+  Tests: no unit test is added (the script reads GitHub, WSL, and the process list; see notes of TASK-337). The
+  proof is PARSE in both PowerShells, ASCII, the blob id, and the existing suites, which must stay green.
+
+  When reality differs
+    - <SRC>/preflight-run.ps1 is missing or its SHA-256 differs: stop and report blocked with the hash you found.
+    - sdlc/standards/self-hosted-runner.md does not exist or has no heading `## Every new factory project`: TASK-337
+      is not merged; stop and report blocked.
+    - line numbers of GUIDE.md, REFERENCE.md, or AGENTS.md moved: anchor on the quoted text.
+
+steps:
+  - "Locate <SRC> and compare the SHA-256 of preflight-run.ps1; a missing file or another hash: stop and report blocked."
+  - "Assemble sdlc/actions-runner/check-runner.ps1 from parts A to E of the contract; git add it and compare the blob id (git ls-files -s)."
+  - "Run PARSE in pwsh and powershell and ASCII."
+  - "Add the section Check the runner to the standard, directly above Every new factory project."
+  - "GUIDE.md: subsection 7.4 and the row in chapter 20. REFERENCE.md: the subsection in chapter 15 and the row in chapter 18. AGENTS.md: the Commands line."
+  - "Create the fragment with python sdlc/tools/changelog.py new TASK-338 runner-check --type Added; replace its bullet with the bullet of the contract."
+  - "Commit, then run the remaining acceptance commands (the selftest reads HEAD); read the result files run_capture prints, not the console."
+  - "Push and open the PR titled feat(ci): read-only check of the self-hosted runner [TASK-338]; do not wait for CI."
+
+acceptance:
+  - run: "git ls-files -s sdlc/actions-runner/check-runner.ps1"
+    expect: "blob 98ee2024252042b84536390fdf6a416498341e63"
+  - run: "pwsh -NoProfile -Command <PARSE>"
+    expect: "prints check-runner.ps1 0 and setup-runner.ps1 0, exit 0 (no parse error in PowerShell 7)"
+  - run: "powershell -NoProfile -Command <PARSE>"
+    expect: "prints check-runner.ps1 0 and setup-runner.ps1 0, exit 0 (no parse error in Windows PowerShell 5.1)"
+  - run: "<ASCII>"
+    expect: "prints ascii ok, exit 0"
+  - run: "<NOBENCH>"
+    expect: "no output, exit 1"
+  - run: "<LINKS>"
+    expect: "prints links ok, exit 0"
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-338 -- python benchmark/e2e.py selftest"
+    expect: "after the commit: success true, every log line starts with ok, among them workspace without the benchmark"
+  - run: "python sdlc/tools/run_capture.py --id tools-TASK-338 -- python -m unittest discover -s sdlc/tools/tests"
+    expect: "success true, 0 failures, 0 errors (the same test count as on origin/main)"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "prints adapters up to date, exit 0"
+  - run: "python sdlc/tools/trace_check.py --require feature/TASK-338-runner-check"
+    expect: "prints traceability ok, exit 0"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-338-runner-check"
+    expect: "exit 0"
+  - run: "python sdlc/tools/git_lint.py title \"feat(ci): read-only check of the self-hosted runner [TASK-338]\""
+    expect: "prints title ok; the commit header is the same text and passes the commit-msg hook"
+  - check: "the standard has ten headings, Check the runner directly above Every new factory project; the tables of contents of GUIDE.md and REFERENCE.md are unchanged"
+  - check: "git diff --stat origin/main...HEAD shows only the six files of change and tasks/TASK-338.yaml; git diff origin/main -- sdlc/GUIDE.md sdlc/REFERENCE.md AGENTS.md shows added lines only"
+
+out_of_scope:
+  - "sdlc/actions-runner/setup-runner.ps1 and setup-runner-wsl.sh: no change (TASK-337)"
+  - "everything under benchmark/: the benchmark preflight that calls this script, the unattended run, and their instructions are TASK-339"
+  - "any row, parameter, or behaviour the source does not have: no power or Windows Update rows (they stay in the benchmark preflight and in the standard's text), no JSON output, no refactoring of Part D, no fix of anything you notice (report it in the PR)"
+  - "running check-runner.ps1 or setup-runner.ps1, calling gh against GitHub, starting wsl.exe"
+  - "sdlc/tools/guard_command.py, .github/workflows/*.yml, .gitattributes, .claude/agents, .claude/skills (so no sync_adapters.py run)"
+  - "README.md and the other sections of the standard: done in TASK-337"
+  - "deleting or moving .sdlc/runner-setup/ in the main checkout"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: quick
+notes: "Design: the runner rows of the owner's preflight become the generic script check-runner.ps1 next to setup-runner.ps1, with its own counters, its own summary words (RUNNER READY / RUNNER NOT READY), and exit code 0 or 1, so that any project can run it alone and the benchmark preflight (TASK-339) can call it as one row. The rules about the runner stay in one place, the standard; GUIDE.md and REFERENCE.md are the Polish instructions for people and only show the commands and link to the standard. Budget: about 165 changed lines: the script 112 (77 of them unchanged source lines), the standard 7, GUIDE.md 14, REFERENCE.md 14, AGENTS.md 1, the fragment 5. No new function, no new row, no new parameter. Decisions the developer must not reopen. (1) The split line: everything that needs the runner or its repository is generic; power settings, Windows Update, e2e.py check, the probe, and the state of the application repository (empty, rulesets, Actions enabled) are benchmark checks and stay in TASK-339. (2) No separate row for the gh session: the source reports a missing session in the row runner registered, and the benchmark preflight has its own gh row, so the combined output has no duplicate. (3) The message of that row now names the repair (gh auth login --hostname), and the Docker warning loses a stray colon: the only two wording changes. (4) -TestRepo keeps its default runner-check and -SkipRunnerTest its name, as in the source. (5) Agents may run the script with -SkipRunnerTest only (AGENTS.md, standard, REFERENCE.md say so); starting the test job stays with a person. Prototyped by the planner: the assembled script parses in pwsh 7.6 and Windows PowerShell 5.1, and a model of the call from a parent script (parent and child each with a Row function and $script: counters, child ends with exit 1 inside the parent's try/finally) showed in both shells that the counters and functions do not mix and that $LASTEXITCODE reaches the parent. Not provable here: the rows themselves, because they read GitHub, WSL, and the process list; the owner's dry run of the original preflight covered the same lines, and the owner's next run of check-runner.ps1 on the target machine is the proof. Why this spec does not validate before TASK-337 is merged: it modifies the standard that TASK-337 creates; the three scripts cannot share one task (406 lines of scripts alone). Line numbers are those of origin/main 04902f0 and of the source with the hash above; AGENTS.md moves by two lines with TASK-337."

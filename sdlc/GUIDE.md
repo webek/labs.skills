@@ -197,6 +197,21 @@ W repozytorium na koncie osobistym GitHub App nie jest potrzebna: workflow wydan
    ```
 5. Na rynku regulowanym przejdź z działem compliance listę z [standards/git.md](standards/git.md) → „Regulated markets” (audyt, procedura awaryjna, puste listy bypass).
 
+### 7.4. Własny runner GitHub Actions (opcjonalnie)
+
+Workflowy fabryki i CI aplikacji mają `runs-on: ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), zadania przejmuje własny runner w WSL2 na komputerze z Windows, zarejestrowany z etykietą `ubuntu-latest`; plików workflowów nie zmieniasz. Wystarczą prawa admina repozytorium. Skrypty uruchamiasz sam, w PowerShellu, z katalogu repozytorium (agent ich nie uruchamia):
+
+```powershell
+$env:GH_HOST = '<firma>.ghe.com'                                                              # tylko dla hosta firmowego; domyślnie github.com
+gh repo create <org>/runner-check --private                                                   # raz na komputer: puste repozytorium na zadanie próbne
+.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo runner-check -TestRepo runner-check   # raz na komputer: runner testowy i zadanie próbne
+.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repozytorium>                        # raz na każde repozytorium projektu (może być puste)
+.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>                        # tylko odczyt: RUNNER READY albo wiersze FAIL z naprawą
+.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly                              # po restarcie komputera albo wylogowaniu
+```
+
+Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
+
 ## 8. Praca z agentem na co dzień
 
 ### Uruchamianie
@@ -637,6 +652,7 @@ Standard dokumentacji: [standards/documentation.md](standards/documentation.md).
 | Tag nie uruchomił produkcji | tag z domyślnego tokenu nie startuje workflowów; `release-tag` bez App uruchamia `deploy-production.yml` sam, ale sprawdź Actions |
 | Hook gita odrzuca commit lub push | komunikat wskazuje regułę; popraw opis (`git commit --amend`) albo nazwę gałęzi |
 | `context.py scan` pokazuje `export` | dodaj eksport do PDF, Markdown lub CSV o tej samej nazwie |
+| Checki PR nie startują albo czekają w kolejce | limit GitHub Actions organizacji albo runnery GitHuba wyłączone: zarejestruj własny runner (rozdział 7.4); gdy już jest: `.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>`, a po restarcie komputera `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly` |
 | CI: `adapters out of date` | `python sdlc/tools/sync_adapters.py` i commit |
 | CI: `secrets` znalazł sekret | usuń sekret z historii i zmień go u dostawcy (to już wyciek) |
 | `github_setup.py check` zgłasza różnice | admin uruchamia `github_setup.py apply` |
