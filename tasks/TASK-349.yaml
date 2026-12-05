@@ -59,10 +59,11 @@ contract: |
   - docs.github.com/en/copilot/reference/hooks-reference: Copilot CLI runs the hooks of every source, including the
     "cross-tool .claude/settings.json"; the payload form follows the configured event name: PascalCase (all factory
     hooks) gives snake_case fields. Every documented payload of SessionStart, SessionEnd, UserPromptSubmit,
-    PreToolUse, PostToolUse, PostToolUseFailure, Stop, SubagentStop (and the camelCase forms) carries `timestamp`
-    (ISO 8601 string in snake_case, epoch ms in camelCase). Only SubagentStop also carries `transcript_path`; the
-    snake_case Notification has no `timestamp`. Copilot documents no environment variable that marks its hook
-    processes.
+    PreToolUse, PostToolUse, PostToolUseFailure, Stop, SubagentStop, subagentStart and Notification (and the camelCase
+    forms) carries `timestamp` (ISO 8601 string in snake_case, epoch ms in camelCase and in Notification). Only
+    SubagentStop also carries `transcript_path` (subagentStart has the camelCase `transcriptPath`). Copilot's
+    notification types are shell_completed, shell_detached_completed, agent_completed, agent_idle, permission_prompt
+    and elicitation_dialog. Copilot documents no environment variable that marks its hook processes.
   - code.claude.com/docs/en/hooks, "Common input fields": every Claude Code payload has `transcript_path`; no event
     has `timestamp`. Measured with Claude Code 2.1.335 on Windows (SessionStart, UserPromptSubmit, PreToolUse,
     PostToolUse, Stop, SessionEnd): every payload had `transcript_path`, none had `timestamp`.
@@ -236,7 +237,7 @@ acceptance:
 out_of_scope:
   - "setting SDLC_HOOK_SOURCE in the hook commands (sync_adapters.claude_hook_command, .claude/settings.json, the role frontmatter) and the docs paragraph in sdlc/REFERENCE.md: TASK-350"
   - "the guard (guard_command.py, hook.sh, hook.ps1, hook.py): it decides in every source; whether the .claude guard should print the deny JSON for a Copilot payload is a separate follow-up after TASK-348, which owns guard_command.py now"
-  - "usage.py hook: Copilot fires no StopFailure, and its Notification payload has no timestamp and none of the quota_auto_resume_* types the .claude matcher selects, so the rule could never apply there"
+  - "usage.py hook: Copilot has no StopFailure event, and none of its notification types matches the quota_auto_resume_* matcher of the .claude Notification hook, so usage.py never runs from the .claude copy under Copilot"
   - "events.detect_platform: unchanged; the .github source sets SDLC_PLATFORM=copilot, and the muted copy no longer claims presence"
   - "Copilot's SubagentStop (it carries transcript_path, so it is not muted): events.py logs subagent.end only for an open subagent.start, which Copilot never logs, and dedupes repeats"
   - "VS Code agent hooks, which may read .claude/settings.json too: not verified, not handled"
