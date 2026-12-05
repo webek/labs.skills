@@ -4,7 +4,10 @@
 # First of three slices: 337 set-up scripts and the standard, 338 read-only check and the person's guide,
 # 339 benchmark preflight and unattended run. The scripts exist already, written and tested by the owner on the
 # target machine; they are untracked in the main checkout (.sdlc/runner-setup/). This task moves two of them into
-# the repository, makes them tenant-neutral, and documents them. It copies; it does not redesign.
+# the repository, makes them tenant-neutral, and documents them.
+# Amended after the deep review of PR #50 (request-changes on 46f1396, issue comment 7436650623): every finding was
+# in text this spec pinned, so the spec changes first. The copies now carry pinned corrections (edits 6 to 12 and
+# H1 to H3) and the standard has new text. The developer adds ONE commit on the existing branch; see "Rework".
 
 id: TASK-337
 title: "Self-hosted Actions runner set-up for factory projects"
@@ -18,56 +21,93 @@ goal: The factory ships setup-runner.ps1 with its WSL helper under sdlc/actions-
 
 context:
   - path: .sdlc/runner-setup/setup-runner.ps1
-    why: "the source to copy (untracked, main checkout only, see <SRC> in the contract): comment help 1-21, parameters 22-32, the three message lines to edit 167, 173, 225"
+    why: "the source to copy (untracked, main checkout only, see <SRC> in the contract): comment help 1-21, parameters 22-32, the three message lines to edit 167, 173, 225. Not needed for the rework"
     lines: 1-36
   - path: .sdlc/runner-setup/setup-runner-wsl.sh
-    why: "the WSL helper, copied byte for byte; read it only to know its subcommands (root-prep, download, root-deps, config, root-service, check)"
+    why: "the WSL helper source: copied, then edits H1 to H3; its subcommands are root-prep, download, root-deps, config, root-service, check. Not needed for the rework"
     lines: 1-12
+  - path: sdlc/actions-runner/setup-runner.ps1
+    why: "rework: the file as committed on 46f1396 (blob 92ab7b21). Edits 6 to 12 touch lines 55, 59, 74, 91, 107-122, 140-144, 210; the contract quotes each old text in full"
+    lines: 99-146
+  - path: sdlc/actions-runner/setup-runner-wsl.sh
+    why: "rework: the helper as committed on 46f1396 (blob 2292847d). Edits H1 to H3 touch lines 37, 44, 63"
+    lines: 34-66
   - path: AGENTS.md
-    why: "the standards list: the new line goes directly below the Local run script line (17)"
+    why: "not touched by the rework. First build only: the standards list (new line below Local run script, 17), the Never bullet about human actions (95), the Commands block (below github_setup.py check, 129)"
     lines: 8-18
-  - path: AGENTS.md
-    why: "the Never bullet about human actions (95) and the Commands block: the new line goes directly below github_setup.py check (129)"
-    lines: 94-131
   - path: README.md
-    why: "line 53, the table row that lists the standards (Polish): the new link goes behind the run-script link"
+    why: "not touched by the rework. First build only: line 53, the table row that lists the standards (Polish): the new link goes behind the run-script link"
     lines: 53
-  - path: changes/unreleased/TASK-331-hook-safe-path.md
-    why: "model of a changelog fragment: front matter with type and ids, then one bullet on one line"
-    lines: 1-5
 
 change:
   - path: sdlc/actions-runner/setup-runner.ps1
     action: create
-    what: "copy of <SRC>/setup-runner.ps1 with the five edits of the contract (new comment help, host default, three messages)"
+    what: "copy of <SRC>/setup-runner.ps1 with the twelve edits of the contract (1-5 tenant-neutral copy, already committed; 6-12 review findings, the rework)"
   - path: sdlc/actions-runner/setup-runner-wsl.sh
     action: create
-    what: "byte copy of <SRC>/setup-runner-wsl.sh"
+    what: "copy of <SRC>/setup-runner-wsl.sh (already committed) with the three edits H1 to H3 of the contract (the rework)"
   - path: sdlc/standards/self-hosted-runner.md
     action: create
-    what: "the new standard, text in the contract"
+    what: "the standard, text in the contract; the rework replaces the committed file with that text"
   - path: AGENTS.md
     action: modify
-    what: "one line in the standards list, one phrase in the Never bullet about human actions, one line in Commands"
+    what: "one line in the standards list, one phrase in the Never bullet about human actions, one line in Commands (committed; the rework does not touch it)"
   - path: README.md
     action: modify
-    what: "one link in the standards row (line 53)"
+    what: "one link in the standards row, line 53 (committed; the rework does not touch it)"
   - path: changes/unreleased/TASK-337-self-hosted-runner.md
     action: create
-    what: "changelog fragment, type Added, one bullet"
+    what: "changelog fragment, type Added, one bullet (committed; the rework does not touch it)"
 
 contract: |
+  Rework (what the next session does; everything else below describes the complete result)
+    The branch feature/TASK-337-self-hosted-runner exists and PR #50 is open. Its tip before the rework is
+    46f1396 `feat(ci): self-hosted actions runner set-up for wsl [TASK-337]` plus one commit that changes only this
+    spec. Work on that branch: `git fetch origin`, switch to it, `git pull --ff-only`. Add ONE commit on top. Never
+    amend, rebase, or force-push: TASK-338 is stacked on this branch.
+    The commit contains exactly three files:
+      sdlc/actions-runner/setup-runner.ps1       edits 6 to 12 on the committed file (blob 92ab7b21...)
+      sdlc/actions-runner/setup-runner-wsl.sh    edits H1 to H3 on the committed file (blob 2292847d...)
+      sdlc/standards/self-hosted-runner.md       replaced by the text of this contract
+    AGENTS.md, README.md, the changelog fragment, and this spec stay as they are.
+    Commit header: fix(ci): runner set-up review findings [TASK-337]   (the PR title does not change)
+    After the push, one PR comment (`gh pr comment 50 --body-file <file>`, Markdown, no @mentions) with:
+      - one line per finding in this order, each saying what changed: B1, M1, M2, m1, m2, m3, m4, m5, m6 (table
+        "Findings and where they are fixed" below)
+      - the proof you ran (blob ids, PARSE in both shells, ASCII, bash -n, NOPUBLIC, NOJQSTR, the suites)
+      - "Not proven here" and "For the owner before the next run", both copied from the notes of this spec
+    Findings and where they are fixed
+      B1  edit 10: -FixGroup sends only name=Default and visibility=all; the WARN depends on visibility alone; a new
+          WARN fires when the group ALLOWS public repositories. Standard: the -FixGroup sentence and Security.
+      M1  edit 10: the groups are read as JSON with ConvertFrom-Json, no jq filter with double quotes. Edit 8 removes
+          the only other double quote inside a native argument. No other gh, git, or wsl.exe call has one.
+      M2  standard, Security: the trust boundary is the Windows user account plus every registered repository; one
+          machine or Windows user per trust domain. Edit H2: the token reaches config.sh in the environment variable
+          ACTIONS_RUNNER_INPUT_TOKEN instead of on its command line.
+      m1  standard, Prerequisites: the scopes repo, admin:org, workflow. Edits 10, 11, 12: the three failure messages
+          name the missing scope and the gh auth refresh command.
+      m2  standard: the table row "Who can register it" and a new Prerequisites bullet. Edit 11: the message.
+      m3  standard: the labels sentence and a new paragraph with the next step under "GitHub-hosted runners can still
+          take the jobs".
+      m4  edit 11 and H1: a run drops a local registration that GitHub no longer lists and registers again.
+          Standard: one sentence in Set-up.
+      m5  edit 9: ~/actions-runner-<org>-<repo> and ~/actions-runner-<org>. Standard: the table and Removing a runner.
+      m6  edits 6 and 7: Invoke-Wsl has one path and no dead branch. Edit 8: systemctl is-active without root.
+          The empty stdin pipe that every WSL call got by accident is kept, now on purpose (notes, decision 9).
+
   Source
     <SRC> = the folder .sdlc/runner-setup of the MAIN checkout: the first path that `git worktree list` prints, plus
             /.sdlc/runner-setup (on the owner's machine C:/work/repository/labs.skills/.sdlc/runner-setup). It is
             untracked, so a worktree does not have it. Read it there; never edit, move, or delete it (TASK-338 and
-            TASK-339 read it too).
+            TASK-339 read it too). The rework does not need <SRC>: it starts from the committed files.
     SHA-256 of the sources (LF line ends, ASCII):
         setup-runner.ps1      c92f723e61f4cfea3601c2eeb4ca098d6f7b2a427ec83dfbec20eb6b865ebe16   225 lines
         setup-runner-wsl.sh   7ab3fd6ab4e6f583bc2a920d6c52ca403b68d1e4c4f8aa7e6da6a279350d96cf    66 lines
-    The scripts were written and tested by the owner on the target machine. Known constraints that the code already
+    The sources were written and tested by the owner on the target machine. Edits 6 to 12 and H1 to H3 are the
+    planner's corrections after the review; what was proven for them is in the notes. Constraints that the code
     respects and that no edit may undo: wsl.exe is called with --exec (not --), $ErrorActionPreference stays Continue
-    and every step checks exit codes, "${Var}:" and never "$Var:", names reach jq through $ENV.SDLC_RUNNER_NAME, the
+    and every step checks exit codes, "${Var}:" and never "$Var:", names reach jq through $ENV.SDLC_RUNNER_NAME, no
+    argument of a native program (gh, git, wsl.exe) contains a double quote (Windows PowerShell 5.1 drops them), the
     files are ASCII without a byte order mark.
 
   Layout (decided; the same for every factory project)
@@ -80,10 +120,37 @@ contract: |
     .ps1 with LF in the repository. Git may print "LF will be replaced by CRLF the next time Git touches it" for
     the .ps1: expected.
 
-  sdlc/actions-runner/setup-runner-wsl.sh
-    Byte copy of <SRC>/setup-runner-wsl.sh. No edit. Blob id after git add: 2292847d4dbbc8268e45859e6891a9d4713ac2cb
+  sdlc/actions-runner/setup-runner-wsl.sh = <SRC>/setup-runner-wsl.sh with exactly these three edits
+    Before the edits the file is a byte copy of the source: blob 2292847d4dbbc8268e45859e6891a9d4713ac2cb (the
+    state of commit 46f1396). The texts are shown indented: remove the first eight spaces of every shown line; what
+    remains is the line, with its own indentation. Line numbers are those of the committed file.
+    Edit H1 (m4, above line 37: new subcommand root-forget <dir> <url> <name>). Replace the 1 line
+          config)               # as the runner user: register. Args: url name labels. Token on stdin (first line).
+    with the 10 lines
+          root-forget)          # as root: drop a registration that GitHub no longer lists. Args: runner dir, url, name.
+            cd "$1"
+            [ -f .runner ] || exit 0
+            was="$(jq -r .gitHubUrl .runner)"; name="$(jq -r .agentName .runner)"
+            if [ "${was,,}" != "${2,,}" ] || [ "$name" != "$3" ]; then echo "$1 is registered as $name for $was, not as $3 for $2: nothing removed" >&2; exit 3; fi
+            echo "GitHub no longer lists the runner $name: removing its service and its local registration"
+            if [ -f .service ]; then ./svc.sh uninstall; fi
+            rm -f .runner .runner_migrated .credentials .credentials_migrated .credentials_rsaparams
+            ;;
+          config)               # as the runner user: register. Args: url name labels. Token on stdin (first line).
+    Edit H2 (M2, line 44: the token goes to config.sh in the environment). Replace the 1 line
+            ./config.sh --unattended --url "$url" --token "$token" --name "$name" --labels "$labels" --replace --work _work
+    with the 2 lines
+            # the runner reads the token from its environment: a command line is readable by every user of the distro
+            ACTIONS_RUNNER_INPUT_TOKEN="$token" ./config.sh --unattended --url "$url" --name "$name" --labels "$labels" --replace --work _work
+    Edit H3 (m4, line 63: usage). Replace the 1 line
+            echo "usage: $0 root-prep <user> | download | root-deps <dir> | config <url> <name> <labels> | root-service <dir> <user> | check" >&2
+    with the 1 line
+            echo "usage: $0 root-prep <user> | download | root-deps <dir> | root-forget <dir> <url> <name> | config <url> <name> <labels> | root-service <dir> <user> | check" >&2
+    Result: 76 lines, ends with one newline, ASCII, LF.
+    Blob id after git add: f5a39e92d5b6a53cca3646dcd35fd9cbcac31ec0
 
-  sdlc/actions-runner/setup-runner.ps1 = <SRC>/setup-runner.ps1 with exactly these five edits
+  sdlc/actions-runner/setup-runner.ps1 = <SRC>/setup-runner.ps1 with exactly these twelve edits
+    Edits 1 to 5 are in commit 46f1396 already; the rework applies edits 6 to 12.
     Edit 1: replace source lines 1-21 (from `<#` to `#>`) with the 24 lines below. They are shown indented: remove
     the same indentation from every line so that `<#`, `#>`, `.SYNOPSIS`, `.DESCRIPTION`, and `.EXAMPLE` start in
     column 1; the text lines then start with exactly two spaces. No trailing spaces. The two empty lines are empty.
@@ -119,11 +186,123 @@ contract: |
             'self-hosted runner check for the software factory'
     Edit 5: source line 225, the last line, becomes (it starts in column 1, like the source line):
         Ok "self-hosted runner '$RunnerName' takes runs-on: ubuntu-latest jobs"
-    Result: 228 lines, ends with one newline, ASCII, LF in the repository.
-    Blob id after git add: 92ab7b21bda55231007551e0d69b4a5df8fefb7a
-    This id is the planner's prototype, which parses without errors in pwsh 7 and Windows PowerShell 5.1. When your
-    id differs, compare Edit 1 with the text above character by character (indentation, a trailing space, the two
-    empty lines); do not change anything else to get there.
+    Result after edit 5: 228 lines, blob 92ab7b21bda55231007551e0d69b4a5df8fefb7a (the state of commit 46f1396).
+    Edits 6 to 12 are shown indented: remove the first eight spaces of every shown line; what remains is the line,
+    with its own indentation (most lines start in column 1). No trailing spaces. Line numbers are those of the
+    committed file (blob 92ab7b21...); every old text occurs exactly once in it.
+    Edit 6 (m6, line 55: -InputText is a plain string). Replace the 1 line
+        function Invoke-Wsl([string[]]$WslArgs, [string]$User = '', [string]$InputText = $null) {
+    with the 1 line
+        function Invoke-Wsl([string[]]$WslArgs, [string]$User = '', [string]$InputText = '') {
+    Edit 7 (m6, line 59: one path, stdin always a pipe). Replace the 1 line
+            if ($null -ne $InputText) { $out = $InputText | & wsl.exe @a 2>&1 } else { $out = & wsl.exe @a 2>&1 }
+    with the 2 lines
+            # stdin is always a pipe (one empty line unless -InputText is given): nothing inside WSL can wait for the console
+            $out = $InputText | & wsl.exe @a 2>&1
+    Edit 8 (m6 and M1, line 74: no shell, no double quote, not as root). Replace the 1 line
+            Invoke-Wsl @('bash', '-c', 'systemctl is-active "actions.runner.*" || true') -User root | Out-Null
+    with the 1 line
+            Invoke-Wsl @('systemctl', 'is-active', 'actions.runner.*') | Out-Null
+    Edit 9 (m5, line 91: the runner folder carries the organization). Replace the 1 line
+        $runnerDir = if ($Repo) { "$wslHome/actions-runner-$Repo" } else { "$wslHome/actions-runner" }
+    with the 1 line
+        $runnerDir = if ($Repo) { "$wslHome/actions-runner-$Org-$Repo" } else { "$wslHome/actions-runner-$Org" }
+    Edit 10 (B1, M1, m1, lines 107-122: the Default group is read as JSON; -FixGroup sets repository access only). Replace the 16 lines
+        $groups = & gh api "orgs/$Org/actions/runner-groups" --jq '.runner_groups[] | "\(.id)|\(.name)|\(.visibility)|\(.allows_public_repositories)"' 2>&1
+        if ($LASTEXITCODE -ne 0) { Fail "cannot read runner groups of $Org (you need to be an organization admin): $groups" }
+        $default = $groups | Where-Object { $_ -match '\|Default\|' } | Select-Object -First 1
+        if (-not $default) { Fail "no Default runner group in ${Org}: $groups" }
+        $id, $name, $visibility, $public = $default -split '\|'
+        Write-Host "   Default group: visibility=$visibility, public repositories=$public"
+        if ($visibility -ne 'all' -or $public -ne 'true') {
+            if ($FixGroup) {
+                & gh api -X PATCH "orgs/$Org/actions/runner-groups/$id" -f visibility=all -F allows_public_repositories=true | Out-Null
+                Ok 'Default group now serves all repositories, public ones included'
+            } else {
+                Write-Host '   WARN: the new app repository may not see this runner; run again with -FixGroup, or set it in' -ForegroundColor Yellow
+                Write-Host "         https://$GhHost/organizations/$Org/settings/actions/runner-groups" -ForegroundColor Yellow
+            }
+        } else { Ok 'Default group serves all repositories' }
+        }
+    with the 19 lines
+        # plain JSON and ConvertFrom-Json, not a jq filter with double quotes: Windows PowerShell 5.1 drops them from arguments
+        $resp = & gh api "orgs/$Org/actions/runner-groups" 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $resp) { Fail "cannot read the runner groups of ${Org}: organization admin and the gh scope admin:org needed (gh auth refresh --hostname $GhHost --scopes admin:org), or use -Repo <repository>" }
+        $default = @(($resp | ConvertFrom-Json).runner_groups | Where-Object { $_.name -eq 'Default' })[0]
+        if (-not $default) { Fail "no Default runner group in $Org" }
+        $groupsUrl = "https://$GhHost/organizations/$Org/settings/actions/runner-groups"
+        Write-Host "   Default group: visibility=$($default.visibility), public repositories=$($default.allows_public_repositories)"
+        if ($default.visibility -eq 'all') { Ok 'Default group serves all repositories' }
+        elseif ($FixGroup) {
+            # repository access only: -FixGroup never opens the group to public repositories (the API wants the name in every update)
+            & gh api -X PATCH "orgs/$Org/actions/runner-groups/$($default.id)" -f name=Default -f visibility=all | Out-Null
+            if ($LASTEXITCODE -ne 0) { Fail "could not change the Default group: set its repository access to all repositories at $groupsUrl" }
+            Ok 'Default group now serves all repositories (access for public repositories unchanged)'
+        } else {
+            Write-Host '   WARN: the new app repository may not see this runner; run again with -FixGroup, or set it in' -ForegroundColor Yellow
+            Write-Host "         $groupsUrl" -ForegroundColor Yellow
+        }
+        if ($default.allows_public_repositories) { Write-Host "   WARN: the Default group allows public repositories, so their workflows (pull requests from forks included) could run on this machine; switch it off at $groupsUrl" -ForegroundColor Yellow }
+        }
+    Edit 11 (m4, m2, m1, lines 140-144: a registration that GitHub no longer lists is dropped first; messages name the cause). Replace the 5 lines
+        $token = & gh api -X POST "$scope/actions/runners/registration-token" --jq .token 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $token) {
+            if ($Repo) { Fail "no registration token for ${scopeName}: repository admin needed, or the enterprise forbids repository-level runners" }
+            Fail "no registration token for ${Org}: organization admin needed (or use -Repo <repository>)"
+        }
+    with the 8 lines
+        # A runner that GitHub no longer lists (removed there, or by GitHub after 14 days offline) keeps its local registration, and the helper would skip it; only a successful, empty answer counts as not listed
+        $listed = & gh api "$scope/actions/runners?per_page=100" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .id' 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not $listed -and (Invoke-Wsl @('bash', $helper, 'root-forget', $runnerDir, $scopeUrl, $RunnerName) -User root) -ne 0) { Fail "the old registration in $runnerDir was not removed (see above)" }
+        $token = & gh api -X POST "$scope/actions/runners/registration-token" --jq .token 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $token) {
+            if ($Repo) { Fail "no registration token for ${scopeName}: an organization or enterprise policy may forbid repository-level runners (ask an organization admin to allow them for this repository, or to register an organization runner)" }
+            Fail "no registration token for ${Org}: organization admin and the gh scope admin:org needed (gh auth refresh --hostname $GhHost --scopes admin:org), or use -Repo <repository>"
+        }
+    Edit 12 (m1, line 210: the push failure names the missing scope). Replace the 1 line
+        if ($LASTEXITCODE -ne 0) { Fail 'push of the test workflow failed' }
+    with the 1 line
+        if ($LASTEXITCODE -ne 0) { Fail "push of the test workflow failed; the gh token needs the scope workflow: gh auth refresh --hostname $GhHost --scopes workflow" }
+    Result: 235 lines, ends with one newline, ASCII, LF in the repository.
+    Blob id after git add: 144e15fbe567285a4ef2dba212395833d670aa90
+    Both final ids are the planner's prototype, which parses without errors in pwsh 7 and Windows PowerShell 5.1
+    (bash -n for the helper). When your id differs, compare the edit with the text above character by character
+    (indentation, a trailing space, a missing line); do not change anything else to get there.
+
+  What edits 6 to 12 and H1 to H3 must do (decision tables for the review; the pinned text already does this)
+    Organization path (edit 10), checks in this order:
+      1. `gh api orgs/<org>/actions/runner-groups` fails or prints nothing -> FAIL "cannot read the runner groups of
+         <org>: organization admin and the gh scope admin:org needed (gh auth refresh --hostname <host> --scopes
+         admin:org), or use -Repo <repository>"
+      2. no group named Default -> FAIL "no Default runner group in <org>"
+      3. prints "Default group: visibility=<v>, public repositories=<True|False>"
+      4. v is all                          -> OK "Default group serves all repositories"; no PATCH
+         v is selected or private, -FixGroup -> PATCH orgs/<org>/actions/runner-groups/<id> with exactly
+                                              `-f name=Default -f visibility=all`; it fails -> FAIL "could not change
+                                              the Default group: ..."; else OK "Default group now serves all
+                                              repositories (access for public repositories unchanged)"
+         v is selected or private, no switch -> the two WARN lines of the source; the run goes on
+      5. allows_public_repositories is true (any v, with or without -FixGroup) -> one more WARN "the Default group
+         allows public repositories, ..."; false -> nothing.
+      The script never sends allows_public_repositories. The WARN of step 4 never depends on it.
+    Registration (edit 11 with H1). "Listed" = `gh api <scope>/actions/runners?per_page=100` succeeds and has a
+    runner whose name is -RunnerName:
+      listed | .runner in the folder             | what happens
+      yes    | yes                               | nothing removed; config prints "runner already configured"
+      yes    | no                                | config registers with --replace and takes the name over
+      no     | no                                | root-forget exits 0 without output; config registers
+      no     | yes: gitHubUrl is the scope URL   | root-forget: `./svc.sh uninstall` when .service exists, then deletes
+             | (compared without case) and       | .runner .runner_migrated .credentials .credentials_migrated
+             | agentName is -RunnerName          | .credentials_rsaparams; _work stays; config registers; root-service
+             |                                   | installs and starts the service again
+      no     | yes: another gitHubUrl or         | root-forget prints "<dir> is registered as <name> for <url>, not as
+             | another agentName                 | <name> for <url>: nothing removed", exit 3 -> FAIL "the old
+             |                                   | registration in <dir> was not removed (see above)"
+      the list call fails | any                  | no root-forget; the token request follows and reports the cause
+    Token (H2): config.sh gets no --token argument. The helper still reads the token from stdin (first line, byte
+    order mark and CR removed) and still exits 2 with "no registration token on stdin" when it is empty.
+    Invoke-Wsl (edits 6, 7): every call pipes $InputText to wsl.exe, so stdin is one empty line and end of file
+    unless -InputText is given. This is what the source did in effect (its else branch never ran).
 
   Host decision (decided here; applies to check-runner.ps1 and the benchmark scripts of the next tasks as well)
     -GhHost <host> when given, else the environment variable GH_HOST, else github.com. This is gh's own rule, it is
@@ -135,8 +314,14 @@ contract: |
     The text below, with its indentation removed (the `#` of the title and every `##` start in column 1; the file
     starts with the title line and ends with the last Security bullet). Code fences are written here as ~~~ because
     the task brief wraps this contract in a code fence: in the file write three backticks instead (three backticks plus
-    the word powershell to open a block, three backticks to close it). Do not wrap the long lines (the other standards do not either). Wording may change only to
-    fix a typo. The word benchmark must not occur (see Proof commands, NOBENCH).
+    the word powershell to open a block, three backticks to close it). Do not wrap the long lines (the other standards
+    do not either). Wording may change only to fix a typo. The word benchmark must not occur (see Proof commands,
+    NOBENCH). 77 lines; written exactly, its blob id after git add is 8cd58ed83f9ec7fa9445ef3677396c32be75343f.
+    Against the committed file (70 lines) these change: the table rows "Who can register it" and "On the machine",
+    the gh bullet of Prerequisites plus one new bullet below it, the first paragraph of Set-up, the paragraph
+    "An organization admin registers ...", the paragraph of "Every new factory project", one new paragraph at the
+    end of "GitHub-hosted runners can still take the jobs", step 2 of "Removing a runner", and in Security the first
+    bullet (now five bullets) and the token bullet. Everything else is unchanged.
 
     # Self-hosted Actions runner (Windows with WSL2)
 
@@ -149,21 +334,22 @@ contract: |
     | | Repository runner (the usual path) | Organization runner |
     |---|---|---|
     | Command | `setup-runner.ps1 -Org <org> -Repo <repo>` | `setup-runner.ps1 -Org <org>` |
-    | Who can register it | an admin of that repository | an organization admin |
+    | Who can register it | an admin of that repository, unless an organization or enterprise policy forbids repository-level runners | an organization admin |
     | Serves | that repository only | every repository its runner group allows |
-    | On the machine | folder `~/actions-runner-<repo>` with its own systemd service; one instance per repository, any number side by side | folder `~/actions-runner`, one service |
+    | On the machine | folder `~/actions-runner-<org>-<repo>` with its own systemd service; one instance per repository, any number side by side | folder `~/actions-runner-<org>`, one service |
     | A new project repository | run the set-up for it | nothing to do |
 
     ## Prerequisites
 
     - Windows with WSL2 and a distro (name `Ubuntu`; `-Distro` for another) whose default user is a normal user, not root: `wsl --install -d Ubuntu`, then create the user.
-    - GitHub CLI `gh` on Windows, signed in on the project's GitHub host as an admin of the repository (or of the organization): `gh auth login --hostname <host>`.
+    - GitHub CLI `gh` on Windows, signed in on the project's GitHub host as an admin of the repository (or of the organization): `gh auth login --hostname <host>`. The gh token needs the scope `repo` for a repository runner (the default login has it), `admin:org` for an organization runner, and `workflow` for the `-TestRepo` test, which pushes a workflow file. Add what is missing with `gh auth refresh --hostname <host> --scopes workflow` (organization runner: `--scopes workflow,admin:org`); `gh auth status` lists the scopes.
+    - Repository-level runners must be allowed. An organization or enterprise policy can forbid them; the set-up then stops with `FAIL: no registration token for <org>/<repo>` and names the policy. Ask an organization admin to allow repository-level runners for the repository, or to register an organization runner.
     - Docker Desktop with WSL integration switched on for the distro (Settings > Resources > WSL integration), when the application CI uses containers or services.
     - The GitHub host is `-GhHost <host>`, else the environment variable `GH_HOST`, else `github.com`. For GitHub Enterprise Cloud with data residency set `$env:GH_HOST = '<company>.ghe.com'` in the terminal (or in the PowerShell profile) and leave `-GhHost` out.
 
     ## Set-up
 
-    Run the commands from the root of a factory checkout. Every step skips what is already done, so after a failure run the same command again.
+    Run the commands from the root of a factory checkout. Every step skips what is already done, so after a failure run the same command again. A run also repairs a runner that GitHub no longer lists (removed on GitHub, or removed by GitHub after 14 days offline): it uninstalls the service, deletes the registration in the runner folder, and registers the runner again.
 
     ~~~powershell
     # 1. Once per machine: a test repository with its own runner proves the whole chain (on a company host: GH_HOST set, see Prerequisites).
@@ -177,15 +363,17 @@ contract: |
 
     `-TestRepo` names a repository of its own. For a repository runner it must equal `-Repo` (a job reaches only the runners of its own repository), and the test pushes a commit, so never point it at a project repository.
 
-    An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). Add `-FixGroup` when the script warns that the Default runner group does not serve all repositories.
+    An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
 
     ## Every new factory project
 
-    Create the project repository, then run step 2 for it before the first pull request. Keep `runs-on: ubuntu-latest` in every workflow the project adds; a job with another label never reaches this runner.
+    Create the project repository, then run step 2 for it before the first pull request. Keep `runs-on: ubuntu-latest` in every workflow the project adds. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when every label of its `runs-on` is among them.
 
     ## GitHub-hosted runners can still take the jobs
 
     The label `ubuntu-latest` also matches GitHub-hosted runners. While they are enabled, GitHub may hand a job to a hosted runner, where it waits or fails when the organization's limit is used up. Only an organization or enterprise admin can switch them off. So check where a job ran: the `-TestRepo` test compares the job's `runner_name` with this runner, and `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'` prints it for any run.
+
+    When a job ran on a hosted runner, ask an organization admin to disable GitHub-hosted runners for the organization or the repository. Where that is not possible, the jobs stay on this runner only with a `runs-on` that no hosted runner matches, for example `[self-hosted, ubuntu-latest]`. The factory's workflows and the CI it generates have `runs-on: ubuntu-latest` fixed; making that configurable is a separate change of the factory and not available yet.
 
     ## After a reboot or sign-out
 
@@ -200,13 +388,17 @@ contract: |
     ## Removing a runner
 
     1. On GitHub: the repository's Settings > Actions > Runners > the runner > Remove (an organization runner: the organization's settings). From a terminal: `gh api repos/<org>/<repo>/actions/runners --jq '.runners[] | [.id, .name, .status] | @tsv'`, then `gh api -X DELETE repos/<org>/<repo>/actions/runners/<id>`. Deleting the repository removes its runners too.
-    2. In the distro, as the normal user: `cd ~/actions-runner-<repo> && sudo ./svc.sh stop && sudo ./svc.sh uninstall`, then delete the folder.
+    2. In the distro, as the normal user: `cd ~/actions-runner-<org>-<repo> && sudo ./svc.sh stop && sudo ./svc.sh uninstall`, then delete the folder (an organization runner: `~/actions-runner-<org>`).
 
     ## Security
 
-    - A self-hosted runner executes the workflow code of the repository on this machine, with the rights of the WSL user (a member of the `docker` group when Docker is present). Register it only for private repositories whose contributors you trust, never for a public repository or one that accepts pull requests from forks.
+    - A self-hosted runner executes the workflow code of the repository on this machine as the WSL user (a member of the `docker` group when Docker is present). The trust boundary is the Windows user account plus every repository registered on this machine, not the single repository.
+    - A job can read and change the Windows user's files under `/mnt/c` (other checkouts and their `.env` files, SSH keys, browser profiles) and start Windows programs as that user (WSL interop).
+    - All runners on the machine run as the same Linux user. A job of one repository can read the credentials (`.credentials`, `.credentials_rsaparams`) and the `_work` folder of every other runner, and so take those runners over.
+    - A job can change files that the next set-up run executes as root: `svc.sh` and `bin/installdependencies.sh` in the runner folders, and the helper copy in `%TEMP%`.
+    - So register only private repositories whose contributors you would trust with that Windows account: never a public repository, never one that accepts pull requests from forks, and never switch on public repositories for a runner group. Use one machine, or at least one dedicated Windows user, per trust domain: repositories of different clients or of different sensitivity do not share it.
     - The work folder (`_work`) and Docker images and volumes stay between jobs. Workflows must not leave secrets on disk.
-    - The script asks GitHub for a registration token, hands it to its helper inside WSL on standard input, and neither prints nor stores it; the token expires after one hour.
+    - The script asks GitHub for a registration token and hands it to its helper inside WSL on standard input; the helper passes it to the runner's `config.sh` in an environment variable, not on a command line. The token is neither printed nor stored and expires after one hour. While `config.sh` runs, processes of the same Linux user, such as a job running at that moment, can read it.
     - Registering and removing a runner changes GitHub settings and this machine. These are human actions, like the others in `AGENTS.md` under "Never".
 
   AGENTS.md (three edits; nothing else in the file changes)
@@ -233,33 +425,39 @@ contract: |
     <NOBENCH> = git grep -n -i -E "benchmark|[a-z0-9]+\.ghe\.com|~~~" -- sdlc/actions-runner sdlc/standards/self-hosted-runner.md changes/unreleased/TASK-337-self-hosted-runner.md
                 why: benchmark/e2e.py copies HEAD into application workspaces and its selftest row `workspace without the
                 benchmark` fails when any copied file contains the bytes `benchmark/`; no tenant host; no leftover ~~~.
+    <NOPUBLIC> = git grep -n -F "allows_public_repositories=" -- sdlc/actions-runner/setup-runner.ps1
+                why: B1. The script reads .allows_public_repositories and never sets it.
+    <NOJQSTR> = git grep -n -F '\(.' -- sdlc/actions-runner/setup-runner.ps1
+                why: M1. No jq string interpolation, which would need double quotes inside an argument.
     A machine without pwsh or without Windows PowerShell: run what exists and name the missing shell in the PR.
     Nothing in this task runs setup-runner.ps1 or setup-runner-wsl.sh, calls gh against GitHub, or starts wsl.exe:
     the scripts change the machine and GitHub, and their proof is the owner's run on the target machine.
 
-  Tests: no unit test is added (see notes). The proof is PARSE in both PowerShells, ASCII, bash -n, the two blob ids,
-  and the existing suites, which must stay green: the factory tool tests (one reads AGENTS.md) and the benchmark
-  selftest (it copies HEAD, so it runs after the commit).
+  Tests: no unit test is added (see notes). The proof is PARSE in both PowerShells, ASCII, bash -n, the three blob
+  ids, NOPUBLIC, NOJQSTR, and the existing suites, which must stay green: the factory tool tests (one reads
+  AGENTS.md) and the benchmark selftest (it copies HEAD, so it runs after the commit).
 
   When reality differs
-    - <SRC> is missing or a SHA-256 differs: stop and report blocked with the hash you found. Do not rebuild the
-      scripts from this spec.
+    - Rework: `git ls-files -s sdlc/actions-runner` does not show the blobs 92ab7b21... and 2292847d... before you
+      edit: someone changed the files after 46f1396; stop and report blocked with the ids you found.
+    - An old text of an edit does not occur exactly once: stop and report blocked; do not adapt the edit.
     - PARSE reports an error although the blob id matches: stop and report blocked with the message.
+    - First build only: <SRC> is missing or a SHA-256 differs: stop and report blocked with the hash you found. Do
+      not rebuild the scripts from this spec.
     - AGENTS.md or README.md moved since origin/main 04902f0: anchor on the quoted text, not on the line numbers.
 
 steps:
-  - "Locate <SRC> and compare the two SHA-256 values of the contract; a missing file or another hash: stop and report blocked."
-  - "Copy setup-runner-wsl.sh unchanged and setup-runner.ps1 into sdlc/actions-runner/; apply the five edits of the contract to setup-runner.ps1."
-  - "git add both; compare the two blob ids (git ls-files -s); run PARSE in pwsh and powershell, ASCII, and bash -n."
-  - "Write sdlc/standards/self-hosted-runner.md from the contract text (three backticks instead of ~~~)."
-  - "AGENTS.md: the standards-list line, the Never phrase, the Commands line. README.md: the link in line 53."
-  - "Create the fragment with python sdlc/tools/changelog.py new TASK-337 self-hosted-runner --type Added; replace its bullet with the bullet of the contract."
-  - "Commit, then run the remaining acceptance commands (the selftest reads HEAD); read the result files run_capture prints, not the console."
-  - "Push and open the PR titled feat(ci): self-hosted actions runner set-up for wsl [TASK-337]; do not wait for CI."
+  - "Rework on the existing branch (contract, Rework): git fetch, switch to feature/TASK-337-self-hosted-runner, git pull --ff-only. One new commit; never amend, rebase, or force-push."
+  - "Check the start: git ls-files -s sdlc/actions-runner shows blobs 92ab7b21... (setup-runner.ps1) and 2292847d... (setup-runner-wsl.sh); another id: stop and report blocked."
+  - "setup-runner.ps1: apply edits 6 to 12 of the contract, each old text exactly once. setup-runner-wsl.sh: apply edits H1 to H3."
+  - "git add both; compare the two final blob ids; run PARSE in pwsh and powershell, ASCII, bash -n, NOPUBLIC, NOJQSTR."
+  - "Replace sdlc/standards/self-hosted-runner.md with the contract text (three backticks instead of ~~~); git add it and compare its blob id."
+  - "Commit the three files as fix(ci): runner set-up review findings [TASK-337]; then run the remaining acceptance commands (the selftest reads HEAD); read the result files run_capture prints."
+  - "Push (normal push), add the PR comment of the contract (findings, proof, not proven here, for the owner); do not wait for CI."
 
 acceptance:
-  - run: "git ls-files -s sdlc/actions-runner"
-    expect: "two files: setup-runner-wsl.sh with blob 2292847d4dbbc8268e45859e6891a9d4713ac2cb and setup-runner.ps1 with blob 92ab7b21bda55231007551e0d69b4a5df8fefb7a"
+  - run: "git ls-files -s sdlc/actions-runner sdlc/standards/self-hosted-runner.md"
+    expect: "three files: setup-runner-wsl.sh with blob f5a39e92d5b6a53cca3646dcd35fd9cbcac31ec0, setup-runner.ps1 with blob 144e15fbe567285a4ef2dba212395833d670aa90, self-hosted-runner.md with blob 8cd58ed83f9ec7fa9445ef3677396c32be75343f"
   - run: "pwsh -NoProfile -Command <PARSE>"
     expect: "prints setup-runner.ps1 0, exit 0 (no parse error in PowerShell 7)"
   - run: "powershell -NoProfile -Command <PARSE>"
@@ -270,6 +468,10 @@ acceptance:
     expect: "no output, exit 0"
   - run: "git ls-files --eol sdlc/actions-runner"
     expect: "i/lf for both files; setup-runner-wsl.sh also w/lf"
+  - run: "<NOPUBLIC>"
+    expect: "no output, exit 1 (B1: -FixGroup cannot open the group to public repositories)"
+  - run: "<NOJQSTR>"
+    expect: "no output, exit 1 (M1: no jq filter that needs double quotes)"
   - run: "<NOBENCH>"
     expect: "no output, exit 1"
   - run: "<LINKS>"
@@ -284,20 +486,21 @@ acceptance:
     expect: "prints traceability ok, exit 0"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-337-self-hosted-runner"
     expect: "exit 0"
-  - run: "python sdlc/tools/git_lint.py title \"feat(ci): self-hosted actions runner set-up for wsl [TASK-337]\""
-    expect: "prints title ok; the commit header is the same text and passes the commit-msg hook"
-  - check: "sdlc/standards/self-hosted-runner.md has the nine headings of the contract in their order, two powershell code blocks, and at most 80 lines"
-  - check: "git diff --stat origin/main...HEAD shows only the six files of change and tasks/TASK-337.yaml; AGENTS.md has 3 changed lines, README.md 1"
+  - run: "python sdlc/tools/git_lint.py title \"fix(ci): runner set-up review findings [TASK-337]\""
+    expect: "prints title ok; this is the header of the rework commit and passes the commit-msg hook (the PR title stays feat(ci): self-hosted actions runner set-up for wsl [TASK-337])"
+  - check: "sdlc/standards/self-hosted-runner.md has the nine headings of the contract in their order, two powershell code blocks, and 77 lines"
+  - check: "the rework commit changes exactly three files (the two scripts and the standard); git diff --stat origin/main...HEAD shows only the six files of change and tasks/TASK-337.yaml, and the six sum to at most 400 changed lines"
+  - check: "git log origin/main..HEAD has 46f1396 unchanged below the spec commit and the rework commit: nothing was amended, rebased, or force-pushed"
 
 out_of_scope:
-  - "sdlc/actions-runner/check-runner.ps1, sdlc/GUIDE.md, sdlc/REFERENCE.md (TASK-338) and everything under benchmark/ (TASK-339)"
-  - "any change of behaviour of the two scripts beyond the five edits: no new parameter, no removal option, no refactoring, no reformatting, no fix of anything you notice (report it in the PR instead)"
-  - "running setup-runner.ps1 or the helper, registering or removing a runner, calling gh against GitHub, starting wsl.exe"
+  - "sdlc/actions-runner/check-runner.ps1, sdlc/GUIDE.md, sdlc/REFERENCE.md (TASK-338; its texts that name the runner folders and -FixGroup follow in that task) and everything under benchmark/ (TASK-339)"
+  - "any change of the two scripts beyond edits 1 to 12 and H1 to H3: no new parameter, no removal option, no refactoring, no reformatting, no fix of anything you notice (report it in the PR instead)"
+  - "running setup-runner.ps1 or the helper, registering or removing a runner, calling gh against GitHub (gh pr comment excepted), starting wsl.exe"
+  - "making runs-on configurable in the factory's workflows and in the CI it generates, so that jobs cannot go to GitHub-hosted runners: a follow-up task of its own; the standard says it is not available yet"
+  - "config.sh remove with a removal token for the stale registration (rejected, notes decision 8), pagination of the runner list (the new check reads the first 100 runners of a scope, the online check of the source the first 30), and hardening the files a set-up run executes as root (documented in Security instead)"
   - "sdlc/tools/guard_command.py: a guard rule that refuses setup-runner.ps1 to agents is a follow-up for the owner (the guard is changed by humans); until then AGENTS.md and the standard carry the rule"
-  - ".github/workflows/*.yml: runs-on stays ubuntu-latest; .gitattributes: no change needed"
-  - ".claude/agents/devops-engineer.md and .claude/skills/sdlc-deployment: they do not describe CI runners today, so no change and no sync_adapters.py run"
-  - "a unit test for the scripts (see notes) and a link from run-script.md, git.md, or quality.md: CI is described there without naming runners"
-  - "deleting or moving .sdlc/runner-setup/ in the main checkout"
+  - ".github/workflows/*.yml: runs-on stays ubuntu-latest; .gitattributes: no change needed; .claude/agents/devops-engineer.md and .claude/skills/sdlc-deployment: no change and no sync_adapters.py run"
+  - "a unit test for the scripts (see notes), a link from run-script.md, git.md, or quality.md, and deleting or moving .sdlc/runner-setup/ in the main checkout"
 
 limits:
   max_changed_lines: 400
@@ -306,4 +509,4 @@ limits:
   timeout_minutes: 45
 
 review: deep
-notes: "Design: one folder sdlc/actions-runner/ for the generic runner tooling of every factory project, one standard that owns every rule about the runner (when to use it, repository or organization scope, per-project registration, hosted runners can still take jobs, keep-alive, removal, security), and links to it from AGENTS.md (agents) and README.md (people); benchmark-only parts go to benchmark/ in TASK-339. Budget: 294 of the about 385 changed lines are copies of tested files, the standard is at most 80 lines, AGENTS.md 3 lines, README.md 1, the fragment 5; no new code, no new abstraction, no script logic touched. Why the limit is 400: the copies are verbatim, so the review effort is the five edits and the documents. Decisions the developer must not reopen. (1) Folder name actions-runner, because sdlc/tools/runner.py already means the task-spec runner. (2) Host default GH_HOST then github.com (contract). (3) The repository runner is the documented main path: the owner is not an organization admin; the organization path stays as the script has it. (4) Removal is documented as GitHub steps plus the runner's own svc.sh commands; the scripts get no removal option. (5) The test repository for a repository runner must exist first (setup-runner.ps1 line 98-100 checks -Repo before the test creates anything), which is why the standard shows gh repo create. (6) The branch is feature/, the commit type feat: git_lint.py accepts no feat/ branch. Why no unit test: the scripts act on WSL, systemd, and GitHub, none of which a test may touch; a parse-and-ASCII test for every .ps1 of the repository is a reasonable follow-up of its own (it would also cover dashboard.ps1 and hook.ps1) and is not part of this slice. Why deep review although the tier is standard: the script requests a registration credential, runs commands as root inside WSL, and creates a machine that executes repository code; the reviewer checks that the two blob ids match, that no line outside the five edits differs from the source (diff against <SRC> in the main checkout), that the credential path is untouched (requested, piped on stdin, variable cleared, never written to host output), that no tenant host and no mention of the benchmark entered the files, and that the Security section says private repositories only. Not provable here: the registration, the service, and the test job; the removal commands of the standard (gh api DELETE on the runner id, svc.sh stop and uninstall) are GitHub's documented ones and were not executed by the planner. The proof is the owner's next run of the committed script on the target machine with GH_HOST set. Follow-up for the owner, outside this task: a guard rule in the pattern list of sdlc/tools/guard_command.py that refuses any command naming setup-runner.ps1 with the reason 'a self-hosted runner is registered by a person', so that the rule of AGENTS.md is enforced. Line numbers are those of origin/main 04902f0 and of the sources with the hashes above."
+notes: "Design: one folder sdlc/actions-runner/ for the generic runner tooling of every factory project, one standard that owns every rule about the runner (when to use it, repository or organization scope, per-project registration, hosted runners can still take jobs, keep-alive, removal, security), and links to it from AGENTS.md (agents) and README.md (people); benchmark-only parts go to benchmark/ in TASK-339. Budget: the whole PR is 399 changed lines by git diff --stat (setup-runner.ps1 235, setup-runner-wsl.sh 76, the standard 77, AGENTS.md 4, README.md 2, the fragment 5), of which 294 are verbatim copies of the owner's tested files; the rework commit itself is 90 changed lines in three files (57 added, 33 removed). No new abstraction, no new function in PowerShell, one new subcommand of nine lines in the helper. Decisions the developer must not reopen. (1) Folder name actions-runner, because sdlc/tools/runner.py already means the task-spec runner. (2) Host default GH_HOST then github.com (contract). (3) The repository runner is the documented main path: the owner is not an organization admin. (4) Removal is documented as GitHub steps plus the runner's own svc.sh commands; the scripts get no removal option. (5) The test repository for a repository runner must exist first, which is why the standard shows gh repo create. (6) The branch is feature/, the first commit feat, the rework commit fix: git_lint.py accepts no feat/ branch. (7) B1: -FixGroup changes repository access only (visibility=all, with name=Default because the REST endpoint requires name in every update); the script never sends allows_public_repositories, warns when that setting is on, and the WARN about access depends on visibility alone. Access is not-all for selected and for private; both get the same WARN and the same -FixGroup, which matches the row of check-runner.ps1 in TASK-338. (8) m4: a registration that GitHub no longer lists is dropped by deleting the runner's own configuration files after svc.sh uninstall, not by config.sh remove. Rejected: config.sh remove needs a second credential (a removal token) and a network round trip, and would put that token where M2 does not want one; deleting the files needs neither. The file names are those of the runner's configuration store (actions/runner, HostContext.GetConfigFile: .runner, .runner_migrated, .credentials, .credentials_migrated, .credentials_rsaparams), read in the public source on 2026-12-05; a name the runner adds later fails loudly (config.sh answers already configured). root-forget removes only a registration whose gitHubUrl is this scope and whose agentName is -RunnerName, so a folder shared by two scopes (possible when names contain a hyphen: org a-b with repository c, and org a with repository b-c) or registered under another runner name is reported instead of torn down. Only a successful list call with no runner of that name counts; a failed call never removes anything. (9) m6: the review found that the [string] parameter makes the null check always true, so every WSL call already got an empty stdin pipe and the else branch was dead. An untyped parameter would revive the else branch and drop the pipe. The spec removes the dead branch the other way and keeps the pipe: that is the behaviour the owner tested, and with the console as stdin while the output is captured a prompt inside WSL (apt, dpkg, installdependencies.sh run as root) would be invisible and the run would hang. One path, end of file on stdin every time. (10) M2: ACTIONS_RUNNER_INPUT_TOKEN is the runner's own way to take any argument from the environment (actions/runner, CommandSettings.cs: prefix ACTIONS_RUNNER_INPUT_, secrets masked, the variable removed from the process environment after reading), so the token is off every command line; /proc/<pid>/environ stays readable for the same Linux user, which the standard says. (11) m5: folder names ~/actions-runner-<org>-<repo> and ~/actions-runner-<org> as the owner decided; the service unit names are GitHub's (svc.sh) and do not change. (12) m3: the standard names the follow-up (configurable runs-on) as not available yet and does not tell people to edit workflow files. Proven by the planner on the owner's machine without any call to GitHub and without starting WSL: the prototype with these exact bytes parses in pwsh 7.6 and Windows PowerShell 5.1, is ASCII, and the helper passes bash -n. All 35 native calls of the new setup-runner.ps1 (gh, git, wsl.exe, and the calls through Invoke-Wsl) were run in both shells against a program that prints its argv: identical argument lists in 5.1 and 7; the committed file differs in exactly two calls, the jq filter of line 107 (quotes gone in 5.1) and the bash -c of line 74. The blocks of edits 10 and 11 were run in both shells against a fake gh and a fake Invoke-Wsl through the decision tables of the contract (14 cases, same output in both shells). The helper's root-forget and config were run in bash against fake runner folders with a fake svc.sh and config.sh and the real jq 1.8 (9 cases: no registration, stale with a byte order mark in .runner and another letter case in the URL, another scope, another runner name, no service, svc.sh uninstall failing, token with byte order mark and CR, already configured, no token). Not proven here: everything that needs GitHub, WSL, systemd, or the real runner: the PATCH of the Default group with name=Default (the REST documentation requires name; not sent against an organization), the registration with ACTIONS_RUNNER_INPUT_TOKEN and no --token, root-forget followed by a new registration on a real runner folder, systemctl is-active with a pattern as a normal user, the scopes named in the messages, and what GitHub answers when a policy forbids repository-level runners. The proof is the owner's next run of the committed script on the target machine with GH_HOST set. For the owner before the next run: a machine set up with the first version of the script has the folders ~/actions-runner-<repo> (and ~/actions-runner). The new run uses ~/actions-runner-<org>-<repo>, and its service step fails while the old folder still owns the systemd unit of the same name. In the distro, for every old folder: cd ~/actions-runner-<repo> && sudo ./svc.sh uninstall, then delete the folder; then run the set-up for that repository again (GitHub still lists the runner, and --replace takes the registration over). Why no unit test: the scripts act on WSL, systemd, and GitHub, none of which a test may touch; a parse-and-ASCII test for every .ps1 of the repository is a reasonable follow-up of its own. Why deep review although the tier is standard: the script requests a registration credential, runs commands as root inside WSL, and creates a machine that executes repository code; the reviewer checks the three blob ids, that the rework commit holds only the pinned edits, that the credential path is intact (requested, piped on stdin, variable cleared, never on a command line, never written to host output), that no call can set allows_public_repositories, that root-forget cannot remove a registration of another scope or another runner name, that no tenant host and no mention of the benchmark entered the files, and that the Security section states the trust boundary. Follow-ups outside this task: the guard rule in sdlc/tools/guard_command.py that refuses any command naming setup-runner.ps1; configurable runs-on; in TASK-338 the row of check-runner.ps1 that recommends -FixGroup for a public repository and the Polish texts that name ~/actions-runner-<repo>. Line numbers are those of origin/main 04902f0, of the sources with the hashes above, and of the files committed on 46f1396."
