@@ -1,0 +1,12 @@
+# Reserved by the task planner; the full spec follows in the next commit on this branch.
+id: TASK-351
+title: Guard reads commands, not text that only names them
+role: developer
+tier: deep
+depends_on: [TASK-348]
+branch: fix/TASK-351-guard-commands-not-text
+base: main
+goal: "The guard stops refusing text that only names a guarded command and keeps refusing every command the shell runs."
+acceptance:
+  - check: "full spec follows"
+review: deep
