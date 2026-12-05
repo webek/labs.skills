@@ -67,10 +67,13 @@ NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # cmd.exe on Windows, so its hooks call sdlc/tools/hook.py through Python instead of sh hook.sh. GitHub Copilot reads
 # .github/hooks/*.json; PascalCase event names select its Claude-compatible payload (snake_case fields,
 # Claude tool names), so the same scripts parse it (docs.github.com copilot hooks reference).
+# GitHub Copilot CLI also reads the hooks of .claude/settings.json and runs them in PowerShell on Windows
+# (github/copilot-cli#4001), so every command there is claude_hook_command(args).
 SETTINGS_SRC = ROOT / ".claude" / "settings.json"
 FACTORY_HOOKS_DST = ROOT / ".factory" / "hooks.json"
 COPILOT_HOOKS_DST = ROOT / ".github" / "hooks" / "sdlc.json"
-HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>.+)$')
+HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>[^;]+?)\s*(?:;|$)')
+CLAUDE_PS_ROOT = "$(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel })"
 FACTORY_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
 COPILOT_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
 # Codex (learn.chatgpt.com/docs/hooks): Claude event names; Bash and apply_patch carry tool_input.command,
@@ -113,15 +116,31 @@ def factory_hook_command(args: str) -> str:
             + " || ".join(f'{exe} -P -c "{code}"' for exe in ("python", "python3", "py -3")) + f" || {fallback}")
 
 
-def copilot_hook_command(args: str) -> str:
+def claude_hook_command(args: str) -> str:
+    """The command of a factory hook in .claude/settings.json and in a role's frontmatter: one line that runs the
+    same hook in sh and in PowerShell, so it never depends on the shell a harness picks.
+
+    Claude Code runs it in sh (Git Bash on Windows; PowerShell only on Windows without Git Bash); GitHub Copilot CLI
+    also reads .claude/settings.json and runs it in PowerShell on Windows, where the sh-only command exited 1 and
+    Copilot denied every tool call. sh: `# ...` inside the backticks is a comment, so echo prints an empty line to
+    /dev/null; then hook.sh runs, `exit $?` ends with its code, and ` #>...` is a comment. PowerShell: `` `# `` is
+    the text "#" sent to $null, `<# ... #>` hides the sh part, then hook.ps1 runs as in the Copilot command. Both
+    prefer CLAUDE_PROJECT_DIR and fall back to the git top level; only the hook's own output reaches stdout.
+    """
+    sh = f'sh "${{CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}}/sdlc/tools/hook.sh" {args}'
+    return f"echo `# >$null <#` >/dev/null; {sh}; exit $? #>; {copilot_hook_command(args, CLAUDE_PS_ROOT)}"
+
+
+def copilot_hook_command(args: str, root: str = "(git rev-parse --show-toplevel)") -> str:
     """The PowerShell command of a Copilot hook; it passes on hook.ps1's exit code.
 
     PowerShell -Command exits 1 for any failed last statement, and Copilot reads only exit 2 of a preToolUse hook
     as the hook's own refusal (its stderr reaches the agent), every other non-zero code as "hook errored"; so the
     command passes on hook.ps1's code. When hook.ps1 did not run (missing, refused by the execution policy)
     $LASTEXITCODE is still git's 0, and `exit 1` keeps the guard failing closed.
+    root is the PowerShell expression of the repository root.
     """
-    return (f"& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') {args}"
+    return (f"& (Join-Path {root} 'sdlc/tools/hook.ps1') {args}"
             "; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1")
 
 
@@ -139,6 +158,10 @@ def hook_files(errors: list[str]) -> dict[Path, bytes]:
                     errors.append(f"settings.json hook for {event} does not call sdlc/tools/hook.sh")
                     continue
                 args, timeout = m["args"], hook.get("timeout", 30)
+                if hook["command"] != claude_hook_command(args):
+                    errors.append(f"settings.json hook for {event} ({args}) must be claude_hook_command({args!r}) "
+                                  "of sdlc/tools/sync_adapters.py: GitHub Copilot CLI also runs it, in PowerShell "
+                                  "on Windows")
                 if args.split()[0] == "route":
                     continue  # the model router rewrites Claude Code Agent calls; other platforms have no equivalent
                 matcher = group.get("matcher")

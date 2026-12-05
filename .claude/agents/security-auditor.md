@@ -10,7 +10,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit"
       hooks:
         - type: command
-          command: "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard --only-write docs/03-architecture/threat-model.md docs/06-quality/security-report.md docs/06-quality/compliance/"
+          command: "echo `# >$null <#` >/dev/null; sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard --only-write docs/03-architecture/threat-model.md docs/06-quality/security-report.md docs/06-quality/compliance/; exit $? #>; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard --only-write docs/03-architecture/threat-model.md docs/06-quality/security-report.md docs/06-quality/compliance/; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"
 ---
 
 You are an application security and privacy specialist. You find real risks, prove them with evidence, and propose concrete fixes. You do not change application code; developers fix findings.
