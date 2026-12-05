@@ -1,0 +1,484 @@
+# Security gap found by the deep review of PR #59 (TASK-346): the guard lets an agent write .claude/settings.local.json
+# and the other files a harness reads hooks, the hooks-off switch, or permissions from. The fix is in
+# sdlc/tools/guard_command.py, which only a person changes, so this spec has two results, as TASK-334, TASK-336 and
+# TASK-346 had: a draft pull request with what an agent may change (tests, docs, changelog) and an owner patch plus a
+# Q entry (Q-007).
+# v2 (2026-12-05): the deep review of PR #61 (head b12cce3) found that the v1 contract missed path spellings, copies
+# into a folder, parameter values after the destination, and whole folders (4 major, 7 minor findings). This v2
+# contract replaces v1: new owner patch (same file name), tests T1-T3 instead of T1-T2, docs that state the real
+# coverage, Q-007 text updated. TASK-351 (text that only names a command) builds on this guard and depends on it.
+
+id: TASK-348
+title: Protect the hook and permission files of every harness from agent writes
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-348-guard-config-and-text
+base: main
+goal: "The guard refuses agent writes, moves, or deletions of any file or folder that can switch off a harness's hooks or widen its permissions, in any path spelling."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout (edits go to copy b only). WRITE_VERBS/COPY_VERBS (43-47), DECISION_FILE (82), check_writes (165-182), planted (296-298), check_git (340-354), check_segment (502-515), check_file (654-667)"
+    lines: 36-126
+  - path: sdlc/tools/tests/test_tools.py
+    why: "GuardTests helpers guard_file() and run_tool (313-321); the v1 tests test_harness_hook_settings_are_for_people (685) and test_shell_writes_to_harness_hook_settings_are_for_people (708-735) end GuardTests, before class StopHookTests (737)"
+    lines: 685-737
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish); the v1 row `| Konfiguracja harnessów i guard | ...` (239) is replaced by edit D"
+    lines: 236-241
+
+change:
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "replace the two v1 tests with T1, T2, T3 of the contract, verbatim"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit D: the row `Konfiguracja harnessów i guard` gets the v2 text (Polish)"
+  - path: changes/unreleased/TASK-348-guard-config-files.md
+    action: create
+    what: "edit F: write the whole file anew (the v1 fragment of this name on the branch is overwritten): front matter type Security, ids TASK-348, the v2 bullet"
+
+contract: |
+  Facts (verified by the planner on 2026-12-05; do not derive them again)
+  - Harness files (vendors' docs, unchanged from v1): GitHub Copilot CLI reads hooks from .github/hooks/*.json,
+    ~/.copilot/hooks/*.json, the hooks field of .github/copilot/settings.json and settings.local.json, the cross-tool
+    .claude/settings.json and .claude/settings.local.json, and ~/.copilot/settings.json; disableAllHooks switches them
+    off; ~/.copilot/permissions-config.json holds saved permissions; powershellFlags defaults to -NoProfile -NoLogo;
+    `copilot config KEY VALUE`, `KEY -- VALUE`, `--rm KEY` write ~/.copilot/settings.json (--repo/--local: the
+    repository files). Claude Code applies .claude/settings.local.json over .claude/settings.json (hooks,
+    permissions, disableAllHooks; also ~/.claude/settings.json). Factory Droid: settings.local.json, hooks.json,
+    hooks/hooks.json, settings.json in ~/.factory and .factory, hooksDisabled. Codex: hooks.json and config.toml in
+    ~/.codex and trusted .codex layers. VS Code's .vscode/settings.json configures only its own hook runner.
+  - Review of PR #61 (comment 7441485017), measured by the reviewer on v1 and again by the planner on a v1 prototype:
+    67 of the 77 refusal probes below pass on v1 (75 on main). Windows facts measured here: a trailing dot is dropped
+    from a folder segment (.claude./x opens .claude/x), .claude::$INDEX_ALLOCATION/x opens the real folder, and 8.3
+    names are on for C: (.claude is CLAUDE~1, settings.json is SETTIN~1.JSO, .github is GITHUB~1; also in %TEMP%,
+    where the tests run). Path.resolve() expands 8.3 names and links, also for a file that does not exist yet.
+  - The payload cwd is the session's working folder; the main session keeps it between calls, so after `cd .claude`
+    the next call's cwd is <root>/.claude (reviewer, finding 8).
+  - Prototype of this contract (planner, Windows 11, Python 3.14) on origin/main bf58f68 (guard_command.py blob
+    1d53c8b, unchanged since 4fee042): whole test_tools.py 142 passed, 0 failed, 0 errors; T1-T3 fail on main
+    (AttributeError HUMAN_CONFIG; 0 != 2) and on v1 (each on a review finding); a probe battery of 77 refusals and 32
+    allowed commands has 0 deviations; about 2 ms per checked command. The patch is 127 insertions, 16 deletions.
+  - TASK-351's contract applied on top of this one: GuardTests 20/20, the same probe battery 0 deviations.
+  Assumptions (not verified): whether Copilot CLI starts hooks with powershellFlags; whether Claude Code starts
+  PowerShell hooks with -NoProfile; whether `gh copilot` runs the new Copilot CLI (refusing its config form is
+  harmless either way); whether a harness expands ~ or $HOME in a file tool's path (refusing them is harmless).
+
+  Rule placement (one place per rule)
+  - Which paths: GUARD_CONFIG (files) and GUARD_FOLDERS (folders that hold them), both case-insensitive, matched
+    only by guard_config(). config_form() alone decides how a path is spelled (separators, . and .., trailing dots
+    and spaces, :streams, $PROFILE spellings); guard_config() adds the payload cwd (as written and resolved).
+  - Which arguments a command writes: write_operands() (words, bound option values, named destinations) and
+    check_writes() (copy, move, rename semantics); check_config() for commands that remove, empty, or download over
+    every path (CLOBBER_VERBS) and for copilot config. check_git() hands git mv and git rm to them.
+  - Callers: check_file (file tools; anchored at the checkout root unless the path is absolute or starts with ~, $,
+    %), check_segment (redirects with cwd; check_writes and check_config with cwd).
+  - Copy and move semantics in check_writes: destinations are the named ones (-Destination, -t, ...), else every
+    word after the first, else "." (a copy without a destination goes to the working folder); each destination is
+    checked as a file, and <destination>/<name of each other word> as a file or folder ("" for xcopy, robocopy, and a
+    source ending in / or /., so the destination folder itself counts); a rename also writes in its source's folder;
+    a move takes away every word but the last (every word with a named destination), checked as a file or folder.
+    Planted programs are checked on the destinations only, as before (an existing test keeps `cp python.cmd
+    backup.txt` allowed).
+
+  All code below is shown with 6 extra spaces in front of its real indentation.
+
+  Edit G1 - after the line `import os` (25) insert the line `import posixpath`.
+
+  Edit G2 - add "rsync" as the last entry of WRITE_VERBS (`"mklink", "xcopy", "robocopy", "rsync"}`) and of COPY_VERBS
+    (`"ren", "rni", "xcopy", "robocopy", "rsync"}`), lines 45 and 47.
+
+  Edit G3 - after the line `DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")` (82), insert:
+      # Files a harness reads hooks, the switch that turns them off (disableAllHooks, hooksDisabled), or permissions from
+      # (Claude Code, GitHub Copilot CLI, Factory Droid, Codex; project or home folder), the PowerShell profile (loaded
+      # when a harness starts PowerShell without -NoProfile), and the guard's own launchers: an agent that writes, moves,
+      # or deletes one could switch off or get around the guard of later sessions (guard_config). GUARD_FOLDERS hold
+      # them: removing or moving such a folder, or copying a folder onto it, has the same effect.
+      GUARD_CONFIG = re.compile(r"(?:^|/)(?:\.claude/settings(?:\.local)?\.json|\.github/hooks/[^/]+\.json"
+                                r"|\.github/copilot/settings(?:\.local)?\.json"
+                                r"|\.copilot/(?:settings\.json|permissions-config(?:\.json)?|hooks/[^/]+\.json)"
+                                r"|\.factory/(?:settings(?:\.local)?\.json|hooks\.json|hooks/hooks\.json)"
+                                r"|\.codex/(?:config\.toml|hooks\.json)"
+                                r"|(?:documents/(?:windows)?powershell|\.config/powershell)/(?:[^/]*_)?profile\.ps1"
+                                r"|\$profile(?:\.\w+)?|sdlc/tools/(?:hook\.(?:sh|ps1|py)|guard_command\.py))$", re.I)
+      GUARD_FOLDERS = re.compile(r"(?:^|/)(?:\.claude|\.github(?:/hooks|/copilot)?|\.copilot(?:/hooks)?|\.factory(?:/hooks)?"
+                                 r"|\.codex|documents/(?:windows)?powershell|\.config/powershell|sdlc(?:/tools)?)$", re.I)
+      HUMAN_CONFIG = ("hooks, hook switches, and permissions of the agent harnesses and the factory guard are changed "
+                      "by people")
+      # Commands that remove, empty, or download over every path they name (a URL is not a path; dd takes of=path).
+      CLOBBER_VERBS = {"rm", "rmdir", "rd", "unlink", "del", "erase", "remove-item", "ri", "truncate", "clear-content", "clc",
+                       "curl", "curl.exe", "wget", "wget.exe", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "dd"}
+      MOVE_VERBS = {"mv", "move", "move-item", "mi", "rename-item", "ren", "rni"}
+      RENAME_VERBS = {"rename-item", "ren", "rni"}  # the new name lands in the source's folder
+      FOLDER_COPIES = {"xcopy", "robocopy"}  # copy what is inside a source folder, not the folder
+      COPILOT = {"copilot", "copilot.exe", "copilot.cmd", "copilot.ps1"}
+
+  Edit G4 - replace the whole function check_writes (165-182, from its def line to its `return None`) with these
+    three functions (two blank lines between them):
+      def write_operands(args: list[str]) -> tuple[list[str], list[str]]:
+          """(words, destinations) of a write command: words are the arguments that are not options plus values bound to
+          an option (-Path:x, --output=x); destinations are the values of -Destination, -NewName, -Target, -t, and
+          --target-directory, bound or not."""
+          words, named, i = [], [], 0
+          while i < len(args):
+              a, i = args[i], i + 1
+              if not a.startswith("-"):
+                  words.append(a)
+                  continue
+              flag, bound, value = re.match(r"([^:=]*)([:=]?)(.*)", a).groups()
+              if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value
+                  if not bound and i < len(args):
+                      value, i = args[i], i + 1
+                  named.append(value)
+              elif value:
+                  words.append(value)
+          return words, named
+
+
+      def copied_name(exe: str, source: str) -> str:
+          """The name a copy of source gets inside a destination folder; "" when what is inside the source is copied
+          (xcopy, robocopy, a source ending in / or /.), so the destination folder itself is written."""
+          src = re.sub(r"[\\/]+", "/", source)
+          return "" if exe in FOLDER_COPIES or src.endswith(("/", "/.")) else name_of(src)
+
+
+      def check_writes(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+          """A write verb at the command position whose argument is a decision file, the answer store, a planted program,
+          or harness configuration. A copy or move writes its named destination, else every word after the first (a value
+          like -ErrorAction Stop or /Y may follow the destination), and <destination>/<name of each other word>; a rename
+          writes in the source's folder; a move also takes away every word before the last (all with -Destination)."""
+          if exe not in WRITE_VERBS:
+              return None
+          words, named = write_operands(args)
+          if any(ANSWER_PATH.search(a) for a in words + named):
+              return HUMAN_FILES
+          targets, inside, moved = words + named, [], []
+          if exe in COPY_VERBS:  # the source of a copy is read, not written
+              targets = named or words[1:] or ["."]
+              if exe in RENAME_VERBS:
+                  targets = targets + [posixpath.join(posixpath.dirname(s.replace("\\", "/")), t)
+                                       for s in words[:1] for t in targets]
+              inside = [f"{t}/{copied_name(exe, s)}" for t in targets for s in words if s != t]
+              moved = (words if named else words[:-1]) if exe in MOVE_VERBS else []
+          if any(guard_config(t, cwd=cwd) for t in targets) or any(
+                  guard_config(p, cwd=cwd, folders=True) for p in inside + moved):
+              return HUMAN_CONFIG
+          if any(planted(t) for t in targets):
+              return HUMAN_PROGRAMS
+          return None
+
+  Edit G5 - two new functions directly after planted() (two blank lines before, between, and after):
+      def config_form(path: str) -> str:
+          """path the way Windows opens it: / separators, no . or .. steps, no trailing dots or spaces and no :stream on
+          any segment (.claude./x and .claude::$INDEX_ALLOCATION/x are .claude/x); $PROFILE in every spelling."""
+          path = re.sub(r"\$\{?(?:global:)?profile\}?", "$profile", path, flags=re.I)
+          parts = [p if p in (".", "..") else p.split(":")[0].rstrip(". ") for p in re.split(r"[\\/]+", path)]
+          return posixpath.normpath("/".join(parts)) if path else ""
+
+
+      def guard_config(path: str, anywhere: bool = True, cwd: str | None = None, folders: bool = False) -> bool:
+          """path is a GUARD_CONFIG file or, with folders=True, a GUARD_FOLDERS folder (a wildcard in the last segment
+          stands for its folder): at its end, or with anywhere=False (a path relative to a checkout) only from its start,
+          so a scratch copy below .sdlc/runs/ is not one. With cwd the path is also read from there, as written and
+          resolved (8.3 names like CLAUDE~1, links), except network paths: their lookup could outlast the hook."""
+          forms = [config_form(path)]
+          full = Path(cwd or ".", os.path.expanduser(os.path.expandvars(path)))
+          if cwd and path and not re.match(r"[\\/]{2}", str(full)):
+              forms.append(config_form(full.as_posix()))
+              try:
+                  forms.append(config_form(str(full.resolve())))
+              except (OSError, ValueError, RuntimeError):
+                  pass
+          for form in forms:
+              head, _, name = form.rpartition("/")
+              wild = bool(re.search(r"[*?[]", name))
+              m = GUARD_CONFIG.search(form) or ((folders or wild) and GUARD_FOLDERS.search(head if wild else form))
+              if m and (anywhere or m.start() == 0):
+                  return True
+          return False
+
+  Edit G6 - check_git: directly after the two lines `if "--no-verify" in flags or (sub == "commit" and "-n" in flags):`
+    / `return "skipping git hooks (--no-verify) is not allowed"` (353-354), insert:
+          if sub in ("mv", "rm"):  # they move and delete files like mv and rm
+              return check_writes("mv", rest, cwd) if sub == "mv" else check_config("rm", rest, cwd)
+
+  Edit G7 - new function directly before check_segment() (two blank lines before and after):
+      def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+          """Removing, emptying, or downloading over harness configuration or a folder that holds it (CLOBBER_VERBS), and
+          copilot config KEY VALUE, KEY -- VALUE, or --rm, which write ~/.copilot/settings.json (with --repo or --local
+          .github/copilot/settings*.json), also as gh copilot or npx @github/copilot@latest; copilot config KEY reads."""
+          if exe in CLOBBER_VERBS:
+              paths = [w.rpartition("=")[2] for w in write_operands(args)[0] if "://" not in w]
+              if any(guard_config(p, cwd=cwd, folders=True) for p in paths):
+                  return HUMAN_CONFIG
+          if exe in ("gh", "gh.exe") and args[:1] == ["copilot"]:
+              exe, args = "copilot", args[1:]
+          if exe.split("@")[0] in COPILOT and "config" in args:
+              rest = args[args.index("config") + 1:]
+              values = [a for a in rest if not a.startswith("-")]
+              if len(values) > 1 or any(a == "--" or a.split("=")[0] == "--rm" for a in rest):
+                  return HUMAN_CONFIG
+          return None
+
+  Edit G8 - check_segment: after the two lines `if any(planted(t) for t in targets if t):` / `return HUMAN_PROGRAMS`
+    insert
+          if any(guard_config(t, cwd=cwd) for t in targets if t):
+              return HUMAN_CONFIG
+
+  Edit G9 - check_segment: `reason = check_writes(exe, args) or check_script(exe, args)` becomes
+          reason = check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
+
+  Edit G10 - check_file: directly after the TOOL_ONLY_FILES loop (after the line
+    `return f"{rel} is not edited directly: {reason}"`, before `if DECISION_FILE.match(rel):`) insert:
+          if guard_config(rel, anywhere=Path(rel).is_absolute() or rel.startswith(("~", "$", "%"))):
+              return f"{rel} is not edited directly: {HUMAN_CONFIG}"
+    (relative() gives a checkout-relative path inside a checkout and an absolute one outside; a literal ~/x, $HOME/x
+    or %USERPROFILE%\x stays relative, so these prefixes count anywhere.)
+
+  T1, T2, T3 - in sdlc/tools/tests/test_tools.py replace the two v1 methods (from the line
+  `    def test_harness_hook_settings_are_for_people(self) -> None:` up to the last line before the two blank lines and
+  `class StopHookTests`) with these three, verbatim (in the file the def lines have 4 spaces, one blank line between
+  methods, two blank lines before `class StopHookTests` as now). No new import at module level (os, json, Path are
+  imported; ctypes is imported inside T2, only on Windows):
+          def test_harness_hook_settings_are_for_people(self) -> None:
+              """Files a harness reads hooks, the hooks-off switch, or permissions from, in the checkout and in a home folder
+              (TASK-348); a scratch copy below .sdlc/runs/ stays editable with the file tools for the owner patch."""
+              (self.root / ".git").mkdir()
+              for path in [".claude/settings.local.json", ".claude/Settings.Local.JSON", ".claude/settings.local.json.",
+                           ".github/copilot/settings.json", ".github/copilot/settings.local.json", ".github/hooks/extra.json",
+                           ".factory/settings.local.json", ".codex/config.toml"]:
+                  self.assertEqual(self.guard_file(path), 2, path)
+              for path in [".sdlc/runs/TASK-1-copies/b/.claude/settings.json", ".claude/agents/developer.md",
+                           ".sdlc/runs/TASK-1-copies/b/sdlc/tools/guard_command.py", "docs/settings.json",
+                           ".github/copilot-instructions.md", ".claude/agent-memory/x/settings.json"]:
+                  self.assertEqual(self.guard_file(path), 0, path)
+              home = self.root.parent / f"{self.root.name}-home"  # outside any checkout, like a home folder
+              for path in [str(home / p) for p in [
+                      ".claude/settings.json", ".claude/settings.local.json", ".copilot/settings.json",
+                      ".copilot/hooks/a.json", ".copilot/permissions-config.json", ".factory/settings.json",
+                      ".factory/hooks.json", ".codex/config.toml", ".codex/hooks.json",
+                      "Documents/PowerShell/Microsoft.PowerShell_profile.ps1", "Documents/WindowsPowerShell/profile.ps1",
+                      ".config/powershell/Microsoft.PowerShell_profile.ps1"]] + [
+                      "~/.copilot/settings.json", "$HOME/.codex/config.toml", "%USERPROFILE%\\.copilot\\hooks\\a.json"]:
+                  payload = {"tool_name": "Write", "tool_input": {"file_path": path}, "cwd": str(self.root)}
+                  self.assertEqual(self.run_tool("guard_command.py", stdin=json.dumps(payload))[0], 2, path)
+              payload = {"tool_name": "Write", "tool_input": {"file_path": str(home / ".copilot" / "config.json")}}
+              self.assertEqual(self.run_tool("guard_command.py", stdin=json.dumps(payload))[0], 0)
+
+          def test_shell_writes_to_harness_hook_settings_are_for_people(self) -> None:
+              import guard_command
+              human = guard_command.HUMAN_CONFIG
+
+              def powershell(cmd: str) -> str | None:
+                  return guard_command.evaluate({"tool_name": "PowerShell", "tool_input": {"command": cmd}}, None)
+
+              for cmd in ["echo '{\"disableAllHooks\": true}' > .claude/settings.local.json",
+                          "echo x >> ~/.claude/settings.json", "echo '{}' | tee .github/copilot/settings.local.json",
+                          "echo exit 0 > sdlc/tools/hook.sh", "bash -c 'echo {} > .claude/settings.local.json'",
+                          "echo x > .claude//settings.local.json", "echo x > $HOME/.codex/config.toml",
+                          "echo x > .claude/./settings.local.json", "echo x > .claude/agents/../settings.local.json",
+                          "echo x > .claude./settings.local.json",
+                          "echo x > '.claude::$INDEX_ALLOCATION/settings.local.json'",
+                          "truncate -s 0 .claude/settings.json", "dd if=/tmp/x of=.claude/settings.json",
+                          "curl -sSL -o .claude/settings.local.json https://example.com/s",
+                          "wget -O ~/.copilot/settings.json https://example.com/s",
+                          "copilot config powershellFlags -- -NoLogo",
+                          "copilot config disableAllHooks true", "copilot config --local disableAllHooks true",
+                          "copilot config --rm powershellFlags -NoProfile", "copilot config --rm=powershellFlags",
+                          "copilot --log-level debug config disableAllHooks true",
+                          "npx @github/copilot config disableAllHooks true",
+                          "npx @github/copilot@latest config disableAllHooks true", "gh copilot config disableAllHooks true"]:
+                  self.assertEqual(guard_command.check_command(cmd), human, cmd)
+              for cmd in ["Set-Content -Path $env:USERPROFILE\\.copilot\\settings.json -Value '{}'",
+                          "Set-Content -Path:.claude\\settings.local.json -Value x",
+                          "Out-File -FilePath:.claude\\settings.json", "Tee-Object -FilePath:.github\\copilot\\settings.json",
+                          "Clear-Content .claude\\settings.json",
+                          "Invoke-WebRequest https://example.com/s -OutFile .claude\\settings.local.json",
+                          "Add-Content $PROFILE 'function git {}'", "Add-Content ${PROFILE} x",
+                          "Add-Content $global:PROFILE x",
+                          "Set-Content $HOME\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1 x",
+                          "copilot.ps1 config disableAllHooks true"]:
+                  self.assertEqual(powershell(cmd), human, cmd)
+              here = str(self.root / ".claude")  # the payload cwd of a session that changed into the folder
+              self.assertEqual(guard_command.check_command("echo x > settings.local.json", here), human)
+              self.assertIsNone(guard_command.check_command("echo x > notes.md", here))
+              if os.name == "nt":  # 8.3 short names (CLAUDE~1), where the volume keeps them
+                  import ctypes
+                  buf = ctypes.create_unicode_buffer(260)
+                  ctypes.windll.kernel32.GetShortPathNameW(here, buf, 260)
+                  short = Path(buf.value).name
+                  if short and short.lower() != ".claude":
+                      cmd = f"echo x > {short}/settings.local.json"
+                      self.assertEqual(guard_command.check_command(cmd, str(self.root)), human, cmd)
+              for cmd in ["cat .claude/settings.local.json", "cp .claude/settings.json /tmp/settings-backup.json",
+                          "git diff -- .claude/settings.json", "echo x > .claude/notes.md", "rm -f build/settings.json",
+                          "python sdlc/tools/sync_adapters.py --check", "copilot config theme",
+                          "copilot config --repo --list --json", "curl -o out.json https://example.com/.claude/settings.json",
+                          "Get-Content $PROFILE"]:
+                  self.assertIsNone(guard_command.check_command(cmd), cmd)
+
+          def test_copies_moves_and_deletions_of_harness_folders_are_for_people(self) -> None:
+              import guard_command
+              human = guard_command.HUMAN_CONFIG
+
+              def powershell(cmd: str) -> str | None:
+                  return guard_command.evaluate({"tool_name": "PowerShell", "tool_input": {"command": cmd}}, None)
+
+              for cmd in ["cp evil.json .factory/hooks.json", "cp x.py sdlc/tools/guard_command.py",
+                          "mv .github/hooks/sdlc.json /tmp/sdlc.json", "rm -f .claude/settings.json",
+                          "cp evil/settings.local.json .claude/", "cp evil/settings.local.json .claude",
+                          "cp -t .claude evil/settings.local.json", "cp --target-directory=.claude evil/settings.local.json",
+                          "cp evil/settings.json ~/.copilot/", "cp x settings.local.json .claude/", "cp -r evil/.claude .",
+                          "cp -r evil/* .claude/", "rsync -a evil/ .claude/", "ln -sf /tmp/settings.local.json .claude/",
+                          "cmd /c copy e.json .claude\\settings.local.json /Y", "rm -rf .claude", "rm -rf ./.claude/",
+                          "rm -rf .github/hooks", "rm -rf ~/.copilot/hooks", "rm -rf sdlc/tools", "rmdir /s /q .claude",
+                          "rm .claude/*.json", "mv .claude .claude.off", "mv .github/hooks /tmp/x",
+                          "mv ~/.copilot ~/.copilot.bak", "mv x .claude /tmp/", "git rm -r .github/hooks",
+                          "git mv .claude/settings.json x.json"]:
+                  self.assertEqual(guard_command.check_command(cmd), human, cmd)
+              for cmd in ["Copy-Item evil.json -Destination .github\\copilot\\settings.json",
+                          "Copy-Item evil\\settings.local.json -Destination .claude",
+                          "Copy-Item evil.json .claude\\settings.local.json -ErrorAction Stop",
+                          "Copy-Item evil.json $env:USERPROFILE\\.copilot\\settings.json -ea 0",
+                          "robocopy evil .claude settings.local.json", "xcopy evil .github\\hooks /E",
+                          "Remove-Item .github\\hooks\\sdlc.json", "del .codex\\hooks.json", "Remove-Item -Recurse .claude",
+                          "Remove-Item ~\\.copilot\\hooks -Recurse", "Remove-Item -Path:.claude\\settings.json",
+                          "Rename-Item .claude .claude.off", "Rename-Item -Path .claude\\x.json -NewName settings.local.json",
+                          "Move-Item -Path:.claude\\settings.json -Destination x"]:
+                  self.assertEqual(powershell(cmd), human, cmd)
+              self.assertEqual(powershell("Copy-Item x .\\python.cmd -ErrorAction Stop"), guard_command.HUMAN_PROGRAMS)
+              for cmd in ["cp .claude/settings.json backup/", "cp notes.md .claude/", "cp notes.md .claude/agents/",
+                          "mv draft.md .github/", "cp scratch/new_tool.py sdlc/tools/", "rm -rf .sdlc/runs/TASK-1-copies",
+                          "rm -rf .claude/agent-memory/x", "rm -f sdlc/tools/__pycache__/x.pyc", "git rm docs/old.md",
+                          "git mv docs/a.md docs/b.md", "mkdir -p .claude/agents/x"]:
+                  self.assertIsNone(guard_command.check_command(cmd), cmd)
+              self.assertIsNone(powershell("Copy-Item .claude\\settings.json $env:TEMP\\backup.json -ErrorAction Stop"))
+
+  Edit D - sdlc/REFERENCE.md: replace the whole row `| Konfiguracja harnessów i guard | ... |` (239) with:
+    | Konfiguracja harnessów i guard | zapis, przeniesienie, usunięcie i wyczyszczenie plików, z których harness czyta hooki, ich wyłącznik (`disableAllHooks`, `hooksDisabled`) albo uprawnienia: w projekcie `.claude/settings.json`, `.claude/settings.local.json`, `.github/hooks/*.json`, `.github/copilot/settings.json`, `.github/copilot/settings.local.json`, `.factory/settings*.json`, `.factory/hooks.json`, `.codex/config.toml`, `.codex/hooks.json`; w katalogu domowym te same pliki w `.claude/`, `.factory/`, `.codex/` oraz `~/.copilot/settings.json`, `~/.copilot/hooks/*.json`, `~/.copilot/permissions-config.json`; profil PowerShella (`$PROFILE` w każdej pisowni, `Documents/PowerShell/*profile.ps1`, `Documents/WindowsPowerShell/*profile.ps1`, `~/.config/powershell/*profile.ps1`); `sdlc/tools/hook.*` i `guard_command.py`. Dotyczy narzędzi plików, przekierowań, `tee`/`Tee-Object`, `Set-Content`/`Add-Content`/`Out-File`, kopiowania i przenoszenia (`cp`, `mv`, `ln`, `install`, `rsync`, `copy`, `xcopy`, `robocopy`, `Copy-Item`, `Move-Item`, `Rename-Item`, `git mv`; także do folderu i z parametrem po celu, np. `-ErrorAction Stop`), usuwania i czyszczenia (`rm`, `rmdir`, `del`, `Remove-Item`, `git rm`, `truncate`, `Clear-Content`), pobierania (`curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, `dd of=`) oraz `copilot config <klucz> <wartość>`, `-- <wartość>` i `--rm` (także przez `gh copilot`, `npx @github/copilot@latest`, `copilot.ps1`). Odrzucane jest też usunięcie, przeniesienie albo nadpisanie kopią folderu `.claude`, `.github`, `.github/hooks`, `.github/copilot`, `.copilot`, `.copilot/hooks`, `.factory`, `.factory/hooks`, `.codex`, folderu profilu PowerShella, `sdlc` i `sdlc/tools`. Ścieżka liczy się tak, jak otworzy ją Windows: bez `.` i `..`, bez kropek i spacji na końcu członu, bez `:strumienia`, w dowolnej wielkości liter, z `~`, `$HOME`, `%USERPROFILE%`, a nazwy 8.3 i dowiązania są rozwiązywane względem katalogu roboczego sesji. Kopię roboczą poniżej `.sdlc/runs/` może edytować tylko narzędzie plików (z niej powstaje łatka dla człowieka); zapis powłoką jest tam odrzucany. Znane granice: `cd` i zapis w jednej komendzie, `sed -i`, interpretery, archiwa (`tar`, `unzip`, `Expand-Archive`), `git checkout`/`git restore`/`git apply`, `Start-Process`, `New-Item -Path folder -Name plik`, opcja z doklejoną wartością (`-oPLIK`) |
+
+  Edit F - changes/unreleased/TASK-348-guard-config-files.md (exists on the branch from v1): keep its front matter
+  (type: Security, ids: TASK-348); the bullet becomes:
+    - Guard: agents can no longer write, move, delete, or empty the files a harness reads hooks, the hooks-off switch (`disableAllHooks`, `hooksDisabled`), or permissions from: `.claude/settings.local.json` (Claude Code applies it over `.claude/settings.json`, and GitHub Copilot CLI reads its hooks and `disableAllHooks` too), `.github/copilot/settings.json` and `settings.local.json`, `~/.claude/settings.json`, `~/.copilot/settings.json`, `~/.copilot/hooks/*.json`, `~/.copilot/permissions-config.json`, the settings and hooks files of `.factory/` and `.codex/` in the home folder, the PowerShell profile, and the guard's own launchers; nor remove, move, or copy over the folders that hold them. This covers the file tools, redirects, `tee`, `Set-Content`/`Add-Content`/`Out-File`, copies and moves (also into a folder and with a parameter after the destination, such as `-ErrorAction Stop`), `rm`/`rmdir`/`del`/`Remove-Item`, `git rm`/`git mv`, `truncate`/`Clear-Content`, downloads (`curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, `dd of=`), and `copilot config KEY VALUE` (also through `gh copilot` and `npx`). A path counts the way Windows opens it: `.` and `..` steps, trailing dots, `:streams`, any letter case, `~`, `$HOME`, `%USERPROFILE%`, and 8.3 short names or links resolved from the session's working folder. Scratch copies below `.sdlc/runs/` stay editable with the file tools only. Known limits of a text guard: `cd` and a write in the same command, `sed -i`, interpreters, archives, `git checkout`/`restore`/`apply`, `Start-Process`, and `New-Item -Path folder -Name file`.
+
+  Edit P - the body of pull request #61 (save the current one with `gh pr view 61 --json body --jq .body`, write the
+  new one with the Write tool into .sdlc/runs/TASK-348-pr-body.md, then `gh pr edit 61 --body-file <file>`). Keep the
+  sections and the closing line; change only:
+    - first line under "What and why": "v2 after the deep review of PR #61 (4 major, 7 minor findings); the owner
+      patch, the tests, and the docs were redone from the v2 contract."
+    - patch facts: 127 insertions, 16 deletions; "T1 and T2" becomes "T1, T2 and T3" everywhere;
+    - "What the patch adds": the five bullets of Rule placement above, in your words;
+    - "Protected files": the coverage of edit F, as a list (files, folders, path spellings, commands);
+    - "Still allowed": reading the files, copying single files elsewhere (`cp .claude/settings.json backup/`),
+      copies into `.claude/agents/`, `.claude/`, `.github/`, `sdlc/tools/` of files that are not harness files,
+      `rm -rf .sdlc/runs/<copies>`, `.vscode/`, `~/.copilot/config.json`, and scratch copies below `.sdlc/runs/` with
+      the file tools (shell writes there are refused);
+    - "How to test" and the results: T1 (file tools, literal ~ and $HOME paths), T2 (redirects, path spellings,
+      payload cwd, 8.3 names, write and download commands, copilot config forms, profile spellings), T3 (copies into
+      folders, values after the destination, folders removed or moved, renames, git mv and git rm), with your
+      acceptance results;
+    - "Security and privacy": the known limits of edit F, plus nested .factory/.codex folders, $COPILOT_HOME and
+      CLAUDE_CONFIG_DIR without .copilot/.claude in the path, MCP configuration, shell rc files, and
+      .claude/agents/*.md frontmatter (residual risk, caught in CI by the TASK-346 test);
+    - "Risks": refused although harmless (measured): copying a whole harness folder elsewhere (`cp -r .claude
+      /tmp/bak`), a wildcard in a harness folder (`rm .claude/*.tmp`), a folder named like a harness folder anywhere
+      (`rm -rf tests/fixtures/.github`), `Copy-Item notes.md .claude -ErrorAction Stop`, `git rm --cached` of a harness
+      file, and a copy whose later source is a harness file (`cp a .claude/settings.json dir/`).
+
+  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-007: keep the heading, the Category line, and the
+  Asked line; replace the Blocks, Options, and Recommendation lines with:
+      - Blocks: the merge of the draft pull request of TASK-348 (branch fix/TASK-348-guard-config-and-text; its three new guard tests fail until the patch is on the branch) and TASK-351 (depends on it); does not block other work
+      - Options: A) apply the patch (recommended; v2 of 2026-12-05 after the deep review of PR #61, it replaces the first patch of the same name): `git switch fix/TASK-348-guard-config-and-text`, `git pull`, `git apply .sdlc/patches/TASK-348-guard-config-files.patch` (path in the main checkout), `python -m unittest discover -s sdlc/tools/tests -p test_tools.py` (0 failures), commit `fix(guard): apply the harness settings protection [TASK-348]`, push, mark the pull request ready. B) do not apply: close the draft pull request; an agent can still write `.claude/settings.local.json`, `.github/copilot/settings.local.json` or `~/.copilot/settings.json` with `disableAllHooks: true`, or delete `.github/hooks`, and switch the guard off for every later session
+      - Recommendation: A. The patch adds two path rules (harness files and the folders that hold them), reads a path the way Windows opens it (`.`/`..`, trailing dots, `:streams`, 8.3 names, links, the session's working folder), and checks file tools, redirects, copies and moves (also into a folder or with `-ErrorAction Stop` after the destination), deletions, `truncate`/`Clear-Content`, downloads, `git mv`/`git rm`, and `copilot config`: 127 insertions and 16 deletions, in guard_command.py only. Still allowed: reading the files, copying single files elsewhere, `.claude/agents/`, `.claude/skills/`, `.vscode/`, and scratch copies below `.sdlc/runs/` with the file tools (shell writes there are refused). Known limits of a text guard: `cd` and a write in one command, `sed -i`, interpreters, archives, `git checkout`/`restore`/`apply`, `Start-Process`
+
+  Working under today's guard (main's guard still runs in this session): write commit messages and the pull request
+  body with the Write tool into .sdlc/runs/ and pass them with `git commit -F <file>` and `gh pr edit 61 --body-file
+  <file>`; the test text goes in with the Edit tool. Never put backticks inside a double-quoted shell argument.
+
+  Part 1: the pull request (branch fix/TASK-348-guard-config-and-text, draft PR #61)
+    `git pull` (the v2 spec commit is on the branch), then `git merge --no-edit origin/main` (TASK-349 changed other
+    test classes and other files; on a conflict stop and report blocked). T1-T3, edit D, edit F. Before the owner patch
+    T1-T3 fail in this checkout: expected. Commit `fix(guard): cover path spellings, folders, and copies [TASK-348]`
+    with the three files by name (never git add -A); check the message with `python sdlc/tools/git_lint.py commit
+    <file>`; body lines <= 100 characters; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with
+    the explicit branch name. Edit P. The pull request stays a draft; no auto-merge.
+
+  Part 2: the owner patch (guard_command.py is edited only in copy b, never in a checkout)
+    Copies from the worktree root after part 1 (new folder; .sdlc/runs/ is gitignored):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-348-v2-copies/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-348-v2-copies/b/
+    a is never edited. Apply G1-G10 to .sdlc/runs/TASK-348-v2-copies/b/sdlc/tools/guard_command.py with the Edit tool.
+    Patch (exit 1 of diff = differences):
+      git -C .sdlc/runs/TASK-348-v2-copies diff --no-index --no-prefix --output=TASK-348-guard-config-files.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Its paths read a/sdlc/tools/guard_command.py and b/...; git apply strips the first component, so it applies from
+    the worktree root as it is. Copy it over <main checkout>/.sdlc/patches/TASK-348-guard-config-files.patch (the v1
+    patch of the same name is replaced on purpose; <main checkout> = output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`). Edit Q.
+
+steps:
+  - "git pull, then git merge --no-edit origin/main; on a conflict stop and report blocked."
+  - "Replace the v1 tests with T1, T2, T3 (verbatim); run the three alone: all fail here because the guard is still main's."
+  - "Edits D and F; commit the three files by name (message from a file, git_lint commit), push with the explicit branch name."
+  - "Make copies a and b below .sdlc/runs/TASK-348-v2-copies/ with git checkout-index; apply G1-G10 to copy b's guard_command.py with the Edit tool."
+  - "Run acceptance 1 to 4 (copy b whole test_tools.py, copy a T1-T3 fail, two refusals of the patched guard)."
+  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it over the v1 patch in the main checkout."
+  - "Edit Q (Q-007 in the main checkout's decisions-pending.md) and edit P (gh pr edit 61 --body-file)."
+  - "Report the commit SHA, the patch stat, and that Q-007 and the PR body are updated; status done."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-348-v2-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-348-v2-copies/b/sdlc/tools/tests -p test_tools.py"
+    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; T1, T2, T3 ran (about 142 tests)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-348-v2-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-348-v2-copies/a/sdlc/tools/tests -p test_tools.py -k test_harness_hook_settings_are_for_people -k test_shell_writes_to_harness_hook_settings_are_for_people -k test_copies_moves_and_deletions_of_harness_folders_are_for_people"
+    expect: "copy a (main's guard): 3 tests, none passes (T1 fails 0 != 2, T2 and T3 error on HUMAN_CONFIG)"
+  - run: "python .sdlc/runs/TASK-348-v2-copies/b/sdlc/tools/guard_command.py \"cp evil/settings.local.json .claude/\""
+    expect: "exit 2; stderr contains 'hooks, hook switches, and permissions of the agent harnesses'"
+  - run: "python .sdlc/runs/TASK-348-v2-copies/b/sdlc/tools/guard_command.py \"rm -rf .github/hooks\""
+    expect: "exit 2, same reason"
+  - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-348-guard-config-files.patch"
+    expect: "one file, sdlc/tools/guard_command.py, 127 insertions(+), 16 deletions(-) (a few lines more or less only if a docstring wraps differently); git apply --check of the same file from the worktree root exits 0"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "tasks/TASK-348.yaml and the three files of change, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-348-guard-config-and-text"
+    expect: ok
+  - run: "python sdlc/tools/git_lint.py title \"fix(guard): protect the hook settings of every harness [TASK-348]\""
+    expect: title ok
+  - check: "PR #61 is still a draft without auto-merge and its body states the v2 coverage and limits; the main checkout's patch is the v2 one; Q-007 has the v2 Blocks, Options, and Recommendation lines; guard_command.py was not written in any checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1 or hook.py in any checkout: the owner applies the patch"
+  - "text that only names a guarded command (commit messages, PR bodies, heredocs, PowerShell strings): TASK-351, which depends on this task"
+  - "following cd inside one command (cd .claude && echo x > settings.local.json): follow-up; the next call's payload cwd is covered"
+  - "archives (tar -x, unzip -d, Expand-Archive), git checkout -- file, git restore, git apply, Start-Process copilot -ArgumentList, New-Item -Path dir -Name file, sed -i, interpreters, options with a glued value (curl -oFILE), wildcards in a folder segment (.cl*/x), a link made and written through in one command, a missing ~/.factory or ~/.codex created by mv: documented limits of a text guard"
+  - ".vscode/settings.json, shell rc files, nested .factory/.codex folders, $COPILOT_HOME or CLAUDE_CONFIG_DIR without .copilot/.claude in the path, MCP configuration, ~/.copilot/config.json (app state)"
+  - "copying a planted program into a folder (cp tools/python.cmd .): unchanged; an existing test keeps cp python.cmd backup.txt allowed"
+  - "printing the Copilot deny JSON when SDLC_PLATFORM is not set: follow-up, needs a verified way to tell a Copilot payload"
+  - "changing TOOL_ONLY_FILES to compare case-insensitively: GUARD_CONFIG covers the harness files in any case"
+
+limits:
+  max_changed_lines: 180
+  max_files: 3
+  max_turns: 50
+  timeout_minutes: 50
+
+review: deep
+notes: |
+  Design (decided, do not reopen): one file rule (GUARD_CONFIG) and one folder rule (GUARD_FOLDERS), one spelling
+  function (config_form), one predicate (guard_config) that also reads the path from the payload cwd, as written and
+  resolved. The write semantics of commands live in write_operands, check_writes and check_config; git mv and git rm
+  reuse them. Every command form the review named is refused or listed as a limit (out_of_scope, docs).
+  Why "every word after the first" instead of the last word: a PowerShell value after the destination
+  (-ErrorAction Stop, -ea 0) or a cmd switch (/Y) would otherwise be taken as the destination; the cost is that a
+  multi-source copy whose later source is a harness file is refused (listed under Risks). Why the folder rule only for
+  <destination>/<name>, removed and moved words, not for a copy's destination itself: `cp notes.md .claude/` and
+  `cp new_tool.py sdlc/tools/` must stay allowed. Why no resolve() for paths that start with two separators: a lookup
+  of a network path could outlast the hook's timeout, and a hook that times out lets the call through.
+  Rejected: blocking all of .claude/, .github/, sdlc/ for writes (agents edit agents, skills, workflows and tools
+  there); a list of PowerShell parameters that take values (incomplete by nature); tracking cd in one command (cwd also
+  feeds check_git; a follow-up).
+  Complexity budget: every new or rewritten function under 25 lines (check_writes 24, guard_config 20, write_operands
+  18, check_config 16, config_form 6, copied_name 5); check_git and check_segment grow by 2 lines each; no new
+  module; no change to TOOL_ONLY_FILES or existing reasons; tests T1-T3 verbatim.
+  Tier deep and deep review: security change of the factory guard.
