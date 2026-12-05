@@ -15,6 +15,7 @@ This repository is an AI software factory. Agents take a client from an idea (or
   - Quality and testing: [sdlc/standards/quality.md](sdlc/standards/quality.md)
   - Security and compliance: [sdlc/standards/security-compliance.md](sdlc/standards/security-compliance.md)
   - Local run script: [sdlc/standards/run-script.md](sdlc/standards/run-script.md)
+  - Self-hosted Actions runner (Windows with WSL2), for when GitHub-hosted runners are not available: [sdlc/standards/self-hosted-runner.md](sdlc/standards/self-hosted-runner.md)
 
 ## Operating mode: autonomous
 
@@ -92,7 +93,7 @@ The same factory hooks run in Claude Code (`.claude/settings.json`), OpenAI Code
 
 - Commit secrets, credentials, real personal data, or `.env` files.
 - Push to `main` or `release/*`, merge without the required checks and approvals, merge with `--admin`, or force-push anything but your own work branch (`--force-with-lease`). Everything reaches `main` and `release/*` through a squash-merged PR.
-- Approve a pull request, record a gate decision, cut a `release/*` branch, create a `v*` tag, or change the collaboration profile or GitHub rulesets. These are human actions; prepare them and ask.
+- Approve a pull request, record a gate decision, cut a `release/*` branch, create a `v*` tag, change the collaboration profile or GitHub rulesets, or register or remove a self-hosted Actions runner (`sdlc/actions-runner/setup-runner.ps1`). These are human actions; prepare them and ask.
 - Delete data, cloud resources, or repositories; run destructive migrations on shared environments.
 - Deploy to production before gate G3 is approved.
 - Start `autopilot.py run` or run any harness with `bypassPermissions` / `--dangerously-skip-permissions` (or another flag that turns permission checks off); a person starts autopilot from a terminal.
@@ -127,6 +128,7 @@ python sdlc/tools/models.py show            # tier and model of every role per p
 python sdlc/tools/git_lint.py branch         # validate current branch name
 python sdlc/tools/flow.py show               # collaboration profile (team/solo) and its rules
 python sdlc/tools/github_setup.py check      # GitHub rulesets/environments match the profile (read-only)
+.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository (sdlc/standards/self-hosted-runner.md)
 python sdlc/tools/sync_adapters.py           # regenerate .factory/ and .github/agents/ from .claude/ after editing skills/agents
 python sdlc/tools/platform_watch.py status   # how long since each platform (Claude/Copilot/Factory) was last audited
 python sdlc/tools/run_capture.py --id test -- ./run.sh test   # captured run: JSON status + full log in .sdlc/runs/, no console streaming

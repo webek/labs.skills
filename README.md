@@ -50,7 +50,7 @@ Tryb **team** wymaga dodatkowo zespołów w organizacji i `python sdlc/tools/flo
 | Ludzie: jak używać, krok po kroku, weryfikacja, problemy, FAQ | [sdlc/GUIDE.md](sdlc/GUIDE.md) |
 | Pełna referencja: komendy z opcjami, guard, hooki, workflowy, pliki, zmienne | [sdlc/REFERENCE.md](sdlc/REFERENCE.md) |
 | Proces, fazy, bramki, Definition of Done | [sdlc/process.md](sdlc/process.md) |
-| Standardy: [git](sdlc/standards/git.md), [śledzalność](sdlc/standards/traceability.md), [backlog](sdlc/standards/backlog.md), [decyzje](sdlc/standards/decisions.md), [dokumentacja](sdlc/standards/documentation.md), [jakość](sdlc/standards/quality.md), [bezpieczeństwo](sdlc/standards/security-compliance.md), [skrypt run](sdlc/standards/run-script.md) | `sdlc/standards/` |
+| Standardy: [git](sdlc/standards/git.md), [śledzalność](sdlc/standards/traceability.md), [backlog](sdlc/standards/backlog.md), [decyzje](sdlc/standards/decisions.md), [dokumentacja](sdlc/standards/documentation.md), [jakość](sdlc/standards/quality.md), [bezpieczeństwo](sdlc/standards/security-compliance.md), [skrypt run](sdlc/standards/run-script.md), [własny runner Actions](sdlc/standards/self-hosted-runner.md) | `sdlc/standards/` |
 | Materiały od klienta i zespołu | [context/README.md](context/README.md) |
 | Agenci (zasady zawsze ładowane) | [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md) |
 | Projekt panelu | [sdlc/dashboard/DESIGN.md](sdlc/dashboard/DESIGN.md) |
