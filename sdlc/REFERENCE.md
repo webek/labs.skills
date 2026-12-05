@@ -216,6 +216,8 @@ Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux
 | `stop` | koniec tury agenta | `stop_check.py` | przepuszcza |
 | `events` | start i koniec sesji oraz subagenta | `events.py hook` | przepuszcza |
 
+Komendy hooków w `.claude/settings.json` i we frontmatterze ról w `.claude/agents/` to jedna linia, która działa w `sh` i w PowerShellu (`claude_hook_command` w `sync_adapters.py`). `sh` (Claude Code w Git Bashu, na Linuksie i macOS) uruchamia `hook.sh`, a resztę linii czyta jako komentarz; PowerShell pomija część dla `sh` jako komentarz blokowy `<# … #>` i uruchamia `hook.ps1`. PowerShella używają GitHub Copilot CLI na Windows, który oprócz `.github/hooks/sdlc.json` uruchamia też hooki z `.claude/settings.json` (w swoim logu „repo settings”), oraz Claude Code na Windows bez Git Basha. Guard decyduje więc tak samo w każdej powłoce; pod Copilotem działa dwa razy, z tą samą decyzją. `sync_adapters.py --check` zgłasza hook w `.claude/settings.json` w innej postaci.
+
 Odmowa guarda to kod wyjścia 2 i powód na stderr (`Blocked by factory guard: …`): tak czytają ją Claude Code, Codex i Factory Droid. GitHub Copilot pokazuje agentowi tylko decyzję, którą hook `preToolUse` wypisze na stdout, więc gdy `SDLC_PLATFORM=copilot` (ustawia to `.github/hooks/sdlc.json`), `guard_command.py`, a przy braku Pythona 3.11+ albo błędzie guarda także `hook.sh` i `hook.ps1`, wypisują ten sam powód również tam, jako jeden obiekt JSON `{"permissionDecision": "deny", "permissionDecisionReason": "…"}`; kod 2 i stderr zostają bez zmian. Dozwolone wywołanie nie wypisuje nic.
 
 ### Co blokuje guard
