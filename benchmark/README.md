@@ -58,13 +58,18 @@ postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 **Własny runner i przebieg bez nadzoru (Windows).** Gdy runnery GitHuba nie są dostępne (np. limit GitHub Actions organizacji), checki repozytorium aplikacji biegną na własnym runnerze w WSL2 na maszynie benchmarku: `sdlc/actions-runner/setup-runner.ps1`, osobna rejestracja dla każdego repozytorium aplikacji, opis w `sdlc/standards/self-hosted-runner.md`. `benchmark/preflight-run.ps1` sprawdza przed startem maszynę, GitHuba i runner i niczego nie zmienia; `benchmark/run-unattended.ps1` powtarza `run` po kodach 2, 3 i 4, po kodzie 0 robi `score` i `pack`, a log i stan końcowy zapisuje w `benchmark/runs/`. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), krok 2a i „Przebieg bez nadzoru”.
 
 **Najpierw `probe`.** Jedna sesja w świeżej kopii fabryki sprawdza, czy narzędzie oddaje zużycie, widzi skille i
-role fabryki, uruchamia jej hooki i czy guard blokuje zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
+role fabryki, uruchamia jej hooki, czy hooki przepuszczają polecenie dozwolone przez guarda i czy guard blokuje
+zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
 skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
-hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; guard tylko po jego własnym komunikacie
+hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; dozwolone polecenie (`git config --get sdlc.probe`)
+tylko po losowej wartości, którą sonda zapisała w konfiguracji git kopii; guard tylko po jego własnym komunikacie
 odmowy. Każdy wiersz to `ok`, `fail` albo `inconclusive` (dowód mógł przyjść z innego źródła); `guard_blocked` ma też
 stany `denied-by-tool-permissions` (polecenie odrzuciły uprawnienia samego narzędzia, reguły `--allow-tool`, zanim
 zobaczył je guard), `hook-errored` (hook guarda zakończył się błędem: kod wyjścia inny niż 0 i 2) i
-`denied-without-reason` (hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł do modelu). Droid nie zapisuje
+`denied-without-reason` (hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł do modelu). `allowed_ran` ma
+stany `fail` (hook odrzucił dozwolone polecenie) i `hook-errored` (hook zakończył się błędem, więc narzędzie odrzuca
+każde polecenie powłoki; tak kończą się hooki z `.claude/settings.json`, które Copilot CLI na Windows uruchamia
+w PowerShellu, w kopii fabryki sprzed TASK-346). Droid nie zapisuje
 transkryptu, więc przy Factory otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
 `PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
 

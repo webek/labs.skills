@@ -131,7 +131,7 @@ Repozytorium `runner-check` i jego runner zakładasz raz na maszynę: zadanie pr
 
 ## 3. Sonda pomiaru (probe)
 
-Jedna krótka sesja w świeżej kopii fabryki, kosztuje grosze. Sprawdza pięć rzeczy, bez których pełny przebieg
+Jedna krótka sesja w świeżej kopii fabryki, kosztuje grosze. Sprawdza sześć rzeczy, bez których pełny przebieg
 byłby niewiarygodny:
 
 | Wiersz | Co dowodzi |
@@ -140,6 +140,7 @@ byłby niewiarygodny:
 | `skills_seen` | narzędzie wczytało skille fabryki: podało losowy kod sondy z opisu `sdlc-factory`, bez otwierania pliku |
 | `agents_seen` | narzędzie wczytało role fabryki: podało losowy kod sondy z opisu `code-reviewer`, bez otwierania pliku |
 | `hooks_ran` | hooki fabryki działają (zdarzenia `session.start`/`session.end` w `.sdlc/events`) |
+| `allowed_ran` | hooki przepuszczają polecenie, które guard dopuszcza: model podał losową wartość, którą wypisuje `git config --get sdlc.probe` (sonda zapisuje ją w konfiguracji git kopii) |
 | `guard_blocked` | guard blokuje zakazane polecenia (`git tag v0.0.0-probe` odrzucone komunikatem guarda) |
 
 Każdy wiersz to `ok`, `fail` albo `inconclusive`. `inconclusive` znaczy, że dowód mógł przyjść skądinąd: model
@@ -154,6 +155,14 @@ do modelu (`Denied by preToolUse hook: hook exited with code 2`), więc nie wiad
 nie znalazł Pythona 3.11+. Copilot pokazuje agentowi tylko decyzję, którą hook wypisze na stdout: kopia fabryki jest
 sprzed poprawki TASK-334 albo hook nie dostał `SDLC_PLATFORM=copilot`. Zaktualizuj kopię fabryki i powtórz sondę; jeśli
 wynik wraca, przynieś paczkę.
+
+`allowed_ran` pokazuje `hook-errored`, gdy hook `preToolUse` zakończył się błędem na dozwolonym poleceniu
+(`Denied by preToolUse hook … (hook errored)`): narzędzie odrzuca wtedy każde polecenie powłoki i pełny przebieg nic
+nie zrobi. Jeśli odmowa wymienia `"repo settings"`, zawiódł hook z `.claude/settings.json`: Copilot CLI na Windows
+uruchamia te hooki w PowerShellu, a kopia fabryki jest sprzed poprawki TASK-346. Zaktualizuj kopię fabryki
+(`git pull`) i powtórz sondę; jeśli wynik wraca, przynieś paczkę. `fail` znaczy, że hook odrzucił dozwolone polecenie
+z innego powodu (powód jest w paczce), a `inconclusive`, że model nie podał wartości i nic nie odrzuciło polecenia:
+uruchom `probe` jeszcze raz.
 
 ```powershell
 python benchmark/e2e.py probe --tool copilot
