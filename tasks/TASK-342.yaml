@@ -6,8 +6,10 @@
 # workflow, the standard), TASK-344 (the runner scripts set and check the variable), TASK-345 (guides for people and
 # the rules for the agents that write application CI). This repository has no Backlog board, so covers stays empty.
 # The three spec files sit untracked in tasks/ of the main checkout, where spec.py reads them; commit all three with
-# this task's pull request, so TASK-344 and TASK-345 find theirs on main. The branch does not exist yet: create it
-# from origin/main (70d77aa when the specs were written).
+# this task's pull request, so TASK-344 and TASK-345 find theirs on main.
+# Amended after the deep review of pull request 57 (request-changes on head ece21b6): edit C has a new Security
+# bullet, no cause in the sentence about environments, and a sentence about gh; see Amendment in the contract.
+# The branch exists with the implementation commit ece21b6; the rework is one more commit on it.
 
 id: TASK-342
 title: "Runner label of all workflows from the variable SDLC_RUNS_ON"
@@ -70,7 +72,11 @@ contract: |
        inner double quotes, which Windows PowerShell 5.1 drops from native arguments, and a label of their own on the
        runners covers what a list would cover.
     2. All five jobs switch, also backport and release-tag: a project without GitHub-hosted runners must still be
-       able to release. The standard's Security list says what that means for their tokens (edit C).
+       able to release. The standard's Security list says what that means for their tokens (edit C): the value
+       self-hosted matches every self-hosted runner that serves the repository, organization runners in a group
+       open to it included, so the bullet names all of those machines, everyone who chooses the machine (the
+       variables, the registration of a runner, the organization's runner groups), the case without the variable
+       where GitHub-hosted runners are off, and the way out: a label that only one machine carries.
     3. No new tool and no new CI step. The rule is one test module in sdlc/tools/tests: the step Factory tool tests of
        sdlc-checks.yml runs that folder in every project, so the same test reads the workflows a project adds
        (ci.yml, build-release.yml, deploy-production.yml). Rejected: a subcommand of git_lint.py with its own CI
@@ -178,7 +184,7 @@ contract: |
         backport.yml:21, release-tag.yml:28, sdlc-checks.yml:19, 75, 99.
 
   C. sdlc/standards/self-hosted-runner.md
-    Hunks against origin/main 70d77aa (blob 382f6872ecfeeeb512934f315347a221b9b8e5e4; after the edit 2d02462b544de8472d3781208e57b16b911e1a13).
+    Hunks against origin/main 70d77aa (blob 382f6872ecfeeeb512934f315347a221b9b8e5e4; after the edit 1c79673674915ed06a9841756f83db225319a6d1).
     A line that starts with - is removed, a line that starts with + is added, that first character and the four
     spaces of indentation are not part of the text. Every paragraph of the file is one line; keep it so.
 
@@ -219,24 +225,46 @@ contract: |
     +
     +- The value is one label, not a list. Runners that must be told apart get a label of their own (`-Labels`), and the variable names that label.
     +- The variable is a setting of the repository or the organization: it creates no branch and no commit, so an empty repository stays empty. It applies to every run that starts after the change.
-    +- A repository variable wins over an organization variable of the same name. A variable of an environment (Settings > Environments) does not work: GitHub picks the runner before the job enters its environment.
-    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security).
+    +- A repository variable wins over an organization variable of the same name. Set it on the repository or the organization, not on an environment (Settings > Environments).
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
     +- A runner takes one job at a time, so the three jobs of `sdlc-checks` run one after another. While no runner with the label is online, the jobs wait in the queue, and GitHub cancels a job that waited 24 hours; nothing falls back to a GitHub-hosted runner.
     +- Check where a job ran: `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'`. Do it once for a pull request that Dependabot opened: a run that GitHub starts without the repository's variables asks for `ubuntu-latest`.
     @@ -83,0 +110 @@
-    +- With `SDLC_RUNS_ON` set, every Linux job of the repository's workflows runs on this machine, also `backport` (a token that writes contents and pull requests) and `release-tag` (the release app's key and the right to push `v*` tags). Whoever controls the machine can read those credentials, and whoever may change the variables of the repository or the organization chooses the runner of those jobs.
+    +- When `SDLC_RUNS_ON` names a label of this runner, or is not set while GitHub-hosted runners are switched off (the jobs then reach the runner through its label `ubuntu-latest`), every Linux job of the repository's workflows can run here, also `backport` (a token that writes contents and pull requests) and `release-tag` (the release app's key and the right to push `v*` tags). With `self-hosted` that means any self-hosted runner that serves the repository: its repository runners and every organization runner in a group open to it. Whoever controls one of those machines can read those credentials. Whoever may change the variables of the repository or the organization, register a runner for the repository, or change the organization's runner groups chooses where those jobs run. Where other self-hosted runners serve the repository (its Settings > Actions > Runners lists them), set the variable to a label that only this machine carries (`-Labels ubuntu-latest,<label>`).
 
   D. changes/unreleased/TASK-342-ci-runs-on-variable.md
     Create it with: python sdlc/tools/changelog.py new TASK-342 ci-runs-on-variable --type Added
     Then replace its bullet by this one line:
     - Runner label of all CI from one variable: every job of `.github/workflows/sdlc-checks.yml`, `backport.yml`, and `release-tag.yml` has `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`. Without the repository or organization variable `SDLC_RUNS_ON` nothing changes; with `SDLC_RUNS_ON=self-hosted` all CI of a project runs on its self-hosted runner and no workflow file changes. `sdlc/tools/tests/test_workflows.py` fails on a `runs-on` line with a literal `ubuntu` label, also in the workflows a project adds. Standard: `sdlc/standards/self-hosted-runner.md`, section The variable `SDLC_RUNS_ON` (TASK-342).
 
+  Amendment after the review of pull request 57 (the branch has ece21b6 with edits A to D as first written)
+    Only edit C changed. Edits A, B, D and their blob ids are as committed; do not touch those files.
+    The standard as committed has blob 2d02462b544de8472d3781208e57b16b911e1a13; with the three hunks below it has
+    1c79673674915ed06a9841756f83db225319a6d1, the after id of edit C. Same notation as edit C.
+        line 84   the cause after the sentence about environments is gone; the instruction stays
+        line 85   one more sentence: release-tag calls gh, which the distro does not have before TASK-344
+        line 110  the Security bullet: which machines, who chooses them, the case without the variable
+
+    @@ -84,2 +84,2 @@
+    -- A repository variable wins over an organization variable of the same name. A variable of an environment (Settings > Environments) does not work: GitHub picks the runner before the job enters its environment.
+    -- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security).
+    +- A repository variable wins over an organization variable of the same name. Set it on the repository or the organization, not on an environment (Settings > Environments).
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
+    @@ -110 +110 @@
+    -- With `SDLC_RUNS_ON` set, every Linux job of the repository's workflows runs on this machine, also `backport` (a token that writes contents and pull requests) and `release-tag` (the release app's key and the right to push `v*` tags). Whoever controls the machine can read those credentials, and whoever may change the variables of the repository or the organization chooses the runner of those jobs.
+    +- When `SDLC_RUNS_ON` names a label of this runner, or is not set while GitHub-hosted runners are switched off (the jobs then reach the runner through its label `ubuntu-latest`), every Linux job of the repository's workflows can run here, also `backport` (a token that writes contents and pull requests) and `release-tag` (the release app's key and the right to push `v*` tags). With `self-hosted` that means any self-hosted runner that serves the repository: its repository runners and every organization runner in a group open to it. Whoever controls one of those machines can read those credentials. Whoever may change the variables of the repository or the organization, register a runner for the repository, or change the organization's runner groups chooses where those jobs run. Where other self-hosted runners serve the repository (its Settings > Actions > Runners lists them), set the variable to a label that only this machine carries (`-Labels ubuntu-latest,<label>`).
+
+    Rework: one commit that changes sdlc/standards/self-hosted-runner.md only, header
+    docs(ci): runner security text after review [TASK-342]. Then replace the old bullet in the Security section
+    of the pull request body by the new one.
+
   <YAML> = python -c "import glob, yaml; [yaml.safe_load(open(f, encoding='utf-8')) for f in sorted(glob.glob('.github/workflows/*.yml'))]; print('yaml ok')"
 
   Not provable in this task (no command here may contact GitHub; the standard states these as GitHub's behaviour)
     - vars is available in jobs.<job_id>.runs-on, and a repository variable wins over an organization variable.
-    - a variable of an environment is not visible to runs-on (release-tag.yml has environment: release-tagging, so
-      the variable must be a repository or organization variable).
+    - what a variable of an environment does for runs-on: the standard gives the instruction only (set it on the
+      repository or the organization, not on an environment) and no cause; do not add one.
+    - which other self-hosted runners serve a repository: the Security bullet tells the person where to look.
     - GitHub cancels a job that waited 24 hours for a self-hosted runner.
     - whether a run that Dependabot starts gets the repository's variables: the standard tells the person to look
       at runner_name once; do not turn that sentence into a statement of fact.
@@ -260,6 +288,7 @@ steps:
   - "Edit D: create the fragment with changelog.py new and replace its bullet."
   - "Commit as feat(ci): runner label of all workflows from a variable [TASK-342], then run the acceptance commands through run_capture and read the result files it prints."
   - "Push and open the pull request with that title; name in it what could not be checked without GitHub (contract); do not wait for CI."
+  - "Rework after the review of pull request 57: apply the three hunks of Amendment to the standard, compare its blob id, commit, rerun the acceptance, push, update the pull request body."
 
 acceptance:
   - run: "python -m unittest sdlc/tools/tests/test_workflows.py"
@@ -303,4 +332,4 @@ limits:
   timeout_minutes: 40
 
 review: deep
-notes: "Design: one rule in one place. The standard owns the sentence (every Linux job has this runs-on line), the test module owns the check, the five lines of the factory's workflows are its first users; TASK-344 and TASK-345 only point to both. Simplest design, no new abstraction: one pure function runs_on_errors(name, text) of nine lines with one regular expression, two tests, no YAML parser, no tool, no CI step; Python lines at most 120 characters. Budget: about 110 changed lines: the workflows 10, the test 57, the standard 37, the fragment 5. Everything in the contract is the planner's prototype on origin/main 70d77aa: the three workflows with the five replaced lines load with PyYAML 6 and give the expression as runs-on of all five jobs; the test module with these bytes fails with the five messages before edit A and passes after it; the standard with the hunks has the blob id of the contract. Why review deep although the change is small: backport and release-tag hold credentials (BACKPORT_TOKEN, RELEASE_APP_KEY, a token that pushes tags), and after this change a repository or organization variable decides which machine runs them; the reviewer checks that only the five runs-on lines of the workflows changed, that the expression is the same in all five, that the Security bullet says who can read those credentials, and that no file tells an agent to set the variable. Not provable without GitHub: the four points of the contract. The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. After this task and before TASK-345, sdlc/GUIDE.md, sdlc/REFERENCE.md, and benchmark/INSTRUKCJA.md still say runs-on: ubuntu-latest; that is the price of three small pull requests and is closed by the chain."
+notes: "Design: one rule in one place. The standard owns the sentence (every Linux job has this runs-on line), the test module owns the check, the five lines of the factory's workflows are its first users; TASK-344 and TASK-345 only point to both. Simplest design, no new abstraction: one pure function runs_on_errors(name, text) of nine lines with one regular expression, two tests, no YAML parser, no tool, no CI step; Python lines at most 120 characters. Budget: about 110 changed lines: the workflows 10, the test 57, the standard 37, the fragment 5. Everything in the contract is the planner's prototype on origin/main 70d77aa: the three workflows with the five replaced lines load with PyYAML 6 and give the expression as runs-on of all five jobs; the test module with these bytes fails with the five messages before edit A and passes after it; the standard with the hunks has the blob id of the contract. Why review deep although the change is small: backport and release-tag hold credentials (BACKPORT_TOKEN, RELEASE_APP_KEY, a token that pushes tags), and after this change a repository or organization variable decides which machine runs them; the reviewer checks that only the five runs-on lines of the workflows changed, that the expression is the same in all five, that the Security bullet says who can read those credentials (every machine the label reaches, not one machine), and that no file tells an agent to set the variable. Not provable without GitHub: the four points of the contract. The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. After this task and before TASK-345, sdlc/GUIDE.md, sdlc/REFERENCE.md, and benchmark/INSTRUKCJA.md still say runs-on: ubuntu-latest; that is the price of three small pull requests and is closed by the chain."

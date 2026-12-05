@@ -4,7 +4,8 @@
 # runs-on line, check-runner.ps1 reports a repository without the variable, and the WSL helper installs gh, which
 # release-tag.yml calls and a plain Ubuntu does not have. This repository has no Backlog board, so covers stays empty.
 # The branch does not exist yet: create it from origin/main after TASK-342 is merged (the hunks of the standard
-# are against the text TASK-342 leaves).
+# are against the text TASK-342 leaves). Amended with TASK-342 after the review of pull request 57: the standard's
+# before and after blob ids are new, and hunks D have one more hunk (the sentence about gh in line 85).
 
 id: TASK-344
 title: "Runner set-up and check use the variable SDLC_RUNS_ON"
@@ -45,7 +46,7 @@ change:
     what: "hunks W: root-prep installs gh without failing the set-up, check lists gh"
   - path: sdlc/standards/self-hosted-runner.md
     action: modify
-    what: "hunks D: the set-up sets the variable, the check reads it, the new section Tools on the runner"
+    what: "hunks D: the set-up sets the variable, the check reads it, the sentence about gh, the new section Tools on the runner"
   - path: sdlc/REFERENCE.md
     action: modify
     what: "hunks R: the variable among secrets and variables, the runs-on line, the three rows of the script table"
@@ -66,7 +67,10 @@ contract: |
        Why the script sets it and not a person: registering a runner for a repository has no other purpose than
        running that repository's jobs on it, the step is forgotten otherwise, and hours of an unattended run are
        lost when the jobs wait for a GitHub-hosted runner. Why self-hosted: every self-hosted runner has that label,
-       whatever -Labels says. Why a value is kept: a person may have named a label of their own.
+       whatever -Labels says. Why a value is kept: a person may have named a label of their own. What self-hosted
+       reaches (every self-hosted runner that serves the repository, organization runners included) and when to
+       name a label that only one machine carries is in the standard's Security list (TASK-342); the script keeps
+       such a value and does not decide it.
     2. What the test job proves: the workflow that setup-runner.ps1 pushes has the runs-on line of the factory's
        workflows, so the job reaches this runner through the variable, as every job of the project will.
     3. What the check reports: check-runner.ps1, one row, runs-on variable, in place of runner label.
@@ -95,7 +99,7 @@ contract: |
       setup-runner.ps1       a2acb19e980253ce8dc3385d36e6eee9a9ae76ee   c6d0962a291deee1eb027a3aa06354c6f98d8e7c
       check-runner.ps1       abd5dbea8cd3b5cb8f4245460b8af16ed5c8a79a   4cae00624350c3f7c29282892d2cfd8ed20a26d4
       setup-runner-wsl.sh    f5a39e92d5b6a53cca3646dcd35fd9cbcac31ec0   bae030d98475ae488fcf66faa0c85de3b89bce02
-      self-hosted-runner.md  2d02462b544de8472d3781208e57b16b911e1a13   e54c09438645b365709551486ffcafdebb8be7e9
+      self-hosted-runner.md  1c79673674915ed06a9841756f83db225319a6d1   c5256452d0821d7c9ff90266f14d2a17a18cc697
       REFERENCE.md           831dd292dd48585dde663ee8152a6caa1d745ef0   1dd0d7d1013ddb689c1b9be6c7a56d5e3d2c9d17
 
   S. sdlc/actions-runner/setup-runner.ps1, ten hunks: the header, the description, Set-RunsOn, its call for -Repo,
@@ -196,6 +200,9 @@ contract: |
     @@ -73 +73 @@
     -A person sets and removes the variable; the factory guard refuses these commands to agents:
     +`setup-runner.ps1 -Repo` sets the variable in the repository it registers the runner for. By hand, a person sets and removes it; the factory guard refuses these commands to agents:
+    @@ -85 +85 @@
+    -- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
+    +- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`, which the set-up installs in the runner's distro (section Tools on the runner).
     @@ -88,0 +89,4 @@
     +## Tools on the runner
     +
@@ -293,4 +300,4 @@ limits:
   timeout_minutes: 40
 
 review: deep
-notes: "Design: the variable has one writer (Set-RunsOn in setup-runner.ps1) and one reader (the row runs-on variable in check-runner.ps1); the rule itself stays in the standard that TASK-342 wrote. Simplest design, no new abstraction: one PowerShell function of seven lines, two calls, ten lines in the check, two lines in the helper; no new parameter, no new file besides the fragment. Budget: about 90 changed lines: setup-runner.ps1 35, check-runner.ps1 16, the helper 4, the standard 14, REFERENCE.md 10, the fragment 5. Why review deep: the script now changes a setting of a repository on GitHub and installs one more package as root inside WSL; the reviewer checks the blob ids, that the variable is only ever set for the repository named by -Repo or -TestRepo and never for an organization, that an existing value is never overwritten, that no call can delete a variable, and that the registration token path of TASK-337 is untouched. Why no committed test: the scripts act on GitHub and WSL, which no test may touch; the committed guard is the selftest row that parses every tracked .ps1 in both shells, and the behaviour of the two new blocks was proven on these bytes by the planner (contract). The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. For the owner after the merge: run the set-up again for runner-check and for every project repository registered earlier; it skips what is done, installs gh, and sets the variable. check-runner.ps1 reports RUNNER NOT READY for a repository without the variable from now on, also where GitHub-hosted runners are switched off."
+notes: "Design: the variable has one writer (Set-RunsOn in setup-runner.ps1) and one reader (the row runs-on variable in check-runner.ps1); the rule itself stays in the standard that TASK-342 wrote. Simplest design, no new abstraction: one PowerShell function of seven lines, two calls, ten lines in the check, two lines in the helper; no new parameter, no new file besides the fragment. Budget: about 90 changed lines: setup-runner.ps1 35, check-runner.ps1 16, the helper 4, the standard 16, REFERENCE.md 10, the fragment 5. Why review deep: the script now changes a setting of a repository on GitHub and installs one more package as root inside WSL; the reviewer checks the blob ids, that the variable is only ever set for the repository named by -Repo or -TestRepo and never for an organization, that an existing value is never overwritten, that no call can delete a variable, and that the registration token path of TASK-337 is untouched. Why no committed test: the scripts act on GitHub and WSL, which no test may touch; the committed guard is the selftest row that parses every tracked .ps1 in both shells, and the behaviour of the two new blocks was proven on these bytes by the planner (contract). The unit suite of sdlc/tools/tests takes about eight minutes; run it once, through run_capture. For the owner after the merge: run the set-up again for runner-check and for every project repository registered earlier; it skips what is done, installs gh, and sets the variable. check-runner.ps1 reports RUNNER NOT READY for a repository without the variable from now on, also where GitHub-hosted runners are switched off."
