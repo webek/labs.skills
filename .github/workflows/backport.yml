@@ -18,7 +18,7 @@ permissions:
 jobs:
   backport:
     if: github.event.pull_request.merged == true && contains(join(github.event.pull_request.labels.*.name, ','), 'backport release/')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

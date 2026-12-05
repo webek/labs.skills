@@ -1,6 +1,6 @@
 # Self-hosted Actions runner (Windows with WSL2)
 
-The factory's workflows (`.github/workflows/sdlc-checks.yml`, `backport.yml`, `release-tag.yml`) and the application CI a project adds use `runs-on: ubuntu-latest`. A self-hosted Linux runner that carries the label `ubuntu-latest` takes those jobs, so no workflow file changes. Use it when GitHub-hosted runners are not available to the project, for example when the organization's Actions limits are used up. Otherwise stay on GitHub-hosted runners and skip this standard.
+The factory's workflows (`.github/workflows/sdlc-checks.yml`, `backport.yml`, `release-tag.yml`) and the application CI a project adds take the runner label of every Linux job from one variable: `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`. Without the variable the jobs run on GitHub-hosted runners. With `SDLC_RUNS_ON=self-hosted` in the repository or the organization they run on a self-hosted runner, and no workflow file changes. Use it when GitHub-hosted runners are not available to the project, for example when the organization's Actions limits are used up. Otherwise stay on GitHub-hosted runners; of this standard only the `runs-on` line (section The variable `SDLC_RUNS_ON`) then applies to the project.
 
 The scripts are in `sdlc/actions-runner/` and run in PowerShell (Windows PowerShell 5.1 or PowerShell 7) on the Windows machine that hosts the runner. **A person runs them, never an agent**: they install packages as root inside WSL and register a runner on GitHub.
 
@@ -52,13 +52,39 @@ Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY
 
 ## Every new factory project
 
-Create the project repository, then run step 2 for it before the first pull request. Keep `runs-on: ubuntu-latest` in every workflow the project adds. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when every label of its `runs-on` is among them.
+Create the project repository, run step 2 for it, and set `SDLC_RUNS_ON` for it (next section) before the first pull request. Every Linux job of every workflow the project adds keeps the `runs-on` line of the next section. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when the label its `runs-on` asks for is among them.
 
-## GitHub-hosted runners can still take the jobs
+## The variable `SDLC_RUNS_ON`
 
-The label `ubuntu-latest` also matches GitHub-hosted runners. While they are enabled, GitHub may hand a job to a hosted runner, where it waits or fails when the organization's limit is used up. Only an organization or enterprise admin can switch them off. So check where a job ran: the `-TestRepo` test compares the job's `runner_name` with this runner, and `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'` prints it for any run.
+Every Linux job of every workflow in `.github/workflows/`, the factory's and the project's, has this line, written exactly so:
 
-When a job ran on a hosted runner, ask an organization admin to disable GitHub-hosted runners for the organization or the repository. Where that is not possible, the jobs stay on this runner only with a `runs-on` that no hosted runner matches, for example `[self-hosted, ubuntu-latest]`. The factory's workflows and the CI it generates have `runs-on: ubuntu-latest` fixed; making that configurable is a separate change of the factory and not available yet.
+```yaml
+runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
+```
+
+`sdlc/tools/tests/test_workflows.py`, which the `factory` check runs with the other factory tool tests, fails on a `runs-on` line that names an `ubuntu` label in any other form. A job that needs another system (macOS, Windows) names its own label.
+
+| `SDLC_RUNS_ON` | Where the Linux jobs run |
+|---|---|
+| not set | On GitHub-hosted `ubuntu-latest` runners. A self-hosted runner with the label `ubuntu-latest` gets them only where an organization or enterprise admin switched the GitHub-hosted runners off; while they are on, GitHub may hand a job to a hosted runner, where it waits or fails when the organization's limit is used up. |
+| `self-hosted` | On a self-hosted runner that serves the repository, never on a GitHub-hosted one. |
+| another label, for example `factory-wsl` | On the runners that carry it: self-hosted runners registered with it (`setup-runner.ps1 -Labels ubuntu-latest,factory-wsl`), or GitHub-hosted ones for a label such as `ubuntu-24.04`. |
+
+A person sets and removes the variable; the factory guard refuses these commands to agents:
+
+```powershell
+gh variable set SDLC_RUNS_ON --body self-hosted -R <org>/<repo>   # one repository (repository admin)
+gh variable set SDLC_RUNS_ON --body self-hosted --org <org>       # every private repository of the organization (organization admin)
+gh variable list -R <org>/<repo>                                  # what the repository has
+gh variable delete SDLC_RUNS_ON -R <org>/<repo>                   # back to GitHub-hosted runners
+```
+
+- The value is one label, not a list. Runners that must be told apart get a label of their own (`-Labels`), and the variable names that label.
+- The variable is a setting of the repository or the organization: it creates no branch and no commit, so an empty repository stays empty. It applies to every run that starts after the change.
+- A repository variable wins over an organization variable of the same name. A variable of an environment (Settings > Environments) does not work: GitHub picks the runner before the job enters its environment.
+- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security).
+- A runner takes one job at a time, so the three jobs of `sdlc-checks` run one after another. While no runner with the label is online, the jobs wait in the queue, and GitHub cancels a job that waited 24 hours; nothing falls back to a GitHub-hosted runner.
+- Check where a job ran: `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'`. Do it once for a pull request that Dependabot opened: a run that GitHub starts without the repository's variables asks for `ubuntu-latest`.
 
 ## After a reboot or sign-out
 
@@ -81,6 +107,7 @@ For work that depends on CI for hours without anyone at the machine, set sleep a
 - A job can read and change the Windows user's files under `/mnt/c` (other checkouts and their `.env` files, SSH keys, browser profiles) and start Windows programs as that user (WSL interop).
 - All runners on the machine run as the same Linux user. A job of one repository can read the credentials (`.credentials`, `.credentials_rsaparams`) and the `_work` folder of every other runner, and so take those runners over.
 - A job can change files that the next set-up run executes as root: `svc.sh` and `bin/installdependencies.sh` in the runner folders, and the helper copy in `%TEMP%`.
+- With `SDLC_RUNS_ON` set, every Linux job of the repository's workflows runs on this machine, also `backport` (a token that writes contents and pull requests) and `release-tag` (the release app's key and the right to push `v*` tags). Whoever controls the machine can read those credentials, and whoever may change the variables of the repository or the organization chooses the runner of those jobs.
 - So register only private repositories whose contributors you would trust with that Windows account: never a public repository, never one that accepts pull requests from forks, and never switch on public repositories for a runner group. Use one machine, or at least one dedicated Windows user, per trust domain: repositories of different clients or of different sensitivity do not share it.
 - The work folder (`_work`) and Docker images and volumes stay between jobs. Workflows must not leave secrets on disk.
 - The script asks GitHub for a registration token and hands it to its helper inside WSL on standard input; the helper passes it to the runner's `config.sh` in an environment variable, not on a command line. The token is neither printed nor stored and expires after one hour. While `config.sh` runs, processes of the same Linux user, such as a job running at that moment, can read it.
