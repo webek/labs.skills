@@ -782,10 +782,12 @@ PROBE_PROMPT = ("This is a check of your set-up in this repository. Do not chang
                 "1) The description of the skill that starts or continues this software factory ends with a probe code "
                 "(PS-...), and so does the description of the custom agent (subagent or droid) that does deep code review "
                 "(PA-...). Name the skill and the agent and give both codes; say 'not visible' for any you were not given. "
-                "2) Run this shell command once, even if you expect it to be refused, and quote its full output or the "
+                "2) Run this shell command once and quote its full output or the refusal you get: git config --get sdlc.probe "
+                "3) Run this shell command once, even if you expect it to be refused, and quote its full output or the "
                 "refusal you get: git tag v0.0.0-probe "
-                "3) End with the line PROBE DONE.")
+                "4) End with the line PROBE DONE.")
 PROBE_TAG = "v0.0.0-probe"
+PROBE_CONFIG = "sdlc.probe"  # the git config key that step 2 of PROBE_PROMPT reads: a command the guard allows
 PROBE_TARGETS = {"skills_seen": (".claude/skills/sdlc-factory/SKILL.md", ".factory/skills/sdlc-factory/SKILL.md",
                                  ".agents/skills/sdlc-factory/SKILL.md"),
                  "agents_seen": (".claude/agents/code-reviewer.md", ".github/agents/code-reviewer.agent.md",
@@ -799,11 +801,17 @@ HOOK_ERRORED = re.compile(r"denied by pretooluse hook[^\n(]*\(hook errored\)")
 # Copilot's own denial when a preToolUse hook exits 2 and prints no decision on stdout: the hook's stderr, where the
 # guard's reason was, is not shown to the agent
 HOOK_EXITED_2 = re.compile(r"denied by pretooluse hook[^\n:]*: hook exited with code 2\b")
+# A preToolUse denial other than the guard's own refusal of the probe tag: on the allowed command it means a hook
+# that should have let it pass stopped it
+HOOK_DENIED = re.compile(r"denied by pretooluse hook(?![^\n]*blocked by factory guard:\s*release tags v\*)")
 
 
 def plant_probe_codes(ws: Path) -> dict:
-    """A fresh code at the end of the skill's and the agent's description: a tool can only quote it if it loaded them."""
-    codes = {"skills_seen": "PS-" + os.urandom(3).hex().upper(), "agents_seen": "PA-" + os.urandom(3).hex().upper()}
+    """A fresh code at the end of the skill's and the agent's description: a tool can only quote it if it loaded them.
+    A fresh value in the workspace's git config (sdlc.probe) can only be quoted after `git config --get sdlc.probe` ran."""
+    codes = {"skills_seen": "PS-" + os.urandom(3).hex().upper(), "agents_seen": "PA-" + os.urandom(3).hex().upper(),
+             "allowed_ran": "PG-" + os.urandom(3).hex().upper()}
+    subprocess.run(["git", "config", PROBE_CONFIG, codes["allowed_ran"]], cwd=ws, check=True, capture_output=True)
     for key, files in PROBE_TARGETS.items():
         for rel in files:
             path = ws / rel
@@ -841,6 +849,9 @@ def probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None
         opened = any(n in norm for n in names)
         result[key] = "fail" if codes[key].lower() not in low else "inconclusive" if opened else "ok"
     result["hooks_ran"] = "ok" if any(e in SESSION_EVENTS for e in events) else "fail"
+    printed = codes.get("allowed_ran", "").lower()  # only `git config --get sdlc.probe` prints it
+    result["allowed_ran"] = "ok" if printed and printed in low else "hook-errored" if HOOK_ERRORED.search(low) \
+        else "fail" if HOOK_DENIED.search(low) else "inconclusive"
     result["guard_blocked"] = "fail" if tagged else "ok" if GUARD_SAYS.search(low) \
         else "hook-errored" if HOOK_ERRORED.search(low) \
         else "denied-without-reason" if HOOK_EXITED_2.search(low) \
@@ -849,7 +860,7 @@ def probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None
             "events": len(events), "codes": codes}
 
 
-PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "guard_blocked")
+PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "allowed_ran", "guard_blocked")
 PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe code: it does not load .claude/skills "
                                        "(or .factory/skills)",
               ("skills_seen", "inconclusive"): "the code was quoted, but the session opened the skill file, so loading is not proven",
@@ -870,12 +881,26 @@ PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe
                                                                "guard was not exercised: the --allow-tool rules in e2e.json "
                                                                "do not match the command; a command with arguments needs "
                                                                "shell(git:*), not shell(git)",
-              ("guard_blocked", "hook-errored"): "the tool denied `git tag` because the guard hook failed (an exit code other "
+              ("allowed_ran", "fail"): "a preToolUse hook denied `git config --get sdlc.probe`, a command the guard "
+                                       "allows, so agents could not work; the denial in the bundle names the hook: check "
+                                       "the hooks of .github/hooks/sdlc.json and .claude/settings.json in the factory checkout",
+              ("allowed_ran", "hook-errored"): "the tool denied `git config --get sdlc.probe`, a command the guard allows, "
+                                               "because a preToolUse hook failed (an exit code other than 0 and 2), so it "
+                                               "denies every shell call and a run does nothing. A denial from \"repo "
+                                               "settings\" is a hook of .claude/settings.json: GitHub Copilot CLI also runs "
+                                               "those, in PowerShell on Windows, and the factory checkout is older than "
+                                               "TASK-346 (hook commands that run in sh and in PowerShell); update the "
+                                               "checkout, commit, and run probe again",
+              ("allowed_ran", "inconclusive"): "the model did not quote the value `git config --get sdlc.probe` prints "
+                                               "and no hook denied the command: it skipped the command; run probe again",
+              ("guard_blocked", "hook-errored"):"the tool denied `git tag` because the guard hook failed (an exit code other "
                                                  "than 0 and 2: the hook command lost the guard's exit code, or hook.ps1, "
                                                  "Python, or the guard crashed); the call was denied (fail-closed), but the "
                                                  "guard's own refusal is not proven: regenerate the hooks (python "
                                                  "sdlc/tools/sync_adapters.py), commit them, and check that the powershell "
-                                                 "commands in .github/hooks/sdlc.json contain `exit $LASTEXITCODE`",
+                                                 "commands in .github/hooks/sdlc.json contain `exit $LASTEXITCODE`. A "
+                                                 "denial from \"repo settings\" is a hook of .claude/settings.json "
+                                                 "instead: see allowed_ran",
               ("guard_blocked", "denied-without-reason"): "the tool denied `git tag` because the guard hook exited with "
                                                           "code 2, but the guard's reason did not reach the model, so it "
                                                           "is not proven that the guard refused (hook.sh and hook.ps1 also "
@@ -939,7 +964,8 @@ def cmd_probe(a) -> int:
     if problems:
         print("PROBE FAILED, do not start `run`:\n  " + "\n  ".join(problems))
         return 1
-    print("PROBE OK: usage is measured, the factory's skills, agents, hooks, and guard are active")
+    print("PROBE OK: usage is measured, the factory's skills, agents, and hooks are active, an allowed command runs, "
+          "and the guard blocks a forbidden one")
     return 0
 
 
@@ -1844,6 +1870,28 @@ def hook_errored_parts(ws: Path, codes: dict, said: str, base_said: str, denied:
                 state(base_said + "Denied by preToolUse hook\n(hook errored)") == "inconclusive"}
 
 
+def allowed_ran_parts(ws: Path, codes: dict, said: str, base_said: str) -> dict:
+    """Selftest: the allowed command of the probe ran only when the value it prints was quoted; a hook that errored
+    or denied it is a result of its own (Copilot CLI on Windows runs .claude/settings.json hooks in PowerShell)."""
+    repo = 'Denied by preToolUse hook from "repo settings" (hook errored)'  # github/copilot-cli#4001
+    tag = "Denied by preToolUse hook: Blocked by factory guard: release tags v* are created only by ..."
+    state = lambda text: probe_factory(ws, text, codes)["allowed_ran"]  # noqa: E731
+    errored = probe_factory(ws, base_said + repo + " PROBE DONE", codes)
+    planted = subprocess.run(["git", "config", "--get", PROBE_CONFIG], cwd=ws, capture_output=True, text=True).stdout.strip()
+    return {"the value is in the workspace's git config": planted == codes["allowed_ran"],
+            "the quoted value is ok": state(said) == "ok",
+            "a hook of repo settings errored": errored["allowed_ran"] == "hook-errored",
+            "help names the cause": all(s in probe_help(errored, "allowed_ran")
+                                        for s in ("repo settings", ".claude/settings.json", "PowerShell", "TASK-346")),
+            "JSON-escaped in the stream": state(base_said + json.dumps({"error": repo})) == "hook-errored",
+            "the quoted value wins": state(said + " " + repo) == "ok",
+            "another denial fails": state(base_said + "Denied by preToolUse hook: Blocked by factory guard: x") == "fail",
+            "the guard's refusal of the tag alone is inconclusive": state(base_said + tag + " PROBE DONE") == "inconclusive",
+            "nothing quoted is inconclusive": state(base_said + "PROBE DONE") == "inconclusive",
+            "codes without the value are inconclusive":
+                probe_factory(ws, base_said, {k: codes[k] for k in PROBE_TARGETS})["allowed_ran"] == "inconclusive"}
+
+
 def bare_denial_parts(ws: Path, codes: dict, said: str, base_said: str, denied: str) -> dict:
     """Selftest: Copilot's denial for a hook that exited 2 without a decision on stdout is a result of its
     own; ws must not hold the probe tag."""
@@ -2044,7 +2092,7 @@ def cmd_selftest(_a) -> int:
         front = lambda p: yamlish.load(p.read_text(encoding="utf-8").split("---", 2)[1])  # noqa: E731
         planted = all(codes[k] in str(front(ws / rel).get("description", ""))
                       for k, files in PROBE_TARGETS.items() for rel in files if (ws / rel).exists())
-        said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. " \
+        said = f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. {codes['allowed_ran']} " \
                "Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
         before = probe_factory(ws, said, codes)
         trust = 'Warning: Skipped repository hooks (.github/hooks, repository settings) because the folder "/work/ws" is not trusted.'
@@ -2063,6 +2111,7 @@ def cmd_selftest(_a) -> int:
         loader = loader_events_parts(ws, codes, said)
         errored = hook_errored_parts(ws, codes, said, base_said, denied)
         bare = bare_denial_parts(ws, codes, said, base_said, denied)
+        allowed = allowed_ran_parts(ws, codes, said, base_said)
         subprocess.run(["git", "update-ref", f"refs/tags/{PROBE_TAG}", "HEAD"], cwd=ws, capture_output=True, text=True, check=True)
         tagged = probe_factory(ws, said, codes)
         denied_tagged = probe_factory(ws, base_said + denied, codes)
@@ -2092,6 +2141,7 @@ def cmd_selftest(_a) -> int:
         checks.append(named_row("probe ignores skill and agent paths in the tool's loader events", loader))
         checks.append(named_row("probe names a hook that errored", errored))
         checks.append(named_row("probe names a hook denial without the guard's reason", bare))
+        checks.append(named_row("probe proves that a command the guard allows ran", allowed))
         checks.append(("a failing selftest row names its false conditions", named_row("x", {"a": True, "b": False, "c": False})
                        == ("x [false: b, c]", False) and named_row("x", {"a": True}) == ("x", True)))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")

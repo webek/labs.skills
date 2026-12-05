@@ -54,12 +54,12 @@ try {
     $summary = 'benchmark/runs/probe/' + $Tool + '/summary.json'
     if (Test-Path $summary) {
         $s = Get-Content -Raw $summary | ConvertFrom-Json
-        $bad = @('skills_seen', 'agents_seen', 'hooks_ran', 'guard_blocked') | Where-Object { $s.factory.$_ -ne 'ok' }
+        $bad = @('skills_seen', 'agents_seen', 'hooks_ran', 'allowed_ran', 'guard_blocked') | Where-Object { $s.factory.$_ -ne 'ok' }
         $probeTime = [datetime]$s.started
         $headTime = [datetime](((& git log -1 --format=%cI HEAD) | Out-String).Trim())
         if ($bad) { Row FAIL 'probe' "not ok: $($bad -join ', '); run python benchmark/e2e.py probe --tool $Tool" }
         elseif ($probeTime -lt $headTime) { Row FAIL 'probe' "older than the current HEAD commit: run python benchmark/e2e.py probe --tool $Tool" }
-        else { Row OK 'probe' "all four checks ok ($($s.started))" }
+        else { Row OK 'probe' "all five checks ok ($($s.started))" }
     } else { Row FAIL 'probe' "no ${summary}: run python benchmark/e2e.py probe --tool $Tool" }
 
     & docker info *> $null
