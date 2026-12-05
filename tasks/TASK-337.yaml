@@ -1,0 +1,309 @@
+# New factory tooling: a self-hosted GitHub Actions runner in WSL2 on a Windows machine, for projects that cannot
+# use GitHub-hosted runners (organization limits). All factory workflows and the generated application CI use
+# runs-on: ubuntu-latest; a runner with that label takes the jobs without any workflow change.
+# First of three slices: 337 set-up scripts and the standard, 338 read-only check and the person's guide,
+# 339 benchmark preflight and unattended run. The scripts exist already, written and tested by the owner on the
+# target machine; they are untracked in the main checkout (.sdlc/runner-setup/). This task moves two of them into
+# the repository, makes them tenant-neutral, and documents them. It copies; it does not redesign.
+
+id: TASK-337
+title: "Self-hosted Actions runner set-up for factory projects"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-337-self-hosted-runner
+base: main
+goal: The factory ships setup-runner.ps1 with its WSL helper under sdlc/actions-runner/ plus the standard self-hosted-runner.md, linked from AGENTS.md and README.md, with no tenant host in it.
+
+context:
+  - path: .sdlc/runner-setup/setup-runner.ps1
+    why: "the source to copy (untracked, main checkout only, see <SRC> in the contract): comment help 1-21, parameters 22-32, the three message lines to edit 167, 173, 225"
+    lines: 1-36
+  - path: .sdlc/runner-setup/setup-runner-wsl.sh
+    why: "the WSL helper, copied byte for byte; read it only to know its subcommands (root-prep, download, root-deps, config, root-service, check)"
+    lines: 1-12
+  - path: AGENTS.md
+    why: "the standards list: the new line goes directly below the Local run script line (17)"
+    lines: 8-18
+  - path: AGENTS.md
+    why: "the Never bullet about human actions (95) and the Commands block: the new line goes directly below github_setup.py check (129)"
+    lines: 94-131
+  - path: README.md
+    why: "line 53, the table row that lists the standards (Polish): the new link goes behind the run-script link"
+    lines: 53
+  - path: changes/unreleased/TASK-331-hook-safe-path.md
+    why: "model of a changelog fragment: front matter with type and ids, then one bullet on one line"
+    lines: 1-5
+
+change:
+  - path: sdlc/actions-runner/setup-runner.ps1
+    action: create
+    what: "copy of <SRC>/setup-runner.ps1 with the five edits of the contract (new comment help, host default, three messages)"
+  - path: sdlc/actions-runner/setup-runner-wsl.sh
+    action: create
+    what: "byte copy of <SRC>/setup-runner-wsl.sh"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: create
+    what: "the new standard, text in the contract"
+  - path: AGENTS.md
+    action: modify
+    what: "one line in the standards list, one phrase in the Never bullet about human actions, one line in Commands"
+  - path: README.md
+    action: modify
+    what: "one link in the standards row (line 53)"
+  - path: changes/unreleased/TASK-337-self-hosted-runner.md
+    action: create
+    what: "changelog fragment, type Added, one bullet"
+
+contract: |
+  Source
+    <SRC> = the folder .sdlc/runner-setup of the MAIN checkout: the first path that `git worktree list` prints, plus
+            /.sdlc/runner-setup (on the owner's machine C:/work/repository/labs.skills/.sdlc/runner-setup). It is
+            untracked, so a worktree does not have it. Read it there; never edit, move, or delete it (TASK-338 and
+            TASK-339 read it too).
+    SHA-256 of the sources (LF line ends, ASCII):
+        setup-runner.ps1      c92f723e61f4cfea3601c2eeb4ca098d6f7b2a427ec83dfbec20eb6b865ebe16   225 lines
+        setup-runner-wsl.sh   7ab3fd6ab4e6f583bc2a920d6c52ca403b68d1e4c4f8aa7e6da6a279350d96cf    66 lines
+    The scripts were written and tested by the owner on the target machine. Known constraints that the code already
+    respects and that no edit may undo: wsl.exe is called with --exec (not --), $ErrorActionPreference stays Continue
+    and every step checks exit codes, "${Var}:" and never "$Var:", names reach jq through $ENV.SDLC_RUNNER_NAME, the
+    files are ASCII without a byte order mark.
+
+  Layout (decided; the same for every factory project)
+    sdlc/actions-runner/setup-runner.ps1       this task
+    sdlc/actions-runner/setup-runner-wsl.sh    this task (setup-runner.ps1 finds it through $PSScriptRoot)
+    sdlc/actions-runner/check-runner.ps1       TASK-338
+    sdlc/standards/self-hosted-runner.md       this task
+    The folder is not sdlc/tools/runner or sdlc/runner: sdlc/tools/runner.py is the task-spec runner, another thing.
+    .gitattributes does not change: `* text=auto eol=lf` keeps the .sh at LF and `*.ps1 text eol=crlf` stores the
+    .ps1 with LF in the repository. Git may print "LF will be replaced by CRLF the next time Git touches it" for
+    the .ps1: expected.
+
+  sdlc/actions-runner/setup-runner-wsl.sh
+    Byte copy of <SRC>/setup-runner-wsl.sh. No edit. Blob id after git add: 2292847d4dbbc8268e45859e6891a9d4713ac2cb
+
+  sdlc/actions-runner/setup-runner.ps1 = <SRC>/setup-runner.ps1 with exactly these five edits
+    Edit 1: replace source lines 1-21 (from `<#` to `#>`) with the 24 lines below. They are shown indented: remove
+    the same indentation from every line so that `<#`, `#>`, `.SYNOPSIS`, `.DESCRIPTION`, and `.EXAMPLE` start in
+    column 1; the text lines then start with exactly two spaces. No trailing spaces. The two empty lines are empty.
+        <#
+        .SYNOPSIS
+          Sets up a GitHub Actions self-hosted runner for a factory project inside WSL2 (Ubuntu) on this Windows machine,
+          registers it for one repository (-Repo) or for the whole organization with the label ubuntu-latest, keeps WSL
+          alive, and checks it with a test workflow. A person runs it, never an agent.
+
+        .DESCRIPTION
+          The factory's workflows use `runs-on: ubuntu-latest`. A Linux runner with that label takes those jobs, so CI runs
+          without GitHub-hosted runners or minutes. Needs: WSL2 with the distro installed and a normal user in it, gh signed
+          in on the host as admin of the repository (-Repo) or of the organization, Docker Desktop with WSL integration for
+          the distro (for app CI with containers). The host is -GhHost, else the environment variable GH_HOST, else github.com.
+          Run it again at any time: every step skips what is already done. After a reboot run it with -KeepAliveOnly.
+          Standard: sdlc/standards/self-hosted-runner.md.
+
+        .EXAMPLE
+          One runner per repository (repository admin is enough), each in its own folder and service on this machine.
+          .\setup-runner.ps1 -Org my-org -Repo runner-check -TestRepo runner-check   # test runner, proves the set-up
+          .\setup-runner.ps1 -Org my-org -Repo my-app                                # the project repository
+        .EXAMPLE
+          Organization admin: one runner for every repository of the organization.
+          .\setup-runner.ps1 -Org my-org -TestRepo runner-check
+        .EXAMPLE
+          .\setup-runner.ps1 -Org my-org -KeepAliveOnly
+        #>
+    Edit 2: source line 24, the -GhHost parameter. Its default is the owner's GitHub Enterprise host, which a template
+    must not carry. The whole line becomes (four leading spaces, trailing comma):
+            [string]$GhHost = $(if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }),
+    Edit 3: source line 167: `Done. Test it before the benchmark: ` becomes `Done. Test it: ` (rest of the line as it is).
+    Edit 4: source line 173: 'self-hosted runner check for the factory benchmark' becomes
+            'self-hosted runner check for the software factory'
+    Edit 5: source line 225, the last line, becomes (it starts in column 1, like the source line):
+        Ok "self-hosted runner '$RunnerName' takes runs-on: ubuntu-latest jobs"
+    Result: 228 lines, ends with one newline, ASCII, LF in the repository.
+    Blob id after git add: 92ab7b21bda55231007551e0d69b4a5df8fefb7a
+    This id is the planner's prototype, which parses without errors in pwsh 7 and Windows PowerShell 5.1. When your
+    id differs, compare Edit 1 with the text above character by character (indentation, a trailing space, the two
+    empty lines); do not change anything else to get there.
+
+  Host decision (decided here; applies to check-runner.ps1 and the benchmark scripts of the next tasks as well)
+    -GhHost <host> when given, else the environment variable GH_HOST, else github.com. This is gh's own rule, it is
+    deterministic, and it needs no call to gh. A person on GitHub Enterprise Cloud with data residency sets
+    $env:GH_HOST = '<company>.ghe.com' once (terminal or PowerShell profile). Rejected: keeping the owner's host as
+    the default (tenant data in a template), and reading the host from `gh auth status` (ambiguous with two hosts).
+
+  sdlc/standards/self-hosted-runner.md
+    The text below, with its indentation removed (the `#` of the title and every `##` start in column 1; the file
+    starts with the title line and ends with the last Security bullet). Code fences are written here as ~~~ because
+    the task brief wraps this contract in a code fence: in the file write three backticks instead (three backticks plus
+    the word powershell to open a block, three backticks to close it). Do not wrap the long lines (the other standards do not either). Wording may change only to
+    fix a typo. The word benchmark must not occur (see Proof commands, NOBENCH).
+
+    # Self-hosted Actions runner (Windows with WSL2)
+
+    The factory's workflows (`.github/workflows/sdlc-checks.yml`, `backport.yml`, `release-tag.yml`) and the application CI a project adds use `runs-on: ubuntu-latest`. A self-hosted Linux runner that carries the label `ubuntu-latest` takes those jobs, so no workflow file changes. Use it when GitHub-hosted runners are not available to the project, for example when the organization's Actions limits are used up. Otherwise stay on GitHub-hosted runners and skip this standard.
+
+    The scripts are in `sdlc/actions-runner/` and run in PowerShell (Windows PowerShell 5.1 or PowerShell 7) on the Windows machine that hosts the runner. **A person runs them, never an agent**: they install packages as root inside WSL and register a runner on GitHub.
+
+    ## Repository runner or organization runner
+
+    | | Repository runner (the usual path) | Organization runner |
+    |---|---|---|
+    | Command | `setup-runner.ps1 -Org <org> -Repo <repo>` | `setup-runner.ps1 -Org <org>` |
+    | Who can register it | an admin of that repository | an organization admin |
+    | Serves | that repository only | every repository its runner group allows |
+    | On the machine | folder `~/actions-runner-<repo>` with its own systemd service; one instance per repository, any number side by side | folder `~/actions-runner`, one service |
+    | A new project repository | run the set-up for it | nothing to do |
+
+    ## Prerequisites
+
+    - Windows with WSL2 and a distro (name `Ubuntu`; `-Distro` for another) whose default user is a normal user, not root: `wsl --install -d Ubuntu`, then create the user.
+    - GitHub CLI `gh` on Windows, signed in on the project's GitHub host as an admin of the repository (or of the organization): `gh auth login --hostname <host>`.
+    - Docker Desktop with WSL integration switched on for the distro (Settings > Resources > WSL integration), when the application CI uses containers or services.
+    - The GitHub host is `-GhHost <host>`, else the environment variable `GH_HOST`, else `github.com`. For GitHub Enterprise Cloud with data residency set `$env:GH_HOST = '<company>.ghe.com'` in the terminal (or in the PowerShell profile) and leave `-GhHost` out.
+
+    ## Set-up
+
+    Run the commands from the root of a factory checkout. Every step skips what is already done, so after a failure run the same command again.
+
+    ~~~powershell
+    # 1. Once per machine: a test repository with its own runner proves the whole chain (on a company host: GH_HOST set, see Prerequisites).
+    gh repo create <org>/runner-check --private
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo runner-check -TestRepo runner-check
+    # 2. Once per project repository. It must exist and may be empty: registration creates no branch and no commit.
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>
+    ~~~
+
+    One run installs packages and switches systemd on in the distro (restarting the distro once when systemd was off), downloads the current runner release into the runner folder, registers the runner as `<computer name>-wsl` (`-RunnerName`) with the label `ubuntu-latest` (`-Labels`), installs and starts its systemd service, starts the WSL keep-alive, and waits until GitHub shows the runner online. With `-TestRepo` it then pushes `.github/workflows/runner-check.yml` to that repository and fails unless the job succeeds on this runner.
+
+    `-TestRepo` names a repository of its own. For a repository runner it must equal `-Repo` (a job reaches only the runners of its own repository), and the test pushes a commit, so never point it at a project repository.
+
+    An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). Add `-FixGroup` when the script warns that the Default runner group does not serve all repositories.
+
+    ## Every new factory project
+
+    Create the project repository, then run step 2 for it before the first pull request. Keep `runs-on: ubuntu-latest` in every workflow the project adds; a job with another label never reaches this runner.
+
+    ## GitHub-hosted runners can still take the jobs
+
+    The label `ubuntu-latest` also matches GitHub-hosted runners. While they are enabled, GitHub may hand a job to a hosted runner, where it waits or fails when the organization's limit is used up. Only an organization or enterprise admin can switch them off. So check where a job ran: the `-TestRepo` test compares the job's `runner_name` with this runner, and `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'` prints it for any run.
+
+    ## After a reboot or sign-out
+
+    WSL stops an idle distro and the runner services with it. The set-up therefore starts a hidden `wsl.exe -d <distro> --exec sleep infinity`, which keeps the distro running until sign-out or reboot. After either, start it again; the runner services start with the distro:
+
+    ~~~powershell
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly
+    ~~~
+
+    For work that depends on CI for hours without anyone at the machine, set sleep and hibernate on AC power to never (`powercfg /change standby-timeout-ac 0`, `powercfg /change hibernate-timeout-ac 0`) and pause Windows Update for that time (Settings > Windows Update > Pause updates). A sleeping machine or an update restart takes the runner offline, and its jobs wait in the queue.
+
+    ## Removing a runner
+
+    1. On GitHub: the repository's Settings > Actions > Runners > the runner > Remove (an organization runner: the organization's settings). From a terminal: `gh api repos/<org>/<repo>/actions/runners --jq '.runners[] | [.id, .name, .status] | @tsv'`, then `gh api -X DELETE repos/<org>/<repo>/actions/runners/<id>`. Deleting the repository removes its runners too.
+    2. In the distro, as the normal user: `cd ~/actions-runner-<repo> && sudo ./svc.sh stop && sudo ./svc.sh uninstall`, then delete the folder.
+
+    ## Security
+
+    - A self-hosted runner executes the workflow code of the repository on this machine, with the rights of the WSL user (a member of the `docker` group when Docker is present). Register it only for private repositories whose contributors you trust, never for a public repository or one that accepts pull requests from forks.
+    - The work folder (`_work`) and Docker images and volumes stay between jobs. Workflows must not leave secrets on disk.
+    - The script asks GitHub for a registration token, hands it to its helper inside WSL on standard input, and neither prints nor stores it; the token expires after one hour.
+    - Registering and removing a runner changes GitHub settings and this machine. These are human actions, like the others in `AGENTS.md` under "Never".
+
+  AGENTS.md (three edits; nothing else in the file changes)
+    a) directly below line 17 (`  - Local run script: ...`), one new line that starts with two spaces like line 17:
+       - Self-hosted Actions runner (Windows with WSL2), for when GitHub-hosted runners are not available: [sdlc/standards/self-hosted-runner.md](sdlc/standards/self-hosted-runner.md)
+    b) line 95, the Never bullet that starts `- Approve a pull request`: the words
+         `, or change the collaboration profile or GitHub rulesets. These are human actions`
+       become
+         `, change the collaboration profile or GitHub rulesets, or register or remove a self-hosted Actions runner (`sdlc/actions-runner/setup-runner.ps1`). These are human actions`
+    c) in the Commands block, directly below the line `python sdlc/tools/github_setup.py check ...` (129), one new line:
+       .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository (sdlc/standards/self-hosted-runner.md)
+
+  README.md, line 53: `[skrypt run](sdlc/standards/run-script.md) |` becomes
+       `[skrypt run](sdlc/standards/run-script.md), [własny runner Actions](sdlc/standards/self-hosted-runner.md) |`
+
+  changes/unreleased/TASK-337-self-hosted-runner.md, type Added, ids TASK-337, one bullet on one line:
+    - Self-hosted Actions runner: `sdlc/actions-runner/setup-runner.ps1` (with its WSL helper `setup-runner-wsl.sh`) installs a GitHub Actions runner in WSL2 on a Windows machine and registers it with the label `ubuntu-latest` for one repository (`-Repo`, repository admin is enough) or for an organization, so the factory's workflows and the application CI run without GitHub-hosted runners. A person runs it; the steps, the registration for every new project repository, and the limits are in the new standard `sdlc/standards/self-hosted-runner.md`.
+
+  Proof commands (each works from bash and from PowerShell; run them from the repository root)
+    <PARSE>   = '$n=0; foreach ($f in Get-ChildItem sdlc/actions-runner/*.ps1) { $e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e); Write-Host $f.Name $e.Count; $n += $e.Count }; exit $n'
+                the single quotes are part of the command: `pwsh -NoProfile -Command <PARSE>`
+    <ASCII>   = python -c "import sys,pathlib; bad=[p for p in sys.argv[1:] if not pathlib.Path(p).read_bytes().isascii()]; print(bad or 'ascii ok'); sys.exit(bool(bad))" sdlc/actions-runner/setup-runner.ps1 sdlc/actions-runner/setup-runner-wsl.sh
+    <LINKS>   = python -c "import re,sys,pathlib as P; bad=[(f,l) for f in sys.argv[1:] for l in re.findall(r'\]\(([^)#: ]+)[)#]', P.Path(f).read_text(encoding='utf-8')) if not (P.Path(f).parent/l).exists()]; print(bad or 'links ok'); sys.exit(bool(bad))" sdlc/standards/self-hosted-runner.md AGENTS.md README.md
+    <NOBENCH> = git grep -n -i -E "benchmark|[a-z0-9]+\.ghe\.com|~~~" -- sdlc/actions-runner sdlc/standards/self-hosted-runner.md changes/unreleased/TASK-337-self-hosted-runner.md
+                why: benchmark/e2e.py copies HEAD into application workspaces and its selftest row `workspace without the
+                benchmark` fails when any copied file contains the bytes `benchmark/`; no tenant host; no leftover ~~~.
+    A machine without pwsh or without Windows PowerShell: run what exists and name the missing shell in the PR.
+    Nothing in this task runs setup-runner.ps1 or setup-runner-wsl.sh, calls gh against GitHub, or starts wsl.exe:
+    the scripts change the machine and GitHub, and their proof is the owner's run on the target machine.
+
+  Tests: no unit test is added (see notes). The proof is PARSE in both PowerShells, ASCII, bash -n, the two blob ids,
+  and the existing suites, which must stay green: the factory tool tests (one reads AGENTS.md) and the benchmark
+  selftest (it copies HEAD, so it runs after the commit).
+
+  When reality differs
+    - <SRC> is missing or a SHA-256 differs: stop and report blocked with the hash you found. Do not rebuild the
+      scripts from this spec.
+    - PARSE reports an error although the blob id matches: stop and report blocked with the message.
+    - AGENTS.md or README.md moved since origin/main 04902f0: anchor on the quoted text, not on the line numbers.
+
+steps:
+  - "Locate <SRC> and compare the two SHA-256 values of the contract; a missing file or another hash: stop and report blocked."
+  - "Copy setup-runner-wsl.sh unchanged and setup-runner.ps1 into sdlc/actions-runner/; apply the five edits of the contract to setup-runner.ps1."
+  - "git add both; compare the two blob ids (git ls-files -s); run PARSE in pwsh and powershell, ASCII, and bash -n."
+  - "Write sdlc/standards/self-hosted-runner.md from the contract text (three backticks instead of ~~~)."
+  - "AGENTS.md: the standards-list line, the Never phrase, the Commands line. README.md: the link in line 53."
+  - "Create the fragment with python sdlc/tools/changelog.py new TASK-337 self-hosted-runner --type Added; replace its bullet with the bullet of the contract."
+  - "Commit, then run the remaining acceptance commands (the selftest reads HEAD); read the result files run_capture prints, not the console."
+  - "Push and open the PR titled feat(ci): self-hosted actions runner set-up for wsl [TASK-337]; do not wait for CI."
+
+acceptance:
+  - run: "git ls-files -s sdlc/actions-runner"
+    expect: "two files: setup-runner-wsl.sh with blob 2292847d4dbbc8268e45859e6891a9d4713ac2cb and setup-runner.ps1 with blob 92ab7b21bda55231007551e0d69b4a5df8fefb7a"
+  - run: "pwsh -NoProfile -Command <PARSE>"
+    expect: "prints setup-runner.ps1 0, exit 0 (no parse error in PowerShell 7)"
+  - run: "powershell -NoProfile -Command <PARSE>"
+    expect: "prints setup-runner.ps1 0, exit 0 (no parse error in Windows PowerShell 5.1)"
+  - run: "<ASCII>"
+    expect: "prints ascii ok, exit 0"
+  - run: "bash -n sdlc/actions-runner/setup-runner-wsl.sh"
+    expect: "no output, exit 0"
+  - run: "git ls-files --eol sdlc/actions-runner"
+    expect: "i/lf for both files; setup-runner-wsl.sh also w/lf"
+  - run: "<NOBENCH>"
+    expect: "no output, exit 1"
+  - run: "<LINKS>"
+    expect: "prints links ok, exit 0"
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-337 -- python benchmark/e2e.py selftest"
+    expect: "after the commit: success true, every log line starts with ok, among them workspace without the benchmark"
+  - run: "python sdlc/tools/run_capture.py --id tools-TASK-337 -- python -m unittest discover -s sdlc/tools/tests"
+    expect: "success true, 0 failures, 0 errors (the same test count as on origin/main)"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "prints adapters up to date, exit 0"
+  - run: "python sdlc/tools/trace_check.py --require feature/TASK-337-self-hosted-runner"
+    expect: "prints traceability ok, exit 0"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-337-self-hosted-runner"
+    expect: "exit 0"
+  - run: "python sdlc/tools/git_lint.py title \"feat(ci): self-hosted actions runner set-up for wsl [TASK-337]\""
+    expect: "prints title ok; the commit header is the same text and passes the commit-msg hook"
+  - check: "sdlc/standards/self-hosted-runner.md has the nine headings of the contract in their order, two powershell code blocks, and at most 80 lines"
+  - check: "git diff --stat origin/main...HEAD shows only the six files of change and tasks/TASK-337.yaml; AGENTS.md has 3 changed lines, README.md 1"
+
+out_of_scope:
+  - "sdlc/actions-runner/check-runner.ps1, sdlc/GUIDE.md, sdlc/REFERENCE.md (TASK-338) and everything under benchmark/ (TASK-339)"
+  - "any change of behaviour of the two scripts beyond the five edits: no new parameter, no removal option, no refactoring, no reformatting, no fix of anything you notice (report it in the PR instead)"
+  - "running setup-runner.ps1 or the helper, registering or removing a runner, calling gh against GitHub, starting wsl.exe"
+  - "sdlc/tools/guard_command.py: a guard rule that refuses setup-runner.ps1 to agents is a follow-up for the owner (the guard is changed by humans); until then AGENTS.md and the standard carry the rule"
+  - ".github/workflows/*.yml: runs-on stays ubuntu-latest; .gitattributes: no change needed"
+  - ".claude/agents/devops-engineer.md and .claude/skills/sdlc-deployment: they do not describe CI runners today, so no change and no sync_adapters.py run"
+  - "a unit test for the scripts (see notes) and a link from run-script.md, git.md, or quality.md: CI is described there without naming runners"
+  - "deleting or moving .sdlc/runner-setup/ in the main checkout"
+
+limits:
+  max_changed_lines: 400
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: "Design: one folder sdlc/actions-runner/ for the generic runner tooling of every factory project, one standard that owns every rule about the runner (when to use it, repository or organization scope, per-project registration, hosted runners can still take jobs, keep-alive, removal, security), and links to it from AGENTS.md (agents) and README.md (people); benchmark-only parts go to benchmark/ in TASK-339. Budget: 294 of the about 385 changed lines are copies of tested files, the standard is at most 80 lines, AGENTS.md 3 lines, README.md 1, the fragment 5; no new code, no new abstraction, no script logic touched. Why the limit is 400: the copies are verbatim, so the review effort is the five edits and the documents. Decisions the developer must not reopen. (1) Folder name actions-runner, because sdlc/tools/runner.py already means the task-spec runner. (2) Host default GH_HOST then github.com (contract). (3) The repository runner is the documented main path: the owner is not an organization admin; the organization path stays as the script has it. (4) Removal is documented as GitHub steps plus the runner's own svc.sh commands; the scripts get no removal option. (5) The test repository for a repository runner must exist first (setup-runner.ps1 line 98-100 checks -Repo before the test creates anything), which is why the standard shows gh repo create. (6) The branch is feature/, the commit type feat: git_lint.py accepts no feat/ branch. Why no unit test: the scripts act on WSL, systemd, and GitHub, none of which a test may touch; a parse-and-ASCII test for every .ps1 of the repository is a reasonable follow-up of its own (it would also cover dashboard.ps1 and hook.ps1) and is not part of this slice. Why deep review although the tier is standard: the script requests a registration credential, runs commands as root inside WSL, and creates a machine that executes repository code; the reviewer checks that the two blob ids match, that no line outside the five edits differs from the source (diff against <SRC> in the main checkout), that the credential path is untouched (requested, piped on stdin, variable cleared, never written to host output), that no tenant host and no mention of the benchmark entered the files, and that the Security section says private repositories only. Not provable here: the registration, the service, and the test job; the removal commands of the standard (gh api DELETE on the runner id, svc.sh stop and uninstall) are GitHub's documented ones and were not executed by the planner. The proof is the owner's next run of the committed script on the target machine with GH_HOST set. Follow-up for the owner, outside this task: a guard rule in the pattern list of sdlc/tools/guard_command.py that refuses any command naming setup-runner.ps1 with the reason 'a self-hosted runner is registered by a person', so that the rule of AGENTS.md is enforced. Line numbers are those of origin/main 04902f0 and of the sources with the hashes above."
