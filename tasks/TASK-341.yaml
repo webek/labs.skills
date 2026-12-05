@@ -1,0 +1,56 @@
+# Documentation change of the benchmark instructions (benchmark/INSTRUKCJA.md), asked by the owner after
+# TASK-337..339: one place with the whole order of steps on the Copilot machine with a self-hosted runner, how to
+# find the organization name and create the repositories from a terminal, and what to do when the application
+# repository is not empty after earlier attempts.
+
+id: TASK-341
+title: "Quick path and repository set-up in the benchmark instructions"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-339]
+branch: feature/TASK-341-bench-copilot-quickstart
+base: main
+goal: INSTRUKCJA.md shows the full order of steps on the Copilot machine, how to get the organization name and create the repositories, and what to do with a non-empty application repository.
+
+context:
+  - path: benchmark/INSTRUKCJA.md
+    why: "steps 0, 2a and 4 (Przebieg bez nadzoru) already describe each command; the new text links them in order"
+    lines: 1-90
+  - path: benchmark/e2e.py
+    why: "check_github_remote refuses a repository with branches; cmd_run resumes an existing workspace instead of starting a new one; read only"
+    lines: 415-440
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "scopes and -KeepAliveOnly the quick path refers to; read only"
+
+change:
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "new section 'Skrót' before step 0; in step 0 a sentence that the factory clone is not the application repository and two subsections: 'Z terminala: host, nazwa organizacji, repozytoria' and 'Repozytorium aplikacji nie jest puste (po wcześniejszych próbach)'"
+  - path: changes/unreleased/TASK-341-bench-copilot-quickstart.md
+    action: create
+    what: "changelog fragment, type Changed, one bullet"
+
+contract: |
+  Polish, the style of the file. Commands are PowerShell and run as written in pwsh 7 and Windows PowerShell 5.1:
+    $org = gh repo view --json owner --jq .owner.login        (no quotes inside native arguments)
+    -Remote https://$env:GH_HOST/$org/teamboard-copilot.git   (expands in both shells)
+  Facts the text states (checked in the code, do not change them):
+    - run accepts only a repository without branches (message "... is not empty: give each run a new empty repository").
+    - an existing workspace ~/sdlc-bench/e2e/<name>/<tool>/rep-<n> with manifest.json is resumed, so a new attempt needs
+      another -Name or -Rep.
+    - deleting a repository is a person's action and cannot be undone; agents never do it.
+  No tenant host name in the text (placeholders <firma>.ghe.com, <org>).
+
+steps:
+  - Add the sections and the fragment.
+  - Run the acceptance commands.
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: every line starts with ok
+  - run: python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-341-bench-copilot-quickstart
+    expect: ok
+  - run: git grep -n -i "psfinte" -- benchmark/INSTRUKCJA.md
+    expect: no output, exit 1
+  - check: every command in the new sections parses and expands in pwsh 7 and Windows PowerShell 5.1
