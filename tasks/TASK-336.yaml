@@ -1,0 +1,126 @@
+# Follow-up of TASK-334 (PR #47), left out of its scope on purpose. GitHub Copilot on Windows runs every factory hook
+# through sdlc/tools/hook.ps1. Under a legacy console code page (852, the default on the owner's Windows machine; also
+# 1250, 437) hook.ps1 re-codes every non-ASCII character of the hook payload before guard_command.py and the other hook
+# scripts see it, in Windows PowerShell 5.1 and in pwsh 7, so a command or a file path with Polish letters reaches the
+# guard garbled and the guard judges a different text than the agent sent.
+# The fix is one line of hook.ps1, a file only a person changes (the guard blocks agents), so this spec has two results,
+# as TASK-331 and TASK-334 had: a draft pull request with what an agent may change (this spec and the changelog
+# fragment), and a patch file plus a Q entry for the owner, who applies the patch to the same branch. Nothing here asks
+# to get around the guard.
+
+id: TASK-336
+title: Read the hook payload as UTF-8 in hook.ps1
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-336-hook-ps1-utf8-stdin
+base: main
+goal: hook.ps1 hands the hook scripts the payload exactly as the platform sent it (UTF-8), whatever the console code page.
+
+context:
+  - path: sdlc/tools/hook.ps1
+    why: "read only in the checkout; CRLF line ends; line 20 reads stdin, line 11 sets the output encoding; the edit is made in copy b"
+    lines: 1-36
+  - path: sdlc/tools/tests/test_tools.py
+    why: "ToolTestCase (24-57); test_copilot_powershell_hook_passes_on_the_guard_exit_code (919-940) is the pattern; test A goes after test_agents_cannot_spawn_agents (942-946), before class GithubSetupTests (949), in copy b only"
+    lines: 919-949
+
+change:
+  - path: changes/unreleased/TASK-336-hook-ps1-utf8-stdin.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (measured on origin/main b6b2c5c, Windows 11, Windows PowerShell 5.1 and pwsh 7, Python 3.14; do not derive
+  them again). A probe replaced guard_command.py in a copy with a script that writes the bytes it reads from stdin,
+  and sent {"toolName": "edit", "toolArgs": {"path": "C:\\zażółć\\plik.txt"}} as UTF-8 to hook.ps1 guard in a hidden
+  console (CREATE_NO_WINDOW) after `chcp <cp>`:
+      code page   pwsh 7 / powershell 5.1 today             with the fix of part 2
+      852         C:\za┼╝├│┼é─ç\plik.txt (both)               C:\zażółć\plik.txt (both)
+      1250        C:\zaĹĽĂłĹ‚Ä‡\plik.txt (both)              C:\zażółć\plik.txt (both)
+      65001       correct (5.1 adds a byte order mark)        unchanged (5.1 still adds the mark)
+  - Root cause: sdlc/tools/hook.ps1 line 20 `$payload = [Console]::In.ReadToEnd()`. [Console]::In decodes redirected
+    stdin with [Console]::InputEncoding, the console input code page (852), not UTF-8. Line 11 then pipes the string
+    on as UTF-8 ($OutputEncoding), so each UTF-8 byte of a Polish letter arrives as a separate re-coded character.
+    ASCII is unchanged, which is why no test saw it: every hook test sends ASCII payloads, and the tests that run
+    PowerShell inherit the console of the test run.
+  - Output side is correct: line 11 already sets $OutputEncoding and [Console]::OutputEncoding to UTF-8 without a
+    mark. The byte order mark Windows PowerShell 5.1 adds under code page 65001 is TASK-334's (its patch makes the
+    hook scripts drop it) and stays out of this task.
+  - Rejected: setting [Console]::InputEncoding = UTF-8 before the read (TASK-334 planning: it leaves the console in
+    code page 65001 after the hook). Chosen: a UTF-8 StreamReader over [Console]::OpenStandardInput(); it changes no
+    console state, and a StreamReader drops a leading byte order mark the platform might send.
+  - sdlc/tools/guard_command.py TOOL_ONLY_FILES: agents do not edit sdlc/tools/hook.ps1; the tests are ordinary files,
+    but test A fails until hook.ps1 is fixed, so it travels with the patch, as the console test of TASK-334 did.
+  - Independent of TASK-334: its patch changes hook.ps1 lines 11-12, 22-26, 35, and inserts tests after
+    test_copilot_powershell_hook_passes_on_the_guard_exit_code; this patch changes line 20 and inserts its test after
+    test_agents_cannot_spawn_agents. Both patches apply in either order (checked with git apply on copies).
+
+  Part 1: the pull request (worktree)
+    changes/unreleased/TASK-336-hook-ps1-utf8-stdin.md, type Fixed, ids TASK-336, text:
+      - Hooks on Windows (GitHub Copilot through `hook.ps1`): the hook payload is read as UTF-8 whatever the console code page, so a command or a file path with Polish letters reaches the guard and the other hook scripts unchanged; under code page 852 or 1250 they arrived re-coded (`zażółć` as `za┼╝├│┼é─ç`), in Windows PowerShell 5.1 and in pwsh 7.
+    Commit the spec `docs(spec): read the hook payload as UTF-8 in hook.ps1 [TASK-336]`, then the fragment
+    `fix(hooks): changelog for the UTF-8 hook payload [TASK-336]` (files by name, never git add -A; each header
+    checked with `python sdlc/tools/git_lint.py commit <file>` first), push, `gh pr create --draft` with the title
+    `fix(hooks): read the hook payload as UTF-8 in hook.ps1 [TASK-336]`. The body says the pull request is complete only
+    with the owner patch .sdlc/patches/TASK-336-hook-ps1-utf8-stdin.patch and names the Q entry. No auto-merge.
+
+  Part 2: the owner patch (edited only in a copy below .sdlc/runs/TASK-336-copies/, never in a checkout)
+    Copies from the worktree root after part 1: `git checkout-index -a --prefix=.sdlc/runs/TASK-336-copies/a/` and
+    `.../b/`; a is never edited.
+    Test A, SyncAdaptersTests, after test_agents_cannot_spawn_agents (b/sdlc/tools/tests/test_tools.py):
+      test_copilot_powershell_hook_passes_non_ascii_text_to_the_guard_unchanged
+        skip unless os.name == "nt" and pwsh or powershell exists
+        run_tool("sync_adapters.py") == 0; git init -q in root; hook = PreToolUse[0] of root/.github/hooks/sdlc.json;
+        env = os.environ + hook["env"]
+        root/sdlc/tools/guard_command.py (the test's own copy) becomes a recorder: it writes the bytes of its stdin to
+          root/received.bin and exits 0
+        payload = json.dumps({"toolName": "edit", "toolArgs": json.dumps({"path": "C:\\zażółć\\plik.txt",
+          "new_str": "gęślą jaźń"}, ensure_ascii=False)}, ensure_ascii=False), sent as UTF-8 bytes
+        for each shell: [shell, -NoProfile, -ExecutionPolicy, Bypass, -Command, "chcp 852 >$null; " + hook["powershell"]],
+          cwd=root, env, capture_output, creationflags=CREATE_NO_WINDOW, timeout=120
+          -> exit 0; json.loads(received.decode("utf-8")) has toolArgs with the same path and new_str
+        Today: fails for pwsh with 'C:\\za┼╝├│┼é─ç\\plik.txt' != 'C:\\zażółć\\plik.txt'.
+    b/sdlc/tools/hook.ps1 (keep CRLF), line 20
+      old: $payload = [Console]::In.ReadToEnd()
+      new: # The payload is UTF-8. [Console]::In would decode it with the console input code page (852 on Polish Windows)
+           # and re-code every non-ASCII character; setting [Console]::InputEncoding instead leaves the console in 65001.
+           $payload = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false)).ReadToEnd()
+    Tests of b: python sdlc/tools/run_capture.py --id unit-TASK-336-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-336-copies/b/sdlc/tools/tests -p test_tools.py
+    Patch: git -C .sdlc/runs/TASK-336-copies diff --no-index --no-prefix --output=TASK-336-hook-ps1-utf8-stdin.patch a b
+      (exit 1 = differences); git apply --check passes; --stat lists sdlc/tools/hook.ps1 and sdlc/tools/tests/test_tools.py;
+      copied to <main checkout>/.sdlc/patches/.
+    Q entry appended to <main checkout>/.sdlc/decisions-pending.md with the next free Q number.
+
+steps:
+  - "Write the changelog fragment; commit the spec and the fragment; push; open the draft pull request."
+  - "Make the copies a and b with git checkout-index; from here on edit only files below .sdlc/runs/TASK-336-copies/b/."
+  - "Add test A to b's test_tools.py and run it alone with python -B: it fails (pwsh: the path arrives re-coded)."
+  - "Change line 20 of b's hook.ps1; run all of b's test_tools.py through run_capture: test A and every other test pass."
+  - "Write the patch, check it with git apply --check and --stat, and check it applies before and after the TASK-334 patch."
+  - "Copy the patch to the main checkout's .sdlc/patches/ and append the Q entry."
+
+acceptance:
+  - run: python sdlc/tools/run_capture.py --id unit-TASK-336-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-336-copies/b/sdlc/tools/tests -p test_tools.py
+    expect: "copy b with the patch: success true, 0 failed, 0 errors; test A ran (not skipped) on Windows"
+  - run: git apply --stat .sdlc/runs/TASK-336-copies/TASK-336-hook-ps1-utf8-stdin.patch
+    expect: "two files: sdlc/tools/hook.ps1, sdlc/tools/tests/test_tools.py; git apply --check exits 0"
+  - run: git diff --stat origin/main...HEAD
+    expect: "only tasks/TASK-336.yaml and changes/unreleased/TASK-336-hook-ps1-utf8-stdin.md"
+  - check: "the pull request is a draft without auto-merge; the patch is in the main checkout's .sdlc/patches/; decisions-pending.md has the Q entry; hook.ps1 was not written in any checkout"
+
+out_of_scope:
+  - "applying the patch or writing sdlc/tools/hook.ps1 in a checkout in any way: the owner applies the patch"
+  - "the byte order mark of Windows PowerShell 5.1 under code page 65001 (TASK-334)"
+  - "hook.sh and hook.py: they pass stdin through as bytes and are not affected"
+  - "the output encoding of hook.ps1 (line 11) and the console code page it leaves behind"
+
+limits:
+  max_changed_lines: 80
+  max_files: 4
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "Reproduction: probe script in the session scratchpad, results in the contract table (852 and 1250 garbled in both PowerShells, fixed with the StreamReader). Design: one line in hook.ps1 and its regression test; no helper, no new file. Written by the session that reproduced the bug, without a task-planner delegation: the cause is one line and the fix was measured before the spec. Quick review: the guard logic is unchanged, only how the launcher reads stdin."
