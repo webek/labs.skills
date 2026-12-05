@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backlog_setup import GATE_AFTER, read_tasks  # noqa: E402
 from questions import ID, pending  # noqa: E402
 from paths import SDLC_DIR, TREE  # noqa: E402
+from events import duplicate_hook  # noqa: E402
 
 OPEN = {"To Do", "In Progress"}
 WAITING_LABELS = {"blocked", "needs-decision"}
@@ -107,7 +108,8 @@ def main() -> None:
     try:
         # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
-        result = decide(payload if isinstance(payload, dict) else {})
+        payload = payload if isinstance(payload, dict) else {}
+        result = None if duplicate_hook(payload) else decide(payload)  # Copilot runs .github/hooks/sdlc.json too
     except Exception:  # noqa: BLE001 - a helper hook must never break the session
         result = None
     if result:

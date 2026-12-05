@@ -98,6 +98,23 @@ def detect_platform() -> str:
     return agent if agent in HARNESSES else "unknown"
 
 
+def copilot_payload(payload: dict) -> bool:
+    """True for a hook payload that GitHub Copilot CLI sent. Copilot puts `timestamp` into the payload of every
+    event the factory hooks use, in its camelCase and in its Claude-compatible snake_case form
+    (docs.github.com/en/copilot/reference/hooks-reference); Claude Code never sends `timestamp` and always sends
+    `transcript_path` (code.claude.com/docs/en/hooks, common input fields). A payload with both, such as
+    Copilot's SubagentStop, counts as Claude Code's: a hook that runs twice is a smaller fault than a muted one."""
+    return "timestamp" in payload and "transcript_path" not in payload
+
+
+def duplicate_hook(payload: dict) -> bool:
+    """True when GitHub Copilot CLI runs a hook of .claude/settings.json: its commands set SDLC_HOOK_SOURCE=claude
+    (claude_hook_command in sync_adapters.py), and Copilot runs the same hook from .github/hooks/sdlc.json with
+    SDLC_PLATFORM=copilot. That copy alone records: one presence claim, one decision record, one Stop check, no
+    intent check through the Claude CLI. The guard never asks this: it decides in every source."""
+    return os.environ.get("SDLC_HOOK_SOURCE") == "claude" and copilot_payload(payload)
+
+
 def tail_events(max_bytes: int = TAIL_BYTES, contains: str | None = None) -> list[dict]:
     """The events of the last max_bytes of the newest month file, oldest first. `contains` filters raw lines
     before they are parsed, so a hook scanning for one agent id stays cheap."""
@@ -555,7 +572,7 @@ def cmd_hook(_: argparse.Namespace) -> None:
     try:
         # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
-        if isinstance(payload, dict):
+        if isinstance(payload, dict) and not duplicate_hook(payload):
             from_hook(payload)
     except Exception:  # noqa: BLE001 - a logging hook must never block the agent
         pass

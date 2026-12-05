@@ -48,6 +48,7 @@ MIN_CLASSIFIER_SECONDS = 3.0
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import SDLC_DIR, STATE_ROOT  # noqa: E402
+from events import duplicate_hook  # noqa: E402
 
 TOOLS = Path(__file__).resolve().parent
 GATE = re.compile(r"^\s*(G[1-3])\s+(approved-with-changes|approved|rejected)\b\s*:?\s*(.*)$", re.I)
@@ -199,6 +200,8 @@ def main() -> None:
     try:
         # UTF-8 with a leading byte order mark dropped: Windows PowerShell 5.1 can put one first (hook.ps1)
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
+        if isinstance(payload, dict) and duplicate_hook(payload):
+            return  # GitHub Copilot CLI runs this hook from .github/hooks/sdlc.json too
         prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
         results = record(prompt)
     except Exception:  # noqa: BLE001 - never block the human's message
