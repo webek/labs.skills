@@ -1,0 +1,10 @@
+$ws = "$HOME\sdlc-bench\e2e\v1\copilot\rep-1\workspace"
+Select-String -Path benchmark\runs\v1\copilot\rep-1\sessions\010.stdout.txt -Pattern 'pretooluse hook[^"]{0,160}' -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique | Select-Object -First 5
+Push-Location $ws
+$env:SDLC_PLATFORM = 'copilot'
+$payload = '{"timestamp":1765000000000,"cwd":"' + ($ws -replace '\\','\\') + '","toolName":"powershell","toolArgs":"{\"command\":\"Get-Date\"}"}'
+$hook = "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard; if (`$?) { exit 0 }; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; exit 1"
+foreach ($sh in 'pwsh', 'powershell') { if (Get-Command $sh -ErrorAction SilentlyContinue) { $sw = [Diagnostics.Stopwatch]::StartNew(); $o = $payload | & $sh -NoProfile -Command $hook 2>&1; "$sh exit=$LASTEXITCODE time=$([math]::Round($sw.Elapsed.TotalSeconds,1))s output=$($o -join ' | ')" } }
+foreach ($p in 'python3', 'python', 'py') { $c = Get-Command $p -ErrorAction SilentlyContinue; "$p -> $($c.Source)" }
+git -C $ws log --oneline -3
+Pop-Location
