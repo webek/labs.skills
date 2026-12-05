@@ -8,3 +8,8 @@ foreach ($sh in 'pwsh', 'powershell') { if (Get-Command $sh -ErrorAction Silentl
 foreach ($p in 'python3', 'python', 'py') { $c = Get-Command $p -ErrorAction SilentlyContinue; "$p -> $($c.Source)" }
 git -C $ws log --oneline -3
 Pop-Location
+
+
+$f = 'benchmark\runs\v1\copilot\rep-1\sessions\010.stdout.txt'
+Select-String -Path $f -Pattern '(hook errored|timed out|denied by[^"]{0,200}|Hook [^"]{0,200})' -AllMatches | ForEach-Object { $_.Matches.Value } | Group-Object | Select-Object Count, Name | Format-Table -AutoSize -Wrap
+Get-Content $f | Where-Object { $_ -like '*"tool.execution_start"*' } | ForEach-Object { $e = $_ | ConvertFrom-Json; "{0}  {1}" -f $e.timestamp, (($e.data.toolName) + ' ' + (($e.data.arguments | ConvertTo-Json -Compress -Depth 3) -replace '\s+', ' ')).Substring(0, [math]::Min(160, (($e.data.toolName) + ' ' + ($e.data.arguments | ConvertTo-Json -Compress -Depth 3)).Length)) }
