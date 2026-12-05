@@ -82,7 +82,7 @@ gh variable delete SDLC_RUNS_ON -R <org>/<repo>                   # back to GitH
 - The value is one label, not a list. Runners that must be told apart get a label of their own (`-Labels`), and the variable names that label.
 - The variable is a setting of the repository or the organization: it creates no branch and no commit, so an empty repository stays empty. It applies to every run that starts after the change.
 - A repository variable wins over an organization variable of the same name. Set it on the repository or the organization, not on an environment (Settings > Environments).
-- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh`: install that package in the runner's distro (`sudo apt-get install gh`) before the first release.
+- All Linux jobs move, also `backport` and `release-tag` with their tokens (see Security). `release-tag` calls `gh` 2.21 or later (`gh release create --verify-tag`): install it in the runner's distro before the first release. Ubuntu 24.04 and later have it in their archive (`sudo apt-get install gh`); on an older distro install it from [GitHub's own packages](https://github.com/cli/cli/blob/trunk/docs/install_linux.md).
 - A runner takes one job at a time, so the three jobs of `sdlc-checks` run one after another. While no runner with the label is online, the jobs wait in the queue, and GitHub cancels a job that waited 24 hours; nothing falls back to a GitHub-hosted runner.
 - Check where a job ran: `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'`. Do it once for a pull request that Dependabot opened: a run that GitHub starts without the repository's variables asks for `ubuntu-latest`.
 
