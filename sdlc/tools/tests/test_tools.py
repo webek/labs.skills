@@ -850,6 +850,16 @@ class ModelFallbackTests(ToolTestCase):
         call = {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner"}}
         self.assertEqual(self.route("pre", call)["hookSpecificOutput"]["updatedInput"]["model"], "opus")
 
+    def test_claude_source_router_stays_silent_under_copilot(self) -> None:
+        failure = {"session_id": "cp-1", "timestamp": "2026-12-05T10:00:00.000Z", "tool_name": "Agent",
+                   "hook_event_name": "PostToolUseFailure", "tool_input": {"subagent_type": "task-planner"},
+                   "error": "Claude AI usage limit reached for Fable. Your limit resets 5pm."}
+        self.assertEqual(self.run_tool("model_route.py", "post", stdin=json.dumps(failure),
+                                       env=self.env(SDLC_HOOK_SOURCE="claude")), (0, ""))
+        self.assertFalse((self.root / "state" / "model-fallback.json").exists())
+        note = self.route("post", failure)["hookSpecificOutput"]  # no marker: the same payload still counts
+        self.assertIn("Delegate the same brief to task-planner again", note["additionalContext"])
+
     def test_ordinary_answers_and_tiers_without_fallback_are_ignored(self) -> None:
         long_plan = {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner"},
                      "tool_response": {"content": [{"type": "text", "text": "Add a rate limit of 10/min to the "
@@ -992,6 +1002,58 @@ class HookPayloadTests(ToolTestCase):
         self.hook("usage.py", "hook", payload={"hook_event_name": "StopFailure", "error": "rate_limit",
                                                "session_id": "s1"})
         self.assertIn("usage.limit", self.run_tool("events.py", "tail")[1])
+
+
+class ClaudeSourceUnderCopilotTests(ToolTestCase):
+    """GitHub Copilot CLI runs the hooks of .github/hooks/sdlc.json and of .claude/settings.json: only the first
+    copy records anything (events.duplicate_hook)."""
+    COPILOT = {"session_id": "cp-1", "timestamp": "2026-12-05T10:00:00.000Z", "cwd": "C:/r"}
+    CLAUDE = {"session_id": "cc-1", "transcript_path": "C:/t/cc-1.jsonl", "cwd": "C:/r"}
+
+    def test_copilot_payload_is_told_by_timestamp_without_transcript_path(self) -> None:
+        import events
+        cases = [({**self.COPILOT, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}, True),
+                 ({"sessionId": "cp-1", "timestamp": 1764928800000, "cwd": "/r", "prompt": "hi"}, True),
+                 ({**self.CLAUDE, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}, False),
+                 ({**self.COPILOT, "hook_event_name": "SubagentStop", "transcript_path": "C:/t/a.jsonl"}, False),
+                 ({}, False)]
+        for payload, expected in cases:
+            self.assertIs(events.copilot_payload(payload), expected, payload)
+        with mock.patch.dict(os.environ, {"SDLC_HOOK_SOURCE": "claude"}):
+            self.assertTrue(events.duplicate_hook(self.COPILOT))
+            self.assertFalse(events.duplicate_hook(self.CLAUDE))
+        with mock.patch.dict(os.environ, {"SDLC_HOOK_SOURCE": "github"}):
+            self.assertFalse(events.duplicate_hook(self.COPILOT))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SDLC_HOOK_SOURCE", None)
+            self.assertFalse(events.duplicate_hook(self.COPILOT))
+
+    def test_claude_source_hooks_stay_silent_under_copilot(self) -> None:
+        self.init()
+        self.run_tool("state.py", "set-phase", "ux")
+        self.task(1, "To Do", ["phase:ux"])
+        calls = [("events.py", ["hook"], {"hook_event_name": "SessionStart", "source": "startup"}),
+                 ("human_input.py", [], {"hook_event_name": "UserPromptSubmit", "prompt": "G1 approved"}),
+                 ("stop_check.py", [], {"hook_event_name": "Stop", "stop_hook_active": False})]
+        claude_source = EventsTests.bare_env(SDLC_HOOK_SOURCE="claude")
+        for tool, args, payload in calls:  # the .claude copy: nothing recorded, nothing printed
+            self.assertEqual(self.run_tool(tool, *args, stdin=json.dumps({**self.COPILOT, **payload}),
+                                           env=claude_source), (0, ""), tool)
+        self.assertNotIn("session.start", self.run_tool("events.py", "tail")[1])
+        state = json.loads((self.root / ".sdlc" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["gates"]["G1"]["status"], "pending")
+        self.assertFalse((self.root / ".sdlc" / "active.json").exists())
+        github_source = EventsTests.bare_env(SDLC_PLATFORM="copilot")
+        outs = [self.run_tool(tool, *args, stdin=json.dumps({**self.COPILOT, **payload}), env=github_source)[1]
+                for tool, args, payload in calls]  # the .github/hooks copy records as before
+        self.assertIn("recorded G1 approved", outs[1])
+        self.assertEqual(json.loads(outs[2])["decision"], "block")
+        starts = [json.loads(line) for line in self.run_tool("events.py", "tail")[1].splitlines()
+                  if "session.start" in line]
+        self.assertEqual([(e["platform"], e["session"]) for e in starts], [("copilot", "cp-1")])
+        stop = self.run_tool("stop_check.py", stdin=json.dumps({**self.CLAUDE, "hook_event_name": "Stop"}),
+                             env=claude_source)[1]  # Claude Code's own .claude hook still acts
+        self.assertEqual(json.loads(stop)["decision"], "block")
 
 
 class PathsTests(ToolTestCase):
