@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import models  # noqa: E402
+from events import duplicate_hook  # noqa: E402
 
 AGENT_TOOLS = {"Agent", "Task"}
 ALIASES = {"fable": "claude-fable", "opus": "claude-opus", "sonnet": "claude-sonnet", "haiku": "claude-haiku"}
@@ -139,6 +140,8 @@ def main() -> None:
         return
     try:
         payload = json.load(sys.stdin)
+        if isinstance(payload, dict) and duplicate_hook(payload):
+            return  # GitHub Copilot CLI runs the .claude hooks too; the router serves Claude Code delegations
         data = models.load()
         if mode == "pre":
             out = route(payload, data)

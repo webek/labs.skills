@@ -1,0 +1,264 @@
+# Follow-up 1 of the deep review of PR #59 (TASK-346): GitHub Copilot CLI runs two sets of hooks, .github/hooks/sdlc.json
+# (with SDLC_PLATFORM=copilot) and the hooks of .claude/settings.json ("repo settings"; in PowerShell on Windows since
+# TASK-346, in bash elsewhere). Without SDLC_PLATFORM (interactive Copilot) the second copy claims presence as
+# claude-code or unknown, records typed gate decisions a second time, counts Stop continuations twice, and the prompt
+# hook can run the intent check through the Claude CLI. This spec adds the rule that mutes that copy; TASK-350 makes
+# the .claude hook commands set the marker the rule reads. Until TASK-350 is merged the rule never fires.
+
+id: TASK-349
+title: Keep the Claude-source hooks silent under Copilot
+covers: []
+role: developer
+depends_on: []
+branch: fix/TASK-349-claude-hooks-silent-under-copilot
+base: main
+goal: "A hook of .claude/settings.json that GitHub Copilot CLI runs records and prints nothing, since .github/hooks/sdlc.json already handles the same event."
+
+context:
+  - path: sdlc/tools/events.py
+    why: "detect_platform (85-98); copilot_payload and duplicate_hook go directly after it, before tail_events (101). cmd_hook is at 554-561: its `if isinstance(payload, dict):` is the only edit there"
+    lines: 85-101
+  - path: sdlc/tools/human_input.py
+    why: "main: the duplicate check goes right after the json.loads line; the import goes after `from paths import SDLC_DIR, STATE_ROOT  # noqa: E402` (line 50)"
+    lines: 192-222
+  - path: sdlc/tools/stop_check.py
+    why: "main (106-114): `result = decide(...)` becomes two lines; the import goes after `from paths import SDLC_DIR, TREE  # noqa: E402` (line 31)"
+    lines: 100-118
+  - path: sdlc/tools/model_route.py
+    why: "main (136-153): the duplicate check goes right after `payload = json.load(sys.stdin)`; the import goes after `import models  # noqa: E402` (line 26)"
+    lines: 136-157
+  - path: sdlc/tools/tests/test_tools.py
+    why: "ModelFallbackTests: env() and route() helpers (753-760), test_limit_error_marks_the_model (792-800); the new router test goes directly after it"
+    lines: 752-801
+  - path: sdlc/tools/tests/test_tools.py
+    why: "HookPayloadTests ends at 944; the new class goes directly before `class PathsTests` (946). Reuse ToolTestCase.init/task/run_tool (25-58) and EventsTests.bare_env (1375-1380)"
+    lines: 910-946
+
+change:
+  - path: sdlc/tools/events.py
+    action: modify
+    what: "new copilot_payload(payload) and duplicate_hook(payload) after detect_platform; cmd_hook skips from_hook for a duplicate"
+  - path: sdlc/tools/human_input.py
+    action: modify
+    what: "import duplicate_hook; main returns before record() for a duplicate"
+  - path: sdlc/tools/stop_check.py
+    action: modify
+    what: "import duplicate_hook; main prints nothing for a duplicate"
+  - path: sdlc/tools/model_route.py
+    action: modify
+    what: "import duplicate_hook; main returns for a duplicate"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "new class ClaudeSourceUnderCopilotTests (2 tests) and ModelFallbackTests.test_claude_source_router_stays_silent_under_copilot"
+  - path: changes/unreleased/TASK-349-claude-hooks-silent-under-copilot.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  Facts (verified by the planner on origin/main 4fee042, Windows 11; do not derive them again)
+  - docs.github.com/en/copilot/reference/hooks-reference: Copilot CLI runs the hooks of every source, including the
+    "cross-tool .claude/settings.json"; the payload form follows the configured event name: PascalCase (all factory
+    hooks) gives snake_case fields. Every documented payload of SessionStart, SessionEnd, UserPromptSubmit,
+    PreToolUse, PostToolUse, PostToolUseFailure, Stop, SubagentStop, subagentStart and Notification (and the camelCase
+    forms) carries `timestamp` (ISO 8601 string in snake_case, epoch ms in camelCase and in Notification). Only
+    SubagentStop also carries `transcript_path` (subagentStart has the camelCase `transcriptPath`). Copilot's
+    notification types are shell_completed, shell_detached_completed, agent_completed, agent_idle, permission_prompt
+    and elicitation_dialog. Copilot documents no environment variable that marks its hook processes.
+  - code.claude.com/docs/en/hooks, "Common input fields": every Claude Code payload has `transcript_path`; no event
+    has `timestamp`. Measured with Claude Code 2.1.335 on Windows (SessionStart, UserPromptSubmit, PreToolUse,
+    PostToolUse, Stop, SessionEnd): every payload had `transcript_path`, none had `timestamp`.
+  - Environment variables do not tell the harness apart: a hook process inherits its parent's environment (measured:
+    a hook started from a Claude Code session sees CLAUDECODE, CLAUDE_PROJECT_DIR and 30+ other CLAUDE_* variables),
+    and the benchmark and runner.py set SDLC_PLATFORM for the whole harness process, so under Copilot both hook
+    sources can see SDLC_PLATFORM=copilot. The source is therefore marked explicitly: TASK-350 makes every .claude hook
+    command set SDLC_HOOK_SOURCE=claude (sh part `SDLC_HOOK_SOURCE=claude sh ".../hook.sh" <kind>`, PowerShell part
+    `$env:SDLC_HOOK_SOURCE = 'claude';`). .github/hooks/sdlc.json, .factory/hooks.json and .codex/hooks.json never
+    set it.
+  - Prototype of exactly this contract: the three new tests pass, and the full test_tools.py suite shows no new
+    failure.
+
+  Rule (one place: events.py; the four hook scripts only ask it)
+    duplicate_hook(payload) is True  <=>  os.environ.get("SDLC_HOOK_SOURCE") == "claude"
+                                          and "timestamp" in payload and "transcript_path" not in payload
+    Decision table (source marker x payload):
+      marker "claude" + Copilot payload (timestamp, no transcript_path)  -> True  (muted)
+      marker "claude" + Claude Code payload (transcript_path)            -> False (acts, as today)
+      marker "claude" + payload with both (Copilot SubagentStop)         -> False (acts: deduped by events.py)
+      no marker, or any other value, + Copilot payload (.github source)  -> False (acts, SDLC_PLATFORM=copilot)
+      any marker + {}                                                    -> False
+    The guard (guard_command.py) does NOT ask: it decides in every source, fail closed.
+
+  Edit 1 - sdlc/tools/events.py, two functions directly after detect_platform (after its `return agent if ...`
+  line and the blank lines, before `def tail_events`), exactly:
+
+      def copilot_payload(payload: dict) -> bool:
+          """True for a hook payload that GitHub Copilot CLI sent. Copilot puts `timestamp` into the payload of every
+          event the factory hooks use, in its camelCase and in its Claude-compatible snake_case form
+          (docs.github.com/en/copilot/reference/hooks-reference); Claude Code never sends `timestamp` and always sends
+          `transcript_path` (code.claude.com/docs/en/hooks, common input fields). A payload with both, such as
+          Copilot's SubagentStop, counts as Claude Code's: a hook that runs twice is a smaller fault than a muted one."""
+          return "timestamp" in payload and "transcript_path" not in payload
+
+
+      def duplicate_hook(payload: dict) -> bool:
+          """True when GitHub Copilot CLI runs a hook of .claude/settings.json: its commands set SDLC_HOOK_SOURCE=claude
+          (claude_hook_command in sync_adapters.py), and Copilot runs the same hook from .github/hooks/sdlc.json with
+          SDLC_PLATFORM=copilot. That copy alone records: one presence claim, one decision record, one Stop check, no
+          intent check through the Claude CLI. The guard never asks this: it decides in every source."""
+          return os.environ.get("SDLC_HOOK_SOURCE") == "claude" and copilot_payload(payload)
+
+    In cmd_hook replace `        if isinstance(payload, dict):` with
+      `        if isinstance(payload, dict) and not duplicate_hook(payload):`
+
+  Edit 2 - sdlc/tools/human_input.py: after `from paths import SDLC_DIR, STATE_ROOT  # noqa: E402` add
+      from events import duplicate_hook  # noqa: E402
+    In main, directly after the line `payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")`:
+          if isinstance(payload, dict) and duplicate_hook(payload):
+              return  # GitHub Copilot CLI runs this hook from .github/hooks/sdlc.json too
+    (inside the existing try; nothing is recorded or printed, no intent check, no context notice)
+
+  Edit 3 - sdlc/tools/stop_check.py: after `from paths import SDLC_DIR, TREE  # noqa: E402` add
+      from events import duplicate_hook  # noqa: E402
+    In main replace `        result = decide(payload if isinstance(payload, dict) else {})` with
+          payload = payload if isinstance(payload, dict) else {}
+          result = None if duplicate_hook(payload) else decide(payload)  # Copilot runs .github/hooks/sdlc.json too
+    (a duplicate also leaves the continuation counter .sdlc/usage/stop-continuations.json untouched)
+
+  Edit 4 - sdlc/tools/model_route.py: after `import models  # noqa: E402` add
+      from events import duplicate_hook  # noqa: E402
+    In main, directly after `        payload = json.load(sys.stdin)`:
+            if isinstance(payload, dict) and duplicate_hook(payload):
+                return  # GitHub Copilot CLI runs the .claude hooks too; the router serves Claude Code delegations
+    (without it, Copilot on Linux and macOS, which runs the .claude hooks in bash, could mark a Claude model
+    unavailable from a Copilot task error)
+
+  Tests (sdlc/tools/tests/test_tools.py; no new import: json, os, mock are imported already)
+
+  T1 - new class directly before `class PathsTests`:
+
+    class ClaudeSourceUnderCopilotTests(ToolTestCase):
+        """GitHub Copilot CLI runs the hooks of .github/hooks/sdlc.json and of .claude/settings.json: only the first
+        copy records anything (events.duplicate_hook)."""
+        COPILOT = {"session_id": "cp-1", "timestamp": "2026-12-05T10:00:00.000Z", "cwd": "C:/r"}
+        CLAUDE = {"session_id": "cc-1", "transcript_path": "C:/t/cc-1.jsonl", "cwd": "C:/r"}
+
+        def test_copilot_payload_is_told_by_timestamp_without_transcript_path(self) -> None:
+            import events
+            cases = [({**self.COPILOT, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}, True),
+                     ({"sessionId": "cp-1", "timestamp": 1764928800000, "cwd": "/r", "prompt": "hi"}, True),
+                     ({**self.CLAUDE, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}, False),
+                     ({**self.COPILOT, "hook_event_name": "SubagentStop", "transcript_path": "C:/t/a.jsonl"}, False),
+                     ({}, False)]
+            for payload, expected in cases:
+                self.assertIs(events.copilot_payload(payload), expected, payload)
+            with mock.patch.dict(os.environ, {"SDLC_HOOK_SOURCE": "claude"}):
+                self.assertTrue(events.duplicate_hook(self.COPILOT))
+                self.assertFalse(events.duplicate_hook(self.CLAUDE))
+            with mock.patch.dict(os.environ, {"SDLC_HOOK_SOURCE": "github"}):
+                self.assertFalse(events.duplicate_hook(self.COPILOT))
+            with mock.patch.dict(os.environ):
+                os.environ.pop("SDLC_HOOK_SOURCE", None)
+                self.assertFalse(events.duplicate_hook(self.COPILOT))
+
+        def test_claude_source_hooks_stay_silent_under_copilot(self) -> None:
+            self.init()
+            self.run_tool("state.py", "set-phase", "ux")
+            self.task(1, "To Do", ["phase:ux"])
+            calls = [("events.py", ["hook"], {"hook_event_name": "SessionStart", "source": "startup"}),
+                     ("human_input.py", [], {"hook_event_name": "UserPromptSubmit", "prompt": "G1 approved"}),
+                     ("stop_check.py", [], {"hook_event_name": "Stop", "stop_hook_active": False})]
+            claude_source = EventsTests.bare_env(SDLC_HOOK_SOURCE="claude")
+            for tool, args, payload in calls:  # the .claude copy: nothing recorded, nothing printed
+                self.assertEqual(self.run_tool(tool, *args, stdin=json.dumps({**self.COPILOT, **payload}),
+                                               env=claude_source), (0, ""), tool)
+            self.assertNotIn("session.start", self.run_tool("events.py", "tail")[1])
+            state = json.loads((self.root / ".sdlc" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["gates"]["G1"]["status"], "pending")
+            self.assertFalse((self.root / ".sdlc" / "active.json").exists())
+            github_source = EventsTests.bare_env(SDLC_PLATFORM="copilot")
+            outs = [self.run_tool(tool, *args, stdin=json.dumps({**self.COPILOT, **payload}), env=github_source)[1]
+                    for tool, args, payload in calls]  # the .github/hooks copy records as before
+            self.assertIn("recorded G1 approved", outs[1])
+            self.assertEqual(json.loads(outs[2])["decision"], "block")
+            starts = [json.loads(line) for line in self.run_tool("events.py", "tail")[1].splitlines()
+                      if "session.start" in line]
+            self.assertEqual([(e["platform"], e["session"]) for e in starts], [("copilot", "cp-1")])
+            stop = self.run_tool("stop_check.py", stdin=json.dumps({**self.CLAUDE, "hook_event_name": "Stop"}),
+                                 env=claude_source)[1]  # Claude Code's own .claude hook still acts
+            self.assertEqual(json.loads(stop)["decision"], "block")
+
+  T2 - ModelFallbackTests, directly after test_limit_error_marks_the_model:
+
+        def test_claude_source_router_stays_silent_under_copilot(self) -> None:
+            failure = {"session_id": "cp-1", "timestamp": "2026-12-05T10:00:00.000Z", "tool_name": "Agent",
+                       "hook_event_name": "PostToolUseFailure", "tool_input": {"subagent_type": "task-planner"},
+                       "error": "Claude AI usage limit reached for Fable. Your limit resets 5pm."}
+            self.assertEqual(self.run_tool("model_route.py", "post", stdin=json.dumps(failure),
+                                           env=self.env(SDLC_HOOK_SOURCE="claude")), (0, ""))
+            self.assertFalse((self.root / "state" / "model-fallback.json").exists())
+            note = self.route("post", failure)["hookSpecificOutput"]  # no marker: the same payload still counts
+            self.assertIn("Delegate the same brief to task-planner again", note["additionalContext"])
+
+    Before edits 1-4: T1 errors with AttributeError (events has no copilot_payload) and its silent pass logs a
+    session.start; T2 fails at (0, '') because the router prints its note.
+
+  Changelog fragment (`python sdlc/tools/changelog.py new TASK-349 claude-hooks-silent-under-copilot --type Fixed`,
+  then replace the placeholder bullet with):
+    - Hooks under GitHub Copilot CLI: a hook of `.claude/settings.json` that Copilot runs (`SDLC_HOOK_SOURCE=claude` and a payload with `timestamp` but no `transcript_path`, `events.duplicate_hook`) no longer records or prints anything in `events.py`, `human_input.py`, `stop_check.py` and `model_route.py`, because Copilot runs the same hook from `.github/hooks/sdlc.json`: one presence claim and session event, one record of a typed decision, one Stop check, no intent check through the Claude CLI. The guard still decides in every source. The `.claude` hook commands set the marker from TASK-350 on.
+
+  Commits and pull request
+    The spec commit `docs(spec): keep the claude-source hooks silent under copilot [TASK-349]` is already on the branch.
+    Code commit `fix(hooks): keep the claude-source hooks silent under copilot [TASK-349]` with the six files of
+    change by name (never git add -A); check it with `python sdlc/tools/git_lint.py commit <message file>`; body lines
+    100 characters or less; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with the explicit
+    branch name. `gh pr create` with the same title; the body names the decision table above, says the rule stays inert
+    until TASK-350 sets SDLC_HOOK_SOURCE, and lists the facts above.
+
+steps:
+  - "Edit 1 in events.py (the two functions exactly as in the contract, then the cmd_hook condition)."
+  - "Edits 2-4: the import line and the early exit in human_input.py, stop_check.py and model_route.py."
+  - "Write T1 and T2; run them alone (acceptance 1): all three pass."
+  - "Run the whole test_tools.py suite through run_capture (acceptance 2)."
+  - "Create the changelog fragment and replace its bullet."
+  - "Commit the six files by name, push with the explicit branch name, open the pull request; report its URL."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-349-new -- python -B -m unittest sdlc.tools.tests.test_tools.ClaudeSourceUnderCopilotTests sdlc.tools.tests.test_tools.ModelFallbackTests.test_claude_source_router_stays_silent_under_copilot"
+    expect: "success true, 3 tests, 0 failed, 0 errors"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-349 -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py"
+    expect: "success true, 0 failed, 0 errors"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "tasks/TASK-349.yaml and the six files of change, nothing else (no usage.py, guard_command.py, hook.sh, hook.ps1, .claude/settings.json)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-349-claude-hooks-silent-under-copilot"
+    expect: ok
+  - run: "python sdlc/tools/git_lint.py title \"fix(hooks): keep the claude-source hooks silent under copilot [TASK-349]\""
+    expect: title ok
+
+out_of_scope:
+  - "setting SDLC_HOOK_SOURCE in the hook commands (sync_adapters.claude_hook_command, .claude/settings.json, the role frontmatter) and the docs paragraph in sdlc/REFERENCE.md: TASK-350"
+  - "the guard (guard_command.py, hook.sh, hook.ps1, hook.py): it decides in every source; whether the .claude guard should print the deny JSON for a Copilot payload is a separate follow-up after TASK-348, which owns guard_command.py now"
+  - "usage.py hook: Copilot has no StopFailure event, and none of its notification types matches the quota_auto_resume_* matcher of the .claude Notification hook, so usage.py never runs from the .claude copy under Copilot"
+  - "events.detect_platform: unchanged; the .github source sets SDLC_PLATFORM=copilot, and the muted copy no longer claims presence"
+  - "Copilot's SubagentStop (it carries transcript_path, so it is not muted): events.py logs subagent.end only for an open subagent.start, which Copilot never logs, and dedupes repeats"
+  - "VS Code agent hooks, which may read .claude/settings.json too: not verified, not handled"
+
+limits:
+  max_changed_lines: 150
+  max_files: 6
+  max_turns: 35
+  timeout_minutes: 40
+
+review: deep
+notes: |
+  Design (decided, do not reopen): the harness is told by the payload, the source by an explicit marker that only the
+  .claude commands set; one predicate in events.py (next to detect_platform, the module that owns harness detection)
+  and a one-line early exit in each recording hook script. Rejected: (a) environment variables only - Copilot documents
+  none for hook processes, CLAUDE_* leak into child processes, SDLC_PLATFORM is set process-wide by the benchmark and
+  runner; (b) marking the .github/hooks source instead - the rule would then also mute any other harness whose payload
+  has timestamp without transcript_path, and it needs a second owner patch (.github/hooks/ is human-only);
+  (c) making each script idempotent (dedupe windows for decisions and Stop counts) - more code in four places and a
+  race between two concurrent processes; (d) `timestamp` alone - a future Claude Code `timestamp` would mute Claude
+  Code's own hooks (gate records, Stop enforcement), so `transcript_path` vetoes.
+  Review deep: a wrong rule silently mutes the hooks that record human gate decisions and enforce the Stop rule.
+  Complexity budget: no new module, no new helper beyond the two functions (one line each); every script change is the
+  import plus at most two lines; T1 under 45 lines, T2 under 12. Do not touch detect_platform or from_hook.
