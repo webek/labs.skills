@@ -41,7 +41,7 @@ $ghOk = $LASTEXITCODE -eq 0
 $r = $null; $scope = ''
 if ($ghOk) {
     foreach ($sc in @("repos/$full", "orgs/$Org")) {
-        $x = & gh api "$sc/actions/runners" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME)' 2>$null
+        $x = & gh api --paginate "$sc/actions/runners?per_page=100" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME)' 2>$null
         if ($LASTEXITCODE -eq 0 -and $x) { $r = $x | ConvertFrom-Json; $scope = $sc; break }
     }
 }
@@ -60,9 +60,10 @@ else {
     if (-not $g) { Row WARN 'runner group reaches the repo' 'cannot read the group (organization admin needed)' }
     elseif ($g.visibility -eq 'all') { Row OK 'runner group reaches the repo' "$($g.name): all repositories" }
     else {
-        $ids = & gh api "orgs/$Org/actions/runner-groups/$groupId/repositories" --jq '.repositories[].full_name' 2>$null
-        if ($ids -contains $full) { Row OK 'runner group reaches the repo' "$($g.name): $full selected" }
-        else { Row FAIL 'runner group reaches the repo' "$($g.name) is '$($g.visibility)' without ${full}: setup-runner.ps1 -FixGroup" }
+        $ids = & gh api --paginate "orgs/$Org/actions/runner-groups/$groupId/repositories?per_page=100" --jq '.repositories[].full_name' 2>$null
+        if ($LASTEXITCODE -ne 0) { Row WARN 'runner group reaches the repo' "cannot read the repositories of $($g.name) (organization admin needed)" }
+        elseif ($ids -contains $full) { Row OK 'runner group reaches the repo' "$($g.name): $full selected" }
+        else { Row FAIL 'runner group reaches the repo' "$($g.name) is '$($g.visibility)' without ${full}: setup-runner.ps1 -Org $Org -FixGroup" }
     }
     }
     if ($g -and $g.visibility -ne 'private' -and -not $g.allows_public_repositories) {
@@ -98,8 +99,11 @@ if (-not $SkipRunnerTest -and $ghOk) {
         }
         if (-not $run -or $run[0].status -ne 'completed') { Row FAIL 'test job on the runner' 'did not finish in 10 minutes' }
         else {
-            $on = (& gh api "repos/$Org/$TestRepo/actions/runs/$($run[0].databaseId)/jobs" --jq '.jobs[0].runner_name' | Out-String).Trim()
+            $jobsApi = "repos/$Org/$TestRepo/actions/runs/$($run[0].databaseId)/jobs"
+            $on = (& gh api $jobsApi --jq '.jobs[0].runner_name' | Out-String).Trim()
+            $jobsRead = $LASTEXITCODE -eq 0
             if ($run[0].conclusion -ne 'success') { Row FAIL 'test job on the runner' "$($run[0].conclusion): gh run view $($run[0].databaseId) -R $Org/$TestRepo --log" }
+            elseif (-not $jobsRead) { Row FAIL 'test job on the runner' "cannot read where the job ran: gh api $jobsApi" }
             elseif ($on -ne $RunnerName) { Row FAIL 'test job on the runner' "ran on '$on' (GitHub-hosted): an organization admin must disable them, or the workflows need runs-on: self-hosted" }
             else { Row OK 'test job on the runner' "success on $on (setup-python 3.12, setup-node 22, gitleaks, docker)" }
         }

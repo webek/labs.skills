@@ -52,6 +52,20 @@ function Start-KeepAlive {
     Ok "WSL keep-alive started (PID $($p.Id)); it ends at logoff or reboot: then run this script with -KeepAliveOnly"
 }
 
+function Get-Group([string]$Id) {
+    # one runner group of the organization as an object; $null when it cannot be read
+    $json = & gh api "orgs/$Org/actions/runner-groups/$Id" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $json) { return ($json | ConvertFrom-Json) }
+    return $null
+}
+
+function Get-GroupChange($Before, $After) {
+    # names of the settings of a runner group that differ, apart from the repository access itself
+    $skip = 'visibility', 'selected_repositories_url'  # the URL exists only while the access is 'selected'
+    $names = @($Before.PSObject.Properties.Name) + @($After.PSObject.Properties.Name) | Select-Object -Unique
+    return @($names | Where-Object { $skip -notcontains $_ -and (ConvertTo-Json $Before.$_ -Compress) -cne (ConvertTo-Json $After.$_ -Compress) })
+}
+
 function Invoke-Wsl([string[]]$WslArgs, [string]$User = '', [string]$InputText = '') {
     $a = @('-d', $Distro)
     if ($User) { $a += @('-u', $User) }
@@ -91,6 +105,7 @@ $wslHome = ((& wsl.exe -d $Distro --exec bash -c 'echo $HOME') | Out-String).Tri
 if ($user -eq 'root') { Fail "the default user of $Distro is root; create a normal user (the runner refuses to run as root)" }
 $runnerDir = if ($Repo) { "$wslHome/actions-runner-$Org-$Repo" } else { "$wslHome/actions-runner-$Org" }
 $scope = if ($Repo) { "repos/$Org/$Repo" } else { "orgs/$Org" }
+$runnersApi = "$scope/actions/runners?per_page=100"  # always with --paginate: a page holds at most 100 runners
 $scopeUrl = if ($Repo) { "https://$GhHost/$Org/$Repo" } else { "https://$GhHost/$Org" }
 $scopeName = if ($Repo) { "$Org/$Repo" } else { $Org }
 if ($Repo -and $TestRepo -and $TestRepo -ne $Repo) {
@@ -105,19 +120,25 @@ if ($Repo) {
     Ok 'you are admin of the repository'
 } else {
 Step "runner groups of $Org"
-# plain JSON and ConvertFrom-Json, not a jq filter with double quotes: Windows PowerShell 5.1 drops them from arguments
-$resp = & gh api "orgs/$Org/actions/runner-groups" 2>$null
+# every page; --jq prints one group per line as JSON for ConvertFrom-Json. No jq filter with double quotes: Windows PowerShell 5.1 drops them from arguments
+$resp = & gh api --paginate "orgs/$Org/actions/runner-groups?per_page=100" --jq '.runner_groups[]' 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $resp) { Fail "cannot read the runner groups of ${Org}: organization admin and the gh scope admin:org needed (gh auth refresh --hostname $GhHost --scopes admin:org), or use -Repo <repository>" }
-$default = @(($resp | ConvertFrom-Json).runner_groups | Where-Object { $_.name -eq 'Default' })[0]
+$default = @($resp | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.name -eq 'Default' })[0]
 if (-not $default) { Fail "no Default runner group in $Org" }
 $groupsUrl = "https://$GhHost/organizations/$Org/settings/actions/runner-groups"
 Write-Host "   Default group: visibility=$($default.visibility), public repositories=$($default.allows_public_repositories)"
 if ($default.visibility -eq 'all') { Ok 'Default group serves all repositories' }
 elseif ($FixGroup) {
     # repository access only: -FixGroup never opens the group to public repositories (the API wants the name in every update)
+    $before = Get-Group $default.id
     & gh api -X PATCH "orgs/$Org/actions/runner-groups/$($default.id)" -f name=Default -f visibility=all | Out-Null
     if ($LASTEXITCODE -ne 0) { Fail "could not change the Default group: set its repository access to all repositories at $groupsUrl" }
-    Ok 'Default group now serves all repositories (access for public repositories unchanged)'
+    Ok 'Default group now serves all repositories'
+    # read the group back: the update must change the repository access and nothing else
+    $after = Get-Group $default.id
+    $changed = if ($before -and $after) { Get-GroupChange $before $after } else { 'not known: the group could not be read before and after the update' }
+    if ($changed) { Write-Host "   WARN: other settings of the Default group that changed: $($changed -join ', '); check the group at $groupsUrl" -ForegroundColor Yellow }
+    else { Ok 'no other setting of the Default group changed' }
 } else {
     Write-Host '   WARN: the new app repository may not see this runner; run again with -FixGroup, or set it in' -ForegroundColor Yellow
     Write-Host "         $groupsUrl" -ForegroundColor Yellow
@@ -135,6 +156,9 @@ if ($rc -eq 10) {
     $rc = Invoke-Wsl @('bash', $helper, 'root-prep', $user) -User root
 }
 if ($rc -ne 0) { Fail "preparing $Distro failed (exit $rc)" }
+# the folder name joins owner and repository with one hyphen, as the runner's service name does, so a/b and the organization a-b share it
+$was = ((& wsl.exe -d $Distro --exec jq -r .gitHubUrl "$runnerDir/.runner" 2>$null) | Out-String).Trim()
+if ($was -like 'http*' -and $was -ne $scopeUrl) { Fail "$runnerDir holds the runner of ${was}, not of ${scopeUrl}: both names give the same folder and service name; register one of them in another WSL distro (-Distro) or on another machine" }
 
 Step 'runner download'
 if ((Invoke-Wsl @('env', "RUNNER_DIR=$runnerDir", 'bash', $helper, 'download')) -ne 0) { Fail 'runner download failed' }
@@ -142,7 +166,7 @@ if ((Invoke-Wsl @('bash', $helper, 'root-deps', $runnerDir) -User root) -ne 0) {
 
 Step "registration as '$RunnerName' with labels '$Labels'"
 # A runner that GitHub no longer lists (removed there, or by GitHub after 14 days offline) keeps its local registration, and the helper would skip it; only a successful, empty answer counts as not listed
-$listed = & gh api "$scope/actions/runners?per_page=100" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .id' 2>$null
+$listed = & gh api --paginate $runnersApi --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .id' 2>$null
 if ($LASTEXITCODE -eq 0 -and -not $listed -and (Invoke-Wsl @('bash', $helper, 'root-forget', $runnerDir, $scopeUrl, $RunnerName) -User root) -ne 0) { Fail "the old registration in $runnerDir was not removed (see above)" }
 $token = & gh api -X POST "$scope/actions/runners/registration-token" --jq .token 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $token) {
@@ -163,12 +187,12 @@ Invoke-Wsl @('bash', $helper, 'check') | Out-Null
 Step 'runner status on GitHub'
 $status = ''
 foreach ($i in 1..12) {
-    $status = & gh api "$scope/actions/runners" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .status'
+    $status = & gh api --paginate $runnersApi --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .status'
     if ($status -eq 'online') { break }
     Start-Sleep -Seconds 5
 }
 if ($status -ne 'online') { Fail "runner '$RunnerName' is '$status' on GitHub, not online" }
-$runnerLabels = & gh api "$scope/actions/runners" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | [.labels[].name] | @csv'
+$runnerLabels = & gh api --paginate $runnersApi --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | [.labels[].name] | @csv'
 Ok "runner online in ${scopeName}, labels: $runnerLabels"
 
 # ---------------------------------------------------------------------------------------------------- test workflow
@@ -228,6 +252,7 @@ foreach ($i in 1..60) {
 if (-not $run -or $run[0].status -ne 'completed') { Fail 'the test run did not finish in 10 minutes; is the runner busy, or did the job go to a GitHub-hosted runner queue?' }
 $runId = $run[0].databaseId
 $jobRunner = & gh api "repos/$Org/$TestRepo/actions/runs/$runId/jobs" --jq '.jobs[0].runner_name'
+if ($LASTEXITCODE -ne 0) { Fail "cannot read where run $runId ran: gh api repos/$Org/$TestRepo/actions/runs/$runId/jobs" }
 Write-Host "   run $runId finished: $($run[0].conclusion), job ran on '$jobRunner'"
 & gh run view $runId -R "$Org/$TestRepo" --log 2>$null | Select-String -Pattern 'Linux |Python 3|v22|WARNING|ok$|^\S+\s+\S+\s+\d+\.\d+' | Select-Object -Last 12 | ForEach-Object { Write-Host "   $_" }
 if ($jobRunner -ne $RunnerName) { Fail "the job ran on '$jobRunner', not on '$RunnerName': GitHub-hosted runners took it; an organization admin must disable them, or the workflows need runs-on: self-hosted" }

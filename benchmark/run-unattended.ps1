@@ -25,20 +25,29 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 Set-Location $BenchDir
+$BenchDir = (Get-Location).Path   # absolute: the .NET file calls below do not follow the PowerShell location
 $env:PYTHONUNBUFFERED = '1'
 $runsDir = Join-Path $BenchDir 'benchmark\runs'
 New-Item -ItemType Directory -Force $runsDir | Out-Null
 $logFile = Join-Path $runsDir "unattended-$Tool-$Name.log"
 $resultFile = Join-Path $runsDir "unattended-$Tool-$Name.result.txt"
+# UTF-8 without a byte order mark in every PowerShell: -Encoding utf8 of Windows PowerShell 5.1 writes one
+$utf8 = New-Object Text.UTF8Encoding $false
+# rounds without progress that end one start with exit 3: limits.stalled_rounds of benchmark\e2e.json
+$cfgText = Get-Content -Raw -Encoding UTF8 (Join-Path $BenchDir 'benchmark\e2e.json') -ErrorAction SilentlyContinue
+$stalledRounds = if ($cfgText) { ($cfgText | ConvertFrom-Json).limits.stalled_rounds } else { $null }
+$stallText = if ($stalledRounds) { "no progress in $stalledRounds rounds" } else { 'rounds without progress' }
+
+function Add-Line([string]$path, [string]$line) { [IO.File]::AppendAllText($path, $line + [Environment]::NewLine, $utf8) }
 
 function Write-Log([string]$msg) {
     $line = "{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
     Write-Host $line
-    Add-Content -Path $logFile -Value $line -Encoding utf8
+    Add-Line $logFile $line
 }
 
 function Set-Result([string]$text) {
-    Set-Content -Path $resultFile -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) -Encoding utf8
+    [IO.File]::WriteAllText($resultFile, ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) + [Environment]::NewLine, $utf8)
     Write-Log "RESULT: $text"
 }
 
@@ -47,7 +56,7 @@ function Invoke-Bench([string[]]$argList) {
     & $Python benchmark/e2e.py @argList 2>&1 | ForEach-Object {
         $line = "$_"
         Write-Host $line
-        Add-Content -Path $logFile -Value $line -Encoding utf8
+        Add-Line $logFile $line
     }
     $code = $LASTEXITCODE
     Write-Log "exit $code"
@@ -96,7 +105,7 @@ while ($attempt -lt $MaxAttempts) {
         3 {
             $stalls++
             if ($stalls -gt $MaxStalls) { $final = "STOPPED (exit 3): $stalls times rounds without progress; read the last sessions\NNN.stdout.txt in benchmark\runs\$Name\$Tool\rep-$Rep"; break }
-            Write-Log "no progress in 3 rounds: retry $stalls/$MaxStalls"
+            Write-Log "${stallText}: retry $stalls/$MaxStalls"
             continue
         }
         4 { Write-Log 'round limit of this start reached: next start'; continue }
