@@ -34,6 +34,15 @@ case "$cmd" in
   root-deps)            # as root: the runner's own dependencies. Arg: runner dir.
     cd "$1" && ./bin/installdependencies.sh >/dev/null && echo "dependencies ok"
     ;;
+  root-forget)          # as root: drop a registration that GitHub no longer lists. Args: runner dir, url, name.
+    cd "$1"
+    [ -f .runner ] || exit 0
+    was="$(jq -r .gitHubUrl .runner)"; name="$(jq -r .agentName .runner)"
+    if [ "${was,,}" != "${2,,}" ] || [ "$name" != "$3" ]; then echo "$1 is registered as $name for $was, not as $3 for $2: nothing removed" >&2; exit 3; fi
+    echo "GitHub no longer lists the runner $name: removing its service and its local registration"
+    if [ -f .service ]; then ./svc.sh uninstall; fi
+    rm -f .runner .runner_migrated .credentials .credentials_migrated .credentials_rsaparams
+    ;;
   config)               # as the runner user: register. Args: url name labels. Token on stdin (first line).
     url="$1"; name="$2"; labels="$3"
     IFS= read -r token || true
@@ -41,7 +50,8 @@ case "$cmd" in
     cd "$RUNNER_DIR"
     if [ -f .runner ]; then echo "runner already configured ($(jq -r .agentName .runner)); skipping"; exit 0; fi
     [ -n "$token" ] || { echo "no registration token on stdin" >&2; exit 2; }
-    ./config.sh --unattended --url "$url" --token "$token" --name "$name" --labels "$labels" --replace --work _work
+    # the runner reads the token from its environment: a command line is readable by every user of the distro
+    ACTIONS_RUNNER_INPUT_TOKEN="$token" ./config.sh --unattended --url "$url" --name "$name" --labels "$labels" --replace --work _work
     ;;
   root-service)         # as root: install and start the systemd service. Args: runner dir, runner user.
     cd "$1"
@@ -60,7 +70,7 @@ case "$cmd" in
     curl -fsS -o /dev/null https://api.github.com && echo "github.com reachable" || echo "github.com NOT reachable (setup-python/setup-node/gitleaks download from it)"
     ;;
   *)
-    echo "usage: $0 root-prep <user> | download | root-deps <dir> | config <url> <name> <labels> | root-service <dir> <user> | check" >&2
+    echo "usage: $0 root-prep <user> | download | root-deps <dir> | root-forget <dir> <url> <name> | config <url> <name> <labels> | root-service <dir> <user> | check" >&2
     exit 2
     ;;
 esac

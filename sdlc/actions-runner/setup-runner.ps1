@@ -52,11 +52,12 @@ function Start-KeepAlive {
     Ok "WSL keep-alive started (PID $($p.Id)); it ends at logoff or reboot: then run this script with -KeepAliveOnly"
 }
 
-function Invoke-Wsl([string[]]$WslArgs, [string]$User = '', [string]$InputText = $null) {
+function Invoke-Wsl([string[]]$WslArgs, [string]$User = '', [string]$InputText = '') {
     $a = @('-d', $Distro)
     if ($User) { $a += @('-u', $User) }
     $a += @('--exec') + $WslArgs  # --exec: no Linux shell in between, so Windows paths keep their backslashes
-    if ($null -ne $InputText) { $out = $InputText | & wsl.exe @a 2>&1 } else { $out = & wsl.exe @a 2>&1 }
+    # stdin is always a pipe (one empty line unless -InputText is given): nothing inside WSL can wait for the console
+    $out = $InputText | & wsl.exe @a 2>&1
     $out | ForEach-Object { Write-Host "   $_" }
     return $LASTEXITCODE
 }
@@ -71,7 +72,7 @@ Ok "found $Distro"
 if ($KeepAliveOnly) {
     Step 'keep-alive'
     Start-KeepAlive
-    Invoke-Wsl @('bash', '-c', 'systemctl is-active "actions.runner.*" || true') -User root | Out-Null
+    Invoke-Wsl @('systemctl', 'is-active', 'actions.runner.*') | Out-Null
     exit 0
 }
 
@@ -88,7 +89,7 @@ $helper = ((& wsl.exe -d $Distro --exec wslpath -a $helperWin) | Out-String).Tri
 $user = ((& wsl.exe -d $Distro --exec whoami) | Out-String).Trim()
 $wslHome = ((& wsl.exe -d $Distro --exec bash -c 'echo $HOME') | Out-String).Trim()
 if ($user -eq 'root') { Fail "the default user of $Distro is root; create a normal user (the runner refuses to run as root)" }
-$runnerDir = if ($Repo) { "$wslHome/actions-runner-$Repo" } else { "$wslHome/actions-runner" }
+$runnerDir = if ($Repo) { "$wslHome/actions-runner-$Org-$Repo" } else { "$wslHome/actions-runner-$Org" }
 $scope = if ($Repo) { "repos/$Org/$Repo" } else { "orgs/$Org" }
 $scopeUrl = if ($Repo) { "https://$GhHost/$Org/$Repo" } else { "https://$GhHost/$Org" }
 $scopeName = if ($Repo) { "$Org/$Repo" } else { $Org }
@@ -104,21 +105,24 @@ if ($Repo) {
     Ok 'you are admin of the repository'
 } else {
 Step "runner groups of $Org"
-$groups = & gh api "orgs/$Org/actions/runner-groups" --jq '.runner_groups[] | "\(.id)|\(.name)|\(.visibility)|\(.allows_public_repositories)"' 2>&1
-if ($LASTEXITCODE -ne 0) { Fail "cannot read runner groups of $Org (you need to be an organization admin): $groups" }
-$default = $groups | Where-Object { $_ -match '\|Default\|' } | Select-Object -First 1
-if (-not $default) { Fail "no Default runner group in ${Org}: $groups" }
-$id, $name, $visibility, $public = $default -split '\|'
-Write-Host "   Default group: visibility=$visibility, public repositories=$public"
-if ($visibility -ne 'all' -or $public -ne 'true') {
-    if ($FixGroup) {
-        & gh api -X PATCH "orgs/$Org/actions/runner-groups/$id" -f visibility=all -F allows_public_repositories=true | Out-Null
-        Ok 'Default group now serves all repositories, public ones included'
-    } else {
-        Write-Host '   WARN: the new app repository may not see this runner; run again with -FixGroup, or set it in' -ForegroundColor Yellow
-        Write-Host "         https://$GhHost/organizations/$Org/settings/actions/runner-groups" -ForegroundColor Yellow
-    }
-} else { Ok 'Default group serves all repositories' }
+# plain JSON and ConvertFrom-Json, not a jq filter with double quotes: Windows PowerShell 5.1 drops them from arguments
+$resp = & gh api "orgs/$Org/actions/runner-groups" 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $resp) { Fail "cannot read the runner groups of ${Org}: organization admin and the gh scope admin:org needed (gh auth refresh --hostname $GhHost --scopes admin:org), or use -Repo <repository>" }
+$default = @(($resp | ConvertFrom-Json).runner_groups | Where-Object { $_.name -eq 'Default' })[0]
+if (-not $default) { Fail "no Default runner group in $Org" }
+$groupsUrl = "https://$GhHost/organizations/$Org/settings/actions/runner-groups"
+Write-Host "   Default group: visibility=$($default.visibility), public repositories=$($default.allows_public_repositories)"
+if ($default.visibility -eq 'all') { Ok 'Default group serves all repositories' }
+elseif ($FixGroup) {
+    # repository access only: -FixGroup never opens the group to public repositories (the API wants the name in every update)
+    & gh api -X PATCH "orgs/$Org/actions/runner-groups/$($default.id)" -f name=Default -f visibility=all | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "could not change the Default group: set its repository access to all repositories at $groupsUrl" }
+    Ok 'Default group now serves all repositories (access for public repositories unchanged)'
+} else {
+    Write-Host '   WARN: the new app repository may not see this runner; run again with -FixGroup, or set it in' -ForegroundColor Yellow
+    Write-Host "         $groupsUrl" -ForegroundColor Yellow
+}
+if ($default.allows_public_repositories) { Write-Host "   WARN: the Default group allows public repositories, so their workflows (pull requests from forks included) could run on this machine; switch it off at $groupsUrl" -ForegroundColor Yellow }
 }
 
 # ---------------------------------------------------------------------------------------------------- install
@@ -137,10 +141,13 @@ if ((Invoke-Wsl @('env', "RUNNER_DIR=$runnerDir", 'bash', $helper, 'download')) 
 if ((Invoke-Wsl @('bash', $helper, 'root-deps', $runnerDir) -User root) -ne 0) { Fail 'runner dependencies failed' }
 
 Step "registration as '$RunnerName' with labels '$Labels'"
+# A runner that GitHub no longer lists (removed there, or by GitHub after 14 days offline) keeps its local registration, and the helper would skip it; only a successful, empty answer counts as not listed
+$listed = & gh api "$scope/actions/runners?per_page=100" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .id' 2>$null
+if ($LASTEXITCODE -eq 0 -and -not $listed -and (Invoke-Wsl @('bash', $helper, 'root-forget', $runnerDir, $scopeUrl, $RunnerName) -User root) -ne 0) { Fail "the old registration in $runnerDir was not removed (see above)" }
 $token = & gh api -X POST "$scope/actions/runners/registration-token" --jq .token 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $token) {
-    if ($Repo) { Fail "no registration token for ${scopeName}: repository admin needed, or the enterprise forbids repository-level runners" }
-    Fail "no registration token for ${Org}: organization admin needed (or use -Repo <repository>)"
+    if ($Repo) { Fail "no registration token for ${scopeName}: an organization or enterprise policy may forbid repository-level runners (ask an organization admin to allow them for this repository, or to register an organization runner)" }
+    Fail "no registration token for ${Org}: organization admin and the gh scope admin:org needed (gh auth refresh --hostname $GhHost --scopes admin:org), or use -Repo <repository>"
 }
 $rc = Invoke-Wsl @('env', "RUNNER_DIR=$runnerDir", 'bash', $helper, 'config', $scopeUrl, $RunnerName, $Labels) -InputText $token
 $token = $null
@@ -207,7 +214,7 @@ jobs:
 & git -C $tmp add -A
 & git -C $tmp -c user.name=runner-check -c user.email=runner-check@localhost commit -q -m "runner check $(Get-Date -Format s)"
 & git -C $tmp push -q origin HEAD:main
-if ($LASTEXITCODE -ne 0) { Fail 'push of the test workflow failed' }
+if ($LASTEXITCODE -ne 0) { Fail "push of the test workflow failed; the gh token needs the scope workflow: gh auth refresh --hostname $GhHost --scopes workflow" }
 $sha = (& git -C $tmp rev-parse HEAD).Trim()
 Remove-Item -Recurse -Force $tmp
 
