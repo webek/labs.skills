@@ -1157,6 +1157,34 @@ class SyncAdaptersTests(ToolTestCase):
             self.assertNotIn("Agent", tools, agent.name)
             self.assertNotIn("Task", tools, agent.name)
 
+    def test_copilot_powershell_hook_passes_non_ascii_text_to_the_guard_unchanged(self) -> None:
+        """Under a legacy console code page (852 on Polish Windows) the guard gets the payload exactly as Copilot sent
+        it, in UTF-8, through both PowerShells. The code page is set in a hidden console of the test's own
+        (CREATE_NO_WINDOW), so the console the tests run in keeps its code page."""
+        shells = [s for s in (shutil.which("pwsh"), shutil.which("powershell")) if s]
+        if os.name != "nt" or not shells:
+            self.skipTest("needs Windows with PowerShell (pwsh, powershell)")
+        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        copilot = json.loads((self.root / ".github" / "hooks" / "sdlc.json").read_text(encoding="utf-8"))
+        hook = copilot["hooks"]["PreToolUse"][0]
+        env = {**os.environ, **hook["env"]}
+        received = self.root / "received.bin"
+        self.write("sdlc/tools/guard_command.py",  # this copy's guard only records what it gets
+                   "import pathlib, sys\n"
+                   f"pathlib.Path({str(received)!r}).write_bytes(sys.stdin.buffer.read())\n")
+        args = {"path": "C:\\za\u017c\u00f3\u0142\u0107\\plik.txt", "new_str": "g\u0119\u015bl\u0105 ja\u017a\u0144"}
+        payload = json.dumps({"toolName": "edit", "toolArgs": json.dumps(args, ensure_ascii=False)}, ensure_ascii=False)
+        for shell in shells:
+            received.unlink(missing_ok=True)
+            p = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                                "chcp 852 >$null; " + hook["powershell"]],
+                               input=payload.encode("utf-8"), cwd=self.root, env=env, capture_output=True,
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
+            self.assertEqual(p.returncode, 0, f"{shell}: {p.stderr!r}")
+            got = json.loads(json.loads(received.read_bytes().decode("utf-8"))["toolArgs"])
+            self.assertEqual(got, args, shell)
+
 
 class GithubSetupTests(ToolTestCase):
     def test_plan_follows_profile(self) -> None:
