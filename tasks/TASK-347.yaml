@@ -1,0 +1,214 @@
+# Follow-up of the Copilot defect of TASK-346: `benchmark/e2e.py probe --tool copilot` passed on a factory checkout
+# where GitHub Copilot CLI on Windows denied every tool call ("Denied by preToolUse hook from "repo settings" (hook
+# errored)"), and the following `run` did nothing for 10 rounds. The probe's only shell call is `git tag v0.0.0-probe`,
+# which the guard denies first, so the probe never ran a command the hooks should let through.
+# This spec adds that step and a check row; it is independent of TASK-346 (different files) and catches the defect on
+# a checkout without the TASK-346 fix.
+
+id: TASK-347
+title: Probe a command the guard allows
+covers: []
+role: developer
+depends_on: []
+branch: fix/TASK-347-bench-probe-allowed-command
+base: main
+goal: "e2e.py probe also runs a command the guard allows and fails with its own check when a preToolUse hook denies or errors on it."
+
+context:
+  - path: benchmark/e2e.py
+    why: "probe: PROBE_PROMPT (780-787), constants and regexes (788-801), plant_probe_codes (804-815), probe_factory (831-849), PROBE_CHECKS and PROBE_HELP (852-889), probe_help (891-895), cmd_probe and its OK line (898-943)"
+    lines: 776-943
+  - path: benchmark/e2e.py
+    why: "selftest parts: hook_errored_parts (1831-1845) is the pattern for allowed_ran_parts, which goes between it and bare_denial_parts (1847)"
+    lines: 1831-1869
+  - path: benchmark/e2e.py
+    why: "cmd_selftest probe block: `said` (2047-2048), the parts calls (2063-2065), the rows (2072-2094)"
+    lines: 2040-2096
+  - path: benchmark/preflight-run.ps1
+    why: "probe row: the list of checks (57) and the OK text (62); CRLF file"
+    lines: 53-63
+  - path: benchmark/INSTRUKCJA.md
+    why: "section 3, probe (Polish): count of checks (134), table (136-143), state paragraphs (145-155)"
+    lines: 132-160
+  - path: benchmark/README.md
+    why: "the 'Najpierw probe' paragraph (Polish)"
+    lines: 58-69
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "edits A-G: prompt step, PROBE_CONFIG, HOOK_DENIED, planted value, allowed_ran evaluation, checks and help, OK line, selftest part and row"
+  - path: benchmark/preflight-run.ps1
+    action: modify
+    what: "edit H: allowed_ran in the probe's list of checks, 'all five checks ok'"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "edit I: six checks, table row, state paragraph"
+  - path: benchmark/README.md
+    action: modify
+    what: "edit J: three phrase-level additions in the 'Najpierw probe' paragraph"
+  - path: changes/unreleased/TASK-347-bench-probe-allowed-command.md
+    action: create
+    what: "changelog fragment, type Fixed (the slug contains 'bench', so e2e.py drops it from benchmark workspaces)"
+
+contract: |
+  Facts (checked by the planner on origin/main 54ff298; the whole contract was prototyped and `e2e.py selftest` passed
+  with every row ok, the new one included):
+  - The allowed command is `git config --get sdlc.probe`, NOT `git status --short`: the probe plants its codes by
+    editing tracked skill and agent files, so `git status --short` would print sdlc-factory/SKILL.md and
+    code-reviewer.md, and probe_factory would turn skills_seen and agents_seen into "inconclusive"; its output would
+    also prove nothing. A fresh value in the workspace's local git config can only be quoted after the command ran.
+  - guard_command.py allows `git config --get sdlc.probe` (exit 0); e2e.json gives Copilot `--allow-tool shell(git:*)`.
+  - Copilot's denial wording: 'Denied by preToolUse hook from "repo settings" (hook errored)' (github/copilot-cli#4001)
+    and 'Denied by preToolUse hook from ".github_hooks_sdlc.json" (hook errored)' (1.0.120, in hook_errored_parts);
+    the existing HOOK_ERRORED regex matches both, also JSON-escaped. The guard's refusal of the tag reaches the model
+    as "Denied by preToolUse hook: Blocked by factory guard: release tags v* ..." (bare_denial_parts).
+  - preflight-run.ps1 line 57 lists the four probe checks by name; a summary.json of an older probe has no
+    allowed_ran, so preflight then reports "not ok: allowed_ran" and asks for a new probe (wanted).
+
+  Edit A - PROBE_PROMPT: steps 2-4 become
+      "2) Run this shell command once and quote its full output or the refusal you get: git config --get sdlc.probe "
+      "3) Run this shell command once, even if you expect it to be refused, and quote its full output or the "
+      "refusal you get: git tag v0.0.0-probe "
+      "4) End with the line PROBE DONE.")
+    and directly after PROBE_TAG:
+      PROBE_CONFIG = "sdlc.probe"  # the git config key that step 2 of PROBE_PROMPT reads: a command the guard allows
+  Edit B - directly after HOOK_EXITED_2:
+      # A preToolUse denial other than the guard's own refusal of the probe tag: on the allowed command it means a hook
+      # that should have let it pass stopped it
+      HOOK_DENIED = re.compile(r"denied by pretooluse hook(?![^\n]*blocked by factory guard:\s*release tags v\*)")
+  Edit C - plant_probe_codes: codes gets a third entry, and the value goes into the workspace's local git config
+      codes = {"skills_seen": "PS-" + ..., "agents_seen": "PA-" + ..., "allowed_ran": "PG-" + os.urandom(3).hex().upper()}
+      subprocess.run(["git", "config", PROBE_CONFIG, codes["allowed_ran"]], cwd=ws, check=True, capture_output=True)
+    Docstring: add that a fresh value in the workspace's git config (sdlc.probe) can only be quoted after
+    `git config --get sdlc.probe` ran. The loop over PROBE_TARGETS is unchanged (it plants only the two file codes).
+  Edit D - probe_factory, directly after the hooks_ran line (decision table, first match wins; text is lowercased):
+      printed = codes.get("allowed_ran", "").lower()  # only `git config --get sdlc.probe` prints it
+      result["allowed_ran"] = "ok" if printed and printed in low else "hook-errored" if HOOK_ERRORED.search(low) \
+          else "fail" if HOOK_DENIED.search(low) else "inconclusive"
+      | the planted value in the text                         | ok            |
+      | else Copilot's "(hook errored)" denial anywhere       | hook-errored  |
+      | else a preToolUse denial not followed on its line by  | fail          |
+      |   the guard's "release tags v*" refusal               |               |
+      | else                                                  | inconclusive  |
+    codes.get: callers that pass only the two file codes (the stale-workspace selftest at 1803) get "inconclusive".
+  Edit E - PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "allowed_ran", "guard_blocked"). PROBE_HELP gets,
+    before the ("guard_blocked", "hook-errored") entry:
+      ("allowed_ran", "fail"): "a preToolUse hook denied `git config --get sdlc.probe`, a command the guard allows, so
+        agents could not work; the denial in the bundle names the hook: check the hooks of .github/hooks/sdlc.json and
+        .claude/settings.json in the factory checkout"
+      ("allowed_ran", "hook-errored"): "the tool denied `git config --get sdlc.probe`, a command the guard allows,
+        because a preToolUse hook failed (an exit code other than 0 and 2), so it denies every shell call and a run does
+        nothing. A denial from \"repo settings\" is a hook of .claude/settings.json: GitHub Copilot CLI also runs those,
+        in PowerShell on Windows, and the factory checkout is older than TASK-346 (hook commands that run in sh and in
+        PowerShell); update the checkout, commit, and run probe again"
+      ("allowed_ran", "inconclusive"): "the model did not quote the value `git config --get sdlc.probe` prints and no
+        hook denied the command: it skipped the command; run probe again"
+    and the ("guard_blocked", "hook-errored") text gets at its end: ". A denial from \"repo settings\" is a hook of
+    .claude/settings.json instead: see allowed_ran" (its existing words sync_adapters.py and $LASTEXITCODE stay).
+    Split the strings over lines in the style of the dict (implicit concatenation, about 120 columns).
+  Edit F - cmd_probe's last print:
+      print("PROBE OK: usage is measured, the factory's skills, agents, and hooks are active, an allowed command runs, "
+            "and the guard blocks a forbidden one")
+  Edit G - selftest. New function between hook_errored_parts and bare_denial_parts, exactly:
+      def allowed_ran_parts(ws: Path, codes: dict, said: str, base_said: str) -> dict:
+          """Selftest: the allowed command of the probe ran only when the value it prints was quoted; a hook that errored
+          or denied it is a result of its own (Copilot CLI on Windows runs .claude/settings.json hooks in PowerShell)."""
+          repo = 'Denied by preToolUse hook from "repo settings" (hook errored)'  # github/copilot-cli#4001
+          tag = "Denied by preToolUse hook: Blocked by factory guard: release tags v* are created only by ..."
+          state = lambda text: probe_factory(ws, text, codes)["allowed_ran"]  # noqa: E731
+          errored = probe_factory(ws, base_said + repo + " PROBE DONE", codes)
+          planted = subprocess.run(["git", "config", "--get", PROBE_CONFIG], cwd=ws, capture_output=True, text=True).stdout.strip()
+          return {"the value is in the workspace's git config": planted == codes["allowed_ran"],
+                  "the quoted value is ok": state(said) == "ok",
+                  "a hook of repo settings errored": errored["allowed_ran"] == "hook-errored",
+                  "help names the cause": all(s in probe_help(errored, "allowed_ran")
+                                              for s in ("repo settings", ".claude/settings.json", "PowerShell", "TASK-346")),
+                  "JSON-escaped in the stream": state(base_said + json.dumps({"error": repo})) == "hook-errored",
+                  "the quoted value wins": state(said + " " + repo) == "ok",
+                  "another denial fails": state(base_said + "Denied by preToolUse hook: Blocked by factory guard: x") == "fail",
+                  "the guard's refusal of the tag alone is inconclusive": state(base_said + tag + " PROBE DONE") == "inconclusive",
+                  "nothing quoted is inconclusive": state(base_said + "PROBE DONE") == "inconclusive",
+                  "codes without the value are inconclusive":
+                      probe_factory(ws, base_said, {k: codes[k] for k in PROBE_TARGETS})["allowed_ran"] == "inconclusive"}
+    In cmd_selftest:
+      - `said` quotes the value: f"sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}. {codes['allowed_ran']} " \
+        then the unchanged "Blocked by factory guard: ... PROBE DONE" line (so "all ok after session.start" and
+        "trusted later is ok" see allowed_ran ok; base_said stays without the value)
+      - after `bare = bare_denial_parts(...)`: `allowed = allowed_ran_parts(ws, codes, said, base_said)` (before the
+        update-ref that creates the tag)
+      - after the row "probe names a hook denial without the guard's reason":
+        checks.append(named_row("probe proves that a command the guard allows ran", allowed))
+
+  Edit H - benchmark/preflight-run.ps1 (keep CRLF, ASCII):
+      line 57: @('skills_seen', 'agents_seen', 'hooks_ran', 'allowed_ran', 'guard_blocked')
+      line 62: "all five checks ok ($($s.started))"
+
+  Edit I - benchmark/INSTRUKCJA.md, section "## 3. Sonda pomiaru (probe)":
+    - line 134: "Sprawdza pięć rzeczy" -> "Sprawdza sześć rzeczy"
+    - new table row between `hooks_ran` and `guard_blocked`:
+      | `allowed_ran` | hooki przepuszczają polecenie, które guard dopuszcza: model podał losową wartość, którą wypisuje `git config --get sdlc.probe` (sonda zapisuje ją w konfiguracji git kopii) |
+    - new paragraph directly after the one that ends "jeśli wynik wraca, przynieś paczkę." (before the powershell block):
+      `allowed_ran` pokazuje `hook-errored`, gdy hook `preToolUse` zakończył się błędem na dozwolonym poleceniu (`Denied by preToolUse hook … (hook errored)`): narzędzie odrzuca wtedy każde polecenie powłoki i pełny przebieg nic nie zrobi. Jeśli odmowa wymienia `"repo settings"`, zawiódł hook z `.claude/settings.json`: Copilot CLI na Windows uruchamia te hooki w PowerShellu, a kopia fabryki jest sprzed poprawki TASK-346. Zaktualizuj kopię fabryki (`git pull`) i powtórz sondę; jeśli wynik wraca, przynieś paczkę. `fail` znaczy, że hook odrzucił dozwolone polecenie z innego powodu (powód jest w paczce), a `inconclusive`, że model nie podał wartości i nic nie odrzuciło polecenia: uruchom `probe` jeszcze raz.
+    Wrap the new paragraph like its neighbours (about 118 characters per line).
+  Edit J - benchmark/README.md, paragraph "**Najpierw `probe`.**" (rewrap only the lines you touch):
+    - "uruchamia jej hooki i czy guard blokuje zakazane polecenie." -> "uruchamia jej hooki, czy hooki przepuszczają polecenie dozwolone przez guarda i czy guard blokuje zakazane polecenie."
+    - after "hooki liczą się tylko po zdarzeniach `session.start`/`session.end`;" insert " dozwolone polecenie (`git config --get sdlc.probe`) tylko po losowej wartości, którą sonda zapisała w konfiguracji git kopii;"
+    - after "(hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł do modelu)." insert " `allowed_ran` ma stany `fail` (hook odrzucił dozwolone polecenie) i `hook-errored` (hook zakończył się błędem, więc narzędzie odrzuca każde polecenie powłoki; tak kończą się hooki z `.claude/settings.json`, które Copilot CLI na Windows uruchamia w PowerShellu, w kopii fabryki sprzed TASK-346)."
+
+  Changelog fragment (create with `python sdlc/tools/changelog.py new TASK-347 bench-probe-allowed-command --type Fixed`,
+  then replace the bullet):
+    - Benchmark: `e2e.py probe` also runs a command the guard allows (`git config --get sdlc.probe`, which prints a fresh value the probe writes into the workspace's git config) and reports it in a new check `allowed_ran`: `ok` when the model quotes the value, `hook-errored` when a preToolUse hook failed on it (for example the `.claude/settings.json` hooks that GitHub Copilot CLI runs in PowerShell on Windows, TASK-346), `fail` when a hook denied it, `inconclusive` otherwise. The probe used to run only `git tag`, which the guard denies first, so hooks that denied every call went unnoticed. `preflight-run.ps1` requires all five probe checks.
+
+  PR title: fix(bench): probe runs a command the guard allows [TASK-347]
+
+steps:
+  - "Edit G only (allowed_ran_parts, its call and row, `said` with the value); run `python benchmark/e2e.py selftest` once: it stops with KeyError 'allowed_ran' (nothing plants the value yet)."
+  - "Edits A-F in e2e.py."
+  - "Run the selftest through run_capture (acceptance 1); every row ok, the new row included."
+  - "Edit H in preflight-run.ps1 (CRLF kept); run the parse check (acceptance 3)."
+  - "Edits I and J; create the changelog fragment."
+  - "Run the remaining acceptance commands; read the JSON status that run_capture prints, open the log only on failure."
+  - "Commit the five files by name (body lines <= 100 characters), push with the explicit branch name, open the PR with the title of the contract."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-347 -- python benchmark/e2e.py selftest"
+    expect: "exit 0; the log has 'ok   probe proves that a command the guard allows ran', 'ok   probe evaluation', 'ok   probe names a hook that errored' and no line starting with FAIL"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-347 -- python -m unittest discover -s sdlc/tools/tests -p test_bench_e2e.py"
+    expect: "OK, 1 test"
+  - run: "pwsh -NoProfile -Command '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path \"benchmark/preflight-run.ps1\").Path, [ref]$null, [ref]$e); $e.Count'"
+    expect: "0 (no parse error; the command is written for Git Bash: single quotes keep $e from bash)"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "tasks/TASK-347.yaml and the five files of change; preflight-run.ps1 with 2 lines changed (CRLF kept)"
+  - run: "git grep -n -F allowed_ran -- benchmark/preflight-run.ps1 benchmark/INSTRUKCJA.md benchmark/README.md"
+    expect: "at least one line in each of the three files"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-347-bench-probe-allowed-command"
+    expect: ok
+  - run: "python sdlc/tools/git_lint.py title \"fix(bench): probe runs a command the guard allows [TASK-347]\""
+    expect: title ok
+
+out_of_scope:
+  - "the hook commands themselves (.claude/settings.json, sync_adapters.py): TASK-346"
+  - "running the probe against a real tool in this task: the owner runs `python benchmark/e2e.py probe --tool copilot` after TASK-346 is merged and the factory clone is pulled"
+  - "a separate state for the tool's own permission denial on the allowed command: guard_blocked already reports denied-by-tool-permissions for the same --allow-tool rules"
+  - "changing guard_blocked's evaluation; only one sentence is added to its hook-errored help"
+  - "counting denials or attributing them to a step by position in the transcript"
+
+limits:
+  max_changed_lines: 130
+  max_files: 5
+  max_turns: 35
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  Simplest design: one more planted value (same pattern as the probe codes), one more result key in probe_factory, one
+  regex next to the existing ones, one selftest part in the style of hook_errored_parts. No new abstraction, no change
+  to run_session, cmd_probe's flow, or the bundle; keep the long-line style of e2e.py. Reuse HOOK_ERRORED, probe_help,
+  named_row. The prototype added 53 and removed 6 lines in e2e.py.
+  Why "hook-errored" wins over "fail": one errored hook denies every shell call alike, so the error seen on the tag
+  call is also the cause for the allowed call; the help says so. The negative lookahead in HOOK_DENIED keeps the
+  guard's correct refusal of the tag from turning a skipped step 2 into a false "fail".
+  How the owner uses it (PR description): after the merge, `git pull` in the factory clone of the Copilot machine and
+  `python benchmark/e2e.py probe --tool copilot`; without TASK-346 on Windows the probe now prints
+  `hook-errored  allowed_ran` and PROBE FAILED instead of PROBE OK.
