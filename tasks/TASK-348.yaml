@@ -1,0 +1,11 @@
+# Reserved by the task planner; the full spec follows in the next commit on this branch.
+id: TASK-348
+title: Guard the harness hook settings and read commands, not message text
+role: developer
+tier: deep
+branch: fix/TASK-348-guard-config-and-text
+base: main
+goal: "The guard refuses writes to every harness hook and permission file and stops refusing text that only names a guarded command."
+acceptance:
+  - check: "full spec follows"
+review: deep
