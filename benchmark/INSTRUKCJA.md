@@ -15,8 +15,8 @@ nie kopiujesz ręcznie do repozytorium aplikacji: robi to `run`.
 
 Kolejność kroków na maszynie A, gdy checki biegną na własnym runnerze (krok 2a). Szczegóły każdego kroku są niżej.
 
-1. W klonie fabryki: `git pull`, potem `python benchmark/e2e.py check --tool copilot` (ostatnia linia `READY`) i `python benchmark/e2e.py probe --tool copilot` (`PROBE OK`). Sondę powtarzasz po każdym `git pull`, który zmienił fabrykę.
-2. Host, uprawnienia i nazwa organizacji (krok 0, „Z terminala”): `$env:GH_HOST`, `gh auth refresh -s workflow`, `$org`.
+1. W klonie fabryki: `git pull`, potem `python benchmark/e2e.py check --tool copilot` (ostatnia linia `READY`) i `python benchmark/e2e.py probe --tool copilot` (`PROBE OK`). Sondę powtarzasz po każdym `git pull`, który przesunął `HEAD` (kontrola z punktu 7 wymaga sondy nowszej niż commit `HEAD`).
+2. Host, uprawnienia i nazwa organizacji (krok 0, „Z terminala”): `$env:GH_HOST`, `gh auth refresh --hostname $env:GH_HOST --scopes workflow`, `$org`.
 3. Dwa nowe, puste, prywatne repozytoria: aplikacji (np. `teamboard-copilot`) i `runner-check`.
 4. Docker Desktop: Settings > Resources > WSL integration włączone dla dystrybucji Ubuntu; Docker startuje przy logowaniu.
 5. Runnery (krok 2a): najpierw `runner-check` z zadaniem próbnym, potem repozytorium aplikacji. Gdy zadanie próbne trafi na runner GitHuba zamiast Twojego, zatrzymaj się: administrator organizacji musi wyłączyć runnery GitHuba.
@@ -28,7 +28,7 @@ Po restarcie komputera: `.\sdlc\actions-runner\setup-runner.ps1 -Org $org -KeepA
 
 ## 0. Raz, przed startem (na GitHubie)
 
-Repozytorium, z którego uruchamiasz benchmark (Twój klon fabryki, np. `psf.benchmark.copilot`), nie jest repozytorium
+Repozytorium, z którego uruchamiasz benchmark (Twój klon fabryki, `<org>/<klon-fabryki>`), nie jest repozytorium
 aplikacji. Aplikacja trafia do osobnego, nowego repozytorium.
 
 Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot` i
@@ -52,7 +52,7 @@ W katalogu klonu fabryki (jego `origin` leży w tej samej organizacji):
 
 ```powershell
 $env:GH_HOST = '<firma>.ghe.com'      # tylko dla hosta firmowego; najlepiej też w profilu PowerShell ($PROFILE)
-gh auth refresh -s workflow           # zakres workflow: zadanie próbne runnera wypycha plik workflowu
+gh auth refresh --hostname $env:GH_HOST --scopes workflow   # zakres workflow: zadanie próbne runnera wypycha plik workflowu
 $org = gh repo view --json owner --jq .owner.login
 $org
 gh repo create "$org/teamboard-copilot" --private
