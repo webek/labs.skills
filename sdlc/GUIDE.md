@@ -210,7 +210,7 @@ gh repo create <org>/runner-check --private                                     
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly                              # po restarcie komputera albo wylogowaniu
 ```
 
-Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
+Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<org>-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
 
 ## 8. Praca z agentem na co dzień
 

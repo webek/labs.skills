@@ -4,6 +4,8 @@
 # This task takes the runner part out as a script of its own, sdlc/actions-runner/check-runner.ps1, and adds the
 # instructions for people (sdlc/GUIDE.md, sdlc/REFERENCE.md, both Polish). TASK-339 keeps the benchmark part and
 # calls this script. It copies tested code; it does not redesign.
+# Amended with the review of TASK-337 (PR #50, spec commit 075e2af): the set-up script changed what -FixGroup does
+# and where the runner folders are, so one row of check-runner.ps1 and three Polish sentences follow. See "Rework".
 # Until TASK-337 is merged, `spec.py validate` reports one error for this spec: sdlc/standards/self-hosted-runner.md
 # does not exist yet (TASK-337 creates it). That is the dependency, not a defect of the spec.
 
@@ -58,6 +60,25 @@ change:
     what: "changelog fragment, type Added, one bullet"
 
 contract: |
+  Rework after the review of TASK-337 (what the next session does; everything else below is the complete result)
+    The branch feature/TASK-338-runner-check exists (c1b65f8, PR #51) and is stacked on TASK-337's branch. That
+    branch gets two more commits: the amended spec (075e2af) and the rework commit
+    `fix(ci): runner set-up review findings [TASK-337]`. When `git log origin/feature/TASK-337-self-hosted-runner`
+    does not show that rework commit yet: stop and report blocked.
+    1. `git fetch origin`, switch to feature/TASK-338-runner-check, then
+       `git merge origin/feature/TASK-337-self-hosted-runner` (a merge commit; never rebase, amend, or force-push).
+       The planner's trial merge was clean. If sdlc/standards/self-hosted-runner.md conflicts all the same: take
+       TASK-337's text everywhere and keep this task's section `## Check the runner` unchanged, directly above
+       `## Every new factory project`.
+    2. ONE commit `fix(ci): runner check follows the set-up review [TASK-338]` with exactly three files:
+         sdlc/actions-runner/check-runner.ps1   the third replacement of Part D (line 70 of the committed file)
+         sdlc/GUIDE.md                          7.4: `~/actions-runner-<repozytorium>` becomes
+                                                `~/actions-runner-<org>-<repozytorium>`
+         sdlc/REFERENCE.md                      chapter 15: the two setup-runner.ps1 rows as in this contract
+                                                (the folder names and the -FixGroup sentence)
+       The standard, AGENTS.md, and the fragment stay as they are.
+    3. Push (normal push) and add one PR comment that names the three changes and the new blob id.
+
   Source
     <SRC> = the folder .sdlc/runner-setup of the MAIN checkout: the first path that `git worktree list` prints, plus
             /.sdlc/runner-setup (on the owner's machine C:/work/repository/labs.skills/.sdlc/runner-setup). Untracked,
@@ -103,7 +124,7 @@ contract: |
         & gh auth status --hostname $GhHost *> $null
         $ghOk = $LASTEXITCODE -eq 0
     Part D, 68 lines: source lines 105-172, each with its first four spaces removed (line 150 is empty and stays
-    empty; deeper indentation stays as it is, also where the source is uneven), then two replacements of text inside
+    empty; deeper indentation stays as it is, also where the source is uneven), then three replacements of text inside
     a line:
         in the line that starts `if (-not $ghOk) { Row FAIL 'runner registered'`:
             'not checked: gh is not signed in'
@@ -113,13 +134,18 @@ contract: |
             'not reachable: app CI with containers or services: would fail (Docker Desktop > WSL integration)'
         becomes
             'not reachable: app CI with containers or services would fail (Docker Desktop > Settings > Resources > WSL integration)'
+        in the line that starts `if ($vis -eq 'public') { Row FAIL 'runner group and public repo'` (TASK-337 review, B1:
+        -FixGroup no longer opens a runner group to public repositories, and the standard forbids them):
+            "$full is public but the group refuses public repositories: -FixGroup"
+        becomes
+            "$full is public and the group refuses public repositories: a self-hosted runner must not serve a public repository (standard, Security)"
     Part E, 5 lines, literal, all starting in column 1 (the first line is empty):
 
         Write-Host ''
         if ($script:fails) { Write-Host "RUNNER NOT READY: $($script:fails) failed, $($script:warns) warnings" -ForegroundColor Red; exit 1 }
         Write-Host "RUNNER READY: 0 failed, $($script:warns) warnings" -ForegroundColor Green
         exit 0
-    Blob id after git add: 98ee2024252042b84536390fdf6a416498341e63
+    Blob id after git add: 829013f8213197b5608dca3a2bf62879db6a2ad5
     This id is the planner's prototype, which parses without errors in pwsh 7 and Windows PowerShell 5.1. When your
     id differs, compare the parts with the text above character by character; do not change anything else.
 
@@ -165,7 +191,7 @@ contract: |
     .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly                              # po restarcie komputera albo wylogowaniu
     ~~~
 
-    Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
+    Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runner-<org>-<repozytorium>` i usługa systemd w WSL), wszystkie na tym samym komputerze. Wymagania (WSL2 ze zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa (tylko repozytoria prywatne): [standards/self-hosted-runner.md](standards/self-hosted-runner.md).
 
     b) one new table row in chapter 20, directly above the row that starts `| CI: `adapters out of date` |`:
     | Checki PR nie startują albo czekają w kolejce | limit GitHub Actions organizacji albo runnery GitHuba wyłączone: zarejestruj własny runner (rozdział 7.4); gdy już jest: `.\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repozytorium>`, a po restarcie komputera `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly` |
@@ -180,8 +206,8 @@ contract: |
 
     | Komenda | Kto | Co robi |
     |---|---|---|
-    | `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
-    | `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner`). `-FixGroup` otwiera grupę Default na wszystkie repozytoria. |
+    | `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<org>-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
+    | `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner-<org>`). `-FixGroup` ustawia w grupie Default dostęp dla wszystkich repozytoriów; dostępu dla repozytoriów publicznych nie zmienia. |
     | `setup-runner.ps1 -Org <org> -KeepAliveOnly` | **tylko C** | Po restarcie lub wylogowaniu wznawia ukryty proces `wsl.exe -d <dystrybucja> --exec sleep infinity`, bez którego WSL zatrzymuje usługę runnera. |
     | `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, etykieta, grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
     | `setup-runner-wsl.sh` | — | Pomocnik, który `setup-runner.ps1` uruchamia wewnątrz WSL; nie uruchamia się go ręcznie. |
@@ -231,7 +257,7 @@ steps:
 
 acceptance:
   - run: "git ls-files -s sdlc/actions-runner/check-runner.ps1"
-    expect: "blob 98ee2024252042b84536390fdf6a416498341e63"
+    expect: "blob 829013f8213197b5608dca3a2bf62879db6a2ad5"
   - run: "pwsh -NoProfile -Command <PARSE>"
     expect: "prints check-runner.ps1 0 and setup-runner.ps1 0, exit 0 (no parse error in PowerShell 7)"
   - run: "powershell -NoProfile -Command <PARSE>"

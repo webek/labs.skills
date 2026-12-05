@@ -67,7 +67,7 @@ else {
     }
     if ($g -and $g.visibility -ne 'private' -and -not $g.allows_public_repositories) {
         $vis = (& gh api "repos/$full" --jq '.visibility' 2>$null | Out-String).Trim()
-        if ($vis -eq 'public') { Row FAIL 'runner group and public repo' "$full is public but the group refuses public repositories: -FixGroup" }
+        if ($vis -eq 'public') { Row FAIL 'runner group and public repo' "$full is public and the group refuses public repositories: a self-hosted runner must not serve a public repository (standard, Security)" }
     }
 }
 $keep = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -match 'sleep infinity' -and $_.CommandLine -match [regex]::Escape("-d $Distro") }

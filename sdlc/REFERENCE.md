@@ -321,8 +321,8 @@ Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykiet
 
 | Komenda | Kto | Co robi |
 |---|---|---|
-| `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
-| `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner`). `-FixGroup` otwiera grupę Default na wszystkie repozytoria. |
+| `setup-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check]` | **tylko C** (admin repozytorium) | Instaluje runner w WSL (`~/actions-runner-<org>-<repo>`, własna usługa systemd), rejestruje go dla repozytorium z etykietą `ubuntu-latest` i uruchamia podtrzymanie WSL. Z `-TestRepo` wypycha do tego repozytorium `runner-check.yml` i sprawdza, że zadanie wykonał ten runner. Ponowne uruchomienie pomija zrobione kroki. |
+| `setup-runner.ps1 -Org <org> [-FixGroup] [-TestRepo runner-check]` | **tylko C** (admin organizacji) | To samo dla całej organizacji (`~/actions-runner-<org>`). `-FixGroup` ustawia w grupie Default dostęp dla wszystkich repozytoriów; dostępu dla repozytoriów publicznych nie zmienia. |
 | `setup-runner.ps1 -Org <org> -KeepAliveOnly` | **tylko C** | Po restarcie lub wylogowaniu wznawia ukryty proces `wsl.exe -d <dystrybucja> --exec sleep infinity`, bez którego WSL zatrzymuje usługę runnera. |
 | `check-runner.ps1 -Org <org> -Repo <repo> [-TestRepo runner-check] [-SkipRunnerTest]` | C; A tylko z `-SkipRunnerTest` | Tylko odczyt: rejestracja, stan online, etykieta, grupa runnerów, podtrzymanie WSL, usługa, Docker w WSL i zadanie próbne w `-TestRepo`. Kończy `RUNNER READY` (`0`) albo `RUNNER NOT READY` (`1`). |
 | `setup-runner-wsl.sh` | — | Pomocnik, który `setup-runner.ps1` uruchamia wewnątrz WSL; nie uruchamia się go ręcznie. |
