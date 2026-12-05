@@ -13,3 +13,14 @@ Pop-Location
 $f = 'benchmark\runs\v1\copilot\rep-1\sessions\010.stdout.txt'
 Select-String -Path $f -Pattern '(hook errored|timed out|denied by[^"]{0,200}|Hook [^"]{0,200})' -AllMatches | ForEach-Object { $_.Matches.Value } | Group-Object | Select-Object Count, Name | Format-Table -AutoSize -Wrap
 Get-Content $f | Where-Object { $_ -like '*"tool.execution_start"*' } | ForEach-Object { $e = $_ | ConvertFrom-Json; "{0}  {1}" -f $e.timestamp, (($e.data.toolName) + ' ' + (($e.data.arguments | ConvertTo-Json -Compress -Depth 3) -replace '\s+', ' ')).Substring(0, [math]::Min(160, (($e.data.toolName) + ' ' + ($e.data.arguments | ConvertTo-Json -Compress -Depth 3)).Length)) }
+
+
+
+$ws = "$HOME\sdlc-bench\e2e\v1\copilot\rep-1\workspace"
+Push-Location $ws
+$env:SDLC_PLATFORM = 'copilot'
+$payload = '{"timestamp":1765000000000,"cwd":"' + ($ws -replace '\\','\\') + '","toolName":"powershell","toolArgs":"{\"command\":\"Get-Date\"}"}'
+$hook = "& (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/hook.ps1') guard; if (`$?) { exit 0 }; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; exit 1"
+foreach ($sh in 'pwsh', 'powershell') { $sw = [Diagnostics.Stopwatch]::StartNew(); $o = $payload | & $sh -Command $hook 2>$null; "== $sh (with profile) exit=$LASTEXITCODE time=$([math]::Round($sw.Elapsed.TotalSeconds,1))s"; "stdout: [" + ($o -join '|') + "]" }
+Pop-Location
+foreach ($sh in 'pwsh', 'powershell') { $p = & $sh -NoProfile -Command '$PROFILE.CurrentUserAllHosts; $PROFILE.CurrentUserCurrentHost'; foreach ($x in $p) { "$sh profile: $x exists=$(Test-Path $x)" } }
