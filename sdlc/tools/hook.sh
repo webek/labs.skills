@@ -17,18 +17,26 @@ for c in python3 python py; do
   fi
 done
 
+# A refusal this wrapper words itself: stderr and exit 2. GitHub Copilot shows the agent only the decision a
+# preToolUse hook prints on stdout, so under SDLC_PLATFORM=copilot (set by .github/hooks/sdlc.json) the reason also
+# goes there as one JSON object; the two texts hold no character that JSON escapes.
+refuse() {
+  echo "Blocked by factory guard: $1" >&2
+  if [ "${SDLC_PLATFORM:-}" = copilot ]; then
+    printf '{"permissionDecision": "deny", "permissionDecisionReason": "Blocked by factory guard: %s"}\n' "$1"
+  fi
+  exit 2
+}
+
 kind=$1
 shift
 case "$kind" in
   guard)
-    if [ -z "$PY" ]; then
-      echo "Blocked by factory guard: Python 3.11+ not found, so the command cannot be checked." >&2
-      exit 2
-    fi
+    [ -z "$PY" ] && refuse "Python 3.11+ not found, so the command cannot be checked."
     "$PY" -P "$DIR/guard_command.py" "$@"
     rc=$?
     [ "$rc" -eq 0 ] && exit 0
-    [ "$rc" -ne 2 ] && echo "Blocked by factory guard: the guard failed (exit $rc)." >&2
+    [ "$rc" -ne 2 ] && refuse "the guard failed (exit $rc)."
     exit 2
     ;;
   events) script=events.py; set -- hook ;;
