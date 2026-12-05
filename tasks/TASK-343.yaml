@@ -1,0 +1,156 @@
+# Bug found by the owner on the Copilot machine (Copilot CLI 1.0.120, origin/main 70d77aa): the full benchmark run
+# stops after round 1.
+#   python benchmark/e2e.py run --tool copilot --name v1 ...
+#     File "benchmark/e2e.py", line 1001, in cmd_run:          m = collect_metrics(cfg, out)
+#     File "benchmark/e2e.py", line 1038, in collect_metrics:  sessions = sorted((read_json(p) for p in (out / "sessions").glob("*.json")), key=lambda s: s["n"])
+#     KeyError: 'n'
+# Root cause (reproduced by the planner on 70d77aa with a fixture of 001.json, 002.json and 001.usage.json):
+# run_session moves Copilot's --usage-output-file to sessions/NNN.usage.json (e2e.py 581-583), and two places take
+# every sessions/*.json for a round summary:
+#   - collect_metrics (1038-1039) reads 001.usage.json, which has no "n"            -> KeyError after round 1
+#   - cmd_run's round counter (975) counts 001.json + 001.usage.json as two rounds  -> a resume would start at round 3
+# The selftest's metrics fixture (1956-1965) has no usage file next to the summaries, so nothing caught it.
+# Every other reader of the sessions folder was checked and is not affected (see notes); line numbers are those of
+# origin/main 70d77aa.
+
+id: TASK-343
+title: "Count only sessions/NNN.json as benchmark rounds"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-343-bench-session-records
+base: main
+goal: e2e.py reads and counts only sessions/NNN.json as rounds, so Copilot's sessions/NNN.usage.json no longer breaks the metrics or the round number of a resumed run.
+
+context:
+  - path: benchmark/e2e.py
+    why: "session_starts (542-544) is where the new helper goes, right before run_session; 581-583 is where NNN.usage.json lands in sessions/ (read only)"
+    lines: 542-585
+  - path: benchmark/e2e.py
+    why: "cmd_run: the round counter at 975 (edit B); 1000-1001 writes NNN.json and calls collect_metrics, the call that failed"
+    lines: 966-1002
+  - path: benchmark/e2e.py
+    why: "collect_metrics: the two-line read of the summaries at 1038-1039 (edit C)"
+    lines: 1036-1041
+  - path: benchmark/e2e.py
+    why: "cmd_selftest: the metrics fixture and its check (edit D); 003.json is written at 1971, the new check must run before it"
+    lines: 1956-1972
+  - path: changes/unreleased/TASK-340-runner-bench-review-findings.md
+    why: "form of a changelog fragment (front matter, one bullet per change)"
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "new helper session_records (edit A); cmd_run and collect_metrics use it (edits B, C); the selftest's metrics fixture gets 001.usage.json and one new check (edit D)"
+  - path: changes/unreleased/TASK-343-bench-session-records.md
+    action: create
+    what: "changelog fragment, type Fixed, the one bullet of the contract"
+
+contract: |
+  Edit A - new function in benchmark/e2e.py, between session_starts and run_session (two blank lines around it).
+  `re` and `Path` are already imported. Exactly this:
+
+    def session_records(out: Path) -> list[Path]:
+        """The round summaries sessions/NNN.json of a run, in round order. The tool's own usage file
+        (sessions/NNN.usage.json, Copilot's --usage-output-file) lies next to them and is not a round."""
+        folder = out / "sessions"
+        return sorted(p for p in folder.glob("*.json") if re.fullmatch(r"\d{3}\.json", p.name)) if folder.exists() else []
+
+    Rule (owned by this function only): a round record is a file directly in <out>/sessions whose whole name is
+    three digits + ".json". 001.json yes; 001.usage.json, 001.otel.jsonl, 001.share.md, 001.prompt.txt no.
+    Sorted by path = by round number (names are zero-padded, cmd_run writes f"{n:03d}.json").
+    No sessions folder -> [] (no exception).
+
+  Edit B - cmd_run, line 975. Replace
+        n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
+    with
+        n = len(session_records(out))
+
+  Edit C - collect_metrics, lines 1038-1039. Replace the two-line statement
+        sessions = sorted((read_json(p) for p in (out / "sessions").glob("*.json")), key=lambda s: s["n"]) \
+            if (out / "sessions").exists() else []
+    with
+        sessions = [read_json(p) for p in session_records(out)]
+    (the order by name is the order by "n": the summary NNN.json holds "n": NNN.)
+
+  Edit D - cmd_selftest, the metrics fixture (1956-1965):
+    1. Directly before the line `m = collect_metrics(cfg, out)` (line 1963) add
+        write_json(out / "sessions" / "001.usage.json", {"premiumRequests": 1})  # Copilot's usage file is not a round
+    2. Leave the existing checks.append(("metrics", ...)) statement unchanged; directly after it (before
+       `write_json(out / "metrics.json", m)`) add one new check row:
+        checks.append(("only sessions/NNN.json are rounds", [p.name for p in session_records(out)] == ["001.json", "002.json"]
+                       and session_records(tmp_path / "no-run") == []))
+    The usage file stays in the fixture for the later rows (003.json ... 006.json, budget checkpoint, report), which
+    must all stay ok without any other edit.
+
+  Test cases the selftest must show (input -> expected):
+    - sessions/ = 001.json, 002.json, 001.usage.json -> session_records names == ["001.json", "002.json"]
+    - a folder without sessions/ (tmp_path / "no-run")  -> []
+    - same fixture -> collect_metrics: total.sessions == 2, by_group.implementation.tokens_total == 6500,
+      by_group.analysis.sessions == 1, elapsed_s == 7200, questions.interview == 1 (the unchanged "metrics" row)
+    - the rows after it ("report", "budget checkpoint stops at the limit", "a session without hooks shows in the
+      metrics and the report": session_starts list [None, None, None, None, 0, 2]) stay ok with the usage file present
+
+  Changelog fragment changes/unreleased/TASK-343-bench-session-records.md (the slug contains "bench", so e2e.py drops
+  the fragment from benchmark workspaces):
+    ---
+    type: Fixed
+    ids: TASK-343
+    ---
+    - Benchmark: `e2e.py run` no longer stops with `KeyError: 'n'` after the first Copilot round. Copilot's usage file `sessions/NNN.usage.json` was read as a round summary by the metrics and counted as a round on a resume; only `sessions/NNN.json` are rounds now. A run stopped by this error continues with the same command after `git pull`.
+
+  PR title: fix(bench): count only session summaries as rounds [TASK-343]
+
+steps:
+  - "Edit D.1 only, then run the selftest once: it must fail with KeyError 'n' raised in collect_metrics (the reported bug, now reproduced by the selftest)."
+  - "Edits A, B, C, then D.2."
+  - "Create the fragment with python sdlc/tools/changelog.py new TASK-343 bench-session-records --type Fixed and replace its bullet with the bullet of the contract."
+  - "Run the acceptance commands; read the JSON status file that run_capture prints, open the log only on failure."
+  - "Commit, push, open the PR with the title of the contract; its description repeats the 'How the owner resumes' paragraph of the notes."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-343 -- python benchmark/e2e.py selftest"
+    expect: "exit 0; the log has the lines 'ok   metrics' and 'ok   only sessions/NNN.json are rounds' and no line starting with FAIL"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-343 -- python -m unittest discover -s sdlc/tools/tests -p test_bench_e2e.py"
+    expect: "OK, 1 test"
+  - run: "git grep -n -F 'glob(\"*.json\")' -- benchmark/e2e.py"
+    expect: "exactly one line, the return statement of session_records"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-343-bench-session-records"
+    expect: ok
+  - run: "python sdlc/tools/trace_check.py --require fix/TASK-343-bench-session-records"
+    expect: exit 0
+  - run: "python sdlc/tools/git_lint.py title \"fix(bench): count only session summaries as rounds [TASK-343]\""
+    expect: title ok
+  - run: "python sdlc/tools/git_lint.py branch fix/TASK-343-bench-session-records"
+    expect: branch ok
+
+out_of_scope:
+  - "renaming or moving NNN.usage.json, or reading it into the metrics"
+  - "contamination(): it scans .txt, .md and .jsonl session files only; neither NNN.json nor NNN.usage.json is scanned today and that stays"
+  - "cmd_probe, cmd_pack and find_metrics: they copy or zip the whole sessions folder or read metrics.json only; they keep the usage file on purpose"
+  - "more than 999 rounds of one run (limits.max_rounds is 150 per invocation and the budget stops a run far earlier)"
+  - "benchmark/README.md and INSTRUKCJA.md: they already describe sessions/NNN.usage.json; no behaviour they describe changes"
+  - "repairing existing result folders: none is needed (see notes)"
+
+limits:
+  max_changed_lines: 40
+  max_files: 2
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  Simplest design, no alternatives: one 5-line helper, two call sites, one fixture line, one check row. No new
+  abstraction, no change of file names, no other refactoring in e2e.py; keep the line style of the file (long lines
+  are normal there).
+  Checked and not affected (do not change): cmd_status and cmd_pack call collect_metrics and are fixed through it;
+  cmd_score/contamination (1218) filters by suffix .txt/.md/.jsonl; cmd_pack (1335) and cmd_probe (909, 922) copy all
+  files; find_metrics (1351) reads metrics.json; the events globs (533, 910) are *.jsonl in the workspace; no script
+  outside benchmark/e2e.py reads the sessions folder. NNN.otel.jsonl never matched *.json.
+  How the owner resumes (put this in the PR description): after the merge run `git pull` in the factory clone on the
+  Copilot machine and start the same run-unattended command again. The existing result folder holds
+  sessions/001.json (written before the error) and 001.usage.json; with the fix the round counter is 1, so the run
+  continues at round 2 and metrics.json is written after it. The workspace, manifest.json and hook-hashes.json are
+  untouched; nothing has to be deleted. `run` itself does not look at the probe; only preflight-run.ps1 asks for a
+  probe newer than HEAD after a pull (python benchmark/e2e.py probe --tool copilot).
