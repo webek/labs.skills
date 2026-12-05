@@ -21,8 +21,8 @@ goal: "The guard refuses only commands a shell runs, not text that merely names 
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout (edits go to copy b only). With TASK-348 merged: COPILOT (98), split_heredocs (155-169), unquote (204-206), guard_config (320-327), reads_stdin (524), check_config (531), check_segment (543-580), check_command (582-612), evaluate (737-758); find each with grep -n"
-    lines: 84-110
+    why: "READ ONLY in every checkout (edits go to copy b only). With TASK-348 (v2 contract) merged: COPILOT (106), split_heredocs (163-177), unquote (242-244), guard_config (366-385), reads_stdin (584-588), check_config (591-606), check_segment (609-645), check_command (648-679), evaluate (803-824); find each with grep -n"
+    lines: 83-108
   - path: sdlc/tools/tests/test_tools.py
     why: "GuardTests: guard() helper (313-315); T3 and T4 go directly after test_allows_normal_work (431-451), before test_tool_owned_files_and_scoped_writers (453)"
     lines: 431-453
@@ -42,8 +42,8 @@ change:
     what: "changelog fragment, type Fixed"
 
 contract: |
-  Facts (verified by the planner on 2026-12-05 against origin/main 4fee042 plus the TASK-348 prototype; do not derive
-  them again)
+  Facts (verified by the planner on 2026-12-05 against origin/main 4fee042 plus the TASK-348 prototype, and again on
+  origin/main bf58f68 plus the TASK-348 v2 prototype; do not derive them again)
   - Refused call (transcript of the TASK-342 developer): Bash tool, `python -c "import sys,pathlib;...l.insert(8,'...
     `release-tag` needs gh 2.21 or later (`gh release create --verify-tag`); ...')..." <file> && gh pr edit 57
     --body-file <file>`. Git Bash: `bash -c 'echo "x `echo RAN` y"'` prints `x RAN y`, so bash would have run
@@ -61,7 +61,9 @@ contract: |
     `echo 'a<U+2019> ; gh release create v1 ; <U+2018>b'` (typographic quotes are quotes in PowerShell).
   - Prototype of this contract on top of TASK-348 (planner, Windows 11, Python 3.14): all tools tests 249 passed,
     0 failed (3 errors only from files missing in the partial scratch tree); GuardTests 19/19; T3 and T4 fail on the
-    TASK-348 guard alone. Patch: 126 insertions, 22 deletions.
+    TASK-348 guard alone. Patch: 126 insertions, 22 deletions. Again on top of the TASK-348 v2 contract (after the
+    deep review of PR #61): the same edits apply unchanged except the H1 anchor; GuardTests 20/20 (TASK-348's T1-T3
+    and T3, T4 here); TASK-348's probe battery of 77 refusals and 32 allowed commands still 0 deviations.
   - The guard is a hint, not a boundary (module docstring). Bar for this change: no single command that the TASK-348
     guard refuses becomes allowed, except text the shell never runs. Multi-step sequences (write a script and run it,
     `git config gpg.program` then a signed commit) pass today and stay out of scope.
@@ -76,7 +78,8 @@ contract: |
     for `pwsh/powershell -Command` code.
   - The hint: SUBSTITUTED, appended once by substituted() wherever a reason comes from a substitution.
 
-  Edit H1 - directly after the line `COPILOT = {"copilot", "copilot.exe", "copilot.cmd"}` (TASK-348), insert:
+  Edit H1 - directly after the line `COPILOT = {"copilot", "copilot.exe", "copilot.cmd", "copilot.ps1"}` (TASK-348
+    v2, the last line of its constants block, before the blank line and `# Whole-command patterns ...`), insert:
       # Text that only names a command: the messages of git and gh, and heredoc text they or cat/tee take, never run.
       GIT_MESSAGE_COMMANDS = {"commit", "tag", "notes", "merge"}
       MESSAGE_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title"}
