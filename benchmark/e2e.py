@@ -544,6 +544,13 @@ def session_starts(ws: Path) -> int:
     return event_types(ws).count("session.start")
 
 
+def session_records(out: Path) -> list[Path]:
+    """The round summaries sessions/NNN.json of a run, in round order. The tool's own usage file
+    (sessions/NNN.usage.json, Copilot's --usage-output-file) lies next to them and is not a round."""
+    folder = out / "sessions"
+    return sorted(p for p in folder.glob("*.json") if re.fullmatch(r"\d{3}\.json", p.name)) if folder.exists() else []
+
+
 def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt: str, timeout_min: float) -> dict:
     tool = cfg["tools"][tool_name]
     # before anything is written or started: a changed hook or guard file may have switched the guard off
@@ -972,7 +979,7 @@ def cmd_run(a) -> int:
         log(line)
         log(budget_stop(line))
         return 5
-    n = len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0
+    n = len(session_records(out))
     if not (out / HOOK_HASHES).exists():  # a run started before this check, or a person deleted the record
         record_hooks(ws, out, n)
         log(f"WARNING: {HOOK_HASHES} was missing and is recorded now, after {n} session(s): hook and guard "
@@ -1035,8 +1042,7 @@ def cmd_run(a) -> int:
 # ------------------------------------------------------------------ metrics
 
 def collect_metrics(cfg: dict, out: Path) -> dict:
-    sessions = sorted((read_json(p) for p in (out / "sessions").glob("*.json")), key=lambda s: s["n"]) \
-        if (out / "sessions").exists() else []
+    sessions = [read_json(p) for p in session_records(out)]
     group_of = {p: g for g, phases in cfg["phase_groups"].items() for p in phases}
 
     def total(items: list[dict]) -> dict:
@@ -1960,9 +1966,12 @@ def cmd_selftest(_a) -> int:
                 "phase_start": phase, "phase_end": phase, "decisions": [], **u, "cost_usd": cost_usd(cfg, u["by_model"])})
         write_json(out / "manifest.json", {"tool": "factory", "rep": 1, "model": "claude-opus-5-5", "factory_commit": "abcdef1", "machine": {}})
         (out / "decisions.jsonl").write_text(json.dumps({"kind": "interview", "id": "IQ-1.1"}) + "\n", encoding="utf-8")
+        write_json(out / "sessions" / "001.usage.json", {"premiumRequests": 1})  # Copilot's usage file is not a round
         m = collect_metrics(cfg, out)
         checks.append(("metrics", m["total"]["sessions"] == 2 and m["by_group"]["implementation"]["tokens_total"] == 6500
                        and m["by_group"]["analysis"]["sessions"] == 1 and m["elapsed_s"] == 7200 and m["questions"]["interview"] == 1))
+        checks.append(("only sessions/NNN.json are rounds", [p.name for p in session_records(out)] == ["001.json", "002.json"]
+                       and session_records(tmp_path / "no-run") == []))
         write_json(out / "metrics.json", m)
         md = build_report(cfg, find_metrics([str(out)], tmp_path))
         checks.append(("report", "factory rep 1" in md and "| implementation |" in md and "<table" in bench.md_to_html(md)
