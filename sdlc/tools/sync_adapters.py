@@ -68,11 +68,13 @@ NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # .github/hooks/*.json; PascalCase event names select its Claude-compatible payload (snake_case fields,
 # Claude tool names), so the same scripts parse it (docs.github.com copilot hooks reference).
 # GitHub Copilot CLI also reads the hooks of .claude/settings.json and runs them in PowerShell on Windows
-# (github/copilot-cli#4001), so every command there is claude_hook_command(args).
+# (github/copilot-cli#4001), so every command there is claude_hook_command(args). Those commands set
+# SDLC_HOOK_SOURCE=claude, so a hook that Copilot runs from there records nothing (events.duplicate_hook); the
+# generated hooks set their own value (github, factory, codex), so an inherited `claude` never mutes them.
 SETTINGS_SRC = ROOT / ".claude" / "settings.json"
 FACTORY_HOOKS_DST = ROOT / ".factory" / "hooks.json"
 COPILOT_HOOKS_DST = ROOT / ".github" / "hooks" / "sdlc.json"
-HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>[^;]+?)\s*(?:;|$)')
+HOOK_CALL = re.compile(r'hook\.sh"\s+(?P<args>[^;&]+?)\s*(?:;|&&|$)')
 CLAUDE_PS_ROOT = "$(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel })"
 FACTORY_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
 COPILOT_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
@@ -108,7 +110,8 @@ def factory_hook_command(args: str) -> str:
     instead of the standard library. An older interpreter rejects -P and the chain falls through to the next one.
     """
     argv = ",".join(repr(a) for a in ["hook.py", *args.split()])
-    code = (f"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=[{argv}];"
+    code = (f"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';"
+            f"sys.argv=[{argv}];"
             "runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),"
             "run_name='__main__')")
     fallback = "exit 2" if args.split()[0] == "guard" else "exit 0"
@@ -121,14 +124,20 @@ def claude_hook_command(args: str) -> str:
     same hook in sh and in PowerShell, so it never depends on the shell a harness picks.
 
     Claude Code runs it in sh (Git Bash on Windows; PowerShell only on Windows without Git Bash); GitHub Copilot CLI
-    also reads .claude/settings.json and runs it in PowerShell on Windows, where the sh-only command exited 1 and
-    Copilot denied every tool call. sh: `# ...` inside the backticks is a comment, so echo prints an empty line to
-    /dev/null; then hook.sh runs, `exit $?` ends with its code, and ` #>...` is a comment. PowerShell: `` `# `` is
-    the text "#" sent to $null, `<# ... #>` hides the sh part, then hook.ps1 runs as in the Copilot command. Both
-    prefer CLAUDE_PROJECT_DIR and fall back to the git top level; only the hook's own output reaches stdout.
+    also reads .claude/settings.json and runs it in PowerShell on Windows and in bash elsewhere. sh: `# ...` inside
+    the backticks is a comment, so echo prints an empty line to /dev/null; then hook.sh runs and ` #>...` is a
+    comment. PowerShell: `` `# `` is the text "#" sent to $null, `<# ... #>` hides the sh part, then hook.ps1 runs as
+    in the Copilot command. Both prefer CLAUDE_PROJECT_DIR and fall back to the git top level; only the hook's own
+    output reaches stdout. Both set SDLC_HOOK_SOURCE=claude, so a hook that Copilot runs from here records nothing
+    (events.duplicate_hook): .github/hooks/sdlc.json handles the same event. hook.sh guard exits only 0 or 2, so the
+    sh guard ends with 0 only when hook.sh allowed and with 2 otherwise: a missing hook.sh or repository root (sh
+    exit 127, a non-blocking error for Claude Code) blocks too. The other hooks end with hook.sh's code.
     """
-    sh = f'sh "${{CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}}/sdlc/tools/hook.sh" {args}'
-    return f"echo `# >$null <#` >/dev/null; {sh}; exit $? #>; {copilot_hook_command(args, CLAUDE_PS_ROOT)}"
+    root = "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}"
+    sh = f'SDLC_HOOK_SOURCE=claude sh "{root}/sdlc/tools/hook.sh" {args}'
+    end = " && exit 0; exit 2" if args.split()[0] == "guard" else "; exit $?"
+    ps = f"$env:SDLC_HOOK_SOURCE = 'claude'; {copilot_hook_command(args, CLAUDE_PS_ROOT)}"
+    return f"echo `# >$null <#` >/dev/null; {sh}{end} #>; {ps}"
 
 
 def copilot_hook_command(args: str, root: str = "(git rev-parse --show-toplevel)") -> str:
@@ -137,7 +146,8 @@ def copilot_hook_command(args: str, root: str = "(git rev-parse --show-toplevel)
     PowerShell -Command exits 1 for any failed last statement, and Copilot reads only exit 2 of a preToolUse hook
     as the hook's own refusal (its stderr reaches the agent), every other non-zero code as "hook errored"; so the
     command passes on hook.ps1's code. When hook.ps1 did not run (missing, refused by the execution policy)
-    $LASTEXITCODE is still git's 0, and `exit 1` keeps the guard failing closed.
+    $LASTEXITCODE is still git's 0, or unset when the root came from CLAUDE_PROJECT_DIR and git never ran, and
+    `exit 1` keeps the guard failing closed.
     root is the PowerShell expression of the repository root.
     """
     return (f"& (Join-Path {root} 'sdlc/tools/hook.ps1') {args}"
@@ -175,13 +185,13 @@ def hook_files(errors: list[str]) -> dict[Path, bytes]:
                     entry = {"type": "command",
                              "bash": f'sh "$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh" {args}',
                              "powershell": copilot_hook_command(args),
-                             "env": {"SDLC_PLATFORM": "copilot"}, "timeoutSec": timeout}
+                             "env": {"SDLC_PLATFORM": "copilot", "SDLC_HOOK_SOURCE": "github"}, "timeoutSec": timeout}
                     if matcher:
                         entry["matcher"] = matcher
                     copilot.setdefault(event, []).append(entry)
                 if event in CODEX_EVENTS:
                     entry = {"hooks": [{"type": "command", "timeout": timeout, "command":
-                                        f'SDLC_PLATFORM=codex sh "$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh" {args}'}]}
+                                        f'SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh "$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh" {args}'}]}
                     if matcher:
                         entry = {"matcher": codex_matcher(matcher), **entry}
                     codex.setdefault(event, []).append(entry)

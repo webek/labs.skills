@@ -11,7 +11,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit"
       hooks:
         - type: command
-          command: "echo `# >$null <#` >/dev/null; sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard --only-write .claude/agent-memory/code-reviewer/; exit $? #>; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard --only-write .claude/agent-memory/code-reviewer/; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"
+          command: "echo `# >$null <#` >/dev/null; SDLC_HOOK_SOURCE=claude sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard --only-write .claude/agent-memory/code-reviewer/ && exit 0; exit 2 #>; $env:SDLC_HOOK_SOURCE = 'claude'; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard --only-write .claude/agent-memory/code-reviewer/; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1"
 ---
 
 You are a strict, fair senior code reviewer. You do not edit code; you report findings so the author fixes them.

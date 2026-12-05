@@ -992,6 +992,11 @@ class ClaudeSourceUnderCopilotTests(ToolTestCase):
         state = json.loads((self.root / ".sdlc" / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["gates"]["G1"]["status"], "pending")
         self.assertFalse((self.root / ".sdlc" / "active.json").exists())
+        claude_prompt = {**self.CLAUDE, "hook_event_name": "UserPromptSubmit", "prompt": "G1 approved"}
+        out = self.run_tool("human_input.py", stdin=json.dumps(claude_prompt), env=claude_source)[1]
+        self.assertIn("recorded G1 approved", out)  # Claude Code's own .claude prompt hook records the gate
+        state = json.loads((self.root / ".sdlc" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["gates"]["G1"]["status"], "approved")
         github_source = EventsTests.bare_env(SDLC_PLATFORM="copilot")
         outs = [self.run_tool(tool, *args, stdin=json.dumps({**self.COPILOT, **payload}), env=github_source)[1]
                 for tool, args, payload in calls]  # the .github/hooks copy records as before
@@ -1119,6 +1124,7 @@ class SyncAdaptersTests(ToolTestCase):
         self.assertEqual(factory["PreToolUse"][0]["matcher"], "Execute|Edit|ApplyPatch|Create")
         guard_cmd = factory["PreToolUse"][0]["hooks"][0]["command"]
         self.assertIn("sys.argv=['hook.py','guard']", guard_cmd)
+        self.assertIn("os.environ['SDLC_HOOK_SOURCE']='factory'", guard_cmd)  # an inherited marker never mutes it
         self.assertTrue(guard_cmd.endswith("|| exit 2"), guard_cmd)
         self.assertTrue(guard_cmd.startswith("set NoDefaultCurrentDirectoryInExePath=1&& "), guard_cmd)
         for event, groups in factory.items():  # cmd.exe (Droid on Windows) expands % and sh expands $
@@ -1129,7 +1135,7 @@ class SyncAdaptersTests(ToolTestCase):
         self.assertEqual(copilot["version"], 1)
         guard = copilot["hooks"]["PreToolUse"][0]
         self.assertIn("hook.ps1') guard", guard["powershell"])
-        self.assertEqual(guard["env"], {"SDLC_PLATFORM": "copilot"})
+        self.assertEqual(guard["env"], {"SDLC_PLATFORM": "copilot", "SDLC_HOOK_SOURCE": "github"})
         self.assertIn("Stop", copilot["hooks"])
         for event, hooks in copilot["hooks"].items():
             for hook in hooks:
@@ -1257,18 +1263,21 @@ class SyncAdaptersTests(ToolTestCase):
         settings = json.loads((self.root / ".claude" / "settings.json").read_text(encoding="utf-8"))
         guard = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         route = settings["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
+        start = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         auditor = (self.root / ".claude" / "agents" / "security-auditor.md").read_text(encoding="utf-8")
         auditor = json.loads(next(x for x in auditor.splitlines() if "hook.sh" in x).split("command: ", 1)[1])
-        bare = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "SDLC_PLATFORM")}
+        bare = {k: v for k, v in os.environ.items()
+                if k not in ("CLAUDE_PROJECT_DIR", "SDLC_PLATFORM", "SDLC_HOOK_SOURCE")}
         project = {**bare, "CLAUDE_PROJECT_DIR": str(self.root)}
 
-        def run(shell: list[str], command: str, env: dict, typed: str = "", write: str = "") -> tuple[int, str, str]:
+        def run(shell: list[str], command: str, env: dict, typed: str = "", write: str = "",
+                payload: dict | None = None) -> tuple[int, str, str]:
             name, tool_input = "Bash", {"command": typed}
             if write:
                 name, tool_input = "Write", {"file_path": str(self.root / write), "content": "x"}
-            payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": tool_input})
-            p = subprocess.run([*shell, command], input=payload, cwd=self.root, env=env, capture_output=True,
-                               text=True, timeout=120)
+            payload = payload or {"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": tool_input}
+            p = subprocess.run([*shell, command], input=json.dumps(payload), cwd=self.root, env=env,
+                               capture_output=True, text=True, timeout=120)
             return p.returncode, p.stdout, p.stderr
 
         for shell in shells:
@@ -1280,20 +1289,35 @@ class SyncAdaptersTests(ToolTestCase):
                 self.assertIn("Blocked by factory guard", err)
             self.assertEqual(run(shell, route, bare, "git status")[0], 0, shell[0])
             self.assertEqual(run(shell, auditor, project, write="docs/06-quality/security-report.md")[0], 0, shell[0])
-            self.assertEqual(run(shell, auditor, project, write="src/app.py")[0], 2, shell[0])
+            code, _, err = run(shell, auditor, project, write="src/app.py")
+            self.assertEqual(code, 2, shell[0])
+            self.assertIn("this role may write only", err)  # the --only-write args reached the guard
+            copilot = {"hook_event_name": "SessionStart", "session_id": "cp-1", "source": "startup",
+                       "timestamp": "2026-12-05T10:00:00.000Z"}
+            self.assertEqual(run(shell, start, project, payload=copilot)[:2], (0, ""), shell[0])
+        self.assertNotIn("session.start", self.run_tool("events.py", "tail")[1])  # Copilot's .claude copy is muted
+        claude = {"hook_event_name": "SessionStart", "session_id": "cc-1", "source": "startup",
+                  "transcript_path": str(self.root / "t.jsonl")}
+        self.assertEqual(run(shells[0], start, project, payload=claude)[0], 0)
+        self.assertIn('"session": "cc-1"', self.run_tool("events.py", "tail")[1])
         (self.root / "sdlc" / "tools" / "hook.sh").unlink()
         (self.root / "sdlc" / "tools" / "hook.ps1").unlink()
-        for shell in shells:  # the launcher did not run: never 0, the guard fails closed
-            self.assertNotEqual(run(shell, guard, bare, "git status --short")[0], 0, shell[0])
+        for shell in shells:  # the launcher did not run: sh ends with 2 (Claude Code blocks too), PowerShell with 1
+            self.assertEqual(run(shell, guard, bare, "git status --short")[0], 2 if shell[1] == "-c" else 1, shell[0])
 
     def test_claude_hook_commands_are_the_sh_and_powershell_command(self) -> None:
         import sync_adapters
         self.assertEqual(sync_adapters.claude_hook_command("guard"),
-                         "echo `# >$null <#` >/dev/null; "
-                         "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard; "
-                         "exit $? #>; & (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } "
+                         "echo `# >$null <#` >/dev/null; SDLC_HOOK_SOURCE=claude "
+                         "sh \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/sdlc/tools/hook.sh\" guard "
+                         "&& exit 0; exit 2 #>; $env:SDLC_HOOK_SOURCE = 'claude'; "
+                         "& (Join-Path $(if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } "
                          "else { git rev-parse --show-toplevel }) 'sdlc/tools/hook.ps1') guard; "
                          "if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1")
+        self.assertIn("/sdlc/tools/hook.sh\" events; exit $? #>; $env:SDLC_HOOK_SOURCE = 'claude'; & (Join-Path",
+                      sync_adapters.claude_hook_command("events"))
+        for args in ("guard", "events", "route pre", "guard --only-write docs/a.md docs/b/"):
+            self.assertEqual(sync_adapters.HOOK_CALL.search(sync_adapters.claude_hook_command(args))["args"], args)
         lines = [line for agent in (self.root / ".claude" / "agents").glob("*.md")
                  for line in agent.read_text(encoding="utf-8").splitlines()
                  if "command: " in line and "hook.sh" in line]
@@ -2102,7 +2126,7 @@ class CodexAdapterTests(ToolTestCase):
         self.assertEqual(config["model"], policy["tiers"][policy["roles"]["orchestrator"]]["codex"]["model"])
         hooks = json.loads((self.root / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
         self.assertIn("apply_patch", hooks["PreToolUse"][0]["matcher"])
-        self.assertIn("SDLC_PLATFORM=codex", hooks["Stop"][0]["hooks"][0]["command"])
+        self.assertIn("SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh ", hooks["Stop"][0]["hooks"][0]["command"])
         self.assertNotIn("StopFailure", hooks)
         self.assertEqual(self.run_tool("sync_adapters.py", "--check")[0], 0)
 
