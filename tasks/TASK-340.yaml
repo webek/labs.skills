@@ -1,0 +1,488 @@
+# Review findings on the self-hosted runner tooling (TASK-337 set-up, TASK-338 check, TASK-339 unattended benchmark
+# run) that did not block the merge: list calls that read one page only, a -FixGroup update nobody reads back, runner
+# folder names that can collide, gh exit codes nobody reads, a byte order mark in the wrapper's files under Windows
+# PowerShell 5.1, and a number in its log that repeats the configuration. One pull request fixes them. The benchmark
+# selftest gets two rows, so a script that no longer parses and the wrapper's two defects are caught by the unit suite.
+# This repository has no Backlog board, so covers stays empty. The benchmark is factory tooling outside sdlc/, so the
+# spec gate asks for a spec on the branch.
+# Branch: created stacked on #52 (feature/TASK-339-bench-unattended-run). #50, #51, and #52 were squash-merged while
+# this spec was written, so the branch was moved onto origin/main (2f9bbd6) before its first commit: nothing is left to
+# rebase. Should it ever sit on the old stack again: git rebase --onto origin/main origin/feature/TASK-339-bench-unattended-run
+# e2e.py leaves benchmark/, this file, and the fragment (its name contains bench) out of the workspace it gives agents.
+
+id: TASK-340
+title: "Fix review findings of the runner scripts"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-340-runner-review-findings
+base: main
+goal: The runner scripts read every page of GitHub lists, verify the -FixGroup update, refuse a runner folder of another registration, read gh exit codes, write files without a byte order mark.
+
+context:
+  - path: sdlc/actions-runner/setup-runner.ps1
+    why: "folder and scope (92-95), the runner group block with -FixGroup (107-126), the root-prep result (137), the three runner list calls (145, 166, 171): edits S2 to S10. S1 goes in front of line 55 and S11 below line 230; the contract quotes both places"
+    lines: 92-172
+  - path: sdlc/actions-runner/check-runner.ps1
+    why: "the runner lookup (44), the group repositories call and the -FixGroup hint (63-65), the jobs call and its rows (101-104): edits C1 to C4"
+    lines: 41-105
+  - path: benchmark/run-unattended.ps1
+    why: "Set-Location (27), the file names (31-32), the three writes (37, 41, 50), the stall line (99): edits W1 to W6"
+    lines: 26-100
+  - path: benchmark/e2e.py
+    why: "named_row and the style of a selftest helper; the new functions go between named_row and stale_state_parts"
+    lines: 1696-1716
+  - path: benchmark/e2e.py
+    why: "the end of the with block of cmd_selftest: the two new rows go below the row about the git top level (2096-2097)"
+    lines: 2093-2099
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "the table of the two runner kinds (9-15) and the -FixGroup sentence (41): edits D1 and D2"
+    lines: 9-41
+
+change:
+  - path: sdlc/actions-runner/setup-runner.ps1
+    action: modify
+    what: "edits S1 to S11: paged list calls, the group read before and after -FixGroup, the stop on a folder of another registration, the exit code of the jobs call"
+  - path: sdlc/actions-runner/check-runner.ps1
+    action: modify
+    what: "edits C1 to C4: paged list calls, exit codes of the group repositories call and the jobs call, -Org in the -FixGroup hint"
+  - path: benchmark/run-unattended.ps1
+    action: modify
+    what: "edits W1 to W6: log and result file as UTF-8 without a byte order mark, the configured number of stalled rounds in the log"
+  - path: benchmark/e2e.py
+    action: modify
+    what: "selftest: three functions with their constants and two rows (every tracked .ps1 is ASCII and parses; the wrapper against a stand-in e2e.py)"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "edits D1 and D2: the limit of names that share a folder, and what -FixGroup checks"
+  - path: changes/unreleased/TASK-340-runner-bench-review-findings.md
+    action: create
+    what: "changelog fragment, type Fixed, two bullets"
+
+contract: |
+  Diagnosis (origin/main at 2f9bbd6; all line numbers are of that commit)
+    F1 One page only. gh api returns the first 30 entries of a list, at most 100 with per_page, and the further
+       pages only with --paginate.
+         setup-runner.ps1:109       runner groups of the organization: the first 30
+         setup-runner.ps1:145       runners, per_page=100 but one page: with more than 100 runners a listed runner looks
+                                    unlisted, and root-forget (setup-runner-wsl.sh:37-45) removes a working registration
+         setup-runner.ps1:166, 171  runners, the first 30: the runner is never seen online, FAIL after one minute
+         check-runner.ps1:44        runners, the first 30: FAIL runner registered
+         check-runner.ps1:63        repositories of a runner group, the first 30: FAIL although the repository is selected
+    F2 setup-runner.ps1:118-120: -FixGroup sends the update and prints (access for public repositories unchanged)
+       without reading the group.
+    F3 setup-runner.ps1:92: the folder is actions-runner-<org>-<repo>, so the repository a/b and the organization a-b
+       (or a/b-c and a-b/c) get one folder. Today the second set-up ends late and unclear (root-forget exits 3: the
+       old registration was not removed), or, when a runner of that name is listed for the second one, it reports
+       success for a folder that serves the first.
+    F4 check-runner.ps1:63 and 101, setup-runner.ps1:230: the exit code of gh is not read, so a failed call reads as
+       repository not selected, or as ran on '' (GitHub-hosted). check-runner.ps1:65: the hint setup-runner.ps1 -FixGroup
+       lacks the mandatory -Org.
+    F5 run-unattended.ps1:37, 41, 50: -Encoding utf8 writes a byte order mark under Windows PowerShell 5.1 (the
+       planner's run: both files start with EF BB BF there, with 32 30 32 under pwsh). run-unattended.ps1:99: the
+       text no progress in 3 rounds repeats limits.stalled_rounds of benchmark/e2e.json (line 11; e2e.py:1028 uses it).
+    Regression checks that fail today: <T>/static_check.py prints 18 lines for F1 to F4 (step 1); the new selftest
+    row of the wrapper fails for F5 (step 2).
+
+  Decision on the folder name (F3): it stays actions-runner-<org>-<repo>
+    The runner's own svc.sh names the systemd unit actions.runner.<org>-<repo>.<runner name> (check-runner.ps1:75-78),
+    with the same single hyphen, and root-service (setup-runner-wsl.sh:59) installs no second unit of one name. A
+    folder actions-runner-<org>--<repo> would not let a/b and a-b run side by side: it would move the failure behind
+    the registration, and every existing folder would need a migration. So the collision becomes an early, explicit
+    stop (edit S7) and a documented limit (edit D1). Do not rename the folder and do not touch existing folders.
+
+  Rules for every script line of this task
+    - ASCII only, no byte order mark; the three scripts keep parsing in PowerShell 7 and Windows PowerShell 5.1.
+    - No double quote inside an argument of a native command (gh, wsl.exe, git): 5.1 drops it. Runner names reach
+      jq through $ENV.SDLC_RUNNER_NAME; jq filters stay in single quotes.
+    - $ErrorActionPreference stays Continue, exit codes come from $LASTEXITCODE, and it is "${Var}:" never "$Var:".
+    - Nothing in this task runs setup-runner.ps1, check-runner.ps1, or preflight-run.ps1, calls a runner API of
+      GitHub, or starts wsl.exe. The checks read the scripts (static_check.py), load one function out of a script
+      without running it (group_check.ps1), or run the wrapper against a stand-in (selftest).
+
+  How the edits are written
+    A line that starts with - | is removed, one that starts with + | is added; the script line is everything after
+    the bar, leading spaces included (an added + | with nothing behind it is an empty line). The places are line
+    numbers of origin/main; every removed line is unique in its file, so find it by its text when numbers moved.
+    Change nothing else in the three scripts: the blob ids below are those of the files with exactly these edits.
+
+  sdlc/actions-runner/setup-runner.ps1 (11 edits; 235 lines become 260)
+    S1 (after line 54) - two functions in front of `function Invoke-Wsl` (F2):
+      + |function Get-Group([string]$Id) {
+      + |    # one runner group of the organization as an object; $null when it cannot be read
+      + |    $json = & gh api "orgs/$Org/actions/runner-groups/$Id" 2>$null
+      + |    if ($LASTEXITCODE -eq 0 -and $json) { return ($json | ConvertFrom-Json) }
+      + |    return $null
+      + |}
+      + |
+      + |function Get-GroupChange($Before, $After) {
+      + |    # names of the settings of a runner group that differ, apart from the repository access itself
+      + |    $skip = 'visibility', 'selected_repositories_url'  # the URL exists only while the access is 'selected'
+      + |    $names = @($Before.PSObject.Properties.Name) + @($After.PSObject.Properties.Name) | Select-Object -Unique
+      + |    return @($names | Where-Object { $skip -notcontains $_ -and (ConvertTo-Json $Before.$_ -Compress) -cne (ConvertTo-Json $After.$_ -Compress) })
+      + |}
+      + |
+    S2 (after line 93) - one place for the runner list call, directly below the line that sets $scope (F1):
+      + |$runnersApi = "$scope/actions/runners?per_page=100"  # always with --paginate: a page holds at most 100 runners
+    S3 (lines 108-109) - every page of the runner groups, one JSON object per line (F1). gh prints --jq results that way when its output is captured: the planner read 25 entries over 3 pages like this with gh 2.92.0:
+      - |# plain JSON and ConvertFrom-Json, not a jq filter with double quotes: Windows PowerShell 5.1 drops them from arguments
+      - |$resp = & gh api "orgs/$Org/actions/runner-groups" 2>$null
+      + |# every page; --jq prints one group per line as JSON for ConvertFrom-Json. No jq filter with double quotes: Windows PowerShell 5.1 drops them from arguments
+      + |$resp = & gh api --paginate "orgs/$Org/actions/runner-groups?per_page=100" --jq '.runner_groups[]' 2>$null
+    S4 (line 111) - the lines are parsed one by one; the group is still chosen by its name:
+      - |$default = @(($resp | ConvertFrom-Json).runner_groups | Where-Object { $_.name -eq 'Default' })[0]
+      + |$default = @($resp | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.name -eq 'Default' })[0]
+    S5 (after line 117) - the group as GitHub answers for it alone, before the update (F2):
+      + |    $before = Get-Group $default.id
+    S6 (line 120) - the same call after the update and the comparison (F2):
+      - |    Ok 'Default group now serves all repositories (access for public repositories unchanged)'
+      + |    Ok 'Default group now serves all repositories'
+      + |    # read the group back: the update must change the repository access and nothing else
+      + |    $after = Get-Group $default.id
+      + |    $changed = if ($before -and $after) { Get-GroupChange $before $after } else { 'not known: the group could not be read before and after the update' }
+      + |    if ($changed) { Write-Host "   WARN: other settings of the Default group that changed: $($changed -join ', '); check the group at $groupsUrl" -ForegroundColor Yellow }
+      + |    else { Ok 'no other setting of the Default group changed' }
+    S7 (after line 137) - directly below the root-prep result, in front of `Step 'runner download'` (F3). root-prep has installed jq by then; jq prints null or nothing for a folder without registration, so only an answer that starts with http counts; -ne ignores case, as root-forget does:
+      + |# the folder name joins owner and repository with one hyphen, as the runner's service name does, so a/b and the organization a-b share it
+      + |$was = ((& wsl.exe -d $Distro --exec jq -r .gitHubUrl "$runnerDir/.runner" 2>$null) | Out-String).Trim()
+      + |if ($was -like 'http*' -and $was -ne $scopeUrl) { Fail "$runnerDir holds the runner of ${was}, not of ${scopeUrl}: both names give the same folder and service name; register one of them in another WSL distro (-Distro) or on another machine" }
+    S8 (line 145) - F1:
+      - |$listed = & gh api "$scope/actions/runners?per_page=100" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .id' 2>$null
+      + |$listed = & gh api --paginate $runnersApi --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .id' 2>$null
+    S9 (line 166) - F1:
+      - |    $status = & gh api "$scope/actions/runners" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .status'
+      + |    $status = & gh api --paginate $runnersApi --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | .status'
+    S10 (line 171) - F1:
+      - |$runnerLabels = & gh api "$scope/actions/runners" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | [.labels[].name] | @csv'
+      + |$runnerLabels = & gh api --paginate $runnersApi --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME) | [.labels[].name] | @csv'
+    S11 (after line 230) - the same defect as check-runner.ps1:101 (F4):
+      + |if ($LASTEXITCODE -ne 0) { Fail "cannot read where run $runId ran: gh api repos/$Org/$TestRepo/actions/runs/$runId/jobs" }
+    Blob id after git add: a2acb19e980253ce8dc3385d36e6eee9a9ae76ee
+    What the two functions do. Get-Group <id>: the group as an object, or $null when gh fails or answers nothing.
+    Get-GroupChange <before> <after>: the property names, in the order before then after, whose values differ as
+    compact JSON compared case-sensitively; a property that only one side has differs; visibility and
+    selected_repositories_url are left out (GitHub lists that URL only while the access is selected). Cases, all in
+    <T>/group_check.ps1 (base: a Default group with visibility selected and access for public repositories on):
+        visibility selected to all, selected_repositories_url gone   ->  nothing
+        the same group twice                                         ->  nothing
+        allows_public_repositories true to false                     ->  allows_public_repositories
+        restricted_to_workflows and selected_workflows (a list)      ->  restricted_to_workflows, selected_workflows
+        network_configuration_id missing before, set after           ->  network_configuration_id
+        name Default to default                                      ->  name
+    Output of -FixGroup after a successful update, in this order: OK Default group now serves all repositories; then
+    either OK no other setting of the Default group changed, or the yellow line
+       WARN: other settings of the Default group that changed: <names joined by comma and space>; check the group at <url>
+    where <names> is not known: the group could not be read before and after the update when either read failed.
+    The script goes on after the warning (as after its other warnings). A failed update still ends in FAIL as today.
+    S7 stops with FAIL: <folder> holds the runner of <url in the folder>, not of <url of this run>: ... before the
+    download, for a repository runner and an organization runner alike; a folder without .runner, or with the
+    registration of this run, passes (also when only the case of the URL differs).
+
+  sdlc/actions-runner/check-runner.ps1 (4 edits; 112 lines become 116)
+    C1 (line 44) - F1:
+      - |        $x = & gh api "$sc/actions/runners" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME)' 2>$null
+      + |        $x = & gh api --paginate "$sc/actions/runners?per_page=100" --jq '.runners[] | select(.name == $ENV.SDLC_RUNNER_NAME)' 2>$null
+    C2 (lines 63-65) - F1 and F4: a failed call is WARN, like the unreadable group in line 60; the hint names -Org:
+      - |        $ids = & gh api "orgs/$Org/actions/runner-groups/$groupId/repositories" --jq '.repositories[].full_name' 2>$null
+      - |        if ($ids -contains $full) { Row OK 'runner group reaches the repo' "$($g.name): $full selected" }
+      - |        else { Row FAIL 'runner group reaches the repo' "$($g.name) is '$($g.visibility)' without ${full}: setup-runner.ps1 -FixGroup" }
+      + |        $ids = & gh api --paginate "orgs/$Org/actions/runner-groups/$groupId/repositories?per_page=100" --jq '.repositories[].full_name' 2>$null
+      + |        if ($LASTEXITCODE -ne 0) { Row WARN 'runner group reaches the repo' "cannot read the repositories of $($g.name) (organization admin needed)" }
+      + |        elseif ($ids -contains $full) { Row OK 'runner group reaches the repo' "$($g.name): $full selected" }
+      + |        else { Row FAIL 'runner group reaches the repo' "$($g.name) is '$($g.visibility)' without ${full}: setup-runner.ps1 -Org $Org -FixGroup" }
+    C3 (line 101) - F4: the exit code is kept:
+      - |            $on = (& gh api "repos/$Org/$TestRepo/actions/runs/$($run[0].databaseId)/jobs" --jq '.jobs[0].runner_name' | Out-String).Trim()
+      + |            $jobsApi = "repos/$Org/$TestRepo/actions/runs/$($run[0].databaseId)/jobs"
+      + |            $on = (& gh api $jobsApi --jq '.jobs[0].runner_name' | Out-String).Trim()
+      + |            $jobsRead = $LASTEXITCODE -eq 0
+    C4 (after line 102) - F4: a new row between the conclusion row (line 102) and the other-runner row (line 103). Order of the rows: conclusion not success, jobs not readable, other runner, OK:
+      + |            elseif (-not $jobsRead) { Row FAIL 'test job on the runner' "cannot read where the job ran: gh api $jobsApi" }
+    Blob id after git add: abd5dbea8cd3b5cb8f4245460b8af16ed5c8a79a
+    Rows after the edits. runner group reaches the repo, for a group that is not open to all repositories: WARN cannot
+    read the repositories of <group> (organization admin needed) when gh fails; OK when the repository is in the
+    list of all pages; else FAIL with the hint setup-runner.ps1 -Org <org> -FixGroup. test job on the runner, for a
+    finished run: FAIL <conclusion> when it is not success; else FAIL cannot read where the job ran: gh api
+    repos/<org>/<test repo>/actions/runs/<id>/jobs when gh fails; else FAIL ran on '<name>' for another runner; else OK.
+
+  benchmark/run-unattended.ps1 (6 edits; 128 lines become 137)
+    W1 (after line 27) - directly below `Set-Location $BenchDir`: [IO.File] resolves a relative path against the process, not the PowerShell location:
+      + |$BenchDir = (Get-Location).Path   # absolute: the .NET file calls below do not follow the PowerShell location
+    W2 (after line 32) - directly below the line that sets $resultFile, in front of the empty line above `function Write-Log` (F5):
+      + |# UTF-8 without a byte order mark in every PowerShell: -Encoding utf8 of Windows PowerShell 5.1 writes one
+      + |$utf8 = New-Object Text.UTF8Encoding $false
+      + |# rounds without progress that end one start with exit 3: limits.stalled_rounds of benchmark\e2e.json
+      + |$cfgText = Get-Content -Raw -Encoding UTF8 (Join-Path $BenchDir 'benchmark\e2e.json') -ErrorAction SilentlyContinue
+      + |$stalledRounds = if ($cfgText) { ($cfgText | ConvertFrom-Json).limits.stalled_rounds } else { $null }
+      + |$stallText = if ($stalledRounds) { "no progress in $stalledRounds rounds" } else { 'rounds without progress' }
+      + |
+      + |function Add-Line([string]$path, [string]$line) { [IO.File]::AppendAllText($path, $line + [Environment]::NewLine, $utf8) }
+    W3 (line 37) - in Write-Log:
+      - |    Add-Content -Path $logFile -Value $line -Encoding utf8
+      + |    Add-Line $logFile $line
+    W4 (line 41) - in Set-Result:
+      - |    Set-Content -Path $resultFile -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) -Encoding utf8
+      + |    [IO.File]::WriteAllText($resultFile, ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) + [Environment]::NewLine, $utf8)
+    W5 (line 50) - in Invoke-Bench:
+      - |        Add-Content -Path $logFile -Value $line -Encoding utf8
+      + |        Add-Line $logFile $line
+    W6 (line 99) - F5: with stalled_rounds 3 the line reads as before; without a readable e2e.json it reads `rounds without progress: retry 1/2`:
+      - |            Write-Log "no progress in 3 rounds: retry $stalls/$MaxStalls"
+      + |            Write-Log "${stallText}: retry $stalls/$MaxStalls"
+    Blob id after git add: 75cd5acf3c1b899b925e19d0de036fc1c79358e1
+    After the edits no Add-Content, Set-Content, or -Encoding utf8 is left in the file. Lines end with
+    [Environment]::NewLine as before. The result file is still written new on every Set-Result; the log is appended.
+    An existing log that starts with a byte order mark keeps it (nothing rewrites old files).
+
+  benchmark/e2e.py: two selftest rows. This is the committed test of the task; sdlc/tools/tests/test_bench_e2e.py
+  runs the selftest, so the unit suite and CI run the rows (Linux CI: the first row with pwsh when it is installed).
+    Helpers to use as they are: sh(cmd, cwd, timeout=300, env=None, stdout_only=False) -> (exit code, output), line 80;
+    winps_env(base) -> base without PSModulePath, line 718 (Windows PowerShell started below a PowerShell 7 module
+    path cannot load its own modules); named_row(name, parts) -> (name plus the false parts, ok), line 1708; HERE and
+    FACTORY, lines 39-40. No new import: os, re, shutil, sys, and Path are imported.
+    a) Between named_row (ends at line 1712) and stale_state_parts (line 1715) add this text, with two empty lines
+       before and after it as between all functions. It is shown indented: `def powershells` starts in column 1
+       of the file; keep the relative indentation.
+        def powershells() -> list[str]:
+            """The installed PowerShells by program name: pwsh (PowerShell 7), powershell (Windows PowerShell 5.1)."""
+            return [name for name in ("pwsh", "powershell") if shutil.which(name)]
+
+
+        PS_PARSE = ("$n = 0; foreach ($f in $env:SDLC_PS1.Split([char]10)) { $e = $null; $t = $null; "
+                    "[void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$t, [ref]$e); "
+                    "foreach ($x in $e) { Write-Host $f $x.Extent.StartLineNumber $x.Message }; $n += $e.Count }; if ($n) { exit 1 }")
+
+
+        def ps1_parts(shells: list[str]) -> dict:
+            """Selftest: every tracked .ps1 of this checkout is ASCII (so without a byte order mark) and parses in every
+            installed PowerShell. Parses only: no script is run."""
+            code, out = sh(["git", "ls-files", "*.ps1"], FACTORY, 60, stdout_only=True)
+            files = [FACTORY / f for f in out.splitlines() if (FACTORY / f).is_file()]
+            parts = {"tracked scripts found": code == 0 and bool(files), "ASCII": all(f.read_bytes().isascii() for f in files)}
+            env = winps_env({**os.environ, "SDLC_PS1": "\n".join(str(f) for f in files)})
+            for shell in shells:
+                parts[f"parse in {shell}"] = sh([shell, "-NoProfile", "-NonInteractive", "-Command", PS_PARSE], FACTORY, 120, env=env)[0] == 0
+            return parts
+
+
+        FAKE_E2E = '''"""Stand-in for e2e.py: `run` exits with the next code of FAKE_SEQ, every other command exits 0."""
+        import os, pathlib, sys
+        args = sys.argv[1:]
+        name = args[args.index("--name") + 1]
+        if args[0] != "run":
+            print(f"fake {args[0]} {name}")
+            sys.exit(0)
+        seq = os.environ["FAKE_SEQ"].split(",")
+        counter = pathlib.Path(f"fake-count-{name}.txt")
+        n = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(n + 1))
+        print(f"fake run {n + 1} of {name}: exit {seq[min(n, len(seq) - 1)]}")
+        sys.exit(int(seq[min(n, len(seq) - 1)]))
+        '''
+        UNATTENDED_CASES = [  # FAKE_SEQ, exit code of the wrapper, starts of run, text in the result file
+            ("2,4,3,0", 0, 4, "DONE: built (G3 approved), scored and packed"),
+            ("3,3,3", 1, 3, "STOPPED (exit 3): 3 times rounds without progress")]
+
+
+        def unattended_parts(shells: list[str], tmp_path: Path) -> dict:
+            """Selftest: run-unattended.ps1 against a stand-in e2e.py in every installed PowerShell: the loop over the exit
+            codes of run, the configured number of stalled rounds in the log, both files UTF-8 without a byte order mark.
+            Windows only, as the wrapper; it waits 0 minutes, starts no wsl.exe, and contacts nothing."""
+            parts: dict = {}
+            if os.name != "nt":
+                return parts
+            root = tmp_path / "unattended"
+            (root / "benchmark").mkdir(parents=True)
+            (root / "benchmark" / "e2e.py").write_text(FAKE_E2E, encoding="utf-8")
+            (root / "benchmark" / "e2e.json").write_text('{"limits": {"stalled_rounds": 7}}\n', encoding="utf-8")
+            for shell in shells:
+                marks, logs = [], b""
+                for i, (seq, code, starts, text) in enumerate(UNATTENDED_CASES, 1):
+                    name = f"{shell}-{i}"
+                    got, _ = sh([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "run-unattended.ps1"),
+                                 "-Remote", "https://example.invalid/o/r.git", "-Name", name, "-BenchDir", str(root),
+                                 "-Python", sys.executable, "-LimitWaitMinutes", "0", "-NoKeepAlive"],
+                                root, 300, env=winps_env({**os.environ, "FAKE_SEQ": seq}))
+                    files = [root / "benchmark" / "runs" / f"unattended-copilot-{name}{end}" for end in (".log", ".result.txt")]
+                    log, result = (f.read_bytes() if f.exists() else b"" for f in files)
+                    marks, logs = marks + [log[:3], result[:3]], logs + log
+                    parts[f"{shell} FAKE_SEQ={seq}"] = (got, len(re.findall(rb"attempt \d+ of 40", log)), text.encode() in result) == (code, starts, True)
+                parts[f"{shell} no byte order mark"] = b"\xef\xbb\xbf" not in marks
+                parts[f"{shell} configured rounds"] = b"no progress in 7 rounds: retry 1/2" in logs
+            return parts
+    b) In cmd_selftest, inside the block `with tempfile.TemporaryDirectory() as tmp:`, directly below the row
+       "a session is refused when git puts the workspace's top level elsewhere" (lines 2096-2097) add these six
+       lines. In the file `shells = powershells()` starts with 8 spaces, like the rows above it; keep the relative
+       indentation.
+                shells = powershells()
+                checks.append(named_row(f"PowerShell scripts are ASCII and parse ({', '.join(shells) or 'no PowerShell: parsing skipped'})",
+                                        ps1_parts(shells)))
+                checks.append(named_row("unattended wrapper repeats run by its exit code"
+                                        + ("" if os.name == "nt" and shells else " (skipped: needs Windows and a PowerShell)"),
+                                        unattended_parts(shells, tmp_path)))
+    Row 1, name PowerShell scripts are ASCII and parse (pwsh, powershell): the names in brackets are the installed
+    shells; without any the bracket reads no PowerShell: parsing skipped and only the first two parts are checked.
+    Parts: tracked scripts found (git ls-files *.ps1 in the checkout: nine files today), ASCII (every byte below
+    128, which also rules out a byte order mark), parse in <shell> for each shell (the parser only; exit 1 and one
+    line per error with file, line, and message when a file has a syntax error).
+    Row 2, name unattended wrapper repeats run by its exit code: on Windows, for each installed shell, the wrapper
+    runs twice in a temporary folder that holds the stand-in benchmark/e2e.py and a benchmark/e2e.json with
+    stalled_rounds 7, with -LimitWaitMinutes 0 and -NoKeepAlive (no waiting, no wsl.exe; it contacts nothing).
+    Cases (FAKE_SEQ -> exit code of the wrapper, starts of run, text in the result file):
+        2,4,3,0  ->  0, 4 starts, DONE: built (G3 approved), scored and packed      (limit wait, round limit, one stall, done)
+        3,3,3    ->  1, 3 starts, STOPPED (exit 3): 3 times rounds without progress   (the third stall is one too many)
+    Parts per shell: <shell> FAKE_SEQ=<seq> for each case; <shell> no byte order mark (neither file of either case
+    starts with EF BB BF); <shell> configured rounds (a log holds no progress in 7 rounds: retry 1/2). Not on
+    Windows, or without a PowerShell: no parts, the row is ok, and its name ends with (skipped: needs Windows and
+    a PowerShell). Row names must not contain the word FAIL (test_bench_e2e.py searches the output for it).
+    With today's wrapper (step 2, both shells installed) row 2 reads:
+        FAIL unattended wrapper repeats run by its exit code [false: pwsh configured rounds, powershell no byte order mark, powershell configured rounds]
+    The selftest has 38 rows today and 40 after this task; it takes about 5 seconds longer on Windows.
+
+  sdlc/standards/self-hosted-runner.md (English; two edits)
+    D1: a new paragraph between the last row of the table (line 15, `| A new project repository | ...`) and the heading
+        `## Prerequisites`, with one empty line before and after it. One line, starting in column 1:
+    The folder name joins organization and repository with one hyphen, and so does the name of the systemd service that the runner's `svc.sh` creates (`actions.runner.<org>-<repo>.<runner name>`). Two registrations whose names differ only in the place of that hyphen, such as the repository `a/b` and the organization `a-b`, or the repositories `a/b-c` and `a-b/c`, cannot share a distro: the set-up stops before it downloads or registers anything when the runner folder holds another registration. Register the second one in another WSL distro (`-Distro`) or on another machine.
+    D2: line 41, inside the sentence about -FixGroup: the words
+        and changes nothing else. Access for public repositories stays as it is
+        become
+        and changes nothing else: the script reads the group before and after the update and warns when any other setting differs. Access for public repositories stays as it is
+    The standard must not mention the benchmark (the selftest row workspace without the benchmark checks the copy).
+
+  changes/unreleased/TASK-340-runner-bench-review-findings.md, type Fixed, ids TASK-340, two bullets, each on one
+  line. The slug contains bench on purpose: e2e.py removes fragments named *bench* from application workspaces.
+    - Self-hosted Actions runner: `setup-runner.ps1` and `check-runner.ps1` in `sdlc/actions-runner/` read every page of the runner, runner group, and group repository lists; before, the set-up could remove a working registration where more than 100 runners exist, and beyond 30 the runner was not found. `-FixGroup` reads the Default group before and after its update and warns when another setting changed, the set-up stops before the download when the runner folder holds another registration (the repository `a/b` and the organization `a-b` share a folder name), a failed jobs or group repositories call is reported as such, and the `-FixGroup` hint of the check names `-Org`.
+    - Benchmark: `benchmark/run-unattended.ps1` writes its log and its result file as UTF-8 without a byte order mark under Windows PowerShell 5.1 too, and its log names the configured number of rounds without progress (`limits.stalled_rounds` in `benchmark/e2e.json`). `e2e.py selftest` now checks that every PowerShell script of the repository is ASCII and parses in the installed PowerShells, and runs the wrapper against a stand-in.
+
+  Throw-away checks (two files; they are not committed)
+    <T> = a new empty folder outside the repository (system temp, for example $env:TEMP\check-TASK-340 or
+          /tmp/check-TASK-340). Create both files with the texts below. They are shown indented: the first line
+          of each starts in column 1 of the file; keep the relative indentation.
+    <T>/static_check.py (reads the two runner scripts; run it from the repository root)
+        """Throw-away check for TASK-340: reads the two runner scripts (never runs them) and prints one line per finding."""
+        import pathlib, re, sys
+        root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+        found = []
+        for name in ("setup-runner.ps1", "check-runner.ps1"):
+            lines = (root / "sdlc" / "actions-runner" / name).read_text(encoding="ascii").splitlines()
+            for no, line in enumerate(lines, 1):
+                native = re.search(r"& (gh|wsl\.exe|git) ", line)
+                if native and re.search(r"'[^']*\"[^']*'|`\"", line):
+                    found.append(f"{name}:{no}: double quote inside an argument of {native[1]}")
+                if "& gh api" in line and re.search(r"\[\]|runner-groups\"", line) and "/jobs" not in line:
+                    if "--paginate" not in line:
+                        found.append(f"{name}:{no}: list call without --paginate")
+                    if "per_page=100" not in line and "$runnersApi" not in line:
+                        found.append(f"{name}:{no}: list call without per_page=100")
+                if "& gh api" in line and re.search(r"/repositories|/jobs", line) and "LASTEXITCODE" not in " ".join(lines[no:no + 2]):
+                    found.append(f"{name}:{no}: exit code of this call is not checked in the next two lines")
+                if "-FixGroup\"" in line and "-Org $Org -FixGroup" not in line:
+                    found.append(f"{name}:{no}: the -FixGroup hint has no -Org")
+            text = "\n".join(lines)
+            if name == "setup-runner.ps1":
+                if "per_page=100" not in text.split("$runnersApi =")[-1].splitlines()[0]:
+                    found.append(f"{name}: no $runnersApi with per_page=100")
+                if "function Get-GroupChange(" not in text or text.count("Get-Group $default.id") != 2:
+                    found.append(f"{name}: -FixGroup does not read the group before and after the update")
+                if not re.search(r"jq -r \.gitHubUrl \"\$runnerDir/\.runner\"", text):
+                    found.append(f"{name}: no check of the registration the runner folder holds")
+        print("\n".join(found) or "static ok")
+        sys.exit(1 if found else 0)
+    <T>/group_check.ps1 (takes Get-GroupChange out of the script with the parser, so the script itself never runs)
+        # Throw-away check for TASK-340: loads Get-GroupChange from setup-runner.ps1 without running the script and
+        # compares runner groups before and after an update. Usage: <shell> -NoProfile -File group_check.ps1 <path of setup-runner.ps1>
+        param([Parameter(Mandatory = $true)][string]$Script)
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Script).Path, [ref]$null, [ref]$null)
+        $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-GroupChange' }, $true)
+        if (-not $fn) { Write-Host 'FAIL no function Get-GroupChange'; exit 1 }
+        Invoke-Expression $fn.Extent.Text
+        $base = '{"id":1,"name":"Default","visibility":"selected","default":true,"selected_repositories_url":"https://x/repositories","runners_url":"https://x/runners","inherited":false,"allows_public_repositories":true,"restricted_to_workflows":false,"selected_workflows":[],"workflow_restrictions_read_only":false,"network_configuration_id":null}'
+        $cases = @(
+            @('only the access changed', $base, ($base -replace '"visibility":"selected"', '"visibility":"all"' -replace '"selected_repositories_url":"https://x/repositories",', ''), ''),
+            @('nothing changed', $base, $base, ''),
+            @('public repositories switched off', $base, ($base -replace '"allows_public_repositories":true', '"allows_public_repositories":false'), 'allows_public_repositories'),
+            @('two settings, one of them a list', $base, ($base -replace '"selected_workflows":\[\]', '"selected_workflows":["o/r/.github/workflows/a.yml@main"]' -replace '"restricted_to_workflows":false', '"restricted_to_workflows":true'), 'restricted_to_workflows, selected_workflows'),
+            @('a setting only the answer after has', ($base -replace ',"network_configuration_id":null', ''), ($base -replace '"network_configuration_id":null', '"network_configuration_id":"n1"'), 'network_configuration_id'),
+            @('a name in another case', $base, ($base -replace '"name":"Default"', '"name":"default"'), 'name')
+        )
+        $bad = 0
+        foreach ($c in $cases) {
+            $got = @(Get-GroupChange ($c[1] | ConvertFrom-Json) ($c[2] | ConvertFrom-Json)) -join ', '
+            $ok = $got -ceq $c[3]
+            if (-not $ok) { $bad++ }
+            Write-Host ("{0} {1}: [{2}]" -f $(if ($ok) { 'ok  ' } else { 'FAIL' }), $c[0], $got)
+        }
+        Write-Host ("{0} of {1} ok in PowerShell {2}" -f ($cases.Count - $bad), $cases.Count, $PSVersionTable.PSVersion)
+        if ($bad) { exit 1 }
+    Today static_check.py prints these 18 lines and exits 1 (each must be gone at the end):
+        setup-runner.ps1:109, 166, 171 and check-runner.ps1:44, 63: list call without --paginate, and list call
+        without per_page=100 (10 lines); setup-runner.ps1:145: list call without --paginate; setup-runner.ps1:230,
+        check-runner.ps1:63 and 101: exit code of this call is not checked in the next two lines;
+        check-runner.ps1:65: the -FixGroup hint has no -Org; setup-runner.ps1: no $runnersApi with per_page=100,
+        -FixGroup does not read the group before and after the update, no check of the registration the runner
+        folder holds.
+
+  When reality differs
+    - a removed line of an edit is not in the file: origin/main changed the script; stop and report blocked with
+      that line.
+    - a blob id differs: compare git diff with the edit lists (a space, a missed line) and correct the file; when
+      every edit is in as written and the id still differs, keep the file and name the id in the pull request.
+    - no Windows PowerShell, no PowerShell at all, or not Windows: the selftest skips what is missing and says so in
+      the row names; in step 2 only the parts of the installed shells fail (pwsh alone: pwsh configured rounds).
+      Run group_check.ps1 in what exists and name the missing shell in the pull request.
+    - the wrapper row fails for every case of one shell after step 3: the machine's policy forbids that shell to run
+      scripts although -ExecutionPolicy Bypass is passed; stop and report blocked with the row.
+    - sh, winps_env, or named_row of e2e.py have another signature than the contract says: stop and report blocked.
+
+steps:
+  - "Create <T> with static_check.py and group_check.ps1; run python <T>/static_check.py from the repository root: 18 lines, exit 1 (F1 to F4 as they are today)."
+  - "benchmark/e2e.py: add the text of a) and the rows of b); run the selftest: the parse row is ok and the wrapper row FAILS for F5 (the contract quotes the line)."
+  - "benchmark/run-unattended.ps1: edits W1 to W6; run the selftest again: 40 rows, all ok."
+  - "setup-runner.ps1: edits S1 to S11. check-runner.ps1: edits C1 to C4. git add the three scripts and compare their blob ids (git ls-files -s)."
+  - "Run static_check.py (static ok) and group_check.ps1 in pwsh and in powershell (6 of 6 ok in each)."
+  - "self-hosted-runner.md: edits D1 and D2. Fragment: python sdlc/tools/changelog.py new TASK-340 runner-bench-review-findings --type Fixed, then replace its bullet with the two bullets of the contract."
+  - "Commit, then run the remaining acceptance commands through run_capture and read the result files it prints, not the console."
+  - "Push and open the PR titled fix(ci): runner script review findings [TASK-340]; name in it the shells that were installed and the results of the two throw-away checks; do not wait for CI."
+
+acceptance:
+  - run: "python <T>/static_check.py"
+    expect: "prints static ok, exit 0 (before the change: 18 lines, exit 1)"
+  - run: "pwsh -NoProfile -ExecutionPolicy Bypass -File <T>/group_check.ps1 sdlc/actions-runner/setup-runner.ps1"
+    expect: "six lines that start with ok, then 6 of 6 ok in PowerShell 7, exit 0"
+  - run: "powershell -NoProfile -ExecutionPolicy Bypass -File <T>/group_check.ps1 sdlc/actions-runner/setup-runner.ps1"
+    expect: "the same six lines, then 6 of 6 ok in PowerShell 5.1, exit 0"
+  - run: "git ls-files -s sdlc/actions-runner/setup-runner.ps1 sdlc/actions-runner/check-runner.ps1 benchmark/run-unattended.ps1"
+    expect: "setup-runner.ps1 a2acb19e980253ce8dc3385d36e6eee9a9ae76ee, check-runner.ps1 abd5dbea8cd3b5cb8f4245460b8af16ed5c8a79a, run-unattended.ps1 75cd5acf3c1b899b925e19d0de036fc1c79358e1"
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-340 -- python benchmark/e2e.py selftest"
+    expect: "after the commit: success true; the log has 40 lines and each starts with ok, among them PowerShell scripts are ASCII and parse (pwsh, powershell) and unattended wrapper repeats run by its exit code"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-340 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py"
+    expect: "success true, 0 failures"
+  - run: "git grep -n -i -E \"add-content|set-content|in 3 rounds\" -- benchmark/run-unattended.ps1"
+    expect: "no output, exit 1"
+  - run: "git grep -n -i bench -- sdlc/actions-runner sdlc/standards/self-hosted-runner.md"
+    expect: "no output, exit 1 (generic files do not mention the benchmark)"
+  - run: "python sdlc/tools/trace_check.py --require fix/TASK-340-runner-review-findings"
+    expect: "prints traceability ok, exit 0"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-340-runner-review-findings"
+    expect: "exit 0"
+  - run: "python sdlc/tools/git_lint.py title \"fix(ci): runner script review findings [TASK-340]\""
+    expect: "prints title ok; the commit header is the same text and passes the commit-msg hook"
+  - check: "self-hosted-runner.md has the new paragraph between the table and Prerequisites, and the -FixGroup sentence says that the script reads the group before and after the update; git diff origin/main -- sdlc/standards/self-hosted-runner.md shows one added paragraph and one changed line"
+  - check: "git diff --stat origin/main...HEAD shows only the six files of change and tasks/TASK-340.yaml; nothing of <T> is committed"
+
+out_of_scope:
+  - "renaming the runner folder, a second folder naming, or any migration of existing folders (see the decision in the contract)"
+  - "sdlc/actions-runner/setup-runner-wsl.sh, benchmark/preflight-run.ps1, benchmark/e2e.json, benchmark/INSTRUKCJA.md, benchmark/README.md, sdlc/GUIDE.md, sdlc/REFERENCE.md, AGENTS.md, sdlc/tools/tests/*, and sdlc/tools/guard_command.py (a person changes that one): no change"
+  - "any change of the three scripts beyond the listed edits: no refactoring, no new parameter, no fix of anything else you notice (report it in the pull request)"
+  - "a committed test of setup-runner.ps1 or check-runner.ps1 beyond the parse row, and a gh stand-in on PATH: the two throw-away checks prove this change (see notes)"
+  - "more cases of the wrapper in the selftest (exit 5, exit 6, other codes, -MaxAttempts, -MaxLimitWaits): each costs about 1.5 seconds per shell"
+  - "running setup-runner.ps1, check-runner.ps1, or preflight-run.ps1, running the wrapper against the real e2e.py, calling a runner API of GitHub, starting wsl.exe"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 40
+
+review: quick
+notes: "Design: each rule sits in one place. The runner list call is one variable ($runnersApi) used by the three reads of setup-runner.ps1; the comparison of a runner group is one pure function (Get-GroupChange) that the throw-away check loads without running the script; the wrapper writes through one helper (Add-Line) and one WriteAllText; the number of stalled rounds comes from benchmark/e2e.json, where e2e.py reads it. Folder name: kept, with an early stop and a documented limit, because the runner's own service name has the same collision (contract). Simplest design, no new abstraction: three small PowerShell functions (Get-Group, Get-GroupChange, Add-Line) and three Python functions under 25 lines each (powershells, ps1_parts, unattended_parts); no new parameter, no new file besides the fragment; Python lines at most 160 characters. Budget: about 155 changed lines: setup-runner.ps1 39, check-runner.ps1 14, run-unattended.ps1 17, e2e.py 75, the standard 3, the fragment 6. Everything in the contract is the planner's prototype on origin/main 2f9bbd6: the three scripts with these edits have the blob ids above and parse in pwsh 7.6 and Windows PowerShell 5.1; group_check.ps1 gave 6 of 6 in both; static_check.py gave 18 lines before and static ok after; the selftest gave 40 rows ok with the edited wrapper and the FAIL row of step 2 with today's wrapper. Not provable here, by design: the calls against GitHub and WSL (no test may make them), so S3, S7, and the read-back were checked piece by piece (the paginated --jq output format against a public list, the expressions in both shells) and need the reviewer's eye. Why the checks of the two runner scripts are throw-away: a committed test would be a seventh file and would assert source text; the committed guard is the parse row. Review quick: no credentials, no data migration; the registration and its secret are untouched."

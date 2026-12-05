@@ -1712,6 +1712,75 @@ def named_row(name: str, parts: dict) -> tuple[str, bool]:
     return (f"{name} [false: {', '.join(false)}]" if false else name, not false)
 
 
+def powershells() -> list[str]:
+    """The installed PowerShells by program name: pwsh (PowerShell 7), powershell (Windows PowerShell 5.1)."""
+    return [name for name in ("pwsh", "powershell") if shutil.which(name)]
+
+
+PS_PARSE = ("$n = 0; foreach ($f in $env:SDLC_PS1.Split([char]10)) { $e = $null; $t = $null; "
+            "[void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$t, [ref]$e); "
+            "foreach ($x in $e) { Write-Host $f $x.Extent.StartLineNumber $x.Message }; $n += $e.Count }; if ($n) { exit 1 }")
+
+
+def ps1_parts(shells: list[str]) -> dict:
+    """Selftest: every tracked .ps1 of this checkout is ASCII (so without a byte order mark) and parses in every
+    installed PowerShell. Parses only: no script is run."""
+    code, out = sh(["git", "ls-files", "*.ps1"], FACTORY, 60, stdout_only=True)
+    files = [FACTORY / f for f in out.splitlines() if (FACTORY / f).is_file()]
+    parts = {"tracked scripts found": code == 0 and bool(files), "ASCII": all(f.read_bytes().isascii() for f in files)}
+    env = winps_env({**os.environ, "SDLC_PS1": "\n".join(str(f) for f in files)})
+    for shell in shells:
+        parts[f"parse in {shell}"] = sh([shell, "-NoProfile", "-NonInteractive", "-Command", PS_PARSE], FACTORY, 120, env=env)[0] == 0
+    return parts
+
+
+FAKE_E2E = '''"""Stand-in for e2e.py: `run` exits with the next code of FAKE_SEQ, every other command exits 0."""
+import os, pathlib, sys
+args = sys.argv[1:]
+name = args[args.index("--name") + 1]
+if args[0] != "run":
+    print(f"fake {args[0]} {name}")
+    sys.exit(0)
+seq = os.environ["FAKE_SEQ"].split(",")
+counter = pathlib.Path(f"fake-count-{name}.txt")
+n = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(n + 1))
+print(f"fake run {n + 1} of {name}: exit {seq[min(n, len(seq) - 1)]}")
+sys.exit(int(seq[min(n, len(seq) - 1)]))
+'''
+UNATTENDED_CASES = [  # FAKE_SEQ, exit code of the wrapper, starts of run, text in the result file
+    ("2,4,3,0", 0, 4, "DONE: built (G3 approved), scored and packed"),
+    ("3,3,3", 1, 3, "STOPPED (exit 3): 3 times rounds without progress")]
+
+
+def unattended_parts(shells: list[str], tmp_path: Path) -> dict:
+    """Selftest: run-unattended.ps1 against a stand-in e2e.py in every installed PowerShell: the loop over the exit
+    codes of run, the configured number of stalled rounds in the log, both files UTF-8 without a byte order mark.
+    Windows only, as the wrapper; it waits 0 minutes, starts no wsl.exe, and contacts nothing."""
+    parts: dict = {}
+    if os.name != "nt":
+        return parts
+    root = tmp_path / "unattended"
+    (root / "benchmark").mkdir(parents=True)
+    (root / "benchmark" / "e2e.py").write_text(FAKE_E2E, encoding="utf-8")
+    (root / "benchmark" / "e2e.json").write_text('{"limits": {"stalled_rounds": 7}}\n', encoding="utf-8")
+    for shell in shells:
+        marks, logs = [], b""
+        for i, (seq, code, starts, text) in enumerate(UNATTENDED_CASES, 1):
+            name = f"{shell}-{i}"
+            got, _ = sh([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "run-unattended.ps1"),
+                         "-Remote", "https://example.invalid/o/r.git", "-Name", name, "-BenchDir", str(root),
+                         "-Python", sys.executable, "-LimitWaitMinutes", "0", "-NoKeepAlive"],
+                        root, 300, env=winps_env({**os.environ, "FAKE_SEQ": seq}))
+            files = [root / "benchmark" / "runs" / f"unattended-copilot-{name}{end}" for end in (".log", ".result.txt")]
+            log, result = (f.read_bytes() if f.exists() else b"" for f in files)
+            marks, logs = marks + [log[:3], result[:3]], logs + log
+            parts[f"{shell} FAKE_SEQ={seq}"] = (got, len(re.findall(rb"attempt \d+ of 40", log)), text.encode() in result) == (code, starts, True)
+        parts[f"{shell} no byte order mark"] = b"\xef\xbb\xbf" not in marks
+        parts[f"{shell} configured rounds"] = b"no progress in 7 rounds: retry 1/2" in logs
+    return parts
+
+
 def stale_state_parts(cfg: dict, tmp_path: Path) -> dict:
     """Selftest: a workspace does not take over the .sdlc state committed in the factory checkout."""
     stale, ws = tmp_path / "stale", tmp_path / "st" / "workspace"
@@ -2095,6 +2164,12 @@ def cmd_selftest(_a) -> int:
         checks.append(named_row("workspace drops the factory checkout's .sdlc state", stale_state_parts(cfg, tmp_path)))
         checks.append(("a session is refused when git puts the workspace's top level elsewhere",
                        toplevel_is_verified(cfg, tmp_path)))
+        shells = powershells()
+        checks.append(named_row(f"PowerShell scripts are ASCII and parse ({', '.join(shells) or 'no PowerShell: parsing skipped'})",
+                                ps1_parts(shells)))
+        checks.append(named_row("unattended wrapper repeats run by its exit code"
+                                + ("" if os.name == "nt" and shells else " (skipped: needs Windows and a PowerShell)"),
+                                unattended_parts(shells, tmp_path)))
     gh_com, ghe = "github.com", "acme.ghe.com"
     parsed = {"https://github.com/acme/teamboard-copilot.git": (gh_com, "acme/teamboard-copilot"),
               "git@github.com:acme/tb.git": (gh_com, "acme/tb"), "https://github.com/acme/tb/": (gh_com, "acme/tb"),

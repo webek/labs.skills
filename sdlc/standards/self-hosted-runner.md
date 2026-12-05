@@ -14,6 +14,8 @@ The scripts are in `sdlc/actions-runner/` and run in PowerShell (Windows PowerSh
 | On the machine | folder `~/actions-runner-<org>-<repo>` with its own systemd service; one instance per repository, any number side by side | folder `~/actions-runner-<org>`, one service |
 | A new project repository | run the set-up for it | nothing to do |
 
+The folder name joins organization and repository with one hyphen, and so does the name of the systemd service that the runner's `svc.sh` creates (`actions.runner.<org>-<repo>.<runner name>`). Two registrations whose names differ only in the place of that hyphen, such as the repository `a/b` and the organization `a-b`, or the repositories `a/b-c` and `a-b/c`, cannot share a distro: the set-up stops before it downloads or registers anything when the runner folder holds another registration. Register the second one in another WSL distro (`-Distro`) or on another machine.
+
 ## Prerequisites
 
 - Windows with WSL2 and a distro (name `Ubuntu`; `-Distro` for another) whose default user is a normal user, not root: `wsl --install -d Ubuntu`, then create the user.
@@ -38,7 +40,7 @@ One run installs packages and switches systemd on in the distro (restarting the 
 
 `-TestRepo` names a repository of its own. For a repository runner it must equal `-Repo` (a job reaches only the runners of its own repository), and the test pushes a commit, so never point it at a project repository.
 
-An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
+An organization admin registers one runner for all repositories instead: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -TestRepo runner-check` (the script creates `runner-check` when it is missing). The runner joins the Default runner group. When the script warns that this group does not serve all repositories, add `-FixGroup`: it sets the group's repository access to all repositories and changes nothing else: the script reads the group before and after the update and warns when any other setting differs. Access for public repositories stays as it is, which is off unless someone switched it on; keep it off (see Security).
 
 ## Check the runner
 
