@@ -55,6 +55,8 @@ Na drugiej maszynie to samo z `--tool factory`. `run` uruchamia człowiek z term
 zatwierdza bramki). Ta sama komenda `run` wznawia przebieg: po limicie planu, po przerwaniu, po zatrzymaniu bez
 postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 
+**Własny runner i przebieg bez nadzoru (Windows).** Gdy runnery GitHuba nie są dostępne (np. limit GitHub Actions organizacji), checki repozytorium aplikacji biegną na własnym runnerze w WSL2 na maszynie benchmarku: `sdlc/actions-runner/setup-runner.ps1`, osobna rejestracja dla każdego repozytorium aplikacji, opis w `sdlc/standards/self-hosted-runner.md`. `benchmark/preflight-run.ps1` sprawdza przed startem maszynę, GitHuba i runner i niczego nie zmienia; `benchmark/run-unattended.ps1` powtarza `run` po kodach 2, 3 i 4, po kodzie 0 robi `score` i `pack`, a log i stan końcowy zapisuje w `benchmark/runs/`. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), krok 2a i „Przebieg bez nadzoru”.
+
 **Najpierw `probe`.** Jedna sesja w świeżej kopii fabryki sprawdza, czy narzędzie oddaje zużycie, widzi skille i
 role fabryki, uruchamia jej hooki i czy guard blokuje zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
 skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
@@ -145,6 +147,7 @@ podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
 - **Jednostek narzędzi nie przeliczam na pieniądze** poza AI credits. Stawkę za Factory credits weź z własnej umowy.
 - **Jedno powtórzenie nie pokazuje rozrzutu.** Agenci nie są deterministyczni; pewność daje dopiero `--rep 2` i `3`.
 - **Czas między maszynami** jest porównywalny dla sesji (dominuje model), nie dla buildu i testów.
+- **Własny runner zmienia czas, nie tokeny.** Zadania Actions biegną wtedy na maszynie benchmarku, obok sesji agenta, więc czas oczekiwania na checki zależy od jej obciążenia. Porównuj przebiegi z tym samym rodzajem runnera na obu maszynach.
 - Ukryte testy wymagają, żeby `run dev` wstał z Keycloakiem na portach z briefu; gdy nie wstanie, wynik to 0% z
   powodem w `score.json`, a nie błąd benchmarku.
 

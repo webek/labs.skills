@@ -1,0 +1,323 @@
+# Third of three slices of the self-hosted Actions runner (337 set-up and standard, 338 generic check, 339 this).
+# The owner runs the factory's end-to-end benchmark (benchmark/e2e.py) on a Windows machine where GitHub-hosted
+# runners hit the organization's limits, so the application repositories of a run get a self-hosted runner, and a
+# full run of many hours has to survive usage limits and round limits without a person. Two scripts for that exist
+# already, written and tested by the owner (untracked, .sdlc/runner-setup/ in the main checkout): a read-only
+# preflight and a wrapper that repeats `e2e.py run`. This task moves them to benchmark/, lets the preflight call the
+# generic runner check of TASK-338 instead of carrying its own copy, and adds the steps to the two benchmark documents.
+# The benchmark is factory tooling outside sdlc/, so the spec gate asks for a spec on its branch.
+# e2e.py leaves benchmark/, this file, and the fragment (its name contains bench) out of the workspace it gives agents.
+
+id: TASK-339
+title: "Benchmark preflight and unattended run wrapper"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-338]
+branch: feature/TASK-339-bench-unattended-run
+base: main
+goal: The benchmark ships preflight-run.ps1 (read-only check) plus run-unattended.ps1 (resuming wrapper) under benchmark/, described in INSTRUKCJA.md and README.md together with the self-hosted runner.
+
+context:
+  - path: .sdlc/runner-setup/preflight-run.ps1
+    why: "the source (untracked, main checkout only, see <SRC> in the contract): comment help and parameters; lines 8, 11, 17 get edits"
+    lines: 1-36
+  - path: .sdlc/runner-setup/preflight-run.ps1
+    why: "the GitHub rows (79-101; line 84 goes), the runner section (103-172; 104-172 are replaced by the call of check-runner.ps1), the summary (175-178; line 177 gets an edit)"
+    lines: 79-178
+  - path: .sdlc/runner-setup/run-unattended.ps1
+    why: "the wrapper: only the comment lines 2, 3, and 5 change; parameters 9-25 and the exit-code switch 81-108 are what the documents describe"
+    lines: 1-25
+  - path: benchmark/INSTRUKCJA.md
+    why: "step 0 (the list ends at 22), step 2 ends with the selftest block (63-65), step 3 starts at 67: the new paragraph and the new step 2a"
+    lines: 14-67
+  - path: benchmark/INSTRUKCJA.md
+    why: "step 4 from the terminal paragraph to its end (status block 178-180), step 5 heading (182), the table Gdzie co lezy (212-216), Kolejne powtorzenie (220-223)"
+    lines: 139-223
+  - path: benchmark/README.md
+    why: "section Uruchomienie: the paragraph that ends in line 56 and the probe paragraph from 58; the limits list has the bullet about time between machines at 147"
+    lines: 35-58
+
+change:
+  - path: benchmark/preflight-run.ps1
+    action: create
+    what: "copy of <SRC>/preflight-run.ps1 with the six edits of the contract; its runner rows become one call of sdlc/actions-runner/check-runner.ps1"
+  - path: benchmark/run-unattended.ps1
+    action: create
+    what: "copy of <SRC>/run-unattended.ps1 with three edited comment lines"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "Polish: one paragraph in step 0, new step 2a, new subsection in step 4, one table row, one sentence in the last section"
+  - path: benchmark/README.md
+    action: modify
+    what: "Polish: one paragraph in Uruchomienie, one bullet in the limits list"
+  - path: changes/unreleased/TASK-339-bench-unattended-run.md
+    action: create
+    what: "changelog fragment, type Added, one bullet"
+
+contract: |
+  Source
+    <SRC> = the folder .sdlc/runner-setup of the MAIN checkout: the first path that `git worktree list` prints, plus
+            /.sdlc/runner-setup (on the owner's machine C:/work/repository/labs.skills/.sdlc/runner-setup). Untracked,
+            so a worktree does not have it. Read it there; never edit, move, or delete it.
+    SHA-256 of the sources (LF, ASCII):
+        preflight-run.ps1    86cd1b0e4ad6788c4f757edbaf0583d15ee9d854d93a9aa68aee34806258a967   178 lines
+        run-unattended.ps1   efdebcbf4dc645d51c2b34416d2f07d02ce2e362c7bc4ef9edf759f24ba57429   128 lines
+    Both were written and tested by the owner (the preflight by a dry run on the target machine, the wrapper against
+    a stand-in e2e.py). Constraints the code respects and no edit may undo: $ErrorActionPreference stays Continue
+    and exit codes are checked, "${Var}:" and never "$Var:", names reach jq through $ENV.SDLC_RUNNER_NAME, wsl.exe
+    is called with --exec, the files are ASCII without a byte order mark.
+
+  What TASK-338 provides (on main; do not change it)
+    sdlc/actions-runner/check-runner.ps1 -Org -Repo [-TestRepo runner-check] [-GhHost] [-Distro Ubuntu] [-RunnerName]
+    [-SkipRunnerTest]: prints the header `-- self-hosted runner '<name>' for <org>/<repo> on <host>`, one OK / WARN /
+    FAIL row per check of the runner, then RUNNER READY (exit 0) or RUNNER NOT READY (exit 1). Called from another
+    script with `& <path> ...` it ends only itself and leaves its exit code in $LASTEXITCODE; its Row function and
+    its $script: counters do not touch the caller's (proven by the planner in pwsh 7 and Windows PowerShell 5.1).
+
+  benchmark/preflight-run.ps1 = <SRC>/preflight-run.ps1 with exactly these six edits (source line numbers)
+    Edit 1: line 8 becomes two lines (each starts with two spaces):
+          ends with READY or NOT READY. Run it from the root of the factory checkout (the folder with benchmark/e2e.py).
+          The runner rows come from sdlc/actions-runner/check-runner.ps1. The host is -GhHost, else GH_HOST, else github.com.
+    Edit 2: line 11: `  .\preflight-run.ps1 -Org` becomes `  .\benchmark\preflight-run.ps1 -Org` (rest of the line as it is).
+    Edit 3: line 17, the -GhHost parameter, whose default is the owner's GitHub Enterprise host. The whole line becomes
+    (four leading spaces, trailing comma; the host rule of TASK-337):
+            [string]$GhHost = $(if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }),
+    Edit 4: delete line 84 (`    $ghOk = $LASTEXITCODE -eq 0`); only the runner rows used it.
+    Edit 5: keep line 103 (the comment line that ends in `runner`) and replace lines 104-172 with the eight lines
+    below. Shown indented: in the file the first three, `else {`, and the closing `}` start with four spaces, the
+    three lines inside the braces with eight.
+            # the generic check prints its own rows and ends with RUNNER READY or RUNNER NOT READY; its exit code is one row here
+            $check = 'sdlc/actions-runner/check-runner.ps1'
+            if (-not (Test-Path $check)) { Row FAIL 'self-hosted runner' "no $check in $BenchDir" }
+            else {
+                & (Resolve-Path $check).Path -Org $Org -Repo $Repo -TestRepo $TestRepo -GhHost $GhHost -Distro $Distro -RunnerName $RunnerName -SkipRunnerTest:$SkipRunnerTest
+                if ($LASTEXITCODE -eq 0) { Row OK 'self-hosted runner' 'check-runner.ps1: RUNNER READY' }
+                else { Row FAIL 'self-hosted runner' 'check-runner.ps1: RUNNER NOT READY (its FAIL rows are above)' }
+            }
+    Edit 6: line 177: `Start: .\run-unattended.ps1 -Remote` becomes `Start: .\benchmark\run-unattended.ps1 -Remote`.
+    Result: 117 lines, ends with one newline. Blob id after git add: 547df78da810e6a1d0df5c5031a5d40b6d09167e
+    Behaviour after the edits: sections machine and GitHub as in the source; the path of the check is relative to
+    -BenchDir (the script has done Push-Location $BenchDir, as for benchmark/e2e.py); the runner counts as one row:
+    OK when check-runner.ps1 exits 0, FAIL otherwise, and its warnings are not added to the preflight's count.
+
+  benchmark/run-unattended.ps1 = <SRC>/run-unattended.ps1 with three edited comment lines; no code line changes
+    lines 2-3 become:
+        # then scores and packs the result. Start it from a normal terminal (not from an agent session) in the root of
+        # the factory checkout, after benchmark\preflight-run.ps1 printed READY.
+    line 5: `#   .\run-unattended.ps1 -Remote` becomes `#   .\benchmark\run-unattended.ps1 -Remote` (rest as it is).
+    Result: 128 lines. Blob id after git add: 8e004b8f0177f741bfc21d45723ceab45ffff332
+    What it does (for the documents; from the source): loops `python benchmark/e2e.py run --tool --name --rep --remote
+    [--budget-usd] [--budget-native]` in -BenchDir. Exit 0: score (unless -NoScore), then pack, result DONE, script
+    exit 0 (1 when score or pack failed). Exit 2: wait -LimitWaitMinutes (60), again, at most -MaxLimitWaits (72)
+    times in a row. Exit 3: again, at most -MaxStalls (2) times in the whole run, the third time STOPPED. Exit 4:
+    again at once. Exit 5, 6, or any other: STOPPED with the reason, script exit 1. At most -MaxAttempts (40) starts.
+    Before every start it starts the WSL keep-alive when it is not running (not with -NoKeepAlive); it keeps Windows
+    awake while it runs. Log: benchmark/runs/unattended-<tool>-<name>.log; final state in one line:
+    benchmark/runs/unattended-<tool>-<name>.result.txt. Both blob ids are the planner's prototypes, which parse in
+    pwsh 7 and Windows PowerShell 5.1; the prototype of the wrapper passed the loop check below in both (8 of 8).
+
+  Loop check of the wrapper (the owner's method, as two throw-away files; they are not committed)
+    <T> = a new empty folder outside the repository (system temp, for example $env:TEMP\loop-TASK-339 or
+          /tmp/loop-TASK-339). Create <T>/benchmark/e2e.py and <T>/loop_check.py with the texts below (shown
+          indented: the first line of each starts in column 1; keep the relative indentation).
+    <T>/benchmark/e2e.py
+        """Stand-in for benchmark/e2e.py: `run` exits with the next code of FAKE_SEQ, every other command exits 0."""
+        import os, pathlib, sys
+        args = sys.argv[1:]
+        name = args[args.index("--name") + 1]
+        if args[0] != "run":
+            print(f"fake {args[0]} {name}")
+            sys.exit(0)
+        seq = os.environ["FAKE_SEQ"].split(",")
+        counter = pathlib.Path(f"fake-count-{name}.txt")
+        n = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(n + 1))
+        code = int(seq[min(n, len(seq) - 1)])
+        print(f"fake run {n + 1} of {name}: exit {code}")
+        sys.exit(code)
+    <T>/loop_check.py
+        """Runs run-unattended.ps1 (argument 1) against the stand-in benchmark/e2e.py next to this file, in every installed PowerShell."""
+        import os, pathlib, re, shutil, subprocess, sys
+        script, tmp = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(__file__).resolve().parent
+        CASES = [("2,4,3,0", 0, 4, "DONE: built (G3 approved), scored and packed"),
+                 ("3,3,3", 1, 3, "STOPPED (exit 3): 3 times rounds without progress"),
+                 ("5", 1, 1, "STOPPED (exit 5): budget used up"),
+                 ("1", 1, 1, "STOPPED (exit 1): read the end of")]
+        ran = bad = 0
+        for shell in ("pwsh", "powershell"):
+            if not shutil.which(shell):
+                print(f"{shell}: not installed, skipped")
+                continue
+            for i, (seq, code, attempts, text) in enumerate(CASES, 1):
+                name = f"{shell}-{i}"
+                for old in list(tmp.rglob(f"*{name}*")):
+                    old.unlink()
+                cmd = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Remote", "https://example.invalid/o/r.git",
+                       "-Name", name, "-BenchDir", str(tmp), "-LimitWaitMinutes", "0", "-NoKeepAlive"]
+                p = subprocess.run(cmd, env={**os.environ, "FAKE_SEQ": seq}, capture_output=True, timeout=300)
+                runs = tmp / "benchmark" / "runs"
+                log = (runs / f"unattended-copilot-{name}.log").read_text(encoding="utf-8-sig")
+                result = (runs / f"unattended-copilot-{name}.result.txt").read_text(encoding="utf-8-sig")
+                got = (p.returncode, len(re.findall(r"attempt \d+ of 40", log)), text in result)
+                ok = got == (code, attempts, True)
+                ran, bad = ran + 1, bad + (not ok)
+                print(f"{'ok  ' if ok else 'FAIL'} {shell} FAKE_SEQ={seq}: exit {got[0]}, {got[1]} attempts, result text {'found' if got[2] else 'MISSING'}")
+        print(f"{ran - bad} of {ran} ok")
+        sys.exit(1 if bad or not ran else 0)
+    Cases (FAKE_SEQ -> exit code of the wrapper, number of starts, text in the result file), each in pwsh and in
+    Windows PowerShell:
+        2,4,3,0 -> 0, 4 starts, DONE: built (G3 approved), scored and packed   (limit wait, round limit, one stall, done)
+        3,3,3   -> 1, 3 starts, STOPPED (exit 3): 3 times rounds without progress   (the third stall is one too many)
+        5       -> 1, 1 start,  STOPPED (exit 5): budget used up
+        1       -> 1, 1 start,  STOPPED (exit 1): read the end of
+    The wrapper runs with -LimitWaitMinutes 0 and -NoKeepAlive: no waiting, no wsl.exe. It contacts nothing; the
+    only machine effect is the stay-awake flag of its own process, which ends with it. Under an agent session it
+    logs WARNING lines about session variables: expected, the stand-in does not refuse.
+
+  benchmark/INSTRUKCJA.md (Polish; five additions; ~~~ stands for three backticks, because the task brief wraps
+  this contract in a code fence; headings, paragraphs, and table rows start in column 1)
+    a) step 0: a new paragraph between the list item `- **GitHub Actions są włączone** ...` (22) and the paragraph
+       `Repozytoria mogą leżeć na github.com ...` (24), with one empty line before and after it:
+    Wymagane checki biegną na runnerach z etykietą `ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), po kroku 2 zarejestruj własny runner dla każdego repozytorium aplikacji: krok 2a.
+
+    b) a new step between the selftest block of step 2 (ends at 65) and `## 3. Sonda pomiaru (probe)`:
+
+    ## 2a. Własny runner GitHub Actions (tylko gdy runnery GitHuba nie są dostępne)
+
+    Checki `factory` i `secrets` oraz CI budowanej aplikacji mają `runs-on: ubuntu-latest`. Własny runner w WSL2 na tej maszynie (Windows), zarejestrowany z etykietą `ubuntu-latest`, przejmuje te zadania bez zmian w workflowach. Wystarczą prawa admina repozytorium. Każde repozytorium aplikacji dostaje własną instancję runnera; rejestracja nie tworzy gałęzi ani commitów, więc repozytorium zostaje puste.
+
+    ~~~powershell
+    $env:GH_HOST = '<firma>.ghe.com'      # tylko dla hosta firmowego; bez tego skrypty używają github.com
+    gh repo create <org>/runner-check --private
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo runner-check -TestRepo runner-check
+    .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo teamboard-copilot
+    ~~~
+
+    Repozytorium `runner-check` i jego runner zakładasz raz na maszynę: zadanie próbne dowodzi, że cały łańcuch działa (ostatnia linia zaczyna się od `OK:` i kończy na `takes runs-on: ubuntu-latest jobs`). Ostatnią komendę powtarzasz dla każdego repozytorium aplikacji, także przy kolejnym powtórzeniu. Po restarcie komputera albo wylogowaniu: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly`. Skrypty uruchamiasz sam, nie przez agenta. Wymagania (WSL2 z dystrybucją Ubuntu i zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa: [sdlc/standards/self-hosted-runner.md](../sdlc/standards/self-hosted-runner.md).
+
+    c) step 4: a new subsection between the status block (ends at 180) and `## 5. Ocena`:
+
+    ### Przebieg bez nadzoru (Windows)
+
+    Zamiast powtarzać komendę po każdym kodzie zakończenia, możesz zostawić to skryptom. Oba uruchamiasz sam, w zwykłym terminalu PowerShell (nie przez agenta), z katalogu repozytorium fabryki.
+
+    Najpierw kontrola:
+
+    ~~~powershell
+    .\benchmark\preflight-run.ps1 -Org <org> -Repo teamboard-copilot -Tool copilot
+    ~~~
+
+    Niczego nie zmienia poza jednym zadaniem próbnym w repozytorium `runner-check` (`-SkipRunnerTest` je pomija). Wypisuje `OK / WARN / FAIL` w trzech częściach: maszyna (`e2e.py check`, checkout zgodny z `origin/main`, sonda nowsza niż commit `HEAD`, Docker, usypianie i hibernacja na zasilaniu sieciowym wyłączone, Windows Update wstrzymany), GitHub (logowanie `gh`, prawa admina, rulesety, repozytorium puste, Actions włączone) i własny runner (wiersze skryptu `sdlc/actions-runner/check-runner.ps1`, zakończone `RUNNER READY` albo `RUNNER NOT READY`). Ostatnia linia to `READY` z gotową komendą startu albo `NOT READY`. Host firmowy: `-GhHost <host>` albo zmienna `GH_HOST`. Kontrola zakłada własny runner z kroku 2a: na maszynie z runnerami GitHuba część o runnerze pokaże `FAIL`, wtedy wystarczy krok 2, a przebieg uruchom z `-NoKeepAlive`.
+
+    Potem przebieg:
+
+    ~~~powershell
+    .\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/teamboard-copilot.git -Name v1 -Tool copilot -BudgetNative 3000
+    ~~~
+
+    Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki działa, i przed każdym startem wznawia podtrzymanie WSL, bez którego runner się zatrzymuje:
+
+    | Kod `run` | Co robi skrypt |
+    |---|---|
+    | 0 | `score`, potem `pack`; wynik `DONE` |
+    | 2 | czeka `-LimitWaitMinutes` (60) minut i startuje ponownie, najwyżej `-MaxLimitWaits` (72) razy z rzędu |
+    | 3 | startuje ponownie, najwyżej `-MaxStalls` (2) razy w całym przebiegu |
+    | 4 | od razu startuje ponownie |
+    | 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
+
+    Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`.
+
+    d) the table Gdzie co leży: a new row directly below `| Paczki i raport | `benchmark/runs/` |`:
+    | Log i stan końcowy przebiegu bez nadzoru | `benchmark/runs/unattended-<narzędzie>-<nazwa>.log` i `.result.txt` |
+
+    e) the last section, Kolejne powtórzenie: one sentence appended to its paragraph (after `dowolną liczbę paczek.`):
+    Z własnym runnerem zarejestruj go też dla nowego repozytorium (krok 2a); `run-unattended.ps1` przyjmuje `-Rep 2`.
+
+  benchmark/README.md (Polish; two additions)
+    a) section Uruchomienie: a new paragraph between the paragraph that ends `Kolejne powtórzenie: `--rep 2` (nowe
+       puste repozytorium).` (56) and `**Najpierw `probe`.**` (58), one empty line before and after it:
+    **Własny runner i przebieg bez nadzoru (Windows).** Gdy runnery GitHuba nie są dostępne (np. limit GitHub Actions organizacji), checki repozytorium aplikacji biegną na własnym runnerze w WSL2 na maszynie benchmarku: `sdlc/actions-runner/setup-runner.ps1`, osobna rejestracja dla każdego repozytorium aplikacji, opis w `sdlc/standards/self-hosted-runner.md`. `benchmark/preflight-run.ps1` sprawdza przed startem maszynę, GitHuba i runner i niczego nie zmienia; `benchmark/run-unattended.ps1` powtarza `run` po kodach 2, 3 i 4, po kodzie 0 robi `score` i `pack`, a log i stan końcowy zapisuje w `benchmark/runs/`. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), krok 2a i „Przebieg bez nadzoru”.
+
+    b) section Ograniczenia: a new bullet directly below the bullet `- **Czas między maszynami** ...` (147):
+    - **Własny runner zmienia czas, nie tokeny.** Zadania Actions biegną wtedy na maszynie benchmarku, obok sesji agenta, więc czas oczekiwania na checki zależy od jej obciążenia. Porównuj przebiegi z tym samym rodzajem runnera na obu maszynach.
+
+  changes/unreleased/TASK-339-bench-unattended-run.md, type Added, ids TASK-339, one bullet on one line. The slug
+  contains bench on purpose: e2e.py removes fragments named *bench* from application workspaces.
+    - Benchmark: `benchmark/preflight-run.ps1` checks the machine, GitHub, and the self-hosted runner before a full run and changes nothing, and `benchmark/run-unattended.ps1` repeats `e2e.py run` after a usage limit, a round limit, or rounds without progress, then scores and packs the result, with a time-stamped log and a one-line final state in `benchmark/runs/`. `benchmark/INSTRUKCJA.md` (step 2a and step 4) and `benchmark/README.md` describe both, and the self-hosted runner for the application repositories.
+
+  Proof commands (each works from bash and from PowerShell; run them from the repository root)
+    <PARSE>  = '$n=0; foreach ($f in Get-ChildItem benchmark/*.ps1, sdlc/actions-runner/*.ps1) { $e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e); Write-Host $f.Name $e.Count; $n += $e.Count }; exit $n'
+               the single quotes are part of the command: `pwsh -NoProfile -Command <PARSE>`
+    <ASCII>  = python -c "import sys,pathlib; bad=[p for p in sys.argv[1:] if not pathlib.Path(p).read_bytes().isascii()]; print(bad or 'ascii ok'); sys.exit(bool(bad))" benchmark/preflight-run.ps1 benchmark/run-unattended.ps1
+    <LINKS>  = python -c "import re,sys,pathlib as P; bad=[(f,l) for f in sys.argv[1:] for l in re.findall(r'\]\(([^)#: ]+)[)#]', P.Path(f).read_text(encoding='utf-8')) if not (P.Path(f).parent/l).exists()]; print(bad or 'links ok'); sys.exit(bool(bad))" benchmark/INSTRUKCJA.md benchmark/README.md
+    <TENANT> = git grep -n -E "[a-z0-9]+\.ghe\.com|~~~" -- benchmark/preflight-run.ps1 benchmark/run-unattended.ps1 benchmark/INSTRUKCJA.md benchmark/README.md changes/unreleased/TASK-339-bench-unattended-run.md
+               why: no tenant host in the template (the documents write <firma>.ghe.com) and no leftover ~~~.
+    A machine without pwsh or without Windows PowerShell: run what exists and name the missing shell in the PR.
+    Nothing in this task runs preflight-run.ps1 (it reads GitHub, WSL, powercfg, and the registry) or runs
+    run-unattended.ps1 against the real e2e.py, calls gh against GitHub, or starts wsl.exe.
+
+  Tests: the loop check is the regression proof of the wrapper and stays a throw-away (see notes); the existing
+  benchmark selftest and its unit test must stay green.
+
+  When reality differs
+    - a file of <SRC> is missing or its SHA-256 differs: stop and report blocked with the hash you found.
+    - sdlc/actions-runner/check-runner.ps1 is not on origin/main: TASK-338 is not merged; stop and report blocked.
+    - the loop check prints FAIL for a case although the blob id of run-unattended.ps1 matches: stop and report
+      blocked with the eight lines; do not change the wrapper's logic.
+    - line numbers of INSTRUKCJA.md or README.md moved: anchor on the quoted text.
+
+steps:
+  - "Locate <SRC> and compare the two SHA-256 values; a missing file or another hash, or no check-runner.ps1 on origin/main: stop and report blocked."
+  - "Copy both scripts into benchmark/; apply the six edits to preflight-run.ps1 and the three comment edits to run-unattended.ps1."
+  - "git add both and compare the two blob ids (git ls-files -s); run PARSE in pwsh and powershell and ASCII."
+  - "Create <T> with the two files of the contract and run the loop check: 8 of 8 ok."
+  - "INSTRUKCJA.md: additions a to e. README.md: additions a and b."
+  - "Create the fragment with python sdlc/tools/changelog.py new TASK-339 bench-unattended-run --type Added; replace its bullet with the bullet of the contract."
+  - "Commit, then run the remaining acceptance commands (the selftest reads HEAD); read the result files run_capture prints, not the console."
+  - "Push and open the PR titled feat(bench): preflight and unattended run wrapper [TASK-339]; name the loop check result in it; do not wait for CI."
+
+acceptance:
+  - run: "git ls-files -s benchmark/preflight-run.ps1 benchmark/run-unattended.ps1"
+    expect: "preflight-run.ps1 with blob 547df78da810e6a1d0df5c5031a5d40b6d09167e and run-unattended.ps1 with blob 8e004b8f0177f741bfc21d45723ceab45ffff332"
+  - run: "pwsh -NoProfile -Command <PARSE>"
+    expect: "four lines, each a file name followed by 0 (preflight-run.ps1, run-unattended.ps1, check-runner.ps1, setup-runner.ps1), exit 0"
+  - run: "powershell -NoProfile -Command <PARSE>"
+    expect: "the same four lines, exit 0 (Windows PowerShell 5.1)"
+  - run: "<ASCII>"
+    expect: "prints ascii ok, exit 0"
+  - run: "python <T>/loop_check.py benchmark/run-unattended.ps1"
+    expect: "eight lines that start with ok (four cases in pwsh, four in powershell), then 8 of 8 ok, exit 0"
+  - run: "<LINKS>"
+    expect: "prints links ok, exit 0"
+  - run: "<TENANT>"
+    expect: "no output, exit 1"
+  - run: "python sdlc/tools/run_capture.py --id selftest-TASK-339 -- python benchmark/e2e.py selftest"
+    expect: "after the commit: success true, every log line starts with ok"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-339 -- python -m unittest sdlc/tools/tests/test_bench_e2e.py"
+    expect: "success true, 0 failures"
+  - run: "python sdlc/tools/trace_check.py --require feature/TASK-339-bench-unattended-run"
+    expect: "prints traceability ok, exit 0"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-339-bench-unattended-run"
+    expect: "exit 0"
+  - run: "python sdlc/tools/git_lint.py title \"feat(bench): preflight and unattended run wrapper [TASK-339]\""
+    expect: "prints title ok; the commit header is the same text and passes the commit-msg hook"
+  - check: "INSTRUKCJA.md has the headings 2a (between 2 and 3) and Przebieg bez nadzoru (Windows) (inside 4, above 5); git diff origin/main -- benchmark/INSTRUKCJA.md benchmark/README.md shows added lines only, except the one extended paragraph of Kolejne powtorzenie"
+  - check: "git diff --stat origin/main...HEAD shows only the five files of change and tasks/TASK-339.yaml; nothing of <T> is committed"
+
+out_of_scope:
+  - "benchmark/e2e.py, benchmark/e2e.json, sdlc/actions-runner/*, sdlc/standards/*, AGENTS.md, sdlc/GUIDE.md, sdlc/REFERENCE.md: no change"
+  - "any change of the wrapper's or the preflight's logic beyond the listed edits: no new parameter (also no switch that skips the runner rows on machines with GitHub-hosted runners: INSTRUKCJA.md says what to do there), no refactoring, no fix of anything you notice (report it in the PR)"
+  - "a selftest row or a committed test for the wrapper (see notes)"
+  - "running preflight-run.ps1, running the wrapper against the real e2e.py, calling gh against GitHub, starting wsl.exe, changing power settings"
+  - "bash versions of the two scripts for Linux and macOS: the new sections say Windows"
+  - "deleting or moving .sdlc/runner-setup/ in the main checkout (the orchestrator decides after this task is merged)"
+
+limits:
+  max_changed_lines: 340
+  max_files: 5
+  max_turns: 40
+  timeout_minutes: 40
+
+review: quick
+notes: "Design: benchmark-only tooling stays under benchmark/ (the preflight's machine and application-repository rows, the wrapper around e2e.py); everything about the runner itself lives in sdlc/actions-runner/ and the standard, and the preflight calls the generic check instead of carrying a copy of its rows, so a rule about the runner exists once. Budget: about 310 changed lines, of which about 230 are unchanged source lines: preflight-run.ps1 117 (11 new or changed), run-unattended.ps1 128 (3 changed comment lines), INSTRUKCJA.md about 50, README.md 4, the fragment 5. No new function, parameter, or abstraction. Decisions the developer must not reopen. (1) The preflight counts the runner as one row by the exit code of check-runner.ps1 and prints that script's rows as they come; it does not parse them and does not add its warnings. (2) The check is found relative to -BenchDir, the checkout under test, like benchmark/e2e.py in line 36. (3) -GhHost follows the host rule of TASK-337; -Org and -Repo stay parameters (e2e.py takes the host from --remote, the preflight keeps the owner's interface). (4) The preflight assumes the self-hosted runner; a machine on GitHub-hosted runners uses step 2 and starts the wrapper with -NoKeepAlive, as INSTRUKCJA.md now says. A skip switch would be new untested code. (5) The Start hint and the examples use paths from the checkout root (benchmark/...), because both scripts work in -BenchDir, default the current folder. (6) The loop check is not committed: benchmark/ has no test folder, e2e.py selftest is its only harness, and a selftest row that starts PowerShell twice eight times is a change of e2e.py of its own; the method and the cases are recorded here and in the PR. Follow-up worth a task: that selftest row, or a unit test next to test_bench_e2e.py. Prototyped by the planner on the owner's machine: both files with these edits parse in pwsh 7.6 and Windows PowerShell 5.1, the wrapper passed the loop check 8 of 8 with exactly the two files of the contract, and the call pattern of Edit 5 was modelled in both shells (child with its own Row and counters ending with exit 1 inside the parent's try/finally: parent counted one FAIL and went on). Not provable here: the preflight end to end (it reads GitHub, WSL, powercfg, and the registry); the owner's dry run covered the unchanged rows, and the owner's next run before a benchmark is the proof of Edit 5. Under Windows PowerShell 5.1 the log and result files start with a byte order mark (Set-Content -Encoding utf8); the loop check reads them as utf-8-sig, and nothing else reads them. Line numbers are those of origin/main 04902f0 and of the sources with the hashes above."

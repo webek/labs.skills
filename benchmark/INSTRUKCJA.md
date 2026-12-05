@@ -21,6 +21,8 @@ Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np.
 - Twoje konto `gh` ma w nim prawa **admina** (skrypt, w roli administratora, zakłada rulesety fabryki po intake);
 - **GitHub Actions są włączone** (wymagane checki `factory` i `secrets` biegną w Actions).
 
+Wymagane checki biegną na runnerach z etykietą `ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), po kroku 2 zarejestruj własny runner dla każdego repozytorium aplikacji: krok 2a.
+
 Repozytoria mogą leżeć na github.com albo na firmowym hoście GitHuba (GitHub Enterprise Cloud z rezydencją danych,
 czyli `<firma>.ghe.com`, albo GitHub Enterprise Server). Skrypt bierze host z adresu `--remote` i ustawia go dla
 `gh` (`GH_HOST`) we własnych wywołaniach i w sesjach narzędzia; `gh` musi być zalogowany na tym hoście:
@@ -63,6 +65,19 @@ Potem test samego benchmarku (bez modeli, około minuty):
 ```powershell
 python benchmark/e2e.py selftest
 ```
+
+## 2a. Własny runner GitHub Actions (tylko gdy runnery GitHuba nie są dostępne)
+
+Checki `factory` i `secrets` oraz CI budowanej aplikacji mają `runs-on: ubuntu-latest`. Własny runner w WSL2 na tej maszynie (Windows), zarejestrowany z etykietą `ubuntu-latest`, przejmuje te zadania bez zmian w workflowach. Wystarczą prawa admina repozytorium. Każde repozytorium aplikacji dostaje własną instancję runnera; rejestracja nie tworzy gałęzi ani commitów, więc repozytorium zostaje puste.
+
+```powershell
+$env:GH_HOST = '<firma>.ghe.com'      # tylko dla hosta firmowego; bez tego skrypty używają github.com
+gh repo create <org>/runner-check --private
+.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo runner-check -TestRepo runner-check
+.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo teamboard-copilot
+```
+
+Repozytorium `runner-check` i jego runner zakładasz raz na maszynę: zadanie próbne dowodzi, że cały łańcuch działa (ostatnia linia zaczyna się od `OK:` i kończy na `takes runs-on: ubuntu-latest jobs`). Ostatnią komendę powtarzasz dla każdego repozytorium aplikacji, także przy kolejnym powtórzeniu. Po restarcie komputera albo wylogowaniu: `.\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly`. Skrypty uruchamiasz sam, nie przez agenta. Wymagania (WSL2 z dystrybucją Ubuntu i zwykłym użytkownikiem, Docker Desktop z integracją WSL), runner dla całej organizacji, usuwanie runnera i zasady bezpieczeństwa: [sdlc/standards/self-hosted-runner.md](../sdlc/standards/self-hosted-runner.md).
 
 ## 3. Sonda pomiaru (probe)
 
@@ -179,6 +194,36 @@ Postęp w drugim terminalu:
 python benchmark/e2e.py status --name v1
 ```
 
+### Przebieg bez nadzoru (Windows)
+
+Zamiast powtarzać komendę po każdym kodzie zakończenia, możesz zostawić to skryptom. Oba uruchamiasz sam, w zwykłym terminalu PowerShell (nie przez agenta), z katalogu repozytorium fabryki.
+
+Najpierw kontrola:
+
+```powershell
+.\benchmark\preflight-run.ps1 -Org <org> -Repo teamboard-copilot -Tool copilot
+```
+
+Niczego nie zmienia poza jednym zadaniem próbnym w repozytorium `runner-check` (`-SkipRunnerTest` je pomija). Wypisuje `OK / WARN / FAIL` w trzech częściach: maszyna (`e2e.py check`, checkout zgodny z `origin/main`, sonda nowsza niż commit `HEAD`, Docker, usypianie i hibernacja na zasilaniu sieciowym wyłączone, Windows Update wstrzymany), GitHub (logowanie `gh`, prawa admina, rulesety, repozytorium puste, Actions włączone) i własny runner (wiersze skryptu `sdlc/actions-runner/check-runner.ps1`, zakończone `RUNNER READY` albo `RUNNER NOT READY`). Ostatnia linia to `READY` z gotową komendą startu albo `NOT READY`. Host firmowy: `-GhHost <host>` albo zmienna `GH_HOST`. Kontrola zakłada własny runner z kroku 2a: na maszynie z runnerami GitHuba część o runnerze pokaże `FAIL`, wtedy wystarczy krok 2, a przebieg uruchom z `-NoKeepAlive`.
+
+Potem przebieg:
+
+```powershell
+.\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/teamboard-copilot.git -Name v1 -Tool copilot -BudgetNative 3000
+```
+
+Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki działa, i przed każdym startem wznawia podtrzymanie WSL, bez którego runner się zatrzymuje:
+
+| Kod `run` | Co robi skrypt |
+|---|---|
+| 0 | `score`, potem `pack`; wynik `DONE` |
+| 2 | czeka `-LimitWaitMinutes` (60) minut i startuje ponownie, najwyżej `-MaxLimitWaits` (72) razy z rzędu |
+| 3 | startuje ponownie, najwyżej `-MaxStalls` (2) razy w całym przebiegu |
+| 4 | od razu startuje ponownie |
+| 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
+
+Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`.
+
 ## 5. Ocena
 
 Zamknij wszystko, co zajmuje porty 8080, 8081, 5173, 5432.
@@ -214,10 +259,11 @@ Wynik: `benchmark/runs/report.md`, `report.html`, `report.json`.
 | Sesje, tokeny, czasy, pytania i odpowiedzi | `benchmark/runs/v1/<narzędzie>/rep-1/` |
 | Zbudowana aplikacja | `~/sdlc-bench/e2e/v1/<narzędzie>/rep-1/workspace` i repozytorium na GitHubie |
 | Paczki i raport | `benchmark/runs/` |
+| Log i stan końcowy przebiegu bez nadzoru | `benchmark/runs/unattended-<narzędzie>-<nazwa>.log` i `.result.txt` |
 
 `benchmark/runs/` jest ignorowany przez git: wyniki nie trafiają do repozytorium fabryki.
 
 ## Kolejne powtórzenie
 
 Nowe puste repozytorium na GitHubie i `--rep 2` we wszystkich poleceniach (`run`, `score`, `pack`); raport przyjmie
-dowolną liczbę paczek.
+dowolną liczbę paczek. Z własnym runnerem zarejestruj go też dla nowego repozytorium (krok 2a); `run-unattended.ps1` przyjmuje `-Rep 2`.
