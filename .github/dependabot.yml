@@ -1,11 +1,16 @@
 # Weekly dependency updates for the factory itself (dashboard and workflows). Dependabot branches
 # are exempt from the branch and title lint (git_lint.py); a person reviews them like any PR.
+# Every entry ignores major versions (sdlc/standards/security-compliance.md, "Dependency updates"): a major upgrade
+# is a planned task, not a bot PR. Copy the ignore block into every entry a project adds.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /sdlc/dashboard
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: build
       include: scope
@@ -16,6 +21,9 @@ updates:
     groups:
       dashboard-ui:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: build
       include: scope
@@ -23,6 +31,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: ci
       include: scope
