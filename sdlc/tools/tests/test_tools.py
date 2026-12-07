@@ -786,7 +786,10 @@ class GuardTests(ToolTestCase):
                     "cp -rt .claude/ evil/settings.local.json", "cp e .claude/setting{s,}.json",
                     "cp evil/SETTIN~1.JSO .claude/", "git -C .claude mv settings.json x.json",
                     "git -C .claude rm settings.json", "git rm ':(top).claude/settings.json'",
-                    "git rm 'sdlc/*/hook.sh'"]:
+                    "git rm 'sdlc/*/hook.sh'", "cp --target-dir=.github/hooks evil/sdlc.json",
+                    "cp --target .github/hooks evil/sdlc.json", "cp --t=sdlc/tools evil/hook.sh",
+                    "cp -r --no-target evil .claude", "cp --li .claude/settings.json hl",
+                    "rm x://../.claude/settings.json"]:
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
         for cmd in ["Copy-Item evil.json -Destination .github\\copilot\\settings.json",
                     "Copy-Item evil\\settings.local.json -Destination .claude",
@@ -798,7 +801,9 @@ class GuardTests(ToolTestCase):
                     "Rename-Item .claude .claude.off", "Rename-Item -Path .claude\\x.json -NewName settings.local.json",
                     "Move-Item -Path:.claude\\settings.json -Destination x",
                     "Remove-Item a.txt,.claude\\settings.json", "Remove-Item .github\\hooks\\sdlc.json,x",
-                    "Remove-Item @('.claude\\settings.json','a.txt')"]:
+                    "Remove-Item @('.claude\\settings.json','a.txt')", "Remove-Item x://y,.claude\\settings.json",
+                    "Set-Content -Path x://y,.claude\\settings.local.json -Value x",
+                    "Copy-Item evil.json x://y,.claude\\settings.local.json"]:
             self.assertEqual(powershell(cmd), human, cmd)
         self.assertEqual(powershell("Copy-Item x .\\python.cmd -ErrorAction Stop"), guard_command.HUMAN_PROGRAMS)
         self.assertEqual(guard_command.check_command("git rm -- '*settings.json'"), guard_command.GIT_WILDCARD)
@@ -812,10 +817,45 @@ class GuardTests(ToolTestCase):
         self.assertIsNone(powershell("Copy-Item .claude\\settings.json $env:TEMP\\backup.json -ErrorAction Stop"))
         for cmd in ["Remove-Item a.txt,b.txt", "Copy-Item notes.md .claude\\agents -PassThru"]:
             self.assertIsNone(powershell(cmd), cmd)
+        for cmd in ["ln --sy .claude/settings.json link", "rsync --timeout=5 a b", "cp --no-clobber a b"]:
+            self.assertIsNone(guard_command.check_command(cmd), cmd)
+
+    def test_a_harness_folder_that_is_missing_is_not_made_from_a_copy(self) -> None:
+        """cp -r, mv, Copy-Item -Recurse, or a link onto a harness folder that is not there yet turns the source into
+        that folder, settings and hooks included (TASK-348, review of v3); into a folder that exists they only put
+        the source. The fixture has .claude and sdlc/tools, but no .github and no .copilot."""
+        import guard_command
+        human, root = guard_command.HUMAN_CONFIG, str(self.root)
+
+        def powershell(cmd: str, **where: str) -> str | None:
+            return guard_command.evaluate({"tool_name": "PowerShell", "tool_input": {"command": cmd}, **where}, None)
+
+        for cmd in ["cp -r evil .github/copilot", "cp -r evil .github/copilot/", "mv evil .github/copilot",
+                    "cp -r evil .copilot", "cp -r evil .copilot/hooks", "ln -s evil .github/copilot",
+                    "git mv evil .github/copilot", "cmd /c mklink /J .github\\copilot evil"]:
+            self.assertEqual(guard_command.check_command(cmd, root), human, cmd)
+        for cmd in ["Copy-Item evil .github\\copilot -Recurse", "Move-Item evil .github\\copilot",
+                    "Copy-Item -Path evil -Destination .github\\copilot -Recurse", "Rename-Item evil .copilot",
+                    "Rename-Item .github\\evil copilot",
+                    "New-Item -ItemType Junction -Path .github\\copilot -Target evil"]:
+            self.assertEqual(powershell(cmd, cwd=root), human, cmd)
+        for cmd in ["cp -r evil .claude", "cp notes.md .claude/", "mv draft.md sdlc/tools", "ln -s ../x .claude",
+                    "mkdir -p .github/copilot", "cp -r evil docs/copilot", "cp -r .github/copilot backup"]:
+            self.assertIsNone(guard_command.check_command(cmd, root), cmd)
+        self.assertIsNone(powershell("Copy-Item -Path evil -Destination .claude -Recurse", cwd=root))
+        home = self.root / "home"  # a home folder without .copilot
+        home.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+            self.assertEqual(guard_command.check_command("cp -r evil ~/.copilot", root), human)
+        with mock.patch("os.getcwd", return_value=root):  # a payload without cwd: the hook's own working folder
+            self.assertEqual(powershell("Move-Item evil .github\\copilot"), human)
+            self.assertIsNone(powershell("Copy-Item -Path evil -Destination .claude -Recurse"))
 
     def test_long_write_commands_are_decided_in_time(self) -> None:
-        """A check that outlasts the hook timeout lets the call through (TASK-348, review of v2): every word is looked
-        up once, too many copy pairs are refused unchecked, and a watchdog refuses a check that still runs."""
+        """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
+        is looked up once, too many copy pairs are refused unchecked, the tokenizer and the git rm paths are linear,
+        and a watchdog refuses a check that still runs, also inside one long regex call."""
+        import random
         import time
         import guard_command
 
@@ -836,6 +876,18 @@ class GuardTests(ToolTestCase):
         start = time.perf_counter()  # the hook process itself: the v2 guard needed 17 s here, a harness waits 15 s
         self.assertEqual(self.guard(f"cp {words('i', 199)} docs/; echo x > .claude/settings.local.json"), 2)
         self.assertLess(time.perf_counter() - start, 5)
+        quotes, stars = '\\"' * 16300, "*" * 60000  # review of v3: 23.5 s in TOKEN.findall, 20.8 s in git rm's re.sub
+        for cmd in [f"echo x > .claude/settings.local.json; : {quotes}",
+                    f"git rm 'a/{stars}'; echo x > .claude/settings.local.json"]:
+            start = time.perf_counter()
+            self.assertEqual(guard_command.check_command(cmd, str(self.root)), human, cmd[:40])
+            self.assertLess(time.perf_counter() - start, 3.0, cmd[:40])
+        rnd = random.Random(348)  # lex() is TOKEN.findall(), also on quotes that nothing closes
+        for text in ['\\"\\"\\"', '"a\\\nb "c d" \\"e', "'a\\\nb'\"c d\" \"", 'a"b"\'c\'d "e', '" \' " \'']:
+            self.assertEqual(guard_command.lex(text), guard_command.TOKEN.findall(text), repr(text))
+        for _ in range(3000):
+            text = "".join(rnd.choice("\"'\\ \n;a|&`") for _ in range(rnd.randint(0, 40)))
+            self.assertEqual(guard_command.lex(text), guard_command.TOKEN.findall(text), repr(text))
         code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import guard_command; "
                 "guard_command.watchdog(0.2); time.sleep(30)")
         start = time.perf_counter()
@@ -845,6 +897,14 @@ class GuardTests(ToolTestCase):
         self.assertEqual(p.returncode, 2)
         self.assertIn(budget, p.stderr)
         self.assertEqual(json.loads(p.stdout)["permissionDecision"], "deny")
+        code = ("import re, sys; sys.path.insert(0, sys.argv[1]); import guard_command; "
+                "guard_command.watchdog(0.2); re.match('(a+)+$', 'a' * 64 + 'b')")  # one regex call that never ends
+        start = time.perf_counter()
+        p = subprocess.run([sys.executable, "-c", code, str(REPO / "sdlc" / "tools")], capture_output=True, text=True,
+                           timeout=60)
+        self.assertLess(time.perf_counter() - start, 15)
+        self.assertEqual(p.returncode, 1)  # hook.sh, hook.ps1, and hook.py refuse on every exit but 0 and 2
+        self.assertIn("Timeout", p.stderr)
 
 
 class StopHookTests(ToolTestCase):
