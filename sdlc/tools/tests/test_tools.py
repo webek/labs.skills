@@ -450,6 +450,54 @@ class GuardTests(ToolTestCase):
                     "echo x > .sdlc/answers.json is blocked\nEOF"]:
             self.assertEqual(self.guard(cmd), 0, cmd)
 
+    def test_text_that_only_names_a_command_passes(self) -> None:
+        import guard_command
+        pr_body = ("gh pr create --title t --body \"$(cat <<'EOF'\n- `gh release create --verify-tag` needs gh 2.21\n"
+                   "- terraform apply runs only from CI\nEOF\n)\"")
+        for cmd in ['git commit -m "docs(infra): terraform apply runs only from CI"',
+                    "git commit -m 'feat: npm publish step' -m 'kubectl delete is for people'",
+                    'gh pr create --title x --body "SDLC_SPEC_GATE stays on; terraform destroy is for people"',
+                    "gh pr edit 57 --body 'uses gh release create --verify-tag'",
+                    'gh pr edit 57 --body "uses \\`gh release create --verify-tag\\`"',
+                    "gh issue comment 5 --body='kubectl drain was a mistake'",
+                    "git -C ../wt commit -m 'terraform apply'",
+                    "git commit -F - <<'EOF'\ndocs: npm publish is an external commitment\nEOF",
+                    "git commit -F - <<'EOF' && git push -u origin fix/TASK-1-x\nfix: terraform apply text\nEOF",
+                    "cat > notes.md <<'EOF'\nterraform apply runs from CI\nEOF", pr_body]:
+            self.assertIsNone(guard_command.check_command(cmd), cmd)
+        for cmd in ['gh pr edit 57 --body "Needs gh 2.21 (`gh release create --verify-tag`) on the runner."',
+                    "$body = @'\nDon't run `gh release create` here.\n'@\ngh pr edit 57 --body $body",
+                    "$m = @\"\nuses `gh release create` on $(Get-Date)\n\"@; git commit -m $m",
+                    "git commit -m \"fix: line one`nline two about gh release create\"",
+                    'git commit -m "docs: a list @(gh release create v1) inside a string is text"']:
+            payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
+            self.assertIsNone(guard_command.evaluate(payload, None), cmd)
+        self.assertEqual(self.guard('gh pr edit 57 --body "Needs (`gh release create`)."', tool="PowerShell"), 0)
+
+    def test_commands_in_messages_wrappers_and_powershell_stay_refused(self) -> None:
+        import guard_command
+        release = "gh release create v1.0.0"
+        for cmd in [f"git status && {release}", f"git status; {release}", f"echo x | {release}", f"({release})",
+                    f"{{ {release}; }}", f'bash -c "{release}"', f"sh -c '{release}'", f'pwsh -Command "{release}"',
+                    f"timeout 60 {release}", f"env A=1 {release}", f'git commit -m "$({release})"',
+                    f'bash -c "echo \\$({release})"', f"git commit -F - <<EOF\nfix: $({release})\nEOF",
+                    f"gh pr create --body \"$(cat <<EOF\n`{release}`\nEOF\n)\"",
+                    "git commit -e -m 'terraform apply'", "GIT_EDITOR=sh git commit -m 'terraform apply'",
+                    "git -c core.editor=sh commit -m 'terraform apply'", 'gh pr create --body "$(terraform apply)"',
+                    "bash -c \"$(cat <<'EOF'\nterraform apply\nEOF\n)\"", "cat <<'EOF' | bash\nterraform apply\nEOF",
+                    "git commit -F - <<'EOF' | sh\nterraform apply\nEOF", "ssh host <<'EOF'\nterraform apply\nEOF",
+                    "python - <<'EOF'\nimport os; os.system('terraform apply')\nEOF",
+                    "git commit -m x && terraform apply", f"cat <<'EOF' | bash\n{release}\nEOF"]:
+            self.assertIsNotNone(guard_command.check_command(cmd), cmd)
+        reason = guard_command.check_command(f'gh pr edit 57 --body "uses `{release}`"')
+        self.assertIn("GitHub Releases are created by the 'release-tag' workflow (in $(...) or backticks", reason)
+        for cmd in [release, f"& {release}", f"Invoke-Expression '{release}'", f'git commit -m "a $({release})"',
+                    f"$x = @({release})", "gh `\nrelease create v1.0.0", f"echo 'a\u2019 ; {release} ; \u2018b'",
+                    f'echo "C:\\dir\\" ; {release} ; echo "x"', f"bash -c 'echo `{release}`'",
+                    f'bash -c "echo `$({release})"', f"pwsh -Command 'echo \"C:\\dir\\\" ; {release}'"]:
+            payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
+            self.assertIsNotNone(guard_command.evaluate(payload, None), cmd)
+
     def test_tool_owned_files_and_scoped_writers(self) -> None:
         (self.root / ".git").mkdir()
         for path in [".sdlc/state.json", ".sdlc/flow.json", "docs/traceability.md", ".github/agents/x.agent.md",

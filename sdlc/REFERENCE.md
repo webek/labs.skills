@@ -250,6 +250,8 @@ Odmowa guarda to kod wyjścia 2 i powód na stderr (`Blocked by factory guard: �
 
 Dozwolone są m.in. push własnych gałęzi roboczych, tagi `cp/CP-###`, `gh pr create`, `gh pr merge --squash --auto`, `gh api …/statuses/<sha>` (status `sdlc/review`) i `state.py gate … pending`.
 
+Guard sprawdza komendy, nie tekst, który je tylko wymienia. Wzorców z tabeli (np. `terraform apply`, `npm publish`, `SDLC_SPEC_GATE`) nie szuka w wiadomościach `git commit`/`tag`/`notes`/`merge` (`-m`, `--message`) i `gh pr`/`gh issue` (`--body`, `--title`, `-b`, `-t`) ani w tekście heredoca, który trafia do takiej komendy, do `cat` albo `tee` i nie idzie dalej potokiem (np. `git commit -F - <<'EOF'`, `gh pr create --body "$(cat <<'EOF' … EOF)"`); dotyczy to komendy bez zmiennej przed nią, bez `git -c` i bez `-e`/`--edit`/`--editor`. Sprawdza za to wszystko, co uruchamia powłoka: `$(...)` i `` `...` `` także w cudzysłowie podwójnym i w heredocu, którego znacznik nie jest w cudzysłowie; odmowa mówi wtedy, jak podać sam tekst (apostrofy, `<<'EOF'`, `@'...'@` albo plik). Komendę narzędzia PowerShell czyta według reguł PowerShella: backtick to znak ucieczki, nie podstawienie komendy, here-string to tekst, a `$(...)` i `@(...)` są uruchamiane. Guard nie jest granicą bezpieczeństwa: skrypt zapisany do pliku i uruchomiony później przejdzie.
+
 Zakresy zapisu subagentów (tylko Claude Code, hook we frontmatterze): `security-auditor` → `docs/03-architecture/threat-model.md`, `docs/06-quality/security-report.md`, `docs/06-quality/compliance/`; `code-reviewer` → `.claude/agent-memory/code-reviewer/`.
 
 Ręczny test guarda:
