@@ -95,7 +95,8 @@ function Invoke-Unblock([string]$why) {
     $unblockArgs = @('unblock', '--tool', $Tool, '--name', $Name, '--rep', "$Rep", '--prefer', $UnblockPrefer)
     if ($UnblockDrafts) { $unblockArgs += '--include-drafts' }
     $code = Invoke-Bench $unblockArgs
-    if ($code -ne 0) { Write-Log "unblock exit ${code}: some pull requests are not merged (see above); the run goes on" }
+    if ($code -eq 1) { Write-Log 'unblock exit 1: some pull requests are not merged yet (see above); the run goes on' }
+    elseif ($code -ne 0) { Write-Log "unblock exit ${code}: unblock did not run through (see the lines above); the run goes on" }
 }
 
 if ($UnblockFirst) { Invoke-Unblock 'before the first start' }

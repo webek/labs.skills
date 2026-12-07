@@ -1229,11 +1229,15 @@ FAILED_CHECK = ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED",
 def runs_in_progress() -> list[str]:
     """Process ids of an `e2e.py run` on this machine: unblock never changes the repository under a running session."""
     if os.name == "nt":
-        code, text = sh(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object "
+        code, text = sh(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object "
                          "{ $_.CommandLine -match 'e2e\\.py\"?\\s+run\\b' } | ForEach-Object { $_.ProcessId }"],
-                        FACTORY, 60, env=winps_env())
+                        FACTORY, 60, env=winps_env(), stdout_only=True)
+        failed = code != 0
     else:
-        code, text = sh(["pgrep", "-f", r"e2e\.py\"? +run( |$)"], FACTORY, 30)
+        code, text = sh(["pgrep", "-f", r"e2e\.py\"? +run( |$)"], FACTORY, 30, stdout_only=True)
+        failed = code not in (0, 1)  # pgrep: 1 is "no process"
+    if failed:
+        raise SystemExit(f"cannot check whether e2e.py run is running (exit {code}): {text[-200:]}")
     return [p for p in text.split() if p.isdigit() and int(p) != os.getpid()]
 
 
@@ -1241,7 +1245,9 @@ def select_prs(prs: list[dict], include_drafts: bool) -> tuple[list[dict], list[
     """(to update, skipped), oldest first: a pull request from a fork is never touched, a draft only when asked."""
     todo, skipped = [], []
     for pr in sorted(prs, key=lambda p: p["number"]):
+        head = pr.get("headRefName", "")
         why = ("pull request from a fork" if pr.get("isCrossRepository")
+               else f"head {head} is a protected branch" if head == "main" or head.startswith("release/")
                else "draft (add --include-drafts)" if pr.get("isDraft") and not include_drafts else None)
         if why:
             skipped.append({**pr, "skipped": why})
@@ -1254,24 +1260,30 @@ def update_branch(clone: Path, head: str, prefer: str, base: str = "main") -> di
     """Merge origin/<base> into a pull request branch in a scratch clone and push it: one resolution, no force push,
     and the squash merge keeps <base> linear anyway. A conflicting hunk takes the side `prefer` names (pr: the
     branch, main: <base>); a file changed on one side and deleted on the other takes that side's whole file."""
-    res = {"behind": 0, "conflicts": [], "pushed": False, "sha": None, "error": None}
+    res = {"behind": 0, "conflicts": [], "clean": True, "base_sha": None, "pushed": False, "sha": None, "error": None}
 
     def git(*args: str) -> tuple[int, str]:
-        return sh(["git", *args], clone, 600)
+        return sh(["git", "-c", "core.quotePath=false", *args], clone, 600)
+
+    def unmerged() -> list[str]:  # NUL-separated and stdout only: any file name, no stderr in the list
+        text = sh(["git", "-c", "core.quotePath=false", "diff", "--name-only", "-z", "--diff-filter=U"], clone, 600,
+                  stdout_only=True)[1]
+        return [f for f in text.split("\0") if f]
     for args in (("fetch", "--quiet", "--prune", "origin"), ("checkout", "--quiet", "-B", "unblock", f"origin/{head}")):
         code, text = git(*args)
         if code:
             res["error"] = f"git {args[0]}: {text[-200:]}"
             return res
+    res["base_sha"] = sh(["git", "rev-parse", "HEAD"], clone, stdout_only=True)[1]  # what was merged, for the review carry
     code, text = git("rev-list", "--count", f"HEAD..origin/{base}")
     res["behind"] = int(text) if code == 0 and text.isdigit() else 0
     if res["behind"]:
         if git("merge", "--no-edit", "--quiet", f"origin/{base}")[0]:
-            res["conflicts"] = git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
+            res["clean"], res["conflicts"] = False, unmerged()
             git("merge", "--abort")
             side = "ours" if prefer == "pr" else "theirs"
             if git("merge", "--no-edit", "--quiet", "-X", side, f"origin/{base}")[0]:
-                for f in git("diff", "--name-only", "--diff-filter=U")[1].splitlines():
+                for f in unmerged():
                     if git("checkout", f"--{side}", "--", f)[0] == 0:
                         git("add", "--", f)
                     else:  # that side deleted it
@@ -1286,8 +1298,15 @@ def update_branch(clone: Path, head: str, prefer: str, base: str = "main") -> di
             res["error"] = f"git push: {text[-200:]}"
             return res
         res["pushed"] = True
-    res["sha"] = git("rev-parse", "HEAD")[1]
+    res["sha"] = sh(["git", "rev-parse", "HEAD"], clone, stdout_only=True)[1]
     return res
+
+
+def may_carry_review(res: dict, listed_sha: str, old_review: dict | None) -> bool:
+    """A success review moves to the new head only when the reviewed commit is exactly the one main was merged into
+    and the plain merge had no conflict: then the PR's own hunks are unchanged and the rest is already on main."""
+    return bool(res["pushed"] and res["clean"] and not res["conflicts"] and res["base_sha"]
+                and res["base_sha"] == listed_sha and old_review and old_review.get("state") == "success")
 
 
 def gh_json(args: list[str], env: dict):
@@ -1357,22 +1376,24 @@ def unblock_one(clone: Path, repo: str, pr: dict, env: dict, a) -> dict:
         r["result"] = "not updated: " + r["error"]
     else:
         review = review_status(repo, r["sha"], env)
-        old = review_status(repo, pr["headRefOid"], env) if r["pushed"] else None
-        if not review and old and old.get("state") == "success" and not r["conflicts"]:
-            # main merged in without a conflict leaves the reviewed change as it was: the verdict carries over
-            gh_json(["api", f"repos/{repo}/statuses/{r['sha']}", "-f", "state=success", "-f", "context=sdlc/review",
-                     "-f", f"description=carried from {pr['headRefOid'][:7]} by e2e.py unblock (main merged in, no conflict)",
-                     "-f", f"target_url={old.get('target_url') or ''}"], env)
-            review, r["review"] = old, "carried over"
+        old = review_status(repo, r["base_sha"], env) if r["pushed"] else None
+        if not review and may_carry_review(r, pr["headRefOid"], old):
+            posted = gh_json(["api", f"repos/{repo}/statuses/{r['sha']}", "-f", "state=success", "-f", "context=sdlc/review",
+                              "-f", f"description=carried from {r['base_sha'][:7]} by e2e.py unblock (main merged in, no conflict)",
+                              "-f", f"target_url={old.get('target_url') or ''}"], env)
+            if posted is not None:
+                review, r["review"] = old, "carried over"
+            else:
+                r["review"] = "carry failed (gh api)"
         if pr.get("isDraft"):
             sh(["gh", "pr", "ready", str(n), "--repo", repo], FACTORY, 120, env=env)
         code, text = sh(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--auto", "--delete-branch"], FACTORY, 120, env=env)
         if code and "auto" in text.lower():  # the repository does not allow auto-merge: merge now if it can
             code, text = sh(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--delete-branch"], FACTORY, 120, env=env)
-        if not review or review.get("state") != "success":
-            r["result"] = "waits for sdlc/review (auto-merge is on; the agent reviews it in a next round)"
-        elif code:
+        if code:
             r["result"] = f"merge refused: {text[-200:]}"
+        elif not review or review.get("state") != "success":
+            r["result"] = "waits for sdlc/review (auto-merge is on; the agent reviews it in a next round)"
         else:
             r["result"] = wait_merged(repo, n, env, a.wait_min)
     side = "PR" if a.prefer == "pr" else "main"
@@ -1410,29 +1431,37 @@ def cmd_unblock(a) -> int:
         return 0
     snap = save_snapshot(cfg, out, prs)
     log(f"statistics saved in {snap}")
-    results = []
-    with tempfile.TemporaryDirectory(prefix="e2e-unblock-") as tmp:
-        clone = Path(tmp) / "repo"
-        code, text = sh(["git", "clone", "--quiet", "--no-local", str(ws), str(clone)], FACTORY, 1800)
-        if code:
-            raise SystemExit(f"cannot clone the workspace: {text[-300:]}")
-        sh(["git", "remote", "set-url", "origin", manifest["remote"]], clone)  # the run's repository, not the agent's remote
-        for key in ("user.name", "user.email"):
-            value = sh(["git", "config", key], ws)[1]
-            if value:
-                sh(["git", "config", key, value], clone)
-        for pr in todo:
-            results.append(unblock_one(clone, repo, pr, env, a))
-            log(results[-1]["summary"])
-    note = sync_workspace(ws)
-    log(note)
-    write_json(snap / "unblock.json", {"ts": now(), "prefer": a.prefer, "results": results, "skipped": skipped, "workspace": note})
-    write_json(snap / "prs-after.json", gh_json(["pr", "list", "--repo", repo, "--state", "open", "--base", "main", "--limit",
-                                                 "200", "--json", "number,title,headRefName,isDraft,mergeable,mergeStateStatus"], env))
-    rec = add_intervention(cfg, out, "fix", f"e2e.py unblock: {len(todo)} open pull request(s), "
-                           f"{sum(1 for r in results if r['conflicts'])} with conflicts",
-                           "; ".join(r["summary"] for r in results) + f"; statistics before: {snap.relative_to(out).as_posix()}")
-    log(f"{rec['id']} recorded in {out / 'decisions.jsonl'}")
+    results, note, finished = [], "workspace not synced", False
+    try:  # whatever happened to the repository is recorded, also after Ctrl+C or an error
+        with tempfile.TemporaryDirectory(prefix="e2e-unblock-") as tmp:
+            clone = Path(tmp) / "repo"
+            code, text = sh(["git", "clone", "--quiet", "--no-local", str(ws), str(clone)], FACTORY, 1800)
+            if code:
+                raise SystemExit(f"cannot clone the workspace: {text[-300:]}")
+            sh(["git", "remote", "set-url", "origin", manifest["remote"]], clone)  # the run's repository, not the agent's remote
+            for key in ("user.name", "user.email"):
+                value = sh(["git", "config", key], ws)[1]
+                if value:
+                    sh(["git", "config", key, value], clone)
+            for pr in todo:
+                results.append(unblock_one(clone, repo, pr, env, a))
+                log(results[-1]["summary"])
+        note = sync_workspace(ws)
+        log(note)
+        finished = True
+    finally:
+        write_json(snap / "unblock.json", {"ts": now(), "prefer": a.prefer, "finished": finished, "results": results,
+                                           "skipped": skipped, "workspace": note})
+        write_json(snap / "prs-after.json", gh_json(["pr", "list", "--repo", repo, "--state", "open", "--base", "main",
+                                                     "--limit", "200", "--json",
+                                                     "number,title,headRefName,isDraft,mergeable,mergeStateStatus"], env))
+        if results or not finished:
+            rec = add_intervention(cfg, out, "fix", f"e2e.py unblock{'' if finished else ' (interrupted)'}: {len(todo)} open "
+                                   f"pull request(s), {sum(1 for r in results if r['conflicts'])} with conflicts",
+                                   "; ".join(r["summary"] for r in results) + ("" if finished else
+                                   f"; stopped after {len(results)} of {len(todo)}; the one in progress may have been pushed")
+                                   + f"; statistics before: {snap.relative_to(out).as_posix()}")
+            log(f"{rec['id']} recorded in {out / 'decisions.jsonl'}")
     return 0 if all(r["result"] == "merged" for r in results) else 1
 
 
@@ -1911,14 +1940,17 @@ def unblock_merge_parts(tmp_path: Path) -> dict:
             git_in(seed, "rm", "-q", name)
         git_in(seed, "add", "-A")
         git_in(seed, *ident, "commit", "-q", "-m", f"{branch} change")
-    _commit_files(seed, "a.txt", "c.txt")
-    for b in ("feat", "feat2", "clean", "del"):
+    uni = "zażółć.txt"
+    _commit_files(seed, "a.txt", "c.txt", uni)
+    for b in ("feat", "feat2", "clean", "del", "del2", "uni"):
         git_in(seed, "branch", b)
     commit("feat", {"a.txt": "pr\n"})
     commit("feat2", {"a.txt": "pr\n"})
     commit("clean", {"d.txt": "d\n"})
     commit("del", {"c.txt": "changed by the PR\n"})
-    commit("main", {"a.txt": "main\n", "b.txt": "b\n"}, gone=("c.txt",))
+    commit("del2", {"c.txt": "changed by the PR\n"})
+    commit("uni", {uni: "pr\n"})
+    commit("main", {"a.txt": "main\n", "b.txt": "b\n", uni: "main\n"}, gone=("c.txt",))
     git_in(seed, "branch", "current")
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True, capture_output=True)
     subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True, capture_output=True)
@@ -1930,11 +1962,26 @@ def unblock_merge_parts(tmp_path: Path) -> dict:
     pr, main, clean, cur, gone = (update_branch(clone, "feat", "pr"), update_branch(clone, "feat2", "main"),
                                   update_branch(clone, "clean", "pr"), update_branch(clone, "current", "pr"),
                                   update_branch(clone, "del", "pr"))
+    gone_main, unicode_pr = update_branch(clone, "del2", "main"), update_branch(clone, "uni", "pr")
     head = lambda b: subprocess.run(["git", "-C", str(origin), "rev-parse", b], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    exists = lambda ref, name: subprocess.run(["git", "-C", str(origin), "cat-file", "-e", f"{ref}:{name}"],  # noqa: E731
+                                              capture_output=True).returncode == 0
+    old_feat = subprocess.run(["git", "-C", str(seed), "rev-parse", "feat"], capture_output=True, text=True).stdout.strip()
+    old_clean = subprocess.run(["git", "-C", str(seed), "rev-parse", "clean"], capture_output=True, text=True).stdout.strip()
+    ok_review = {"state": "success"}
     return {"conflict keeps the PR side": pr["conflicts"] == ["a.txt"] and pr["pushed"] and show("feat", "a.txt") == "pr\n"
-            and show("feat", "b.txt") == "b\n" and head("feat") == pr["sha"] and not pr["error"],
+            and show("feat", "b.txt") == "b\n" and head("feat") == pr["sha"] and not pr["error"] and not pr["clean"]
+            and pr["base_sha"] == old_feat,
+            "modify/delete takes main's deletion": gone_main["conflicts"] == ["c.txt"] and gone_main["pushed"]
+            and not exists("del2", "c.txt") and not gone_main["error"],
+            "non-ASCII conflict name": unicode_pr["conflicts"] == [uni] and not unicode_pr["error"]
+            and show("uni", uni) == "pr\n",
+            "review carries only a clean merge of the listed head": may_carry_review(clean, old_clean, ok_review)
+            and not may_carry_review(clean, old_feat, ok_review) and not may_carry_review(pr, old_feat, ok_review)
+            and not may_carry_review(clean, old_clean, {"state": "failure"}) and not may_carry_review(clean, old_clean, None)
+            and not may_carry_review(cur, cur["base_sha"], ok_review),
             "conflict keeps the main side": main["conflicts"] == ["a.txt"] and show("feat2", "a.txt") == "main\n",
-            "clean merge": clean["behind"] == 1 and clean["conflicts"] == [] and clean["pushed"]
+            "clean merge": clean["behind"] == 1 and clean["conflicts"] == [] and clean["pushed"] and clean["clean"]
             and show("clean", "d.txt") == "d\n" and show("clean", "b.txt") == "b\n",
             "current branch untouched": cur["behind"] == 0 and not cur["pushed"] and cur["sha"] == head("current"),
             "modify/delete keeps the PR file": gone["conflicts"] == ["c.txt"] and gone["pushed"]
@@ -2348,12 +2395,14 @@ def cmd_selftest(_a) -> int:
             "row": "| Ingerencje człowieka: podpowiedzi / poprawki | 1 / 1 |" in md,
             "list": f"| factory rep 1 | MANUAL-1 | {rounds} |" in md, "escaped pipe": "exit 3 \\| PRs conflict" in md,
             "hint label": "podpowiedź" in md}))
-        prs = [{"number": 9, "isDraft": True}, {"number": 3}, {"number": 5, "isCrossRepository": True}, {"number": 4}]
+        prs = [{"number": 9, "isDraft": True}, {"number": 3}, {"number": 5, "isCrossRepository": True}, {"number": 4},
+               {"number": 7, "headRefName": "release/1.0"}]
         todo, skipped = select_prs(prs, False)
         with_drafts = select_prs(prs, True)[0]
         checks.append(named_row("unblock picks pull requests", {
             "oldest first": [p["number"] for p in todo] == [3, 4],
-            "fork and draft skipped": [(p["number"], p["skipped"][:5]) for p in skipped] == [(5, "pull "), (9, "draft")],
+            "fork, release head and draft skipped": [(p["number"], p["skipped"][:5]) for p in skipped]
+            == [(5, "pull "), (7, "head "), (9, "draft")],
             "drafts when asked": [p["number"] for p in with_drafts] == [3, 4, 9]}))
         checks.append(named_row("unblock merges main into a branch", unblock_merge_parts(tmp_path)))
         checks.append(("unblock statistics are not read as a run",

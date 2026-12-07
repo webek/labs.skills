@@ -279,7 +279,14 @@ Komenda:
 5. Przełącza czysty workspace na nowy `main`.
 6. Zapisuje ingerencję `fix` z wynikiem każdego PR-a.
 
-Drafty i PR-y z forków pomija; drafty dołącza `--include-drafts`. Podgląd bez zmian daje `--dry-run`.
+Szczegóły:
+
+- **Pomijane PR-y:** z forków i te, których gałąź to `main` albo `release/*`. Drafty pomija, chyba że dodasz `--include-drafts`; wtedy oznacza je jako gotowe i scala jak pozostałe.
+- **Plik zmieniony po jednej stronie i usunięty po drugiej:** cały plik bierze się z wybranej strony.
+- **Review:** przenosi się tylko na commit, który faktycznie scalono, i tylko gdy jest to ten sam commit, co na liście PR-ów z początku.
+- **Czekanie:** `--wait-min` (domyślnie 30) to minuty oczekiwania na scalenie każdego PR-a z review. Podgląd bez zmian daje `--dry-run`.
+- **Kod wyjścia:** 0, gdy wszystkie PR-y są scalone; 1, gdy któryś czeka albo ma błąd (wynik każdego jest w logu i w `unblock.json`).
+- **Przerwanie (Ctrl+C) albo błąd:** ingerencja i tak zostaje zapisana z dopiskiem „interrupted” i listą zrobionych PR-ów.
 
 Jeśli `unblock` ma się uruchamiać sam, dodaj do `run-unattended.ps1` (punkt 4):
 
@@ -322,7 +329,7 @@ Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki dz
 | 4 | od razu startuje ponownie |
 | 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
 
-Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`.
+Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`, `-UnblockFirst` i `-UnblockOnStall` (patrz „Ingerencja człowieka”), `-UnblockPrefer pr|main` (strona konfliktów, domyślnie `pr`), `-UnblockDrafts` (`unblock` obejmuje drafty).
 
 ## 5. Ocena
 
