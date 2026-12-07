@@ -20,6 +20,10 @@ param(
     [int]$MaxLimitWaits = 72,         # give up after this many usage-limit waits in a row
     [int]$MaxStalls = 2,              # exit 3 (rounds without progress): retries before stopping
     [int]$MaxAttempts = 40,           # all "run" starts together
+    [switch]$UnblockFirst,            # before the first start: e2e.py unblock (statistics, open PRs up to date with main, merged)
+    [switch]$UnblockOnStall,          # after every exit 3: e2e.py unblock, then the next start
+    [ValidateSet('pr', 'main')][string]$UnblockPrefer = 'pr',   # side a conflicting hunk takes
+    [switch]$UnblockDrafts,           # unblock also draft pull requests
     [switch]$NoScore,
     [switch]$NoKeepAlive              # do not keep the WSL runner VM alive (runner not in WSL)
 )
@@ -86,6 +90,16 @@ $runArgs = @('run', '--tool', $Tool, '--name', $Name, '--rep', "$Rep", '--remote
 if ($BudgetUsd -ge 0) { $runArgs += @('--budget-usd', "$BudgetUsd") }
 if ($BudgetNative -ge 0) { $runArgs += @('--budget-native', "$BudgetNative") }
 
+function Invoke-Unblock([string]$why) {
+    Write-Log "unblock ($why): statistics, open pull requests up to date with main, merge; recorded as an intervention"
+    $unblockArgs = @('unblock', '--tool', $Tool, '--name', $Name, '--rep', "$Rep", '--prefer', $UnblockPrefer)
+    if ($UnblockDrafts) { $unblockArgs += '--include-drafts' }
+    $code = Invoke-Bench $unblockArgs
+    if ($code -eq 1) { Write-Log 'unblock exit 1: some pull requests are not merged yet (see above); the run goes on' }
+    elseif ($code -ne 0) { Write-Log "unblock exit ${code}: unblock did not run through (see the lines above); the run goes on" }
+}
+
+if ($UnblockFirst) { Invoke-Unblock 'before the first start' }
 $attempt = 0; $limitWaits = 0; $stalls = 0; $final = $null
 while ($attempt -lt $MaxAttempts) {
     $attempt++
@@ -106,6 +120,7 @@ while ($attempt -lt $MaxAttempts) {
             $stalls++
             if ($stalls -gt $MaxStalls) { $final = "STOPPED (exit 3): $stalls times rounds without progress; read the last sessions\NNN.stdout.txt in benchmark\runs\$Name\$Tool\rep-$Rep"; break }
             Write-Log "${stallText}: retry $stalls/$MaxStalls"
+            if ($UnblockOnStall) { Invoke-Unblock 'after exit 3' }
             continue
         }
         4 { Write-Log 'round limit of this start reached: next start'; continue }

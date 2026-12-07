@@ -7,7 +7,7 @@
           {
             "type": "command",
             "timeout": 15,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" guard"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" guard"
           }
         ]
       }
@@ -18,7 +18,7 @@
           {
             "type": "command",
             "timeout": 30,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" prompt"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" prompt"
           }
         ]
       }
@@ -29,7 +29,7 @@
           {
             "type": "command",
             "timeout": 15,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" stop"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" stop"
           }
         ]
       }
@@ -40,7 +40,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
           }
         ]
       }
@@ -51,7 +51,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
           }
         ]
       }
@@ -62,7 +62,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
           }
         ]
       }
@@ -73,7 +73,7 @@
           {
             "type": "command",
             "timeout": 10,
-            "command": "SDLC_PLATFORM=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
+            "command": "SDLC_PLATFORM=codex SDLC_HOOK_SOURCE=codex sh \"$(git rev-parse --show-toplevel)/sdlc/tools/hook.sh\" events"
           }
         ]
       }

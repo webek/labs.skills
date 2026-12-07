@@ -230,7 +230,7 @@ Kody zakończenia:
 |---|---|---|
 | 0 | skończone (G3 zatwierdzone) | krok 5 |
 | 2 | limit planu narzędzia | po resecie limitu ta sama komenda (bez `--remote`) |
-| 3 | 3 rundy bez postępu | przeczytaj ostatni `benchmark/runs/v1/<narzędzie>/rep-1/sessions/NNN.stdout.txt`, potem ta sama komenda |
+| 3 | 3 rundy bez postępu | przeczytaj ostatni `benchmark/runs/v1/<narzędzie>/rep-1/sessions/NNN.stdout.txt`, potem ta sama komenda; jeśli agent sam nie wyjdzie z blokady (np. wszystkie PR-y mają konflikty z `main`), pomóż mu i zapisz to (niżej „Ingerencja człowieka”) |
 | 4 | limit rund | ta sama komenda |
 | 5 | budżet wyczerpany | ta sama komenda z wyższym `--budget-usd` / `--budget-native` |
 | 6 | nie udało się założyć rulesetów w repozytorium aplikacji | przeczytaj `github-setup.txt` w katalogu przebiegu, napraw uprawnienia, ta sama komenda (ponowi konfigurację przed kolejną sesją) |
@@ -252,6 +252,54 @@ Postęp w drugim terminalu:
 ```powershell
 python benchmark/e2e.py status --name v1
 ```
+
+### Ingerencja człowieka
+
+Gdy przebieg stoi i trzeba mu pomóc, każdy taki krok zapisz, zanim wznowisz przebieg. Raport pokazuje liczbę ingerencji i ich listę, bo przebieg z ręczną pomocą nie mierzy już samego narzędzia.
+
+- `hint`: podpowiedź dla agenta, bez zmian w kodzie, np. notatka `python <workspace>\sdlc\tools\handoff.py note "…"`, którą przeczyta następna sesja.
+- `fix`: zmiana zrobiona ręcznie w repozytorium aplikacji albo w PR-ach, np. rebase gałęzi na `origin/main`, `git push --force-with-lease` i scalenie.
+
+```powershell
+python benchmark/e2e.py note --tool copilot --name v1 --type fix --reason "exit 3: all open PRs conflict with main" --action "rebased and merged PRs #12, #14, #15"
+```
+
+Gdy przebieg stoi, bo otwarte PR-y mają konflikty z `main`, jedną komendą zrobisz to samo automatycznie (przebieg musi być zatrzymany):
+
+```powershell
+python benchmark/e2e.py unblock --tool copilot --name v1
+```
+
+Komenda:
+
+1. Zapisuje statystyki sprzed zmian w `snapshots/<czas>-unblock/` katalogu przebiegu: metryki, checkpoint, `progress.json`, `decisions.jsonl` i listę PR-ów.
+2. W tymczasowej kopii repozytorium, od najstarszego PR-a, scala `main` do gałęzi PR-a. Jest to merge, nie rebase, więc nie trzeba force-pusha, a squash i tak daje liniowy `main`. Konfliktowe fragmenty biorą stronę PR-a (`--prefer main` bierze stronę `main`).
+3. Pushuje gałąź i włącza auto-merge (squash).
+4. Czeka na scalenie, jeśli PR ma zatwierdzone review. Review z poprzedniego commita przenosi tylko wtedy, gdy scalenie `main` przeszło bez konfliktu. PR z konfliktem albo bez review zostaje z włączonym auto-merge, a agent zrobi review w następnej rundzie.
+5. Przełącza czysty workspace na nowy `main`.
+6. Zapisuje ingerencję `fix` z wynikiem każdego PR-a.
+
+Szczegóły:
+
+- **Pomijane PR-y:** z forków i te, których gałąź to `main` albo `release/*`. Drafty pomija, chyba że dodasz `--include-drafts`; wtedy oznacza je jako gotowe i scala jak pozostałe.
+- **Plik zmieniony po jednej stronie i usunięty po drugiej:** cały plik bierze się z wybranej strony.
+- **Review:** przenosi się tylko na commit, który faktycznie scalono, i tylko gdy jest to ten sam commit, co na liście PR-ów z początku.
+- **Czekanie:** `--wait-min` (domyślnie 30) to minuty oczekiwania na scalenie każdego PR-a z review. Podgląd bez zmian daje `--dry-run`.
+- **Kod wyjścia:** 0, gdy wszystkie PR-y są scalone; 1, gdy któryś czeka albo ma błąd (wynik każdego jest w logu i w `unblock.json`).
+- **Przerwanie (Ctrl+C) albo błąd:** ingerencja i tak zostaje zapisana z dopiskiem „interrupted” i listą zrobionych PR-ów.
+
+Jeśli `unblock` ma się uruchamiać sam, dodaj do `run-unattended.ps1` (punkt 4):
+
+- `-UnblockFirst`: jeden `unblock` przed pierwszym startem, np. po kodzie 3.
+- `-UnblockOnStall`: `unblock` po każdym kodzie 3, przed ponownym startem.
+
+```powershell
+.\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/teamboard-copilot.git -Name v1 -Tool copilot -BudgetNative 3000 -UnblockFirst -UnblockOnStall
+```
+
+Konflikty rozstrzygane mechanicznie mogą zepsuć build. Wtedy checki PR-a nie przejdą, PR nie zostanie scalony, a agent poprawi go w następnych rundach. Każde `unblock` liczy się w raporcie jako poprawka człowieka.
+
+Wpis trafia do `decisions.jsonl` w katalogu przebiegu z kolejnym ID (`MANUAL-1`, `MANUAL-2`, …), numerem ostatniej rundy i bieżącą fazą. `status` pokazuje liczbę ingerencji. Ręcznie nie zmieniaj plików hooków ani guarda, bo `run` zatrzyma się wtedy z kodem 1.
 
 ### Przebieg bez nadzoru (Windows)
 
@@ -277,11 +325,11 @@ Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki dz
 |---|---|
 | 0 | `score`, potem `pack`; wynik `DONE` |
 | 2 | czeka `-LimitWaitMinutes` (60) minut i startuje ponownie, najwyżej `-MaxLimitWaits` (72) razy z rzędu |
-| 3 | startuje ponownie, najwyżej `-MaxStalls` (2) razy w całym przebiegu |
+| 3 | startuje ponownie, najwyżej `-MaxStalls` (2) razy w całym przebiegu; z `-UnblockOnStall` najpierw `e2e.py unblock` |
 | 4 | od razu startuje ponownie |
 | 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
 
-Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`.
+Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`, `-UnblockFirst` i `-UnblockOnStall` (patrz „Ingerencja człowieka”), `-UnblockPrefer pr|main` (strona konfliktów, domyślnie `pr`), `-UnblockDrafts` (`unblock` obejmuje drafty).
 
 ## 5. Ocena
 

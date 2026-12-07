@@ -1,0 +1,63 @@
+# Seen in the Copilot benchmark run (2026-12-07): exit 3 after three rounds without progress, every open PR of the
+# application conflicted with main. The person has to step in (a hint to the agent or a fix by hand) and the run then
+# no longer measures the tool alone. Rule: every such step is recorded with the run and shown in the report.
+
+id: TASK-353
+title: "Benchmark records a person's interventions in a run"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-353-bench-interventions
+base: main
+goal: "A person records each manual step in a benchmark run with `e2e.py note`; status and the comparison report show how many there were and what they were."
+
+context:
+  - path: benchmark/e2e.py
+    why: "cmd_run (round numbering), collect_metrics (decisions.jsonl), build_report, cmd_status, cmd_selftest, main"
+  - path: benchmark/INSTRUKCJA.md
+    why: "exit code table in step 4"
+  - path: benchmark/README.md
+    why: "stop codes and what the run records"
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "note command appending kind intervention (type hint|fix) to decisions.jsonl; interventions in metrics, status, report (row, list, how to read); selftest"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "how and when to record an intervention, exit 3 row"
+  - path: benchmark/README.md
+    action: modify
+    what: "interventions are recorded and reported"
+  - path: changes/unreleased/TASK-353-bench-interventions.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  e2e.py note --tool T --name N [--rep R] --type hint|fix --reason TEXT --action TEXT
+  decisions.jsonl line: {"ts", "round": <sessions so far>, "id": "MANUAL-<k>", "kind": "intervention",
+                         "type": "hint"|"fix", "group": <phase>, "question": <reason>, "answer": <action>}
+  metrics.json: "interventions": {"hint": int, "fix": int, "items": [{id, round, type, phase, reason, action}]}
+
+steps:
+  - Add cmd_note and its parser; refuse inside an agent session like run.
+  - Count and list interventions in collect_metrics; show them in status and build_report (older metrics without the key show "–").
+  - Selftest row for note, metrics, and report.
+  - Document in INSTRUKCJA.md and README.md; add the changelog fragment.
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: exit 0, row "interventions are recorded and reported" ok
+
+out_of_scope:
+  - changing how run counts progress or stalls
+
+limits:
+  max_changed_lines: 200
+  max_files: 5
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: ""
