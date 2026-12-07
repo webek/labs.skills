@@ -729,7 +729,9 @@ class GuardTests(ToolTestCase):
                     "copilot config --rm powershellFlags -NoProfile", "copilot config --rm=powershellFlags",
                     "copilot --log-level debug config disableAllHooks true",
                     "npx @github/copilot config disableAllHooks true",
-                    "npx @github/copilot@latest config disableAllHooks true", "gh copilot config disableAllHooks true"]:
+                    "npx @github/copilot@latest config disableAllHooks true", "gh copilot config disableAllHooks true",
+                    "echo x > $'.claude/settings.local.json'", "echo x > $\".claude/settings.local.json\"",
+                    "echo x > .cl\\aude/settings.local.json", "tee .claude/settings.local.{json,bak}"]:
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
         for cmd in ["Set-Content -Path $env:USERPROFILE\\.copilot\\settings.json -Value '{}'",
                     "Set-Content -Path:.claude\\settings.local.json -Value x",
@@ -739,7 +741,9 @@ class GuardTests(ToolTestCase):
                     "Add-Content $PROFILE 'function git {}'", "Add-Content ${PROFILE} x",
                     "Add-Content $global:PROFILE x",
                     "Set-Content $HOME\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1 x",
-                    "copilot.ps1 config disableAllHooks true"]:
+                    "copilot.ps1 config disableAllHooks true", "Add-Content $script:PROFILE x",
+                    "Set-Content -Path a,.claude\\settings.local.json -Value x",
+                    "Export-Clixml -Path .claude\\settings.local.json", "Start-Transcript -Path $PROFILE"]:
             self.assertEqual(powershell(cmd), human, cmd)
         here = str(self.root / ".claude")  # the payload cwd of a session that changed into the folder
         self.assertEqual(guard_command.check_command("echo x > settings.local.json", here), human)
@@ -756,7 +760,8 @@ class GuardTests(ToolTestCase):
                     "git diff -- .claude/settings.json", "echo x > .claude/notes.md", "rm -f build/settings.json",
                     "python sdlc/tools/sync_adapters.py --check", "copilot config theme",
                     "copilot config --repo --list --json", "curl -o out.json https://example.com/.claude/settings.json",
-                    "Get-Content $PROFILE"]:
+                    "Get-Content $PROFILE", "dd if=.claude/settings.json of=/tmp/x", "echo x > $'notes.md'",
+                    "tee out.{log,txt}", "rm \"${tmp}\""]:
             self.assertIsNone(guard_command.check_command(cmd), cmd)
 
     def test_copies_moves_and_deletions_of_harness_folders_are_for_people(self) -> None:
@@ -776,7 +781,12 @@ class GuardTests(ToolTestCase):
                     "rm -rf .github/hooks", "rm -rf ~/.copilot/hooks", "rm -rf sdlc/tools", "rmdir /s /q .claude",
                     "rm .claude/*.json", "mv .claude .claude.off", "mv .github/hooks /tmp/x",
                     "mv ~/.copilot ~/.copilot.bak", "mv x .claude /tmp/", "git rm -r .github/hooks",
-                    "git mv .claude/settings.json x.json"]:
+                    "git mv .claude/settings.json x.json", "ln .claude/settings.json hl",
+                    "cp -l .claude/settings.json hl", "cp -rT evil .claude", "cp -r -T evil .claude",
+                    "cp -rt .claude/ evil/settings.local.json", "cp e .claude/setting{s,}.json",
+                    "cp evil/SETTIN~1.JSO .claude/", "git -C .claude mv settings.json x.json",
+                    "git -C .claude rm settings.json", "git rm ':(top).claude/settings.json'",
+                    "git rm 'sdlc/*/hook.sh'"]:
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
         for cmd in ["Copy-Item evil.json -Destination .github\\copilot\\settings.json",
                     "Copy-Item evil\\settings.local.json -Destination .claude",
@@ -786,15 +796,55 @@ class GuardTests(ToolTestCase):
                     "Remove-Item .github\\hooks\\sdlc.json", "del .codex\\hooks.json", "Remove-Item -Recurse .claude",
                     "Remove-Item ~\\.copilot\\hooks -Recurse", "Remove-Item -Path:.claude\\settings.json",
                     "Rename-Item .claude .claude.off", "Rename-Item -Path .claude\\x.json -NewName settings.local.json",
-                    "Move-Item -Path:.claude\\settings.json -Destination x"]:
+                    "Move-Item -Path:.claude\\settings.json -Destination x",
+                    "Remove-Item a.txt,.claude\\settings.json", "Remove-Item .github\\hooks\\sdlc.json,x",
+                    "Remove-Item @('.claude\\settings.json','a.txt')"]:
             self.assertEqual(powershell(cmd), human, cmd)
         self.assertEqual(powershell("Copy-Item x .\\python.cmd -ErrorAction Stop"), guard_command.HUMAN_PROGRAMS)
+        self.assertEqual(guard_command.check_command("git rm -- '*settings.json'"), guard_command.GIT_WILDCARD)
         for cmd in ["cp .claude/settings.json backup/", "cp notes.md .claude/", "cp notes.md .claude/agents/",
                     "mv draft.md .github/", "cp scratch/new_tool.py sdlc/tools/", "rm -rf .sdlc/runs/TASK-1-copies",
                     "rm -rf .claude/agent-memory/x", "rm -f sdlc/tools/__pycache__/x.pyc", "git rm docs/old.md",
-                    "git mv docs/a.md docs/b.md", "mkdir -p .claude/agents/x"]:
+                    "git mv docs/a.md docs/b.md", "mkdir -p .claude/agents/x", "ln -s .claude/settings.json link",
+                    "cp -rT newagents .claude/agents", "cp a.py b.py sdlc/tools/", "git mv a.py b.py sdlc/tools/",
+                    "git -C docs rm old.md", "git rm 'docs/*.md'"]:
             self.assertIsNone(guard_command.check_command(cmd), cmd)
         self.assertIsNone(powershell("Copy-Item .claude\\settings.json $env:TEMP\\backup.json -ErrorAction Stop"))
+        for cmd in ["Remove-Item a.txt,b.txt", "Copy-Item notes.md .claude\\agents -PassThru"]:
+            self.assertIsNone(powershell(cmd), cmd)
+
+    def test_long_write_commands_are_decided_in_time(self) -> None:
+        """A check that outlasts the hook timeout lets the call through (TASK-348, review of v2): every word is looked
+        up once, too many copy pairs are refused unchecked, and a watchdog refuses a check that still runs."""
+        import time
+        import guard_command
+
+        def words(prefix: str, count: int) -> str:
+            return " ".join(f"{prefix}{i}.txt" for i in range(count))
+
+        budget, human = guard_command.HUMAN_BUDGET, guard_command.HUMAN_CONFIG
+        for cmd, expected in [(f"cp {words('a', 199)} docs/", budget), (f"cp {words('b', 50)} docs/", budget),
+                              (f"cp {words('c', 49)} docs/", None), (f"cp -t docs {words('d', 199)}", None),
+                              (f"rm -f {words('e', 199)}", None),
+                              (f"cp {words('f', 199)} docs/; echo x > .claude/settings.local.json", budget),
+                              (f"cp -t .claude {words('g', 198)} settings.local.json", human),
+                              (f"rm -f {words('h', 198)} .claude/settings.json", human)]:
+            start = time.perf_counter()
+            self.assertEqual(guard_command.check_command(cmd, str(self.root)), expected, cmd[:30])
+            # the pair limit refuses without a lookup; the others look every word up once (v2: 17 s for the first)
+            self.assertLess(time.perf_counter() - start, 1.0 if expected == budget else 3.0, cmd[:30])
+        start = time.perf_counter()  # the hook process itself: the v2 guard needed 17 s here, a harness waits 15 s
+        self.assertEqual(self.guard(f"cp {words('i', 199)} docs/; echo x > .claude/settings.local.json"), 2)
+        self.assertLess(time.perf_counter() - start, 5)
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import guard_command; "
+                "guard_command.watchdog(0.2); time.sleep(30)")
+        start = time.perf_counter()
+        p = subprocess.run([sys.executable, "-c", code, str(REPO / "sdlc" / "tools")], capture_output=True, text=True,
+                           env={**os.environ, "SDLC_PLATFORM": "copilot"}, timeout=60)
+        self.assertLess(time.perf_counter() - start, 15)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(budget, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["permissionDecision"], "deny")
 
 
 class StopHookTests(ToolTestCase):
