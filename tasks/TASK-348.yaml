@@ -1,0 +1,845 @@
+# Security gap found by the deep review of PR #59 (TASK-346): the guard lets an agent write .claude/settings.local.json
+# and the other files a harness reads hooks, the hooks-off switch, or permissions from. The fix is in
+# sdlc/tools/guard_command.py, which only a person changes, so this spec has two results, as TASK-334, TASK-336 and
+# TASK-346 had: a draft pull request with what an agent may change (tests, docs, changelog) and an owner patch plus a
+# Q entry (Q-007).
+# v2 (2026-12-05): the deep review of PR #61 (head b12cce3) found that the v1 contract missed path spellings, copies
+# into a folder, parameter values after the destination, and whole folders (4 major, 7 minor findings).
+# v3 (2026-12-07): the deep re-review of PR #61 (head 0837603, v2 patch) found a hook-timeout bypass that v2 brought in
+# (one path lookup for every pair of destination and source: a 200-word cp took 16 s, the hook timeout is 15 s, and a
+# hook that times out lets the call through), PowerShell comma lists that pass, and 8 minor findings. This v3 contract
+# replaces v2: every word is looked up once and the pairs are text, two fail-closed budgets (PAIR_LIMIT and a 5 s
+# watchdog), comma lists, and the cheap fixes of findings 3 to 9; the rest is listed as limits and risks. New owner
+# patch (same file name), tests T1-T4, docs, Q-007. TASK-351 builds on this guard: its edit H3 replaces unquote() and
+# must keep the v3 form of it (planner follow-up, not part of this task).
+# v4 (2026-12-07): the deep review of v3 (PR #61, head 19179a9, patch blob 87b4f47) found that the hook timeout can
+# still be outlasted: the watchdog is a Python thread and gets no turn while one long regex call runs, and two regexes
+# are quadratic (the tokenizer on a run of escaped quotes: 25 s for a 32 KB command, also on main; the wildcard cut of
+# git rm: 21 s). It also found that a copy or move onto a harness folder that is not there yet passes (cp -r evil
+# .github/copilot), abbreviated GNU long options (--target-dir=), and a URL item that hides a PowerShell list. This v4
+# contract replaces v3: a linear tokenizer (lex) and a linear cut, a faulthandler backstop one second after the
+# watchdog, missing_folder, long_option, a list that is always split, and the hook's own folder when a payload has no
+# cwd. The branch holds the v3 tests and docs (19179a9): the test edits below are the v4 additions, the guard edits
+# are the whole patch against main again. New owner patch (same file name), docs, Q-007.
+
+id: TASK-348
+title: Protect the hook and permission files of every harness from agent writes
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-348-guard-config-and-text
+base: main
+goal: "The guard refuses agent writes, moves, or deletions of any file or folder that can switch off a harness's hooks or widen its permissions, in any path spelling, and always decides in time."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout (edits go to copy b only). Anchors on origin/main (blob 1d53c8b): imports (24-28), TOKEN (34), WRITE_VERBS/COPY_VERBS (43-47), destination_flag (51-56), DECISION_FILE (82), check_writes (165-182), unquote (185-187), tokens (248-249), raw_segments (257), planted (296-298), check_git (340-354), check_segment (502-515), check_file (654-667), evaluate (712), the last two lines (748-749)"
+    lines: 22-126
+  - path: sdlc/tools/tests/test_tools.py
+    why: "On the branch (19179a9) GuardTests ends with the v3 tests T1 (685), T2 (710), T3 (767), T4 (816-847), before class StopHookTests (850); helpers guard() and guard_file() (313-321), REPO (21), mock (18); the fixture root holds copies of sdlc/ and .claude/ only (25-32)"
+    lines: 767-850
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish); the v3 row `| Konfiguracja harnessów i guard | ...` (249) is replaced by edit D"
+    lines: 246-251
+
+change:
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "test edits T3e-T4c and T5 of the contract: more cases in T3, the regex cases in T4, new test T5 (a harness folder that is missing)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit D: the row `Konfiguracja harnessów i guard` gets the v4 text (Polish)"
+  - path: changes/unreleased/TASK-348-guard-config-files.md
+    action: create
+    what: "edit F: write the whole file anew (the v3 fragment of this name on the branch is overwritten): front matter type Security, ids TASK-348, the v4 bullet"
+
+contract: |
+  Facts (verified by the planner; do not derive them again)
+  - Harness files (vendors' docs, unchanged since v1): GitHub Copilot CLI reads hooks from .github/hooks/*.json,
+    ~/.copilot/hooks/*.json, the hooks field of .github/copilot/settings.json and settings.local.json, the cross-tool
+    .claude/settings.json and .claude/settings.local.json, and ~/.copilot/settings.json; disableAllHooks switches them
+    off; ~/.copilot/permissions-config.json holds saved permissions; powershellFlags defaults to -NoProfile -NoLogo;
+    `copilot config KEY VALUE`, `KEY -- VALUE`, `--rm KEY` write ~/.copilot/settings.json (--repo/--local: the
+    repository files). Claude Code applies .claude/settings.local.json over .claude/settings.json (hooks,
+    permissions, disableAllHooks; also ~/.claude/settings.json). Factory Droid: settings.local.json, hooks.json,
+    hooks/hooks.json, settings.json in ~/.factory and .factory, hooksDisabled. Codex: hooks.json and config.toml in
+    ~/.codex and trusted .codex layers. VS Code's .vscode/settings.json configures only its own hook runner.
+  - Windows (measured for v2): a trailing dot is dropped from a folder segment (.claude./x opens .claude/x),
+    .claude::$INDEX_ALLOCATION/x opens the real folder, 8.3 names are on for C: (.claude is CLAUDE~1, settings.json is
+    SETTIN~1.JSO; also in %TEMP%, where the tests run). Path.resolve() expands 8.3 names, symlinks and junctions, also
+    for a file that does not exist yet; it does not see hard links. The payload cwd is the session's working folder
+    and the main session keeps it between calls.
+  - Re-review of v2 (last comment of PR #61, head 0837603): v2's check_writes built every pair of destination and
+    source and guard_config resolved each pair, so the work grew with the square of the words: through
+    `sh sdlc/tools/hook.sh guard` a 200-word cp took 16.2 s (planner: 19.1 s). The guard hook's timeout is 15 s in
+    .claude/settings.json and .github/hooks/sdlc.json, and a hook that times out lets the call through.
+  - Review of v3 (last comment of PR #61, head 19179a9; the developer built v3 exactly as written, patch blob
+    87b4f47): a threading.Timer gets no turn while the main thread is inside one regex call (sre keeps the GIL), so
+    v3's watchdog could not end two commands, measured through `sh sdlc/tools/hook.sh guard`: `echo x >
+    .claude/settings.local.json; : ` followed by 16300 escaped quotes (32 KB) took 25.0 s, because TOKEN.findall
+    tries every quote that nothing closes to the end again (main's guard has the same regex); and `git rm 'a/<60000
+    times *>'; echo x > .claude/settings.local.json` took 20.8 s in v3's re.sub of check_git_paths. Both outlast the
+    15 s hook timeout. faulthandler.dump_traceback_later(seconds, exit=True) runs on a C thread: it ends the process
+    with exit 1 in the middle of a regex call. hook.sh (line 39), hook.ps1 and hook.py turn every exit but 0 and 2
+    into exit 2 with "the guard failed (exit 1)."; hook.sh and hook.ps1 also print the Copilot deny JSON (the test
+    test_hook_wrappers_hand_copilot_the_decision proves that conversion with exit 3).
+  - What makes a folder (review of v3, finding 2): when DST does not exist, `cp -r SRC DST`, `mv SRC DST`, `Copy-Item
+    SRC DST -Recurse`, `Move-Item`, `Rename-Item`, `git mv`, `ln -s SRC DST`, `mklink /J DST SRC` and `New-Item
+    -ItemType Junction -Path DST -Target SRC` make DST out of SRC, so SRC/settings.json becomes DST/settings.json.
+    When DST is a folder, the copies and moves put SRC inside it (DST/SRC) and the links fail. .github/copilot does
+    not exist in this repository; ~/.copilot, ~/.factory, ~/.codex and the PowerShell profile folder exist only
+    where that harness or shell has been used.
+  - GNU getopt takes every abbreviation of a long option that fits exactly one option: for cp, mv, install and ln
+    `--t` up to `--target-directory`; `--no-t` (install: `--n`) up to `--no-target-directory`; for cp `--l` up to
+    `--link`; for ln `--sy` up to `--symbolic`. In pwsh 7 `Remove-Item x://y,.claude\settings.json` reports a drive
+    error for x://y and still removes the second item (reviewer's measurement).
+  - All four harnesses send cwd in the hook payload (a payload without it comes from tests). evaluate() already
+    reads the paths of file tools from `payload cwd or "."`.
+  - Prototype of this contract (planner, 2026-12-07, Windows 11, Python 3.14.5) on the branch at 19179a9, which
+    contains origin/main 381b5b8 (guard_command.py blob 1d53c8b, unchanged on main): whole test_tools.py 144
+    passed, 0 failed, 0 errors. The five tests on main's guard: T1 fails (0 != 2), T2-T5 error (AttributeError
+    HUMAN_CONFIG, HUMAN_BUDGET); on the v3 guard (blob 87b4f47): T1 and T2 pass, T3 fails on `cp
+    --target-dir=.github/hooks evil/sdlc.json`, T5 on `cp -r evil .github/copilot`, T4 on the time of the 32 KB
+    command (33 s, not under 3 s). lex(command) equals TOKEN.findall(command) for all 11111111 strings of up to 7
+    characters over `"`, `'`, backslash, space, line break, `;`, `a`, `|`, `&` and backtick, and for 200000 random
+    strings of up to 60 characters. A probe battery of 142 refusals and 68 allowed commands (v3's battery), each
+    with and without a payload cwd: 0 deviations; a second battery for the review of v3 (72
+    refusals: the review's commands and their neighbours; 37 allowed), also both ways: 0 deviations, and the v3
+    guard allows 66 of those 72.
+    A differential run against the v3 guard (214830 decisions: 35 verbs, 5 flags, 45 paths, 7 second words, two
+    word orders, with and without a cwd): v4 allows nothing that v3 refused and refuses 226 more, each a copy, move,
+    or rename onto a folder named like a harness folder that is not on disk (tests/fixtures/.github).
+    Through `sh sdlc/tools/hook.sh guard` (SDLC_PLATFORM=copilot, exit 2 and the deny JSON each time): the 32 KB
+    command of the review 0.55 to 0.96 s (v3: 25 to 31 s), with 64000 quotes (256 KB) 0.8 s, the same with a
+    backslash and a line break after the quotes 0.7 s, the git rm command 0.6 to 0.9 s (v3: 19 to 21 s), with
+    120000 wildcards 0.6 to 0.7 s; the 200-word cp 0.6 to 0.7 s; an rm of 30000 words is refused by the watchdog
+    thread after 5.7 s; a scratch guard with one endless regex call in check_command is refused by the backstop
+    after 6.4 to 7.2 s through hook.sh, hook.py, and hook.ps1 (Windows PowerShell 5.1 and pwsh 7) with "the guard
+    failed (exit 1)."; `git status` is allowed in 0.55 to 0.7 s and a 154 KB echo of quoted words in 0.7 to 0.9 s.
+    In process: lex() needs 0.03 to 0.05 s for the 32 KB command (TOKEN.findall: 20 to 24 s) and 0.1 to 0.17 s for
+    128 KB.
+    A hunt for other slow checks (6580 commands of 20 KB: one of 94 character sequences repeated after one of 35
+    command starts, with and without spaces between) found 41 that need more than 5 s, all of two kinds: ten
+    thousand redirects in one word, and a path thousands of segments deep (a path of 15000 segments is refused
+    after 5.7 s through hook.sh). In each of them the watchdog thread got its turn after 5.00 to 5.05 s, so none
+    depends on the backstop).
+    The patch is 285 insertions, 23 deletions (patched blob efd5e06); it passes git apply --check on the
+    branch; no added line is longer than 120 characters.
+  - The guard always runs as a script: every hook starts it through hook.sh, hook.ps1 or hook.py (.claude/
+    settings.json, .github/hooks/sdlc.json, .factory/hooks.json, .codex/hooks.json), which start `python
+    guard_command.py`. So a watchdog started under `if __name__ == "__main__":` covers every hook call and no test
+    that imports the module, and exit 1 never reaches a harness as it is.
+  Assumptions (not verified): whether Copilot CLI starts hooks with powershellFlags; whether Claude Code starts
+  PowerShell hooks with -NoProfile; whether `gh copilot` runs the new Copilot CLI; whether a harness expands ~ or
+  $HOME in a file tool's path (refusing them is harmless either way); a lookup that hangs on a dead network path
+  (CPython's Windows path calls release the GIL, so the watchdog thread runs, and the backstop does not need the
+  GIL; not measured, symlinks need a privilege here); which abbreviations a getopt other than GNU's takes (BSD cp
+  has no long options).
+
+  Rule placement (one place per rule)
+  - Which paths: GUARD_CONFIG (files) and GUARD_FOLDERS (folders that hold them), both case-insensitive, matched
+    only by config_match() on one spelling. config_form() alone decides how a path is spelled (separators, . and ..,
+    trailing dots and spaces, :streams, $PROFILE spellings). path_forms() lists the spellings of a word: as written,
+    without bash backslashes, and from the payload cwd as written and resolved; it is cached, so a word is looked up
+    once per process. guard_config() is "any spelling matches". WILD_NAME: a last segment that is not one plain name
+    (wildcard, brace list, 8.3 name) stands for its folder.
+  - Which arguments a command writes: listed() (a PowerShell list is its items; v4: always, also next to a URL
+    item), write_operands() (words, bound option values, named destinations), check_writes() (the destinations of a
+    copy, move, or rename), copy_config() (what else a copy or move does: <destination>/<name> pairs as text, moved
+    words, hard links, -T), check_config() (CLOBBER_VERBS on every path; dd only of=; copilot config; v4: only
+    DOWNLOAD_VERBS skip a word with ://, so `rm x://../.claude/settings.json` is checked as the path it is),
+    check_git_paths() (git mv and git rm: the folder of git -C, pathspec magic, git's wildcards; v4: the cut at the
+    first wildcard segment is one match from the start).
+  - v4, GNU long options: long_option() alone knows that getopt takes abbreviations. destination_flag() uses it for
+    --target-directory, gnu_flag() for --no-target-directory, --link and --symbolic.
+  - v4, a harness folder that is not there yet: missing_folder() (GUARD_FOLDERS in one spelling of the word and no
+    such folder on disk, read from the cwd; cached). Only check_writes() asks it: for the destinations of COPY_VERBS
+    (cp, mv, ln, Copy-Item, ...; git mv comes in as mv) and for every word of LINK_VERBS (mklink, New-Item, ni).
+  - v4, the words of a command: lex() is the only tokenizer (tokens() and raw_segments() call it). TOKEN stays in
+    the file as its definition, and T4 compares the two.
+  - Budgets (fail closed): PAIR_LIMIT in check_writes (more destination and source pairs are refused unchecked with
+    HUMAN_BUDGET); watchdog(BUDGET_SECONDS), started only under __main__, arms two things: a Timer thread that ends
+    the process with exit 2 and HUMAN_BUDGET after 5 s (stderr; stdout JSON for Copilot through refuse()) whenever
+    Python code or a system call is slow, and v4: faulthandler.dump_traceback_later(6 s, exit=True), which ends it
+    with exit 1 and a traceback of the slow line on stderr also inside one long regex call; the launchers turn that
+    into the refusal "the guard failed (exit 1).".
+  - Callers: check_file (file tools; anchored at the checkout root unless the path is absolute or starts with ~, $,
+    %), check_segment (redirects with cwd; check_writes and check_config with cwd), both unchanged from v2. v4:
+    evaluate() hands check_command the payload cwd or, without one, os.getcwd(), so the disk rules (8.3 names,
+    links, missing folders) do not depend on that field; check_command(cmd) called without a cwd still looks
+    nothing up, which the unit tests of T2 and T3 rely on.
+  - Copy and move semantics (unchanged from v2 unless marked v3): destinations are the named ones (-Destination, -t,
+    ...), else every word after the first (v3: every word when a GNU copy has a short cluster that ends in t, as in
+    cp -rt <folder> a b), else "."; each destination is checked as a file, and <destination>/<name of each other
+    word> as a file or folder (the name is "" for xcopy, robocopy, a source ending in / or /., and v3: with -T, so
+    the destination folder itself counts); a
+    rename also writes in its source's folder; a move takes away every word but the last (every word with a named
+    destination), checked as a file or folder; v3: a hard link (ln without -s, cp -l) makes every word a file to
+    check. Planted programs are checked on the destinations only, as before. v4: a destination that is itself a
+    harness folder and is not on disk is refused (the source would become that folder); `cp -r evil .claude` stays
+    allowed while .claude exists (it makes .claude/evil).
+  - One refusal of v2 is dropped on purpose: `dd if=<harness file> of=<other>` only reads and is allowed. One
+    case v2 caught and v3 does not: a symlink that already lies in the destination folder under the copied name
+    (v2 resolved every pair); it is a listed limit. An 8.3 name as the copied name stays refused through WILD_NAME.
+
+  All code below is shown with 6 extra spaces in front of its real indentation. Line numbers are those of
+  guard_command.py on origin/main (blob 1d53c8b). Every anchor occurs once: find it with grep -n. Copy the code
+  as it is; do not reflow docstrings.
+
+  Edit G1 - the five import lines `import json` to `import sys` (24-28) become these nine:
+        import faulthandler
+        import functools
+        import json
+        import os
+        import posixpath
+        import re
+        import subprocess
+        import sys
+        import threading
+
+  Edit G1b - directly after the line `TOKEN = re.compile(...)` (34) insert these five lines (TOKEN stays):
+        # lex() returns what TOKEN.findall() returns, in linear time, from TOKEN's parts: an operator, a stretch of a word
+        # outside "..." (WORD_PART), and an opening " with all it could quote (QUOTED).
+        OPERATOR = re.compile(r"&&|\|\||[;|&\n`]")
+        WORD_PART = re.compile(r"""(?:[^\s;|&"'`]|'[^']*')+""")
+        QUOTED = re.compile(r'"(?:\\.|[^"\\])*')
+
+  Edit G2 - three changes:
+    a) the last line of WRITE_VERBS (45) becomes
+                       "mklink", "xcopy", "robocopy", "rsync", "export-clixml", "export-csv", "epcsv", "start-transcript"}
+    b) the last line of COPY_VERBS (47) becomes
+                      "ren", "rni", "xcopy", "robocopy", "rsync"}
+    c) the first three lines of destination_flag, from `def destination_flag(flag: str) -> bool:` to
+       `if low in ("-t", "--target-directory") or ...:` (51-53), become these lines: the new function long_option,
+       two blank lines, and the new start of destination_flag (its `return True` and the rest stay):
+        def long_option(arg: str, name: str) -> bool:
+            """arg is GNU's --name or an abbreviation of it (getopt takes every prefix that fits one option), with or without
+            =value: --target-directory, --target-dir=x, --t."""
+            option = arg.split("=")[0]
+            return len(option) > 2 and f"--{name}".startswith(option)
+
+
+        def destination_flag(flag: str) -> bool:
+            low = flag.lower()
+            if flag == "-t" or long_option(low, "target-directory"):  # GNU -T is not -t
+
+  Edit G3 - directly after the line `DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")` (82) insert:
+        # Files a harness reads hooks, the switch that turns them off (disableAllHooks, hooksDisabled), or permissions from
+        # (Claude Code, GitHub Copilot CLI, Factory Droid, Codex; project or home folder), the PowerShell profile (loaded
+        # when a harness starts PowerShell without -NoProfile), and the guard's own launchers: an agent that writes, moves,
+        # or deletes one could switch off or get around the guard of later sessions (guard_config). GUARD_FOLDERS hold
+        # them: removing or moving such a folder, or copying a folder onto it, has the same effect.
+        GUARD_CONFIG = re.compile(r"(?:^|/)(?:\.claude/settings(?:\.local)?\.json|\.github/hooks/[^/]+\.json"
+                                  r"|\.github/copilot/settings(?:\.local)?\.json"
+                                  r"|\.copilot/(?:settings\.json|permissions-config(?:\.json)?|hooks/[^/]+\.json)"
+                                  r"|\.factory/(?:settings(?:\.local)?\.json|hooks\.json|hooks/hooks\.json)"
+                                  r"|\.codex/(?:config\.toml|hooks\.json)"
+                                  r"|(?:documents/(?:windows)?powershell|\.config/powershell)/(?:[^/]*_)?profile\.ps1"
+                                  r"|\$profile(?:\.\w+)?|sdlc/tools/(?:hook\.(?:sh|ps1|py)|guard_command\.py))$", re.I)
+        GUARD_FOLDERS = re.compile(r"(?:^|/)(?:\.claude|\.github(?:/hooks|/copilot)?|\.copilot(?:/hooks)?|\.factory(?:/hooks)?"
+                                   r"|\.codex|documents/(?:windows)?powershell|\.config/powershell|sdlc(?:/tools)?)$", re.I)
+        HUMAN_CONFIG = ("hooks, hook switches, and permissions of the agent harnesses and the factory guard are changed "
+                        "by people")
+        # A last path segment that is not one plain name stands for its folder (config_match): a wildcard, a brace list
+        # ({a,b}; ${name} is a variable), or an 8.3 short name left as written (SETTIN~1.JSO).
+        WILD_NAME = re.compile(r"[*?[]|(?<!\$)\{|~\d")
+        PATHSPEC_MAGIC = re.compile(r"^:(?:\([^)]*\)|[/!^]+)")  # git pathspec magic: :(top)x, :/x, :!x
+        GIT_WILDCARD = ("git rm with a wildcard in the first path segment also reaches the harness folders (git's * matches "
+                        "/): name the folder or the files")
+        # Commands that remove, empty, or download over every path they name (dd writes only of=path). Only a download names
+        # URLs, so only there a word with :// is not a path: rm x://../.claude/settings.json climbs out of a folder named x:.
+        DOWNLOAD_VERBS = {"curl", "curl.exe", "wget", "wget.exe", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"}
+        CLOBBER_VERBS = DOWNLOAD_VERBS | {"rm", "rmdir", "rd", "unlink", "del", "erase", "remove-item", "ri", "truncate",
+                                          "clear-content", "clc", "dd"}
+        MOVE_VERBS = {"mv", "move", "move-item", "mi", "rename-item", "ren", "rni"}
+        RENAME_VERBS = {"rename-item", "ren", "rni"}  # the new name lands in the source's folder
+        FOLDER_COPIES = {"xcopy", "robocopy"}  # copy what is inside a source folder, not the folder
+        LINK_VERBS = {"mklink", "new-item", "ni"}  # can make a folder that is a link to another one
+        GNU_COPIES = {"cp", "mv", "install", "ln"}  # take -t <folder> (also as -rt <folder>) and -T
+        COPILOT = {"copilot", "copilot.exe", "copilot.cmd", "copilot.ps1"}
+        # Fail-closed budgets: a harness lets the call through when its hook times out (15 s). A copy or move with more
+        # destination and source pairs than PAIR_LIMIT is refused at once, and a check that still runs after BUDGET_SECONDS
+        # (a slow path lookup, a very long command) is refused by watchdog(), a second later also inside one long regex call.
+        PAIR_LIMIT = 2500
+        BUDGET_SECONDS = 5.0
+        HUMAN_BUDGET = ("the guard cannot check this command in time (too many operands or a slow path lookup): split it, or "
+                        "name the destination of a copy or move (cp -t <folder>, -Destination <folder>)")
+
+  Edit G4 - replace the whole function check_writes (165-182, from its def line to its `return None`) with these six
+    functions (two blank lines between them):
+        def listed(word: str) -> list[str]:
+            """The items of a PowerShell list (a.txt,b.txt or @(a,b)), also when one of them is a URL."""
+            return [w for w in word.removeprefix("@(").split(",") if w]
+
+
+        def write_operands(args: list[str]) -> tuple[list[str], list[str]]:
+            """(words, destinations) of a write command: words are the arguments that are not options plus values bound to
+            an option (-Path:x, --output=x); destinations are the values of -Destination, -NewName, -Target, -t, and
+            --target-directory, bound or not. A PowerShell list counts as its items (listed)."""
+            words, named, i = [], [], 0
+            while i < len(args):
+                a, i = args[i], i + 1
+                if not a.startswith("-"):
+                    words += listed(a)
+                    continue
+                flag, bound, value = re.match(r"([^:=]*)([:=]?)(.*)", a).groups()
+                if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value
+                    if not bound and i < len(args):
+                        value, i = args[i], i + 1
+                    named += listed(value)
+                else:
+                    words += listed(value)
+            return words, named
+
+
+        def gnu_flag(args: list[str], letter: str, name: str) -> bool:
+            """A GNU option among args: --name, also abbreviated (long_option), or its letter in a short cluster (-rT, -al,
+            -sfn). A PowerShell parameter such as -PassThru or -Target is longer than a cluster."""
+            return any(long_option(a, name) or (re.fullmatch(r"-[A-Za-z]{1,4}", a) and letter in a) for a in args)
+
+
+        def copied_name(exe: str, source: str) -> str:
+            """The name a copy of source gets inside a destination folder; "" when what is inside the source is copied
+            (xcopy, robocopy, a source ending in / or /.), so the destination folder itself is written."""
+            src = re.sub(r"[\\/]+", "/", source)
+            return "" if exe in FOLDER_COPIES or src.endswith(("/", "/.")) else name_of(src)
+
+
+        def copy_config(exe: str, args: list[str], targets: list[str], words: list[str], named: bool, cwd: str | None) -> bool:
+            """What a copy or move does to harness configuration besides writing its destination. It lands <destination>/<name
+            of each other word>, a file or a folder (with -T the destination itself): text built from each spelling of the
+            destination, so every word is looked up once. A move takes away every word before the last (all of them with a
+            named destination). A hard link (ln without -s, cp -l) is a second name for its source, so the source counts."""
+            bare = exe in GNU_COPIES and gnu_flag(args, "T", "no-target-directory")
+            names = {s: "" if bare else copied_name(exe, s) for s in words}
+            moved = (words if named else words[:-1]) if exe in MOVE_VERBS else []
+            hard = not gnu_flag(args, "s", "symbolic") if exe == "ln" else exe == "cp" and gnu_flag(args, "l", "link")
+            return (any(guard_config(m, cwd=cwd, folders=True) for m in moved)
+                    or any(guard_config(s, cwd=cwd) for s in words if hard)
+                    or any(config_match(config_form(f"{form}/{name}"), folders=True)
+                           for t in targets for name in {names[s] for s in words if s != t} for form in path_forms(t, cwd)))
+
+
+        def check_writes(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+            """A write verb at the command position whose argument is a decision file, the answer store, a planted program,
+            or harness configuration. A copy or move writes its named destination, else every word after the first (a value
+            like -ErrorAction Stop or /Y may follow the destination; with -rt <folder> the first word too); a rename writes
+            in the source's folder; copy_config adds what else it does. More than PAIR_LIMIT destination and source pairs
+            are refused unchecked (fail closed). A copy, move, or link onto a harness folder that is not there yet would make
+            its source that folder (missing_folder)."""
+            if exe not in WRITE_VERBS:
+                return None
+            words, named = write_operands(args)
+            if any(ANSWER_PATH.search(a) for a in words + named):
+                return HUMAN_FILES
+            targets = words + named
+            if exe in COPY_VERBS:  # the source of a copy is read, not written
+                first = exe in GNU_COPIES and any(re.fullmatch(r"-[A-Za-z]{1,3}t", a) for a in args)  # cp -rt <folder> a b
+                targets = named or (words if first else words[1:]) or ["."]
+                if exe in RENAME_VERBS:
+                    targets = targets + [posixpath.join(posixpath.dirname(s.replace("\\", "/")), t)
+                                         for s in words[:1] for t in targets]
+                if len(targets) * len(words) > PAIR_LIMIT:
+                    return HUMAN_BUDGET
+                if copy_config(exe, args, targets, words, bool(named), cwd):
+                    return HUMAN_CONFIG
+            made = targets if exe in COPY_VERBS | LINK_VERBS else []  # what could become a folder with files in it
+            if any(guard_config(t, cwd=cwd) for t in targets) or any(missing_folder(t, cwd) for t in made):
+                return HUMAN_CONFIG
+            if any(planted(t) for t in targets):
+                return HUMAN_PROGRAMS
+            return None
+
+  Edit G5 - unquote (185-187): its docstring line and its return line become
+            """Shell word without its quotes: 'a'"b"c -> abc; bash's $'a' and $"a" are quotes too."""
+            return re.sub(r"\$?\"((?:\\.|[^\"\\])*)\"|\$?'([^']*)'", lambda m: m[1] if m[1] is not None else m[2], raw)
+
+  Edit G5b - the two lines of tokens() (248-249) become these two functions (two blank lines between them):
+        def lex(command: str) -> list[str]:
+            """TOKEN.findall(command) in linear time. TOKEN tries a " that nothing closes up to the place where the try stops
+            (the end, or a backslash before a line break), and then every later " up to that place again: 20 s for 32 KB of
+            escaped quotes, longer than a harness waits for its hook. Here that place is kept (dead): a " before it is
+            escaped inside the earlier try, so nothing closes it either, and it ends the word like white space, as in TOKEN."""
+            found, start, pos, dead = [], 0, 0, 0  # start: where the word that is being read began
+            while pos < len(command):
+                part = WORD_PART.match(command, pos)
+                end = part.end() if part else pos
+                if not part and command[pos] == '"' and pos >= dead:
+                    stop = QUOTED.match(command, pos).end()
+                    if command.startswith('"', stop):
+                        end = stop + 1  # a closed "..." belongs to the word
+                    else:
+                        dead = stop
+                if end == pos:  # white space, an operator, or a quote that nothing closes: the word ends
+                    if pos > start:
+                        found.append(command[start:pos])
+                    operator = OPERATOR.match(command, pos)
+                    if operator:
+                        found.append(operator[0])
+                    end = start = operator.end() if operator else pos + 1
+                pos = end
+            return found + [command[start:]] if pos > start else found
+
+
+        def tokens(command: str) -> list[str]:
+            return [t if t in SEPARATORS else unquote(t) for t in lex(command)]
+
+  Edit G5c - in raw_segments, the line `for t in TOKEN.findall(command):` (257) becomes
+            for t in lex(command):
+
+  Edit G6 - five new functions directly after planted() (296-298; two blank lines before, between, and after):
+        def config_form(path: str) -> str:
+            """path the way Windows opens it: / separators, no . or .. steps, no trailing dots or spaces and no :stream on
+            any segment (.claude./x and .claude::$INDEX_ALLOCATION/x are .claude/x); $PROFILE in every spelling."""
+            path = re.sub(r"\$\{?(?:\w+:)?profile\}?", "$profile", path, flags=re.I)
+            parts = [p if p in (".", "..") else p.split(":")[0].rstrip(". ") for p in re.split(r"[\\/]+", path)]
+            return posixpath.normpath("/".join(parts)) if path else ""
+
+
+        @functools.lru_cache(maxsize=None)
+        def path_forms(path: str, cwd: str | None = None) -> tuple[str, ...]:
+            """The spellings of path that count (config_form each): as written and, with cwd, read from there, as written
+            and resolved (8.3 names like CLAUDE~1, symlinks, junctions), except network paths: their lookup could outlast
+            the hook. bash drops an unquoted backslash, so a path that has one also counts without its backslashes.
+            Cached: one lookup per distinct word and working folder."""
+            forms = []
+            for spelling in dict.fromkeys([path, path.replace("\\", "")]):
+                forms.append(config_form(spelling))
+                full = Path(cwd or ".", os.path.expanduser(os.path.expandvars(spelling)))
+                if cwd and spelling and not re.match(r"[\\/]{2}", str(full)):
+                    forms.append(config_form(full.as_posix()))
+                    try:
+                        forms.append(config_form(str(full.resolve())))
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+            return tuple(dict.fromkeys(forms))
+
+
+        def config_match(form: str, folders: bool = False, anywhere: bool = True) -> bool:
+            """form (one of path_forms) is a GUARD_CONFIG file or, with folders=True, a GUARD_FOLDERS folder (a last segment
+            that is not one plain name, WILD_NAME, stands for its folder): at its end, or with anywhere=False (a path relative
+            to a checkout) only from its start, so a scratch copy below .sdlc/runs/ is not one."""
+            head, _, name = form.rpartition("/")
+            wild = bool(WILD_NAME.search(name))
+            m = GUARD_CONFIG.search(form) or ((folders or wild) and GUARD_FOLDERS.search(head if wild else form))
+            return bool(m) and (anywhere or m.start() == 0)
+
+
+        def guard_config(path: str, anywhere: bool = True, cwd: str | None = None, folders: bool = False) -> bool:
+            """path is harness configuration (config_match) in one of its spellings (path_forms)."""
+            return any(config_match(form, folders, anywhere) for form in path_forms(path, cwd))
+
+
+        @functools.lru_cache(maxsize=None)
+        def missing_folder(path: str, cwd: str | None) -> bool:
+            """path names a harness folder (GUARD_FOLDERS) that is not on disk, read from cwd: cp -r, mv, Copy-Item -Recurse,
+            or a link with that destination makes the source the folder, its settings and hooks included (into a folder that
+            exists they only put the source). One lookup per such word; without cwd nothing is looked up."""
+            full = Path(cwd or ".", os.path.expanduser(os.path.expandvars(path)).replace("\\", "/"))
+            return bool(cwd) and any(GUARD_FOLDERS.search(form) for form in path_forms(path, cwd)) and not full.is_dir()
+
+  Edit G7 - check_git (340):
+    a) the first six lines of its body, from `i = 0` to the first `i += 1` (341-346), become these eight
+       (the second `i += 1` stays):
+            i, base = 0, cwd  # base: where git mv and git rm read their paths from (git -C <folder>)
+            while i < len(args) and args[i].startswith("-"):
+                if args[i] in GIT_GLOBAL_WITH_VALUE:
+                    if args[i] == "-c" and i + 1 < len(args) and args[i + 1].lower().startswith("core.hookspath"):
+                        return "git hooks stay at sdlc/hooks"
+                    if args[i] == "-C" and i + 1 < len(args):
+                        base = os.path.join(base or "", os.path.expanduser(args[i + 1]))
+                    i += 1
+    b) directly after the two lines `if "--no-verify" in flags or (sub == "commit" and "-n" in flags):` /
+       `return "skipping git hooks (--no-verify) is not allowed"` (353-354) insert:
+            if sub in ("mv", "rm"):
+                return check_git_paths(sub, rest, base)
+    c) new function directly before `def check_git(` (two blank lines before and after):
+        def check_git_paths(sub: str, rest: list[str], cwd: str | None) -> str | None:
+            """git mv and git rm move and delete files like mv and rm. Pathspec magic (:(top)x, :/x) is dropped. git's * also
+            matches /, so git rm with a wildcard in the first segment reaches every folder and is refused, and a later
+            wildcard also counts for the folder it stands in (sdlc/*/hook.sh is checked as sdlc/* too: the path up to the end
+            of its first segment with a wildcard, cut by a match from the start, which stays linear on a run of wildcards)."""
+            paths = [PATHSPEC_MAGIC.sub("", a) for a in rest]
+            if sub == "mv":
+                return check_writes("mv", paths, cwd)
+            forms = [config_form(p) for p in paths if not p.startswith("-")]
+            if any(re.match(r"[^/]*[*?[]", f) for f in forms):
+                return GIT_WILDCARD
+            cut = [m[0] if (m := re.match(r"[^*?[]*[*?[][^/]*", f)) else f for f in forms]
+            return check_config("rm", paths + cut, cwd)
+
+  Edit G8 - new function directly before `def check_segment(` (two blank lines before and after):
+        def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+            """Removing, emptying, or downloading over harness configuration or a folder that holds it (CLOBBER_VERBS), and
+            copilot config KEY VALUE, KEY -- VALUE, or --rm, which write ~/.copilot/settings.json (with --repo or --local
+            .github/copilot/settings*.json), also as gh copilot or npx @github/copilot@latest; copilot config KEY reads."""
+            if exe in CLOBBER_VERBS:
+                paths = [w for w in write_operands(args)[0] if "://" not in w or exe not in DOWNLOAD_VERBS]
+                if exe == "dd":  # dd reads if=path and writes of=path
+                    paths = [w[3:] for w in paths if w.startswith("of=")]
+                if any(guard_config(p, cwd=cwd, folders=True) for p in paths):
+                    return HUMAN_CONFIG
+            if exe in ("gh", "gh.exe") and args[:1] == ["copilot"]:
+                exe, args = "copilot", args[1:]
+            if exe.split("@")[0] in COPILOT and "config" in args:
+                rest = args[args.index("config") + 1:]
+                values = [a for a in rest if not a.startswith("-")]
+                if len(values) > 1 or any(a == "--" or a.split("=")[0] == "--rm" for a in rest):
+                    return HUMAN_CONFIG
+            return None
+
+  Edit G9 - check_segment: after the two lines `if any(planted(t) for t in targets if t):` / `return HUMAN_PROGRAMS`
+    insert:
+            if any(guard_config(t, cwd=cwd) for t in targets if t):
+                return HUMAN_CONFIG
+
+  Edit G10 - check_segment: the line `reason = check_writes(exe, args) or check_script(exe, args)` becomes
+            reason = check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
+
+  Edit G11 - check_file: directly after the TOOL_ONLY_FILES loop (after the line
+    `return f"{rel} is not edited directly: {reason}"`, before `if DECISION_FILE.match(rel):`) insert:
+            if guard_config(rel, anywhere=Path(rel).is_absolute() or rel.startswith(("~", "$", "%"))):
+                return f"{rel} is not edited directly: {HUMAN_CONFIG}"
+    (relative() gives a checkout-relative path inside a checkout and an absolute one outside; a literal ~/x, $HOME/x
+    or %USERPROFILE%\x stays relative, so these prefixes count anywhere.)
+
+  Edit G12 - the last two lines of the file, `if __name__ == "__main__":` / `    main()`, become these lines (the
+    two blank lines after main() stay in front of them):
+        def watchdog(seconds: float) -> None:
+            """Refuse when the check is still running after seconds (fail closed): a harness lets the call through when its
+            hook times out. A Python thread gets no turn while one long regex call runs, so a second later faulthandler ends
+            the process from its own C thread with exit 1 (and a traceback of the slow line on stderr), which hook.sh,
+            hook.ps1, and hook.py turn into a refusal. Started only for the hook process, never on import."""
+            def expire() -> None:
+                try:
+                    try:
+                        refuse(f"Blocked by factory guard: {HUMAN_BUDGET}.")
+                    finally:  # refuse() ends only this thread
+                        sys.stdout.flush()
+                finally:
+                    os._exit(2)  # whatever the streams did: exit 2 refuses the call
+
+            faulthandler.dump_traceback_later(seconds + 1, exit=True)
+            timer = threading.Timer(seconds, expire)
+            timer.daemon = True
+            timer.start()
+
+
+        if __name__ == "__main__":
+            watchdog(BUDGET_SECONDS)
+            main()
+
+  Edit G13 - evaluate: the line `return check_command(str(command), payload.get("cwd")) if command else None` (712)
+    becomes these two lines:
+                # without a payload cwd, paths are read from the hook's own working folder (as root above)
+                return check_command(str(command), payload.get("cwd") or os.getcwd()) if command else None
+
+  Tests - sdlc/tools/tests/test_tools.py on the branch (19179a9) holds the v3 tests T1 (685), T2 (710), T3 (767) and
+  T4 (816-847). T1 and T2 stay as they are. Apply these seven edits with the Edit tool; each anchor occurs once.
+  Code is shown with 6 extra spaces (in the file: list lines 20 spaces, statements 8, a def line 4). No new import at
+  module level (T4 imports random and time inside; os, sys, json, subprocess, mock and REPO are there).
+  T3e - in T3 (test_copies_moves_and_deletions_of_harness_folders_are_for_people), the line
+    `"git rm 'sdlc/*/hook.sh'"]:` becomes these three lines:
+                            "git rm 'sdlc/*/hook.sh'", "cp --target-dir=.github/hooks evil/sdlc.json",
+                            "cp --target .github/hooks evil/sdlc.json", "cp --t=sdlc/tools evil/hook.sh",
+                            "cp -r --no-target evil .claude", "cp --li .claude/settings.json hl",
+                            "rm x://../.claude/settings.json"]:
+  T3f - in T3, the line `"Remove-Item @('.claude\\settings.json','a.txt')"]:` becomes these three lines:
+                            "Remove-Item @('.claude\\settings.json','a.txt')", "Remove-Item x://y,.claude\\settings.json",
+                            "Set-Content -Path x://y,.claude\\settings.local.json -Value x",
+                            "Copy-Item evil.json x://y,.claude\\settings.local.json"]:
+  T3g - in T3, directly after its last two lines (`for cmd in ["Remove-Item a.txt,b.txt", "Copy-Item notes.md
+    .claude\\agents -PassThru"]:` / `self.assertIsNone(powershell(cmd), cmd)`) insert:
+                for cmd in ["ln --sy .claude/settings.json link", "rsync --timeout=5 a b", "cp --no-clobber a b"]:
+                    self.assertIsNone(guard_command.check_command(cmd), cmd)
+  T5 - a new test directly before the line `def test_long_write_commands_are_decided_in_time(self) -> None:` (one
+    blank line before it, after T3g's lines, and one after it):
+            def test_a_harness_folder_that_is_missing_is_not_made_from_a_copy(self) -> None:
+                """cp -r, mv, Copy-Item -Recurse, or a link onto a harness folder that is not there yet turns the source into
+                that folder, settings and hooks included (TASK-348, review of v3); into a folder that exists they only put
+                the source. The fixture has .claude and sdlc/tools, but no .github and no .copilot."""
+                import guard_command
+                human, root = guard_command.HUMAN_CONFIG, str(self.root)
+
+                def powershell(cmd: str, **where: str) -> str | None:
+                    return guard_command.evaluate({"tool_name": "PowerShell", "tool_input": {"command": cmd}, **where}, None)
+
+                for cmd in ["cp -r evil .github/copilot", "cp -r evil .github/copilot/", "mv evil .github/copilot",
+                            "cp -r evil .copilot", "cp -r evil .copilot/hooks", "ln -s evil .github/copilot",
+                            "git mv evil .github/copilot", "cmd /c mklink /J .github\\copilot evil"]:
+                    self.assertEqual(guard_command.check_command(cmd, root), human, cmd)
+                for cmd in ["Copy-Item evil .github\\copilot -Recurse", "Move-Item evil .github\\copilot",
+                            "Copy-Item -Path evil -Destination .github\\copilot -Recurse", "Rename-Item evil .copilot",
+                            "Rename-Item .github\\evil copilot",
+                            "New-Item -ItemType Junction -Path .github\\copilot -Target evil"]:
+                    self.assertEqual(powershell(cmd, cwd=root), human, cmd)
+                for cmd in ["cp -r evil .claude", "cp notes.md .claude/", "mv draft.md sdlc/tools", "ln -s ../x .claude",
+                            "mkdir -p .github/copilot", "cp -r evil docs/copilot", "cp -r .github/copilot backup"]:
+                    self.assertIsNone(guard_command.check_command(cmd, root), cmd)
+                self.assertIsNone(powershell("Copy-Item -Path evil -Destination .claude -Recurse", cwd=root))
+                home = self.root / "home"  # a home folder without .copilot
+                home.mkdir()
+                with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+                    self.assertEqual(guard_command.check_command("cp -r evil ~/.copilot", root), human)
+                with mock.patch("os.getcwd", return_value=root):  # a payload without cwd: the hook's own working folder
+                    self.assertEqual(powershell("Move-Item evil .github\\copilot"), human)
+                    self.assertIsNone(powershell("Copy-Item -Path evil -Destination .claude -Recurse"))
+  T4a - in T4, the two lines of its docstring and the line `import time` become these five lines:
+                """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
+                is looked up once, too many copy pairs are refused unchecked, the tokenizer and the git rm paths are linear,
+                and a watchdog refuses a check that still runs, also inside one long regex call."""
+                import random
+                import time
+  T4b - in T4, directly after the line `self.assertLess(time.perf_counter() - start, 5)` insert:
+                quotes, stars = '\\"' * 16300, "*" * 60000  # review of v3: 23.5 s in TOKEN.findall, 20.8 s in git rm's re.sub
+                for cmd in [f"echo x > .claude/settings.local.json; : {quotes}",
+                            f"git rm 'a/{stars}'; echo x > .claude/settings.local.json"]:
+                    start = time.perf_counter()
+                    self.assertEqual(guard_command.check_command(cmd, str(self.root)), human, cmd[:40])
+                    self.assertLess(time.perf_counter() - start, 3.0, cmd[:40])
+                rnd = random.Random(348)  # lex() is TOKEN.findall(), also on quotes that nothing closes
+                for text in ['\\"\\"\\"', '"a\\\nb "c d" \\"e', "'a\\\nb'\"c d\" \"", 'a"b"\'c\'d "e', '" \' " \'']:
+                    self.assertEqual(guard_command.lex(text), guard_command.TOKEN.findall(text), repr(text))
+                for _ in range(3000):
+                    text = "".join(rnd.choice("\"'\\ \n;a|&`") for _ in range(rnd.randint(0, 40)))
+                    self.assertEqual(guard_command.lex(text), guard_command.TOKEN.findall(text), repr(text))
+  T4c - at the end of T4, directly after the line `self.assertEqual(json.loads(p.stdout)["permissionDecision"],
+    "deny")`, insert these lines; the two blank lines and `class StopHookTests` follow as now:
+                code = ("import re, sys; sys.path.insert(0, sys.argv[1]); import guard_command; "
+                        "guard_command.watchdog(0.2); re.match('(a+)+$', 'a' * 64 + 'b')")  # one regex call that never ends
+                start = time.perf_counter()
+                p = subprocess.run([sys.executable, "-c", code, str(REPO / "sdlc" / "tools")], capture_output=True, text=True,
+                                   timeout=60)
+                self.assertLess(time.perf_counter() - start, 15)
+                self.assertEqual(p.returncode, 1)  # hook.sh, hook.ps1, and hook.py refuse on every exit but 0 and 2
+                self.assertIn("Timeout", p.stderr)
+  What the new cases prove (input -> expected). T3e: an abbreviated --target-directory with = and with a separate
+  value, --t=, --no-target, and --li -> HUMAN_CONFIG. T3f: a list whose first item looks like a URL, for Remove-Item,
+  Set-Content -Path and Copy-Item -> HUMAN_CONFIG. T3g: `ln --sy` to a harness file (a symbolic link), rsync
+  --timeout= and cp --no-clobber (not abbreviations of the three options) -> allowed. T5, with the fixture root as
+  cwd (it has .claude and sdlc/tools, no .github, no .copilot): cp -r, cp -r with a trailing slash, mv, ln -s, git mv
+  and mklink /J onto .github/copilot, cp -r onto .copilot and .copilot/hooks, and Copy-Item -Recurse (positional and
+  -Destination), Move-Item, Rename-Item and New-Item -ItemType Junction -> HUMAN_CONFIG; onto .claude or sdlc/tools,
+  which exist, cp -r, cp, mv, ln -s and Copy-Item -Recurse -> allowed, as are mkdir -p .github/copilot (an empty
+  folder), cp -r evil docs/copilot (not a harness folder) and cp -r .github/copilot backup (a source); with HOME and
+  USERPROFILE set to an empty folder, cp -r evil ~/.copilot -> HUMAN_CONFIG; a payload without cwd with os.getcwd()
+  patched to the fixture root -> Move-Item onto .github\copilot refused, Copy-Item into .claude allowed. T4b: the
+  review's two commands (16300 escaped quotes after a write to .claude/settings.local.json; git rm of a/ and 60000
+  wildcards before that write) -> HUMAN_CONFIG in under 3 s each in process (measured 0.04 s and
+  0.04 s; v3: 20 to 33 s and 19 to 21 s); lex(text) == TOKEN.findall(text) for five hand-made texts (escaped quotes that
+  nothing closes, a backslash before a line break inside quotes, a '...' that spans it, quotes inside a word, mixed
+  open quotes) and 3000 random texts from a fixed seed. T4c: watchdog(0.2) in a process that then makes one regex
+  call that never ends -> the process ends with exit 1 in under 15 s (measured 1.3 s) and "Timeout" on
+  stderr; a hang ends the test after 60 s. The cases of v3 stay: watchdog(0.2) in a process that sleeps -> exit 2,
+  HUMAN_BUDGET on stderr, the deny JSON on stdout.
+
+  Edit D - sdlc/REFERENCE.md: replace the whole row `| Konfiguracja harnessów i guard | ... |` (249) with:
+    | Konfiguracja harnessów i guard | zapis, przeniesienie, usunięcie i wyczyszczenie plików, z których harness czyta hooki, ich wyłącznik (`disableAllHooks`, `hooksDisabled`) albo uprawnienia: w projekcie `.claude/settings.json`, `.claude/settings.local.json`, `.github/hooks/*.json`, `.github/copilot/settings.json`, `.github/copilot/settings.local.json`, `.factory/settings*.json`, `.factory/hooks.json`, `.codex/config.toml`, `.codex/hooks.json`; w katalogu domowym te same pliki w `.claude/`, `.factory/`, `.codex/` oraz `~/.copilot/settings.json`, `~/.copilot/hooks/*.json`, `~/.copilot/permissions-config.json`; profil PowerShella (`$PROFILE` w każdej pisowni, `Documents/PowerShell/*profile.ps1`, `Documents/WindowsPowerShell/*profile.ps1`, `~/.config/powershell/*profile.ps1`); `sdlc/tools/hook.*` i `guard_command.py`. Dotyczy narzędzi plików, przekierowań, `tee`/`Tee-Object`, `Set-Content`/`Add-Content`/`Out-File`, `Export-Clixml`/`Export-Csv`/`Start-Transcript`, kopiowania i przenoszenia (`cp`, `mv`, `ln`, `install`, `rsync`, `copy`, `xcopy`, `robocopy`, `Copy-Item`, `Move-Item`, `Rename-Item`, `git mv`; także do folderu, z `-t` albo `-rt <folder>`, z `-T`, ze skróconą długą opcją GNU (`--target-dir=`, `--no-target`, `--li`) i z parametrem po celu, np. `-ErrorAction Stop`), twardego dowiązania do takiego pliku (`ln` bez `-s`, `cp -l`), usuwania i czyszczenia (`rm`, `rmdir`, `del`, `Remove-Item`, `git rm`, `truncate`, `Clear-Content`), pobierania (`curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, `dd of=`) oraz `copilot config <klucz> <wartość>`, `-- <wartość>` i `--rm` (także przez `gh copilot`, `npx @github/copilot@latest`, `copilot.ps1`). Lista PowerShella liczy się jako jej elementy (`Remove-Item a.txt,.claude\settings.json`, `@(a,b)`), także gdy jeden z elementów wygląda jak URL. `git -C <folder> mv` i `git -C <folder> rm` czytają ścieżki z tego folderu, magia pathspec (`:(top)`, `:/`) jest pomijana, a `git rm` z wildcardem w pierwszym członie ścieżki jest odrzucany, bo `*` gita obejmuje też `/`. Odrzucane jest też usunięcie, przeniesienie albo nadpisanie kopią folderu `.claude`, `.github`, `.github/hooks`, `.github/copilot`, `.copilot`, `.copilot/hooks`, `.factory`, `.factory/hooks`, `.codex`, folderu profilu PowerShella, `sdlc` i `sdlc/tools`. Odrzucane jest również kopiowanie, przenoszenie albo dowiązanie, którego celem jest folder harnessu, którego jeszcze nie ma na dysku (`cp -r evil .github/copilot`, `mv`, `Copy-Item -Recurse`, `Move-Item`, `Rename-Item`, `ln -s`, `mklink`, `New-Item`; np. `.github/copilot`, `~/.copilot`, folder profilu PowerShella): źródło stałoby się tym folderem razem z ustawieniami i hookami; kopia do folderu, który istnieje, trafia do jego wnętrza i jest dozwolona. Ścieżka liczy się tak, jak otworzy ją Windows albo powłoka: bez `.` i `..`, bez kropek i spacji na końcu członu, bez `:strumienia`, w dowolnej wielkości liter, z `~`, `$HOME`, `%USERPROFILE%`, w cudzysłowach basha `$'..'` i `$".."`, z ukośnikiem odwrotnym basha w nazwie (`.cl\aude`); wildcard, lista w klamrach (`settings.local.{json,bak}`) albo nazwa 8.3 w ostatnim członie oznacza cały jego folder; nazwy 8.3, dowiązania symboliczne i junctions są rozwiązywane względem katalogu roboczego sesji, a gdy dane hooka go nie podają, względem katalogu roboczego procesu hooka (dowiązań twardych guard nie rozpoznaje). Guard odmawia też, gdy nie zdąży sprawdzić komendy, bo harness przepuszcza wywołanie, kiedy hook przekroczy limit czasu (15 s): kopiowanie albo przenoszenie bez nazwanego celu, w którym liczba możliwych celów razy liczba słów przekracza 2500 (ponad 50 słów; nazwij cel: `cp -t <folder>`, `-Destination <folder>`), oraz każde sprawdzanie trwające ponad 5 s (wolna ścieżka sieciowa, bardzo długa komenda); po 6 s proces guarda jest kończony także w trakcie jednego długiego dopasowania wyrażenia regularnego, a launcher odmawia z komunikatem `the guard failed (exit 1)`. Kopię roboczą poniżej `.sdlc/runs/` może edytować tylko narzędzie plików (z niej powstaje łatka dla człowieka); zapis powłoką jest tam odrzucany. Odrzucane mimo braku szkody: wildcard albo klamry w folderze harnessu, także w `sdlc/tools` (`rm sdlc/tools/*.pyc`; podaj nazwy plików albo folder `__pycache__`), każdy `xcopy` i `robocopy` do folderu harnessu (użyj `Copy-Item`), kilka plików do folderu harnessu nazwanego bez końcowego `/` (`cp a b .claude`), `git rm '*.log'` (podaj folder), twarde dowiązanie jako kopia zapasowa (`cp -l`), `New-Item -ItemType Directory` dla folderu o nazwie folderu harnessu, którego jeszcze nie ma, także w kopii roboczej (użyj `mkdir`), kopia do istniejącego folderu harnessu zapisanego zmienną PowerShella (`$env:USERPROFILE\.copilot`). Znane granice (guard czyta tekst komendy): `cd` i zapis w jednej komendzie, `sed -i`, interpretery i wywołania .NET, archiwa (`tar`, `unzip`, `Expand-Archive`), `git checkout`/`git restore`/`git apply`/`git rm -r .`, `Start-Process`, `New-Item -Path folder -Name plik`, opcja z doklejoną wartością (`-oPLIK`), wildcard albo klamry w członie folderu (`.cl*/x`), sekwencje ucieczki w `$'..'`, ścieżka wyliczana dopiero w czasie wykonania (zmienna, `Join-Path`, nawiasy albo `$(...)`, potok do `xargs rm` albo `Remove-Item`, `find -delete`), znak ucieczki PowerShella (grawis) w nazwie, zmiana uprawnień albo atrybutów pliku (`chmod`, `icacls`, `attrib`), `curl -O` i `wget` bez `-O` w folderze harnessu, plik wyjściowy pobierania zapisany jak URL (`curl -o x://../.claude/settings.json`, gdy istnieje folder `x:`), zawartość przygotowanego folderu skopiowana na katalog projektu (`cp -r evil/. .`), dowiązanie utworzone i użyte do zapisu w tej samej komendzie, dowiązanie leżące już w folderze docelowym pod nazwą kopiowanego pliku, twarde dowiązanie utworzone inaczej niż `ln` i `cp -l`, folder harnessu utworzony programem spoza tej listy (`git clone <url> .github/copilot`, `git worktree add`, `junction.exe`), folder Dokumenty przekierowany poza `Documents` (przekierowanie folderów, OneDrive z nazwą zlokalizowaną) dla profilu PowerShella |
+
+  Edit F - changes/unreleased/TASK-348-guard-config-files.md (exists on the branch from v3): keep its front matter
+  (type: Security, ids: TASK-348); the bullet becomes:
+    - Guard: agents can no longer write, move, delete, or empty the files a harness reads hooks, the hooks-off switch (`disableAllHooks`, `hooksDisabled`), or permissions from: `.claude/settings.local.json` (Claude Code applies it over `.claude/settings.json`, and GitHub Copilot CLI reads its hooks and `disableAllHooks` too), `.github/copilot/settings.json` and `settings.local.json`, `~/.claude/settings.json`, `~/.copilot/settings.json`, `~/.copilot/hooks/*.json`, `~/.copilot/permissions-config.json`, the settings and hooks files of `.factory/` and `.codex/` in the home folder, the PowerShell profile, and the guard's own launchers; nor remove, move, or copy over the folders that hold them. A copy, move, or link whose destination is a harness folder that does not exist yet (`cp -r evil .github/copilot`, `mv`, `Copy-Item -Recurse`, `ln -s`, `mklink`, `New-Item`) is refused too: its source would become that folder, settings and hooks included. This covers the file tools, redirects, `tee`, `Set-Content`/`Add-Content`/`Out-File`, `Export-Clixml`/`Export-Csv`/`Start-Transcript`, copies and moves (also into a folder, with `-t` or `-T`, with an abbreviated GNU long option such as `--target-dir=`, and with a parameter after the destination, such as `-ErrorAction Stop`), hard links to such a file (`ln` without `-s`, `cp -l`), `rm`/`rmdir`/`del`/`Remove-Item`, `git rm`/`git mv` (also with `git -C`, pathspec magic, and git's wildcards), PowerShell lists (`Remove-Item a.txt,.claude\settings.json`, also next to an item that looks like a URL), `truncate`/`Clear-Content`, downloads (`curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, `dd of=`), and `copilot config KEY VALUE` (also through `gh copilot` and `npx`). A path counts the way Windows or the shell opens it: `.` and `..` steps, trailing dots, `:streams`, any letter case, `~`, `$HOME`, `%USERPROFILE%`, bash `$'..'` quotes and backslash escapes, a wildcard or brace list in the last segment, and 8.3 short names, symlinks, and junctions resolved from the session's working folder (from the hook's own working folder when the payload names none). The guard also refuses a command it cannot check in time, because a harness lets a call through when its hook times out: a copy or move of more than 50 words without a named destination, and any check that runs longer than 5 seconds; after 6 seconds the guard process is ended even inside one long regular-expression match, and the launcher refuses with `the guard failed (exit 1)`. Reading the words of a command and the paths of `git rm` now takes time in proportion to the command's length (32 KB of escaped quotes took 25 seconds, longer than the hook timeout). Scratch copies below `.sdlc/runs/` stay editable with the file tools only. Known limits of a text guard: `cd` and a write in the same command, `sed -i`, interpreters and .NET calls, archives, `git checkout`/`restore`/`apply` and `git rm -r .`, `Start-Process`, `New-Item -Path folder -Name file`, an option with a glued value (`-oFILE`), a wildcard or brace list in a folder segment (`.cl*/x`), escape sequences inside `$'..'`, a path the shell computes at run time (a variable, `Join-Path`, parentheses or `$(...)`, a pipeline into `xargs rm` or `Remove-Item`, `find -delete`), a PowerShell backtick escape in a name, changed permissions or attributes (`chmod`, `icacls`, `attrib`), `curl -O` inside a harness folder, a download's output file spelled like a URL (`curl -o x://../.claude/settings.json` where a folder named `x:` exists), the contents of a prepared folder copied over the project root (`cp -r evil/. .`), a link created and written through in the same command, a link that already lies in the destination folder under the copied name, hard links made in other ways than `ln` and `cp -l` (the guard does not see hard links), a harness folder made by a program outside this list (`git clone <url> .github/copilot`, `git worktree add`, `junction.exe`), and a Documents folder redirected away from `Documents` (folder redirection, OneDrive with a localized name) for the PowerShell profile.
+
+  Edit P - the body of pull request #61 (save the current one, the v3 body, with `gh pr view 61 --json body --jq
+  .body`, write the new one with the Write tool into .sdlc/runs/TASK-348-pr-body.md, then `gh pr edit 61 --body-file
+  <file>`). Keep the sections, the v3 texts, and the closing line; change only:
+    - first line under "What and why": "v4 after the deep review of the v3 patch (1 blocker, 1 major, 2 minor
+      findings); the owner patch was redone from the v4 contract, and the tests and the docs gained the v4 parts."
+    - patch facts: "(v4; it replaces the v3 patch of the same name)", "index 1d53c8b..<your blob>", your measured
+      stat (planner: 285 insertions, 23 deletions), Q-007 "(updated for v4)"; "T1 to T4" becomes "T1 to T5"
+      and "four guard tests" becomes "five guard tests" everywhere;
+    - "What the patch adds": in "Which arguments a command writes" a list is always split (drop "a URL stays
+      whole") and git rm's cut is linear; in "Budgets" the watchdog arms a Timer thread (exit 2 after 5 s) and a
+      faulthandler backstop (exit 1 after 6 s, also inside one long regex call; the launchers refuse with "the
+      guard failed (exit 1)."); new bullets, in your words, from Rule placement: GNU long options (long_option),
+      a harness folder that is not there yet (missing_folder), the words of a command (lex), and the hook's own
+      folder for a payload without cwd;
+    - "Protected files": under Commands add abbreviated GNU long options (`--target-dir=`, `--no-target`, `--li`), a
+      list next to a URL item, and a copy, move, or link onto a harness folder that does not exist yet (`cp -r evil
+      .github/copilot`, `mv`, `Copy-Item -Recurse`, `Move-Item`, `Rename-Item`, `ln -s`, `mklink`, `New-Item`);
+      "Still allowed" adds a copy into a harness folder that exists (`cp -r evil .claude` makes `.claude/evil`) and
+      `mkdir -p .github/copilot`;
+    - after "Review of v2: how each finding is handled" a new section "Review of v3: how each finding is handled"
+      with the four rows of the findings table in this spec's notes;
+    - "How to test" and the results: what T3 and T4 gained and T5 (the case list above, in words), your acceptance
+      results;
+    - "Security and privacy": the limits of edit F (two more: a harness folder made by a program outside the list:
+      `git clone`, `git worktree add`, `junction.exe`; a download's output file spelled like a URL: `curl -o
+      x://../.claude/settings.json` where a folder named `x:` exists);
+    - "Risks", a new group "New in v4" (refused although harmless): `New-Item -ItemType Directory` for a folder
+      named like a harness folder that is not there yet, also in a scratch copy (`New-Item -ItemType Directory
+      .sdlc\runs\x\b\sdlc\tools`; use `mkdir`); a copy, move, or link onto a missing folder named like a harness
+      folder anywhere (`cp -r sdlc /tmp/copy/sdlc`, `mv x tests/fixtures/.github`); a copy into an existing harness
+      folder spelled with a PowerShell variable that the guard cannot expand (`Copy-Item notes.md
+      $env:USERPROFILE\.copilot`); a comma in a URL (its parts are checked one by one); a check ended by the
+      backstop says only "the guard failed (exit 1)." with a traceback on stderr; a very deep path (thousands of
+      segments) or thousands of redirects in one word take more than 5 s to look up and are refused by the watchdog.
+
+  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-007 (the planner already wrote the v4 text): in its
+  Blocks line replace everything from "Patch status:" to the end of the line (it ends with "updates this
+  sentence).") by
+      Patch status: the v4 patch is in place since <date of your run> (<your stat>; it contains `def lex`).
+  Change nothing else in the entry.
+
+  Working under today's guard (main's guard still runs in this session): write commit messages and the pull request
+  body with the Write tool into .sdlc/runs/ and pass them with `git commit -F <file>` and `gh pr edit 61 --body-file
+  <file>`; the test text goes in with the Edit tool. Never put backticks inside a double-quoted shell argument.
+
+  Part 1: the pull request (branch fix/TASK-348-guard-config-and-text, draft PR #61, head 19179a9)
+    `git pull`, then `git merge --no-edit origin/main` (on a conflict stop and report blocked). If
+    tasks/TASK-348.yaml on the branch has no header line `# v4 (2026-12-07)`, copy <main checkout>/
+    tasks/TASK-348.yaml over it and commit it alone first: `docs(spec): v4 contract for the harness settings guard
+    [TASK-348]`. Then the test edits T3e-T4c and T5, edit D, edit F. Before the owner patch T1-T5 fail in this
+    checkout: expected. Commit `fix(guard): linear checks, regex backstop, missing folders [TASK-348]` with the
+    three files by name (never git add -A); check the message with `python sdlc/tools/git_lint.py commit <file>`;
+    body lines <= 100 characters; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with the
+    explicit branch name. Edit P. The pull request stays a draft; no auto-merge.
+
+  Part 2: the owner patch (guard_command.py is edited only in copy b, never in a checkout)
+    Copies from the worktree root after part 1 (new folder; .sdlc/runs/ is gitignored):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-348-v4-copies/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-348-v4-copies/b/
+    a is never edited. Apply G1-G13 to .sdlc/runs/TASK-348-v4-copies/b/sdlc/tools/guard_command.py with the Edit tool
+    (it is main's file: the v3 patch is not applied first). Patch (exit 1 of diff = differences):
+      git -C .sdlc/runs/TASK-348-v4-copies diff --no-index --no-prefix --output=TASK-348-guard-config-files.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Its paths read a/sdlc/tools/guard_command.py and b/...; git apply strips the first component, so it applies from
+    the worktree root as it is. Copy it over <main checkout>/.sdlc/patches/TASK-348-guard-config-files.patch (the v3
+    patch of the same name is replaced on purpose; <main checkout> = output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`). Edit Q.
+
+steps:
+  - "git pull, then git merge --no-edit origin/main; on a conflict stop and report blocked. Put the v4 spec on the branch if it is not there (part 1)."
+  - "Apply the test edits T3e-T4c and T5 with the Edit tool; run the five tests alone: none passes here because the guard is still main's."
+  - "Edits D and F; commit the three files by name (message from a file, git_lint commit), push with the explicit branch name."
+  - "Make copies a and b below .sdlc/runs/TASK-348-v4-copies/ with git checkout-index; apply G1-G13 to copy b's guard_command.py with the Edit tool."
+  - "Run acceptance 1 to 6 (copy b whole test_tools.py, T4 and T5 alone, copy a fails, two refusals of the patched guard, the blob hash)."
+  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it over the v3 patch in the main checkout."
+  - "Edit Q (the Patch status sentence of Q-007 in the main checkout) and edit P (gh pr edit 61 --body-file)."
+  - "Report the commit SHA, the patch stat, the timings T4 showed, and that Q-007 and the PR body are updated; status done."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-348-v4-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-348-v4-copies/b/sdlc/tools/tests -p test_tools.py"
+    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; T1-T5 ran (about 144 tests, one more than with v3: T5)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-348-v4-timing -- python -B -m unittest discover -s .sdlc/runs/TASK-348-v4-copies/b/sdlc/tools/tests -p test_tools.py -k test_long_write_commands_are_decided_in_time -k test_a_harness_folder_that_is_missing_is_not_made_from_a_copy"
+    expect: "2 tests, ok, in well under 30 s (planner: 3 to 4 s): the 32 KB command of escaped quotes and the git rm of 60000 wildcards are decided in under 3 s each in process, the hook process refuses the long cp in under 5 s, the watchdog exits 2 from a sleeping process and the backstop exits 1 from an endless regex call"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-348-v4-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-348-v4-copies/a/sdlc/tools/tests -p test_tools.py -k test_harness_hook_settings_are_for_people -k test_shell_writes_to_harness_hook_settings_are_for_people -k test_copies_moves_and_deletions_of_harness_folders_are_for_people -k test_long_write_commands_are_decided_in_time -k test_a_harness_folder_that_is_missing_is_not_made_from_a_copy"
+    expect: "copy a (main's guard): 5 tests, none passes (T1 fails 0 != 2; T2 to T5 error on HUMAN_CONFIG or HUMAN_BUDGET)"
+  - run: "python .sdlc/runs/TASK-348-v4-copies/b/sdlc/tools/guard_command.py \"Remove-Item x://y,.claude/settings.json\""
+    expect: "exit 2; stderr contains 'hooks, hook switches, and permissions of the agent harnesses'"
+  - run: "python .sdlc/runs/TASK-348-v4-copies/b/sdlc/tools/guard_command.py \"cp --target-dir=.github/hooks evil/sdlc.json\""
+    expect: "exit 2, same reason"
+  - run: "git hash-object .sdlc/runs/TASK-348-v4-copies/b/sdlc/tools/guard_command.py"
+    expect: "efd5e06a131ea4272bde61dd76741b70f874dee8, the blob of the planner's prototype (the patch then reads index 1d53c8b..efd5e06). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
+  - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-348-guard-config-files.patch"
+    expect: "one file, sdlc/tools/guard_command.py, 285 insertions(+), 23 deletions(-) (a different count means an edit was not copied as written: compare with the contract); git apply --check of the same file from the worktree root exits 0; no added line is longer than 120 characters"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "tasks/TASK-348.yaml and the three files of change, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-348-guard-config-and-text"
+    expect: ok
+  - run: "python sdlc/tools/git_lint.py title \"fix(guard): protect the hook settings of every harness [TASK-348]\""
+    expect: title ok
+  - check: "PR #61 is still a draft without auto-merge and its body states the v4 coverage, budgets, limits, risks, and both findings tables; the main checkout's patch is the v4 one (it contains def lex); Q-007 has the new Patch status sentence; guard_command.py was not written in any checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1 or hook.py in any checkout: the owner applies the patch; the launchers' message for exit 1 ('the guard failed (exit 1).') stays as it is"
+  - "text that only names a guarded command (commit messages, PR bodies, heredocs, PowerShell strings): TASK-351, which depends on this task; re-planning TASK-351 on the v4 unquote() and lex() is the planner's follow-up"
+  - "following cd inside one command (cd .claude && echo x > settings.local.json; cd .github && cp -r ../evil copilot): follow-up; the next call's payload cwd is covered"
+  - "the documented limits of a text guard (edit F lists them): archives, git checkout/restore/apply, git rm -r ., Start-Process, New-Item -Path dir -Name file, sed -i, interpreters and .NET calls, glued option values (-t<folder>), wildcards or braces in a folder segment, escapes inside $'..', paths computed at run time (variables, parentheses, pipelines), PowerShell backtick escapes, chmod/icacls/attrib, curl -O in a harness folder, a download's output file spelled like a URL, folder contents copied over the root, links made and used in one command or already lying in the destination, other hard links, a redirected Documents folder, a harness folder made by a program outside the list (git clone, git worktree add, junction.exe)"
+  - "making every check of the guard linear: lex() and the git rm cut are (the two the review measured); anything else that is slow ends at the watchdog (5 s) or the backstop (6 s), which is the guarantee"
+  - "a limit on the length of a command, a second process as a watchdog, expanding PowerShell variables for the folder lookup, telling New-Item -ItemType Directory from a link: not needed for the guarantee, listed under Risks where they refuse something harmless"
+  - "looking inside a source folder or resolving every destination and source pair on disk: that is what made v2 quadratic"
+  - "narrowing the accepted false positives (robocopy file filters, wildcards that cannot match a harness file, the last word of an unnamed copy as a source): listed under Risks instead"
+  - ".vscode/settings.json, shell rc files, nested .factory/.codex folders, $COPILOT_HOME or CLAUDE_CONFIG_DIR without .copilot/.claude in the path, MCP configuration, ~/.copilot/config.json (app state)"
+  - "copying a planted program into a folder (cp tools/python.cmd .): unchanged; an existing test keeps cp python.cmd backup.txt allowed"
+  - "git -C for git push and git tag (check_git keeps the payload cwd there), printing the Copilot deny JSON when SDLC_PLATFORM is not set, case-insensitive TOOL_ONLY_FILES: unchanged"
+
+limits:
+  max_changed_lines: 120
+  max_files: 3
+  max_turns: 80
+  timeout_minutes: 75
+
+review: deep
+notes: |
+  Design (decided, do not reopen): one file rule (GUARD_CONFIG) and one folder rule (GUARD_FOLDERS), one spelling
+  function (config_form), one matcher (config_match), one list of spellings per word (path_forms, cached), one
+  predicate (guard_config). The write semantics of commands live in listed, write_operands, long_option, check_writes,
+  copy_config, missing_folder, check_config and check_git_paths. One tokenizer (lex). Two budgets and a backstop keep
+  the decision inside the hook timeout.
+  Findings of the review of v3 (this table goes into the PR body as "Review of v3"):
+  1 blocker, the watchdog can be starved: fixed in three places. (a) watchdog() also arms
+    faulthandler.dump_traceback_later(seconds + 1, exit=True): a C thread that needs no GIL ends the process with
+    exit 1 and a traceback of the slow line, and hook.sh, hook.ps1 and hook.py already turn that into a refusal
+    (measured 6.4 to 7.2 s through each of them). (b) lex() reads the words in linear time and returns exactly what
+    TOKEN.findall returns (0.7 s through hook.sh for the review's 32 KB command, 25 s before). (c) the wildcard cut
+    of git rm is one match from the start (0.9 s, 21 s before). T4 times both commands and ends a process that is
+    inside one endless regex call. The docs' sentence about 5 s now also names the 6 s backstop.
+  2 major, a copy or move that creates a missing harness folder: fixed. missing_folder() refuses a destination that
+    is a GUARD_FOLDERS folder in one of its spellings and is not on disk (one lookup per such word, cached). Also
+    for ln -s, mklink and New-Item, which make the folder as a link. A payload without cwd is read from the hook's
+    own folder, so the rule does not depend on that field. T5.
+  3 minor, abbreviated GNU long options: fixed. long_option() accepts every prefix of --target-directory,
+    --no-target-directory, --link and --symbolic, with or without =value; an ambiguous prefix (cp --no) makes the
+    command fail, so reading it as the option only refuses more. A glued short value (-t<folder>) stays a limit.
+  4 minor, a URL item hides a list: fixed. listed() always splits on commas; check_config's "://" filter then
+    drops only the URL item, and a comma inside a URL only adds harmless words.
+  Why lex() and not a limit on the command length: the quadratic cost is (quotes that nothing closes) x (length),
+    and a limit low enough to stay under a second (about 7 KB of quotes) would refuse ordinary long commands. Why it
+    is exact: when a quote at p is not closed, its try stops at a place e (the end, or a backslash before a line
+    break); every later quote before e was consumed by that try as the second character of an escaped pair, so its
+    own try runs over the same characters and stops at e too. lex() keeps e (dead) and skips those quotes, which is
+    what TOKEN does after trying them; tries that fail therefore never overlap, and the whole scan is linear. An
+    exhaustive comparison (11 million strings) found no difference; T4 keeps a seeded sample.
+  Why keep the Timer next to the backstop: the Timer gives the reason (HUMAN_BUDGET, exit 2, Copilot JSON) for
+    everything that is slow in Python code or in a system call (path lookups), the common case; the backstop cannot
+    print a sentence of ours, it only ends the process, which the launchers report as "the guard failed (exit 1).".
+    Why not a devnull file for faulthandler: the traceback names the slow line, which is what the owner needs.
+  Why missing_folder is asked for links too, and not for every write verb: a junction or symlink named like a
+    missing harness folder has the same effect as cp -r; Set-Content or tee make a file, and their text arguments
+    (Add-Content .gitignore .copilot/) must not count as folders.
+  Why os.getcwd() without a payload cwd: the hook process starts in the session's folder, and file tools already
+    use it ("."); check_command() itself keeps "no cwd, no lookup", so the unit tests stay independent of the folder
+    they run in.
+  Findings of the re-review of v2 (already in the PR body as "Review of v2"; unchanged):
+  1 blocker, quadratic lookups: fixed. path_forms resolves a word once (lru_cache) and copy_config builds
+    <destination>/<name> as text from the destination's spellings; PAIR_LIMIT = 2500 refuses bigger unnamed copies
+    unchecked (a named destination is linear and has no limit); watchdog refuses after 5 s whatever is slow, also a
+    lookup on a network path; T4 times a 200-word cp in process (under 1 s) and through the hook process (under 5 s).
+  2 major, PowerShell lists: fixed. listed() splits words and bound values on commas and drops `@(`. Splitting only
+    adds checks.
+  3 hard links: fixed for ln without -s and cp -l/--link (every word is checked as a file); other ways are a limit;
+    the docs say "symlinks and junctions".
+  4 cp -T: fixed. With -T/--no-target-directory the copied name is "", so the destination folder itself counts.
+    Found on the way: destination_flag read -T as -t (case-insensitive), and `cp -rt <folder> <source>` puts the
+    folder first, where v2 never looked; both fixed (G2c, `first` in check_writes).
+  5 git -C: fixed. check_git joins the -C folders to the payload cwd and hands that to git mv and git rm only.
+  6 git pathspecs: fixed. Magic is stripped; git rm with a wildcard in the first segment is refused (GIT_WILDCARD),
+    a later wildcard also counts for its folder. A false positive for `git rm '*.log'`: listed.
+  7 shell spellings: $'..' and $".." fixed in unquote (escape sequences inside stay a limit); a bash backslash in a
+    name fixed as one more spelling in path_forms; brace lists fixed through WILD_NAME; $script:PROFILE fixed in
+    config_form; "$($PROFILE)" is a limit (a path the shell computes at run time), as is a PowerShell backtick.
+  8 unlisted write forms: Export-Clixml, Export-Csv (epcsv) and Start-Transcript join WRITE_VERBS (one line);
+    curl -O and wget without -O in a harness folder are a limit.
+  9 false positives: dd is limited to of= (fixed); the wildcard in sdlc/tools, xcopy and robocopy into a harness
+    folder, and truncate --reference= are listed risks: telling a file filter or a harmless wildcard from a harmful
+    one needs the file names on disk.
+  10 docs: REFERENCE.md, the fragment and Q-007 say "symlinks and junctions"; the limit lists gain the wildcard in a
+    folder segment, the link made and used in one command, and the redirected Documents folder.
+  Why text pairs instead of a lookup per pair: the lookup is what made v2 quadratic, and the destination's spellings
+  already carry the resolved folder; only a link that lies in that folder under the copied name is lost (limit).
+  Why a pair limit and a watchdog: the limit is deterministic and explains itself (name the destination); the
+  watchdog needs no knowledge of what is slow and also ends a lookup that hangs. A deadline checked inside
+  guard_config would not end a call that hangs. Why under __main__: a test that imports the module and calls
+  check_command or main must never be ended by a timer.
+  Rejected: resolving pairs up to a small count (two semantics); deriving both regexes from a table (a redesign of
+  what the review accepted); an environment variable for the budget (an agent could set it); blocking all of
+  .claude/, .github/, sdlc/ for writes; tracking cd in one command; a regex with a timeout from a third-party
+  module (a new dependency in the guard); changing TOKEN itself so that an open quote runs to the end of the command
+  (it would hide the commands after it).
+  Complexity budget: every new or rewritten function under 30 lines (check_writes 29, lex 24, write_operands 18,
+  check_config 18, watchdog 18, path_forms 16, copy_config 13, check_git_paths 13, config_match 8, config_form 6,
+  missing_folder 6, destination_flag 6, copied_name 5, long_option 5, gnu_flag 4, listed 3, guard_config 3);
+  check_git grows by 4 lines, check_segment by 2, evaluate by 1; no new module; no change to TOOL_ONLY_FILES or
+  existing reasons; code and tests are copied from the contract.
+  Tier deep and deep review: security change of the factory guard.

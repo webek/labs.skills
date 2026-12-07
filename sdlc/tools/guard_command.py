@@ -21,17 +21,26 @@ people through the permission rules, the reviewers, and the GitHub controls.
 """
 from __future__ import annotations
 
+import faulthandler
+import functools
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path, PurePosixPath
 
 PROTECTED_BRANCH = re.compile(r"^(?:main|master|develop|release/.+)$")
 WORK_BRANCH = re.compile(r"^(?:feature|fix|hotfix|backport)/\S+$")
 RELEASE_TAG = re.compile(r"^v\d")
 TOKEN = re.compile(r"""&&|\|\||[;|&\n`]|(?:[^\s;|&"'`]|"(?:\\.|[^"\\])*"|'[^']*')+""")
+# lex() returns what TOKEN.findall() returns, in linear time, from TOKEN's parts: an operator, a stretch of a word
+# outside "..." (WORD_PART), and an opening " with all it could quote (QUOTED).
+OPERATOR = re.compile(r"&&|\|\||[;|&\n`]")
+WORD_PART = re.compile(r"""(?:[^\s;|&"'`]|'[^']*')+""")
+QUOTED = re.compile(r'"(?:\\.|[^"\\])*')
 SEPARATORS = {"&&", "||", ";", "|", "&", "\n", "`"}
 WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "xargs", "nice", "call", "&", "."}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "pwsh.exe", "powershell.exe", "cmd", "cmd.exe"}
@@ -42,15 +51,22 @@ DANGEROUS_TARGETS = re.compile(r"^(?:/|~|~/|\$HOME|\$env:USERPROFILE|\.|\./|\.\.
 ANSWER_PATH = re.compile(r"(?:^|[\\/])(?:context[\\/]+team[\\/]+[^\\/]*-decision-[^\\/]*|\.sdlc[\\/]+answers\.json)$")
 WRITE_VERBS = {"tee", "tee-object", "set-content", "add-content", "out-file", "sc", "ac", "cp", "mv", "copy", "move",
                "copy-item", "move-item", "cpi", "mi", "install", "ln", "new-item", "ni", "rename-item", "ren", "rni",
-               "mklink", "xcopy", "robocopy"}
+               "mklink", "xcopy", "robocopy", "rsync", "export-clixml", "export-csv", "epcsv", "start-transcript"}
 COPY_VERBS = {"cp", "mv", "copy", "move", "copy-item", "move-item", "cpi", "mi", "install", "ln", "rename-item",
-              "ren", "rni", "xcopy", "robocopy"}
+              "ren", "rni", "xcopy", "robocopy", "rsync"}
 DESTINATION_FLAGS = ("-destination", "-newname", "-target")
+
+
+def long_option(arg: str, name: str) -> bool:
+    """arg is GNU's --name or an abbreviation of it (getopt takes every prefix that fits one option), with or without
+    =value: --target-directory, --target-dir=x, --t."""
+    option = arg.split("=")[0]
+    return len(option) > 2 and f"--{name}".startswith(option)
 
 
 def destination_flag(flag: str) -> bool:
     low = flag.lower()
-    if low in ("-t", "--target-directory") or low.startswith("--target-directory="):
+    if flag == "-t" or long_option(low, "target-directory"):  # GNU -T is not -t
         return True
     return len(low) >= 3 and low.startswith("-") and not low.startswith("--") and any(
         f.startswith(low) for f in DESTINATION_FLAGS)
@@ -80,6 +96,46 @@ HUMAN_FILES = ("decision files and .sdlc/answers.json are written for people by 
                "questions.py, not by shell writes or copies")
 HUMAN_AUTOPILOT = "autopilot is started by a person from a terminal, never by an agent"
 DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")
+# Files a harness reads hooks, the switch that turns them off (disableAllHooks, hooksDisabled), or permissions from
+# (Claude Code, GitHub Copilot CLI, Factory Droid, Codex; project or home folder), the PowerShell profile (loaded
+# when a harness starts PowerShell without -NoProfile), and the guard's own launchers: an agent that writes, moves,
+# or deletes one could switch off or get around the guard of later sessions (guard_config). GUARD_FOLDERS hold
+# them: removing or moving such a folder, or copying a folder onto it, has the same effect.
+GUARD_CONFIG = re.compile(r"(?:^|/)(?:\.claude/settings(?:\.local)?\.json|\.github/hooks/[^/]+\.json"
+                          r"|\.github/copilot/settings(?:\.local)?\.json"
+                          r"|\.copilot/(?:settings\.json|permissions-config(?:\.json)?|hooks/[^/]+\.json)"
+                          r"|\.factory/(?:settings(?:\.local)?\.json|hooks\.json|hooks/hooks\.json)"
+                          r"|\.codex/(?:config\.toml|hooks\.json)"
+                          r"|(?:documents/(?:windows)?powershell|\.config/powershell)/(?:[^/]*_)?profile\.ps1"
+                          r"|\$profile(?:\.\w+)?|sdlc/tools/(?:hook\.(?:sh|ps1|py)|guard_command\.py))$", re.I)
+GUARD_FOLDERS = re.compile(r"(?:^|/)(?:\.claude|\.github(?:/hooks|/copilot)?|\.copilot(?:/hooks)?|\.factory(?:/hooks)?"
+                           r"|\.codex|documents/(?:windows)?powershell|\.config/powershell|sdlc(?:/tools)?)$", re.I)
+HUMAN_CONFIG = ("hooks, hook switches, and permissions of the agent harnesses and the factory guard are changed "
+                "by people")
+# A last path segment that is not one plain name stands for its folder (config_match): a wildcard, a brace list
+# ({a,b}; ${name} is a variable), or an 8.3 short name left as written (SETTIN~1.JSO).
+WILD_NAME = re.compile(r"[*?[]|(?<!\$)\{|~\d")
+PATHSPEC_MAGIC = re.compile(r"^:(?:\([^)]*\)|[/!^]+)")  # git pathspec magic: :(top)x, :/x, :!x
+GIT_WILDCARD = ("git rm with a wildcard in the first path segment also reaches the harness folders (git's * matches "
+                "/): name the folder or the files")
+# Commands that remove, empty, or download over every path they name (dd writes only of=path). Only a download names
+# URLs, so only there a word with :// is not a path: rm x://../.claude/settings.json climbs out of a folder named x:.
+DOWNLOAD_VERBS = {"curl", "curl.exe", "wget", "wget.exe", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"}
+CLOBBER_VERBS = DOWNLOAD_VERBS | {"rm", "rmdir", "rd", "unlink", "del", "erase", "remove-item", "ri", "truncate",
+                                  "clear-content", "clc", "dd"}
+MOVE_VERBS = {"mv", "move", "move-item", "mi", "rename-item", "ren", "rni"}
+RENAME_VERBS = {"rename-item", "ren", "rni"}  # the new name lands in the source's folder
+FOLDER_COPIES = {"xcopy", "robocopy"}  # copy what is inside a source folder, not the folder
+LINK_VERBS = {"mklink", "new-item", "ni"}  # can make a folder that is a link to another one
+GNU_COPIES = {"cp", "mv", "install", "ln"}  # take -t <folder> (also as -rt <folder>) and -T
+COPILOT = {"copilot", "copilot.exe", "copilot.cmd", "copilot.ps1"}
+# Fail-closed budgets: a harness lets the call through when its hook times out (15 s). A copy or move with more
+# destination and source pairs than PAIR_LIMIT is refused at once, and a check that still runs after BUDGET_SECONDS
+# (a slow path lookup, a very long command) is refused by watchdog(), a second later also inside one long regex call.
+PAIR_LIMIT = 2500
+BUDGET_SECONDS = 5.0
+HUMAN_BUDGET = ("the guard cannot check this command in time (too many operands or a slow path lookup): split it, or "
+                "name the destination of a copy or move (cp -t <folder>, -Destination <folder>)")
 
 # Whole-command patterns for tools without structured parsing here.
 PATTERNS: list[tuple[str, str]] = [
@@ -162,29 +218,93 @@ def check_code(code: str) -> str | None:
     return None
 
 
-def check_writes(exe: str, args: list[str]) -> str | None:
-    """A write verb at the command position whose argument is a decision file, the answer store, or a planted
-    program."""
+def listed(word: str) -> list[str]:
+    """The items of a PowerShell list (a.txt,b.txt or @(a,b)), also when one of them is a URL."""
+    return [w for w in word.removeprefix("@(").split(",") if w]
+
+
+def write_operands(args: list[str]) -> tuple[list[str], list[str]]:
+    """(words, destinations) of a write command: words are the arguments that are not options plus values bound to
+    an option (-Path:x, --output=x); destinations are the values of -Destination, -NewName, -Target, -t, and
+    --target-directory, bound or not. A PowerShell list counts as its items (listed)."""
+    words, named, i = [], [], 0
+    while i < len(args):
+        a, i = args[i], i + 1
+        if not a.startswith("-"):
+            words += listed(a)
+            continue
+        flag, bound, value = re.match(r"([^:=]*)([:=]?)(.*)", a).groups()
+        if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value
+            if not bound and i < len(args):
+                value, i = args[i], i + 1
+            named += listed(value)
+        else:
+            words += listed(value)
+    return words, named
+
+
+def gnu_flag(args: list[str], letter: str, name: str) -> bool:
+    """A GNU option among args: --name, also abbreviated (long_option), or its letter in a short cluster (-rT, -al,
+    -sfn). A PowerShell parameter such as -PassThru or -Target is longer than a cluster."""
+    return any(long_option(a, name) or (re.fullmatch(r"-[A-Za-z]{1,4}", a) and letter in a) for a in args)
+
+
+def copied_name(exe: str, source: str) -> str:
+    """The name a copy of source gets inside a destination folder; "" when what is inside the source is copied
+    (xcopy, robocopy, a source ending in / or /.), so the destination folder itself is written."""
+    src = re.sub(r"[\\/]+", "/", source)
+    return "" if exe in FOLDER_COPIES or src.endswith(("/", "/.")) else name_of(src)
+
+
+def copy_config(exe: str, args: list[str], targets: list[str], words: list[str], named: bool, cwd: str | None) -> bool:
+    """What a copy or move does to harness configuration besides writing its destination. It lands <destination>/<name
+    of each other word>, a file or a folder (with -T the destination itself): text built from each spelling of the
+    destination, so every word is looked up once. A move takes away every word before the last (all of them with a
+    named destination). A hard link (ln without -s, cp -l) is a second name for its source, so the source counts."""
+    bare = exe in GNU_COPIES and gnu_flag(args, "T", "no-target-directory")
+    names = {s: "" if bare else copied_name(exe, s) for s in words}
+    moved = (words if named else words[:-1]) if exe in MOVE_VERBS else []
+    hard = not gnu_flag(args, "s", "symbolic") if exe == "ln" else exe == "cp" and gnu_flag(args, "l", "link")
+    return (any(guard_config(m, cwd=cwd, folders=True) for m in moved)
+            or any(guard_config(s, cwd=cwd) for s in words if hard)
+            or any(config_match(config_form(f"{form}/{name}"), folders=True)
+                   for t in targets for name in {names[s] for s in words if s != t} for form in path_forms(t, cwd)))
+
+
+def check_writes(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+    """A write verb at the command position whose argument is a decision file, the answer store, a planted program,
+    or harness configuration. A copy or move writes its named destination, else every word after the first (a value
+    like -ErrorAction Stop or /Y may follow the destination; with -rt <folder> the first word too); a rename writes
+    in the source's folder; copy_config adds what else it does. More than PAIR_LIMIT destination and source pairs
+    are refused unchecked (fail closed). A copy, move, or link onto a harness folder that is not there yet would make
+    its source that folder (missing_folder)."""
     if exe not in WRITE_VERBS:
         return None
-    targets = [a for a in args if not a.startswith("-")]
-    if any(ANSWER_PATH.search(a) for a in targets):
+    words, named = write_operands(args)
+    if any(ANSWER_PATH.search(a) for a in words + named):
         return HUMAN_FILES
-    if exe in COPY_VERBS and targets:  # the source of a copy or move is read, not written
-        named = []
-        for i, a in enumerate(args):
-            flag, colon, value = a.partition(":")
-            if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value
-                named += [value] if colon else args[i + 1:i + 2]
-        targets = named or [targets[-1]]
-    if any(planted(a) for a in targets):
+    targets = words + named
+    if exe in COPY_VERBS:  # the source of a copy is read, not written
+        first = exe in GNU_COPIES and any(re.fullmatch(r"-[A-Za-z]{1,3}t", a) for a in args)  # cp -rt <folder> a b
+        targets = named or (words if first else words[1:]) or ["."]
+        if exe in RENAME_VERBS:
+            targets = targets + [posixpath.join(posixpath.dirname(s.replace("\\", "/")), t)
+                                 for s in words[:1] for t in targets]
+        if len(targets) * len(words) > PAIR_LIMIT:
+            return HUMAN_BUDGET
+        if copy_config(exe, args, targets, words, bool(named), cwd):
+            return HUMAN_CONFIG
+    made = targets if exe in COPY_VERBS | LINK_VERBS else []  # what could become a folder with files in it
+    if any(guard_config(t, cwd=cwd) for t in targets) or any(missing_folder(t, cwd) for t in made):
+        return HUMAN_CONFIG
+    if any(planted(t) for t in targets):
         return HUMAN_PROGRAMS
     return None
 
 
 def unquote(raw: str) -> str:
-    """Shell word without its quotes: 'a'"b"c -> abc."""
-    return re.sub(r"\"((?:\\.|[^\"\\])*)\"|'([^']*)'", lambda m: m[1] if m[1] is not None else m[2], raw)
+    """Shell word without its quotes: 'a'"b"c -> abc; bash's $'a' and $"a" are quotes too."""
+    return re.sub(r"\$?\"((?:\\.|[^\"\\])*)\"|\$?'([^']*)'", lambda m: m[1] if m[1] is not None else m[2], raw)
 
 
 def redirect_targets(raw: list[str]) -> list[str]:
@@ -245,8 +365,34 @@ def substitutions(command: str) -> list[str]:
     return out
 
 
+def lex(command: str) -> list[str]:
+    """TOKEN.findall(command) in linear time. TOKEN tries a " that nothing closes up to the place where the try stops
+    (the end, or a backslash before a line break), and then every later " up to that place again: 20 s for 32 KB of
+    escaped quotes, longer than a harness waits for its hook. Here that place is kept (dead): a " before it is
+    escaped inside the earlier try, so nothing closes it either, and it ends the word like white space, as in TOKEN."""
+    found, start, pos, dead = [], 0, 0, 0  # start: where the word that is being read began
+    while pos < len(command):
+        part = WORD_PART.match(command, pos)
+        end = part.end() if part else pos
+        if not part and command[pos] == '"' and pos >= dead:
+            stop = QUOTED.match(command, pos).end()
+            if command.startswith('"', stop):
+                end = stop + 1  # a closed "..." belongs to the word
+            else:
+                dead = stop
+        if end == pos:  # white space, an operator, or a quote that nothing closes: the word ends
+            if pos > start:
+                found.append(command[start:pos])
+            operator = OPERATOR.match(command, pos)
+            if operator:
+                found.append(operator[0])
+            end = start = operator.end() if operator else pos + 1
+        pos = end
+    return found + [command[start:]] if pos > start else found
+
+
 def tokens(command: str) -> list[str]:
-    return [t if t in SEPARATORS else unquote(t) for t in TOKEN.findall(command)]
+    return [t if t in SEPARATORS else unquote(t) for t in lex(command)]
 
 
 def raw_segments(command: str) -> list[tuple[str, list[str]]]:
@@ -254,7 +400,7 @@ def raw_segments(command: str) -> list[tuple[str, list[str]]]:
     segs: list[tuple[str, list[str]]] = []
     cur: list[str] = []
     sep = ""
-    for t in TOKEN.findall(command):
+    for t in lex(command):
         if t == "|" and cur and cur[-1].endswith(">"):  # the >| redirect, not a pipe
             cur[-1] += "|"
             continue
@@ -298,6 +444,57 @@ def planted(word: str) -> bool:
     return bool(PLANTED_PROGRAM.match(name_of(word).split(":")[0].rstrip(". ")))
 
 
+def config_form(path: str) -> str:
+    """path the way Windows opens it: / separators, no . or .. steps, no trailing dots or spaces and no :stream on
+    any segment (.claude./x and .claude::$INDEX_ALLOCATION/x are .claude/x); $PROFILE in every spelling."""
+    path = re.sub(r"\$\{?(?:\w+:)?profile\}?", "$profile", path, flags=re.I)
+    parts = [p if p in (".", "..") else p.split(":")[0].rstrip(". ") for p in re.split(r"[\\/]+", path)]
+    return posixpath.normpath("/".join(parts)) if path else ""
+
+
+@functools.lru_cache(maxsize=None)
+def path_forms(path: str, cwd: str | None = None) -> tuple[str, ...]:
+    """The spellings of path that count (config_form each): as written and, with cwd, read from there, as written
+    and resolved (8.3 names like CLAUDE~1, symlinks, junctions), except network paths: their lookup could outlast
+    the hook. bash drops an unquoted backslash, so a path that has one also counts without its backslashes.
+    Cached: one lookup per distinct word and working folder."""
+    forms = []
+    for spelling in dict.fromkeys([path, path.replace("\\", "")]):
+        forms.append(config_form(spelling))
+        full = Path(cwd or ".", os.path.expanduser(os.path.expandvars(spelling)))
+        if cwd and spelling and not re.match(r"[\\/]{2}", str(full)):
+            forms.append(config_form(full.as_posix()))
+            try:
+                forms.append(config_form(str(full.resolve())))
+            except (OSError, ValueError, RuntimeError):
+                pass
+    return tuple(dict.fromkeys(forms))
+
+
+def config_match(form: str, folders: bool = False, anywhere: bool = True) -> bool:
+    """form (one of path_forms) is a GUARD_CONFIG file or, with folders=True, a GUARD_FOLDERS folder (a last segment
+    that is not one plain name, WILD_NAME, stands for its folder): at its end, or with anywhere=False (a path relative
+    to a checkout) only from its start, so a scratch copy below .sdlc/runs/ is not one."""
+    head, _, name = form.rpartition("/")
+    wild = bool(WILD_NAME.search(name))
+    m = GUARD_CONFIG.search(form) or ((folders or wild) and GUARD_FOLDERS.search(head if wild else form))
+    return bool(m) and (anywhere or m.start() == 0)
+
+
+def guard_config(path: str, anywhere: bool = True, cwd: str | None = None, folders: bool = False) -> bool:
+    """path is harness configuration (config_match) in one of its spellings (path_forms)."""
+    return any(config_match(form, folders, anywhere) for form in path_forms(path, cwd))
+
+
+@functools.lru_cache(maxsize=None)
+def missing_folder(path: str, cwd: str | None) -> bool:
+    """path names a harness folder (GUARD_FOLDERS) that is not on disk, read from cwd: cp -r, mv, Copy-Item -Recurse,
+    or a link with that destination makes the source the folder, its settings and hooks included (into a folder that
+    exists they only put the source). One lookup per such word; without cwd nothing is looked up."""
+    full = Path(cwd or ".", os.path.expanduser(os.path.expandvars(path)).replace("\\", "/"))
+    return bool(cwd) and any(GUARD_FOLDERS.search(form) for form in path_forms(path, cwd)) and not full.is_dir()
+
+
 def strip_wrappers(seg: list[str]) -> list[str]:
     """Drop wrappers that run another command: sudo, env, timeout 60, uv run, npx, poetry run, ..."""
     i = 0
@@ -337,12 +534,29 @@ def ref_name(ref: str) -> str:
     return ref
 
 
+def check_git_paths(sub: str, rest: list[str], cwd: str | None) -> str | None:
+    """git mv and git rm move and delete files like mv and rm. Pathspec magic (:(top)x, :/x) is dropped. git's * also
+    matches /, so git rm with a wildcard in the first segment reaches every folder and is refused, and a later
+    wildcard also counts for the folder it stands in (sdlc/*/hook.sh is checked as sdlc/* too: the path up to the end
+    of its first segment with a wildcard, cut by a match from the start, which stays linear on a run of wildcards)."""
+    paths = [PATHSPEC_MAGIC.sub("", a) for a in rest]
+    if sub == "mv":
+        return check_writes("mv", paths, cwd)
+    forms = [config_form(p) for p in paths if not p.startswith("-")]
+    if any(re.match(r"[^/]*[*?[]", f) for f in forms):
+        return GIT_WILDCARD
+    cut = [m[0] if (m := re.match(r"[^*?[]*[*?[][^/]*", f)) else f for f in forms]
+    return check_config("rm", paths + cut, cwd)
+
+
 def check_git(args: list[str], cwd: str | None) -> str | None:
-    i = 0
+    i, base = 0, cwd  # base: where git mv and git rm read their paths from (git -C <folder>)
     while i < len(args) and args[i].startswith("-"):
         if args[i] in GIT_GLOBAL_WITH_VALUE:
             if args[i] == "-c" and i + 1 < len(args) and args[i + 1].lower().startswith("core.hookspath"):
                 return "git hooks stay at sdlc/hooks"
+            if args[i] == "-C" and i + 1 < len(args):
+                base = os.path.join(base or "", os.path.expanduser(args[i + 1]))
             i += 1
         i += 1
     if i >= len(args):
@@ -352,6 +566,8 @@ def check_git(args: list[str], cwd: str | None) -> str | None:
     plain = [a for a in rest if not a.startswith("-")]
     if "--no-verify" in flags or (sub == "commit" and "-n" in flags):
         return "skipping git hooks (--no-verify) is not allowed"
+    if sub in ("mv", "rm"):
+        return check_git_paths(sub, rest, base)
     if sub == "tag":
         if not {"-d", "--delete", "-l", "--list"} & set(flags) and plain and RELEASE_TAG.match(plain[0]):
             return "release tags v* are created only by the 'release-tag' workflow (sdlc/standards/git.md)"
@@ -499,18 +715,40 @@ def reads_stdin(seg: list[str]) -> bool:
     return exe in SHELLS and shell_command(exe, seg[1:])[0] == "stdin"
 
 
+def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+    """Removing, emptying, or downloading over harness configuration or a folder that holds it (CLOBBER_VERBS), and
+    copilot config KEY VALUE, KEY -- VALUE, or --rm, which write ~/.copilot/settings.json (with --repo or --local
+    .github/copilot/settings*.json), also as gh copilot or npx @github/copilot@latest; copilot config KEY reads."""
+    if exe in CLOBBER_VERBS:
+        paths = [w for w in write_operands(args)[0] if "://" not in w or exe not in DOWNLOAD_VERBS]
+        if exe == "dd":  # dd reads if=path and writes of=path
+            paths = [w[3:] for w in paths if w.startswith("of=")]
+        if any(guard_config(p, cwd=cwd, folders=True) for p in paths):
+            return HUMAN_CONFIG
+    if exe in ("gh", "gh.exe") and args[:1] == ["copilot"]:
+        exe, args = "copilot", args[1:]
+    if exe.split("@")[0] in COPILOT and "config" in args:
+        rest = args[args.index("config") + 1:]
+        values = [a for a in rest if not a.startswith("-")]
+        if len(values) > 1 or any(a == "--" or a.split("=")[0] == "--rm" for a in rest):
+            return HUMAN_CONFIG
+    return None
+
+
 def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
     targets = redirect_targets(raw)
     if any(ANSWER_PATH.search(t) for t in targets):
         return HUMAN_FILES
     if any(planted(t) for t in targets if t):
         return HUMAN_PROGRAMS
+    if any(guard_config(t, cwd=cwd) for t in targets if t):
+        return HUMAN_CONFIG
     seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])
     if not seg:
         return None
     exe = name_of(seg[0])
     args = seg[1:]
-    reason = check_writes(exe, args) or check_script(exe, args)
+    reason = check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
     if reason:
         return reason
     if exe in CLAUDE and (SKIP_PERMISSIONS & set(args) or "--permission-mode=bypassPermissions" in args
@@ -658,6 +896,8 @@ def check_file(path: str, root: Path, only_write: list[str] | None = None) -> st
     for prefix, reason in TOOL_ONLY_FILES:
         if rel == prefix or (prefix.endswith("/") and rel.startswith(prefix)):
             return f"{rel} is not edited directly: {reason}"
+    if guard_config(rel, anywhere=Path(rel).is_absolute() or rel.startswith(("~", "$", "%"))):
+        return f"{rel} is not edited directly: {HUMAN_CONFIG}"
     if DECISION_FILE.match(rel):
         return f"{rel} records a person's decision (dashboard, chat, questions.py submit); agents do not write it"
     if SECRET_FILE.search(rel):
@@ -709,7 +949,8 @@ def evaluate(payload: dict, only_write: list[str] | None) -> str | None:
         return None
     command = tool_input.get("command", "")
     if tool in SHELL_TOOLS or command:
-        return check_command(str(command), payload.get("cwd")) if command else None
+        # without a payload cwd, paths are read from the hook's own working folder (as root above)
+        return check_command(str(command), payload.get("cwd") or os.getcwd()) if command else None
     return None
 
 
@@ -745,5 +986,26 @@ def main() -> None:
     sys.exit(0)
 
 
+def watchdog(seconds: float) -> None:
+    """Refuse when the check is still running after seconds (fail closed): a harness lets the call through when its
+    hook times out. A Python thread gets no turn while one long regex call runs, so a second later faulthandler ends
+    the process from its own C thread with exit 1 (and a traceback of the slow line on stderr), which hook.sh,
+    hook.ps1, and hook.py turn into a refusal. Started only for the hook process, never on import."""
+    def expire() -> None:
+        try:
+            try:
+                refuse(f"Blocked by factory guard: {HUMAN_BUDGET}.")
+            finally:  # refuse() ends only this thread
+                sys.stdout.flush()
+        finally:
+            os._exit(2)  # whatever the streams did: exit 2 refuses the call
+
+    faulthandler.dump_traceback_later(seconds + 1, exit=True)
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+
+
 if __name__ == "__main__":
+    watchdog(BUDGET_SECONDS)
     main()
