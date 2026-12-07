@@ -876,6 +876,12 @@ class GuardTests(ToolTestCase):
                     "cp -afrTv evil .claude", "cp -afrlv .claude/settings.json hl", "mv -fvnT evil .claude",
                     "ln -bfvin .claude/settings.json hl", "cp -arfvt .github/hooks evil/sdlc.json"]:
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
+        for cmd in ["cp evil/.claude . -Recurse -PassTHru", "cp evil/.claude . -Recurse -PasT",
+                    "cp -Recurse -PspaTH evil/.claude .", "cp -rT .claude backup/", "cp -afrTv .claude backup/",
+                    "ln -bfvsn .claude/settings.json hl"]:
+            # a long cluster only adds refusals: PowerShell's cp reads -PassT, -PasT, and -PSPath where GNU reads -T
+            # (both readings count), and ln's -s counts in a cluster of up to four letters only, as before
+            self.assertEqual(guard_command.check_command(cmd), human, cmd)
         self.assertEqual(guard_command.check_command("cp -r {evil,.github/copilot}", root), human)  # a missing folder
         for cmd in ["{git,push,--force,origin,main}", "terraform {apply,-auto-approve}", "{kubectl,delete} pod x"]:
             self.assertIsNotNone(guard_command.check_command(cmd), cmd)  # the other rules read these words too
@@ -886,7 +892,8 @@ class GuardTests(ToolTestCase):
                     "cp file.{txt,bak}", "rm -rf {dist,build}", "cp .claude/settings.json{,.bak}", "echo {1..10}",
                     "for i in {1..1000}; do echo $i; done", "gh api repos/{owner}/{repo}/pulls",
                     "find . -name '*.pyc' -exec rm {} +", "rm '{x,.claude/settings.json}'", "awk '{print $1,$2}' f.txt",
-                    "cp -afrTv src dist", "cp -afrlv src dist", "cp -afrTv .claude backup/",
+                    "cp -afrTv src dist", "cp -afrlv src dist", "cp -rT newagents .claude/agents",
+                    "ln -sfnv .claude/settings.json hl", "ln -s -bfvn .claude/settings.json hl",
                     "cp notes.md .claude\\agents -PassThru", "cp -LiteralPath a -Destination b",
                     "Get-ChildItem | ForEach-Object {$_.Name}", "ls q{/../{a,b}} x{0..10}"]:
             self.assertIsNone(guard_command.check_command(cmd, root), cmd)
@@ -918,7 +925,7 @@ class GuardTests(ToolTestCase):
                     "rm " + "{a," * 255 + "}" * 255]:  # 1024 words of 1000 characters, 250 KB of braces, 255 levels
             start = time.perf_counter()
             self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
-            self.assertLess(time.perf_counter() - start, 3.0, cmd[:20])
+            self.assertLess(time.perf_counter() - start, 5.0, cmd[:20])  # the watchdog's limit
 
     def test_escaped_quotes_and_heredoc_shells_are_read_as_bash_does(self) -> None:
         """bash takes \\' and \\" outside quotes as characters, where the guard opened a quoted stretch that hid the
@@ -929,7 +936,7 @@ class GuardTests(ToolTestCase):
         for cmd in [r"echo \' ; rm -rf .claude ; echo \'", r'echo \" ; rm -rf .claude ; echo "x"',
                     r"rm {\',.claude/settings.json,\'}", r'rm {\",.claude/settings.json,\"}',
                     r"echo x \'>.claude/settings.local.json \'", r"echo \\\' ; rm -rf .claude ; echo \\\'",
-                    r"echo $'a\'b' ; rm -rf .claude ; echo $'c\'d'",
+                    r"echo $'a\'b' ; rm -rf .claude ; echo $'c\'d'", r"echo \' $$'\' ; rm -rf .claude ; echo \'",
                     "{bash,} <<'EOF'\nrm -rf .claude\nEOF", "{bash,-s} <<'EOF'\nrm -rf .claude\nEOF",
                     "cat x | bash <<'EOF'\nrm -rf .claude\nEOF", "cat <<'EOF' | bash\nrm -rf .claude\nEOF",
                     "echo \\' ; bash <<'EOF' ; echo \\'\nrm -rf .claude\nEOF"]:
@@ -946,8 +953,11 @@ class GuardTests(ToolTestCase):
             self.assertIsNone(check(cmd, str(self.root)), cmd)
         for text, bash in [(r"echo \' x", "echo \"'\" x"), (r'echo \" x', "echo '\"' x"), (r"$'a\'b'", "$'a'\"'\"'b'"),
                            (r"a\\'b'", r"a\\'b'"), (r'"a\"b"', r'"a\"b"'), (r"'a\' b", r"'a\' b"),
-                           (r"C:\dir\x", r"C:\dir\x")]:
+                           (r"C:\dir\x", r"C:\dir\x"), (r"$$'a\' b", r"$$'a\' b"), (r"q$\'x", "q'$'\"'\"x")]:
             self.assertEqual(guard_command.bash_quotes(text), bash, text)
+        guard_command.shell_line.cache_clear()
+        self.assertIsNone(check("python3 x.py <<A <<B <<C\n1\nA\n2\nB\n3\nC"))
+        self.assertEqual(guard_command.shell_line.cache_info().misses, 1)  # the line of three heredocs is read once
 
     def test_long_write_commands_are_decided_in_time(self) -> None:
         """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
