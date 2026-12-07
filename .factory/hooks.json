@@ -6,7 +6,7 @@
         {
           "type": "command",
           "timeout": 15,
-          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','guard'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','guard'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','guard'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 2"
+          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','guard'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','guard'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','guard'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 2"
         }
       ]
     }
@@ -17,7 +17,7 @@
         {
           "type": "command",
           "timeout": 30,
-          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','prompt'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','prompt'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','prompt'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
+          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','prompt'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','prompt'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','prompt'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
         }
       ]
     }
@@ -28,7 +28,7 @@
         {
           "type": "command",
           "timeout": 15,
-          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','stop'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','stop'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','stop'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
+          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','stop'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','stop'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','stop'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
         }
       ]
     }
@@ -39,7 +39,7 @@
         {
           "type": "command",
           "timeout": 10,
-          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
+          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
         }
       ]
     }
@@ -50,7 +50,7 @@
         {
           "type": "command",
           "timeout": 10,
-          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
+          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
         }
       ]
     }
@@ -61,7 +61,7 @@
         {
           "type": "command",
           "timeout": 10,
-          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
+          "command": "set NoDefaultCurrentDirectoryInExePath=1&& python -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || python3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || py -3 -P -c \"import os,runpy,sys;os.environ['SDLC_PLATFORM']='factory';os.environ['SDLC_HOOK_SOURCE']='factory';sys.argv=['hook.py','events'];runpy.run_path(os.path.join(os.environ['FACTORY_PROJECT_DIR'],'sdlc','tools','hook.py'),run_name='__main__')\" || exit 0"
         }
       ]
     }
