@@ -2073,16 +2073,19 @@ def cmd_selftest(_a) -> int:
         checks.append(("a run without notes reports no interventions", m["interventions"] == {"hint": 0, "fix": 0, "items": []}
                        and "| Ingerencje człowieka: podpowiedzi / poprawki | 0 / 0 |" in md and "## Ingerencje człowieka" not in md
                        and "| – |" in build_report(cfg, [{k: v for k, v in m.items() if k != "interventions"}])))
+        rounds = len(list((out / "sessions").glob("*.json")))
         first = add_intervention(cfg, out, "fix", "exit 3 | PRs conflict", "rebased and merged #4, #5")
         second = add_intervention(cfg, out, "hint", "stalled", "handoff note")
         m = collect_metrics(cfg, out)
         write_json(out / "metrics.json", m)
         md = build_report(cfg, find_metrics([str(out)], tmp_path))
-        checks.append(("interventions are recorded and reported", first["id"] == "MANUAL-1" and second["id"] == "MANUAL-2"
-                       and first["round"] == 2 and first["kind"] == "intervention"
-                       and m["interventions"]["fix"] == 1 and m["interventions"]["hint"] == 1 and m["questions"]["interview"] == 1
-                       and "| Ingerencje człowieka: podpowiedzi / poprawki | 1 / 1 |" in md
-                       and "| factory rep 1 | MANUAL-1 | 2 |" in md and "exit 3 \\| PRs conflict" in md and "podpowiedź" in md))
+        checks.append(named_row("interventions are recorded and reported", {
+            "ids": (first["id"], second["id"]) == ("MANUAL-1", "MANUAL-2"), "round": first["round"] == rounds > 0,
+            "kind": first["kind"] == "intervention", "counts": (m["interventions"]["fix"], m["interventions"]["hint"]) == (1, 1),
+            "questions unchanged": m["questions"]["interview"] == 1,
+            "row": "| Ingerencje człowieka: podpowiedzi / poprawki | 1 / 1 |" in md,
+            "list": f"| factory rep 1 | MANUAL-1 | {rounds} |" in md, "escaped pipe": "exit 3 \\| PRs conflict" in md,
+            "hint label": "podpowiedź" in md}))
         lost = empty_usage()
         write_json(out / "sessions" / "003.json", {
             "n": 3, "started": "2031-01-01T12:00:00+00:00", "ended": "2031-01-01T13:00:00+00:00", "wall_s": 600.0, "failed": True,
