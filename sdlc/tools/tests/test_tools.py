@@ -878,9 +878,11 @@ class GuardTests(ToolTestCase):
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
         for cmd in ["cp evil/.claude . -Recurse -PassTHru", "cp evil/.claude . -Recurse -PasT",
                     "cp -Recurse -PspaTH evil/.claude .", "cp -rT .claude backup/", "cp -afrTv .claude backup/",
-                    "ln -bfvsn .claude/settings.json hl"]:
+                    "ln -bfvsn .claude/settings.json hl", "cp evil/.claude -Recurse -Passt",
+                    "cp -Pspat evil/.claude -Recurse", "cp evil/.claude -Cont -Recurse", "rsync evil/.claude"]:
             # a long cluster only adds refusals: PowerShell's cp reads -PassT, -PasT, and -PSPath where GNU reads -T
-            # (both readings count), and ln's -s counts in a cluster of up to four letters only, as before
+            # (both readings count), ln's -s counts in a cluster of up to four letters only, as before, and a copy of
+            # one word lands in the current folder also when a cluster ends in t (-Passt, -Pspat, -Cont) or with rsync
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
         self.assertEqual(guard_command.check_command("cp -r {evil,.github/copilot}", root), human)  # a missing folder
         for cmd in ["{git,push,--force,origin,main}", "terraform {apply,-auto-approve}", "{kubectl,delete} pod x"]:
@@ -894,6 +896,7 @@ class GuardTests(ToolTestCase):
                     "find . -name '*.pyc' -exec rm {} +", "rm '{x,.claude/settings.json}'", "awk '{print $1,$2}' f.txt",
                     "cp -afrTv src dist", "cp -afrlv src dist", "cp -rT newagents .claude/agents",
                     "ln -sfnv .claude/settings.json hl", "ln -s -bfvn .claude/settings.json hl",
+                    "rsync -av src/", "cp -rt backup notes.md", "cp notes.md -PassThru",
                     "cp notes.md .claude\\agents -PassThru", "cp -LiteralPath a -Destination b",
                     "Get-ChildItem | ForEach-Object {$_.Name}", "ls q{/../{a,b}} x{0..10}"]:
             self.assertIsNone(guard_command.check_command(cmd, root), cmd)
