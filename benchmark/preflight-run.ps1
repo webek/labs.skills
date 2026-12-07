@@ -10,6 +10,9 @@
 
 .EXAMPLE
   .\benchmark\preflight-run.ps1 -Org my-org -Repo teamboard-copilot -TestRepo runner-check
+
+.EXAMPLE
+  .\benchmark\preflight-run.ps1 -Org my-org -Repo teamboard-factory -Tool factory -Like benchmark\runs\v2-copilot-manifest.json
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Org,
@@ -20,6 +23,8 @@ param(
     [string]$Distro = 'Ubuntu',
     [string]$RunnerName = "$($env:COMPUTERNAME.ToLower())-wsl",
     [string]$BenchDir = (Get-Location).Path,
+    [string]$TemplateRef = '',        # the run takes the factory template from this commit
+    [string]$Like = '',               # or from the factory_commit of this manifest.json (relative to -BenchDir)
     [switch]$SkipRunnerTest
 )
 $ErrorActionPreference = 'Continue'
@@ -51,16 +56,29 @@ try {
     elseif ($behind) { Row FAIL 'factory checkout up to date' "$behind commit(s) behind origin/main: git pull, then probe again" }
     else { Row WARN 'factory checkout up to date' 'cannot compare with origin/main' }
 
+    $named = 'HEAD'; $want = ''
+    if ($Like) { try { $named = (Get-Content -Raw $Like -ErrorAction Stop | ConvertFrom-Json).factory_commit } catch { $named = '' } }
+    elseif ($TemplateRef) { $named = $TemplateRef }
+    if ($named) { $want = (& git rev-parse --verify --quiet "$named^{commit}" 2>$null | Out-String).Trim() }
+    if ($Like -and $TemplateRef) { Row FAIL 'template commit' 'give -Like or -TemplateRef, not both' }
+    elseif (-not $want) { Row FAIL 'template commit' "$named is not in this checkout (or -Like is not a run's manifest.json): git fetch origin" }
+    else { Row OK 'template commit' "$($want.Substring(0, 7)) (the run and the probe take the factory template from it)" }
+
+    $probeCmd = "python benchmark/e2e.py probe --tool $Tool" + $(if ($Like) { " --like $Like" } elseif ($TemplateRef) { " --template-ref $TemplateRef" } else { '' })
     $summary = 'benchmark/runs/probe/' + $Tool + '/summary.json'
     if (Test-Path $summary) {
         $s = Get-Content -Raw $summary | ConvertFrom-Json
         $bad = @('skills_seen', 'agents_seen', 'hooks_ran', 'allowed_ran', 'guard_blocked') | Where-Object { $s.factory.$_ -ne 'ok' }
         $probeTime = [datetime]$s.started
         $headTime = [datetime](((& git log -1 --format=%cI HEAD) | Out-String).Trim())
-        if ($bad) { Row FAIL 'probe' "not ok: $($bad -join ', '); run python benchmark/e2e.py probe --tool $Tool" }
-        elseif ($probeTime -lt $headTime) { Row FAIL 'probe' "older than the current HEAD commit: run python benchmark/e2e.py probe --tool $Tool" }
-        else { Row OK 'probe' "all five checks ok ($($s.started))" }
-    } else { Row FAIL 'probe' "no ${summary}: run python benchmark/e2e.py probe --tool $Tool" }
+        $probed = if ($s.template_commit) { "$($s.template_commit)" } else { '' }
+        $otherTemplate = $want -and $(if ($probed) { $probed -ne $want } else { [bool]($Like -or $TemplateRef) })
+        $probedShort = if ($probed) { $probed.Substring(0, [Math]::Min(7, $probed.Length)) } else { 'unrecorded' }
+        if ($bad) { Row FAIL 'probe' "not ok: $($bad -join ', '); run $probeCmd" }
+        elseif ($otherTemplate) { Row FAIL 'probe' "ran on template $probedShort, the run will use $($want.Substring(0, 7)): run $probeCmd" }
+        elseif ($probeTime -lt $headTime) { Row FAIL 'probe' "older than the current HEAD commit: run $probeCmd" }
+        else { Row OK 'probe' "all five checks ok on template $(if ($want) { $want.Substring(0, 7) } else { 'unknown' }) ($($s.started))" }
+    } else { Row FAIL 'probe' "no ${summary}: run $probeCmd" }
 
     & docker info *> $null
     if ($LASTEXITCODE -eq 0) { Row OK 'Docker engine (Windows)' 'running (score starts the app with run dev)' }
