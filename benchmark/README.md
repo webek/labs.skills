@@ -24,6 +24,8 @@ położenie, nie izolacja: agent ma powłokę i może czytać dysk maszyny. `sco
 śladów materiałów benchmarku (wiersz „Sesje ze śladem materiałów benchmarku” w raporcie). Dla pełnej pewności
 uruchamiaj narzędzie jako osobny użytkownik systemu albo w maszynie wirtualnej bez dostępu do tego repozytorium.
 
+**Ten sam commit dla obu narzędzi.** `run` bierze szablon z `HEAD` klonu fabryki, a brief, odpowiedzi i prompty z plików roboczych. Gdy drugi przebieg startuje później, `run --like <manifest.json pierwszego przebiegu>` (albo `--template-ref <commit>`) bierze kopię fabryki, `app/brief.md`, `app/client-answers.md` oraz `start_prompt` i `answers` z `e2e.json` z commita pierwszego przebiegu, a `--like` odmawia startu, gdy `brief_sha`, `answers_sha` albo `prompt` wyszłyby inne niż w tamtym manifeście. Z bieżącego klonu pochodzą tylko skrypty benchmarku i ustawienia narzędzi (`tools`, `limits`, `budget`, `prices`, `score`). Manifest zapisuje commit szablonu (`factory_commit`, `template_ref`) i commit skryptów (`bench_commit`); raport pokazuje oba i wypisuje, czym różnią się porównywane przebiegi. Z `--like` pliki w `context/client/` dostają też datę startu tamtego przebiegu (`input_date`). `probe` przyjmuje te same opcje i zapisuje commit szablonu w `summary.json`, a `preflight-run.ps1 -Like` / `-TemplateRef` wymaga sondy zrobionej na tym szablonie. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), „Ten sam szablon, brief i prompty co inny przebieg”.
+
 ## Aplikacja
 
 TeamBoard: zarządzanie projektami dla firmy ok. 60 osób. Projekty (tworzenie, edycja, archiwizacja), zespół projektu,
@@ -89,7 +91,7 @@ limit w jednostce, której narzędzie w ogóle nie podaje, zatrzymuje przebieg z
 
 ## Jak działa `run`
 
-Runda = jedna świeża sesja narzędzia w czystej kopii fabryki z promptem z `e2e.json` (fakty do intake, „nikt nie
+Runda = jedna świeża sesja narzędzia w czystej kopii fabryki z promptem z `e2e.json` (bieżącego albo, w przebiegu z `--like` / `--template-ref`, z commita szablonu) (fakty do intake, „nikt nie
 czyta czatu, pytaj przez plik wywiadu i Q-###”). Po każdej rundzie skrypt, w roli człowieka:
 
 1. zapisuje sesję: prompt, surowe wyjście, plik OpenTelemetry lub JSON, transkrypt, tokeny, czas, fazę na
@@ -171,7 +173,7 @@ podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
 Pomiary: `benchmark/runs/<nazwa>/<narzędzie>/rep-<n>/` (ignorowane przez git), raport i zipy w `benchmark/runs/`. Repozytorium budowanej aplikacji leży poza tym repo, w `~/sdlc-bench/e2e/<nazwa>/<narzędzie>/rep-<n>/workspace` (`workspace_dir`), żeby ukryte testy nie leżały w katalogu nadrzędnym workspace'u:
 
 ```text
-manifest.json     narzędzie, model, commit fabryki, hashe briefu i odpowiedzi, maszyna i wersje
+manifest.json     narzędzie, model, commit szablonu fabryki i commit skryptów benchmarku, hashe briefu i odpowiedzi, prompt, maszyna i wersje
 workspace.bundle  repozytorium aplikacji jako git bundle (po `pack`)
 sessions/NNN.*    prompt, stdout, stderr, telemetria, transkrypt, podsumowanie sesji (json)
 decisions.jsonl   każde pytanie, decyzja i bramka z odpowiedzią

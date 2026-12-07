@@ -2,9 +2,11 @@
 """End-to-end harness benchmark: the whole factory lifecycle for one brief, once per tool (stdlib only).
 
   e2e.py check [--tool copilot|factory]              is everything installed, in a supported version, signed in
-  e2e.py probe --tool T                              one session in a factory copy: usage data, skills, agents, hooks, guard
-  e2e.py run --tool T --name N --remote URL [--budget-usd X] [--budget-native Y]
-                                                     HUMAN ONLY: build the application from the brief; same command resumes
+  e2e.py probe --tool T [--like MANIFEST | --template-ref COMMIT]
+                                                     one session in a factory copy: usage data, skills, agents, hooks, guard
+  e2e.py run --tool T --name N --remote URL [--like MANIFEST | --template-ref COMMIT] [--budget-usd X] [--budget-native Y]
+                                                     HUMAN ONLY: build the application from the brief; same command resumes;
+                                                     --like / --template-ref: template, brief, answers, prompts of a commit
   e2e.py status --name N                             rounds, phase, tokens, cost, budget left so far
   e2e.py note --tool T --name N --type hint|fix --reason R --action A
                                                      HUMAN ONLY: record a manual step in the run (shown in the report)
@@ -262,12 +264,16 @@ def cost_usd(cfg: dict, by_model: dict) -> float | None:
 # ------------------------------------------------------------------ workspace and sessions
 
 HEAD_NEEDS = ("AGENTS.md", "sdlc/tools", "tasks", ".claude/skills")
+# what a run with --template-ref / --like reads from the template commit instead of this checkout
+REF_BRIEF, REF_ANSWERS, REF_CONFIG = "benchmark/app/brief.md", "benchmark/app/client-answers.md", "benchmark/e2e.json"
+REF_TEXTS = ("start_prompt", "answers.interview", "answers.decision", "answers.gate", "answers.by")
+LIKE_KEYS = ("brief_sha", "answers_sha", "prompt")  # must equal the other run's manifest for an exact copy
 
 
-def head_lacks(repo: Path = FACTORY) -> list[str]:
-    """The factory entries the HEAD commit of repo does not have (run and probe copy HEAD, not the working tree)."""
+def head_lacks(repo: Path = FACTORY, ref: str = "HEAD") -> list[str]:
+    """The factory entries the commit ref of repo does not have (run and probe copy a commit, not the working tree)."""
     return [entry for entry in HEAD_NEEDS
-            if subprocess.run(["git", "cat-file", "-e", f"HEAD:{entry}"], cwd=repo, capture_output=True).returncode != 0]
+            if subprocess.run(["git", "cat-file", "-e", f"{ref}:{entry}"], cwd=repo, capture_output=True).returncode != 0]
 
 
 HOOK_HASHES = "hook-hashes.json"  # in the results folder of a run, never in the workspace the agent can write
@@ -324,13 +330,128 @@ def hooks_refusal(out: Path, ws: Path) -> str | None:
             "and run the same command.")
 
 
-def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path = FACTORY, out: Path | None = None) -> str:
-    """A clean copy of the factory at HEAD without the benchmark (brief answers and hidden tests), as a new repository."""
+def sha12(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def resolve_ref(repo: Path, ref: str) -> str:
+    """The full sha of the commit ref names in repo; a refusal when this checkout does not have it."""
+    done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"],
+                          cwd=repo, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"commit {ref} is not in this checkout ({repo}): get it with `git fetch origin` (a commit on no "
+                         f"branch: `git fetch origin {ref}`), then run the same command")
+    return done.stdout.strip()
+
+
+def ref_file(repo: Path, sha: str, path: str) -> bytes | None:
+    """The raw bytes of path in commit sha; None when the commit has no such file."""
+    done = subprocess.run(["git", "show", f"{sha}:{path}"], cwd=repo, capture_output=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+def run_inputs(cfg: dict, ref: str | None, repo: Path = FACTORY) -> dict:
+    """Brief, answers file, and agent texts of a run: from commit ref of repo, or from this checkout without one.
+    What the commit lacks comes from this checkout and is named in fallbacks; cfg itself is never changed."""
+    current = {REF_BRIEF: (HERE / "app" / "brief.md").read_bytes(), REF_ANSWERS: (HERE / "app" / "client-answers.md").read_bytes()}
+    if ref is None:
+        return {"template_ref": None, "brief": current[REF_BRIEF], "answers_file": current[REF_ANSWERS], "cfg": {**cfg},
+                "fallbacks": []}
+    sha, files, fallbacks = resolve_ref(repo, ref), {}, []
+    for path in (REF_BRIEF, REF_ANSWERS):
+        files[path] = ref_file(repo, sha, path)
+        if files[path] is None:
+            files[path], fallbacks = current[path], fallbacks + [path]
+    try:
+        old = json.loads((ref_file(repo, sha, REF_CONFIG) or b"").decode("utf-8"))
+    except ValueError:  # missing, not UTF-8, or not JSON
+        old = {}
+    texts = {key: _dig(old, key.split(".")) for key in REF_TEXTS}
+    for key in [k for k in REF_TEXTS if not isinstance(texts[k], str)]:
+        texts[key], fallbacks = _dig(cfg, key.split(".")), fallbacks + [f"{REF_CONFIG}: {key}"]
+    answers = {**cfg["answers"], **{k.split(".")[1]: v for k, v in texts.items() if "." in k}}
+    return {"template_ref": sha, "brief": files[REF_BRIEF], "answers_file": files[REF_ANSWERS],
+            "cfg": {**cfg, "start_prompt": texts["start_prompt"], "answers": answers}, "fallbacks": fallbacks}
+
+
+def read_like(path: str) -> dict:
+    """The other run's manifest.json that --like names; a refusal when it is not one."""
+    try:
+        like = json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        like = None
+    if not (isinstance(like, dict) and isinstance(like.get("factory_commit"), str) and like["factory_commit"]
+            and isinstance(like.get("created"), str) and re.match(r"\d{4}-\d{2}-\d{2}", like["created"])):
+        raise SystemExit(f"--like {path}: not a run's manifest.json (unreadable, or no factory_commit or created); copy the "
+                         "file benchmark/runs/<name>/<tool>/rep-<n>/manifest.json of the other run itself, do not paste its text")
+    return like
+
+
+def start_refusal(record: dict, wanted: str | None, like: dict | None) -> str | None:
+    """Why a run must not start: it keeps another template than the one named, or it is no exact copy of --like."""
+    if wanted and record.get("factory_commit") != wanted:
+        return (f"refused: this run was created from template commit {(record.get('factory_commit') or 'unknown')[:7]}, "
+                f"but --template-ref / --like name {wanted[:7]}; a run keeps its template. For that commit start a new run "
+                "(another --name or --rep, a new empty repository), or leave the option out to continue this one")
+    differing = [k for k in LIKE_KEYS if like.get(k) != record.get(k)] if like else []
+    if differing:
+        return (f"refused: not an exact copy of the run in --like ({like.get('tool')} {like.get('name')} rep "
+                f"{like.get('rep')}, template commit {like['factory_commit'][:7]}); these differ:"
+                + "".join(f"\n  {k}: theirs {like.get(k)!r}, this run {record.get(k)!r}" for k in differing)
+                + "\nThat run did not start from the files of its commit, or this checkout filled in what the commit lacks; "
+                "the two runs would not build from the same inputs")
+    return None
+
+
+def start_inputs(cfg: dict, template_ref: str | None, like_path: str | None, manifest: dict | None,
+                 repo: Path = FACTORY) -> dict:
+    """run_inputs plus the manifest record of a new run (manifest None); a resume reads the commit of its manifest
+    and only checks the options against it."""
+    if template_ref and like_path:
+        raise SystemExit("give --like or --template-ref, not both: --like takes the commit from the other run's manifest")
+    like = read_like(like_path) if like_path else None
+    named = like["factory_commit"] if like else template_ref
+    wanted = resolve_ref(repo, named) if named else None
+    inputs = run_inputs(cfg, wanted if manifest is None else manifest.get("template_ref"), repo)
+    if manifest is None:
+        head = resolve_ref(repo, "HEAD")
+        manifest = {"factory_commit": inputs["template_ref"] or head, "template_ref": inputs["template_ref"],
+                    "bench_commit": head, "like": str(Path(like_path).expanduser().resolve()) if like_path else None,
+                    "fallbacks": inputs["fallbacks"], "brief_sha": sha12(inputs["brief"]),
+                    "answers_sha": sha12(inputs["answers_file"]), "prompt": inputs["cfg"]["start_prompt"],
+                    "input_date": like["created"][:10] if like else None}
+    inputs.update(record=manifest, input_date=manifest.get("input_date"))
+    refusal = start_refusal(manifest, wanted, like)
+    if refusal:
+        raise SystemExit(refusal)
+    return inputs
+
+
+def warn_fallbacks(inputs: dict) -> None:
+    for name in inputs["fallbacks"]:
+        log(f"WARNING: template commit {inputs['template_ref'][:7]} has no {name}: the current one of this checkout is used")
+
+
+def put_client_answers(ws: Path, data: bytes | None = None, date: str | None = None) -> None:
+    """The client's answers file in the workspace, once: data, else the current file of this checkout."""
+    client = ws / "context" / "client"
+    if not list(client.glob("*-client-answers.md")):
+        (client / f"{date or dt.date.today().isoformat()}-client-answers.md").write_bytes(
+            (HERE / "app" / "client-answers.md").read_bytes() if data is None else data)
+
+
+def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path = FACTORY, out: Path | None = None,
+                      ref: str = "HEAD", brief: bytes | None = None, date: str | None = None) -> str:
+    """A clean copy of the factory at commit ref without the benchmark (brief answers and hidden tests), as a new
+    repository; context/client gets brief (else the current file) dated date (else today)."""
     if ws.resolve().is_relative_to(factory):
         raise SystemExit("the application workspace must be outside this repository (workspace_dir in e2e.json)")
     if ws.exists():
         raise SystemExit(f"workspace already exists: {ws}")
-    missing = head_lacks(factory)
+    missing = head_lacks(factory, ref)
+    if missing and ref != "HEAD":
+        raise SystemExit(f"commit {ref[:7]} has no {', '.join(missing)}: it is not a commit of the factory template; name a "
+                         "commit that holds the factory")
     if missing:
         raise SystemExit(f"the factory checkout's HEAD commit has no {', '.join(missing)}: run and probe copy HEAD, not the "
                          "working tree; commit the factory files first: git add -A; git commit")
@@ -338,10 +459,10 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path 
     if ws.exists():
         bench.remove_tree(ws)
     ws.mkdir(parents=True)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=factory, capture_output=True, text=True, check=True).stdout.strip()
+    sha = subprocess.run(["git", "rev-parse", ref], cwd=factory, capture_output=True, text=True, check=True).stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
         tar = Path(tmp) / "factory.tar"
-        subprocess.run(["git", "archive", "-o", str(tar), "HEAD"], cwd=factory, check=True)
+        subprocess.run(["git", "archive", "-o", str(tar), sha], cwd=factory, check=True)
         with tarfile.open(tar) as archive:
             archive.extractall(ws, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     for name in ("AGENTS.md", ".gitignore", "CHANGELOG.md"):  # the copy must not tell agents that a benchmark exists
@@ -375,7 +496,8 @@ def prepare_workspace(cfg: dict, ws: Path, remote: str | None, *, factory: Path 
     git("config", "core.hooksPath", "sdlc/hooks")
     client = ws / "context" / "client"  # the client's material arrives after the template commit, as in a real intake
     client.mkdir(parents=True, exist_ok=True)
-    shutil.copy(HERE / "app" / "brief.md", client / f"{dt.date.today().isoformat()}-teamboard-brief.md")
+    (client / f"{date or dt.date.today().isoformat()}-teamboard-brief.md").write_bytes(
+        (HERE / "app" / "brief.md").read_bytes() if brief is None else brief)
     ws.rename(final)
     if out is not None:  # outside the workspace: the agent must not be able to rewrite the record with the files
         record_hooks(final, out)
@@ -620,7 +742,8 @@ def factory_tool(ws: Path, script: str, *args: str) -> tuple[int, str]:
     return code, out.strip() if code == 0 else (out + "\n" + err).strip()
 
 
-def answer_people(cfg: dict, ws: Path, out: Path, round_no: int) -> list[dict]:
+def answer_people(cfg: dict, ws: Path, out: Path, round_no: int, answers_file: bytes | None = None,
+                  input_date: str | None = None) -> list[dict]:
     """Answer open interview questions and Q-### from the answer file, approve a ready gate; log each one."""
     answers, done = cfg["answers"], []
     code, text = factory_tool(ws, "questions.py", "list", "--json")
@@ -631,9 +754,7 @@ def answer_people(cfg: dict, ws: Path, out: Path, round_no: int) -> list[dict]:
     for q in items:
         kind = q.get("source", "decision")
         if kind == "interview":
-            target = ws / "context" / "client"
-            if not list(target.glob("*-client-answers.md")):
-                shutil.copy(HERE / "app" / "client-answers.md", target / f"{dt.date.today().isoformat()}-client-answers.md")
+            put_client_answers(ws, answers_file, input_date)
         reply = answers["interview" if kind == "interview" else "decision"]
         if factory_tool(ws, "questions.py", "answer", q["id"], reply)[0] == 0:
             done.append({"ts": now(), "round": round_no, "id": q["id"], "kind": kind, "group": q.get("group", ""),
@@ -928,10 +1049,14 @@ def probe_help(factory: dict, key: str) -> str:
 def cmd_probe(a) -> int:
     cfg = load_config()
     keep = results_root(cfg) / "probe" / a.tool
+    inputs = start_inputs(cfg, a.template_ref, a.like, None)  # --like refuses a start that would be no exact copy
+    warn_fallbacks(inputs)
+    record = inputs["record"]
     with tempfile.TemporaryDirectory() as tmp:
         ws = Path(tmp) / "workspace"
         out = Path(tmp) / "out"
-        prepare_workspace(cfg, ws, None, out=out)  # the same factory copy a run gets, without a remote
+        prepare_workspace(cfg, ws, None, out=out, ref=inputs["template_ref"] or "HEAD", brief=inputs["brief"],
+                          date=inputs["input_date"])  # the same factory copy the run gets, without a remote
         codes = plant_probe_codes(ws)
         s = run_session(cfg, a.tool, out, ws, 1, PROBE_PROMPT, 10)
         share = out / "sessions" / "001.share.md"
@@ -949,6 +1074,7 @@ def cmd_probe(a) -> int:
     tool = cfg["tools"][a.tool]
     program = find_program(tool)
     write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "factory": factory,
+                                       "template_commit": record["factory_commit"], "bench_commit": record["bench_commit"],
                                        "machine": machine_info(cfg, a.tool), "command": tool["command"], "env": sorted(tool.get("env", {}))})
     helps = [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])]
     helps += [("help-permissions.txt", ["help", "permissions"])] if a.tool == "copilot" else []  # rule syntax of this version
@@ -966,6 +1092,7 @@ def cmd_probe(a) -> int:
         print(f"{factory[k]:26}  {k}")
     print(f"raw files: {keep}")
     print(f"bundle to hand over: {bundle}")
+    print(f"template commit {record['factory_commit'][:7]}")
     if problems:
         print("PROBE FAILED, do not start `run`:\n  " + "\n  ".join(problems))
         return 1
@@ -982,6 +1109,9 @@ def cmd_run(a) -> int:
     ws, limits = workspace_of(cfg, out), cfg["limits"]
     if ws.exists() and not (out / "manifest.json").exists():
         raise SystemExit(f"{ws} exists but this run has no manifest.json: remove that folder and start again with --remote")
+    inputs = start_inputs(cfg, a.template_ref, a.like, read_json(out / "manifest.json", {}) if ws.exists() else None)
+    cfg = inputs["cfg"]  # the agent's texts from the template commit; tools, limits, and prices stay current
+    warn_fallbacks(inputs)
     if not ws.exists():
         if not a.remote:
             raise SystemExit("first run needs --remote URL: an empty GitHub repository with rulesets for this tool's "
@@ -989,14 +1119,15 @@ def cmd_run(a) -> int:
         check_github_remote(a.remote)
         host, repo = github_remote(a.remote)
         out.mkdir(parents=True, exist_ok=True)
-        sha = prepare_workspace(cfg, ws, a.remote, out=out)
-        write_json(out / "manifest.json", {"workspace": str(ws), "tool": a.tool, "name": a.name, "rep": a.rep, "created": now(), "factory_commit": sha,
+        prepare_workspace(cfg, ws, a.remote, out=out, ref=inputs["template_ref"] or "HEAD", brief=inputs["brief"],
+                          date=inputs["input_date"])
+        rec = inputs["record"]
+        write_json(out / "manifest.json", {"workspace": str(ws), "tool": a.tool, "name": a.name, "rep": a.rep, "created": now(),
                                            "model": cfg["tools"][a.tool]["model"], "machine": machine_info(cfg, a.tool),
-                                           "brief_sha": hashlib.sha256((HERE / "app" / "brief.md").read_bytes()).hexdigest()[:12],
-                                           "answers_sha": hashlib.sha256((HERE / "app" / "client-answers.md").read_bytes()).hexdigest()[:12],
-                                           "prompt": cfg["start_prompt"], "budget": {},
-                                           "remote": a.remote, "repo": repo, "host": host})
+                                           **rec, "budget": {}, "remote": a.remote, "repo": repo, "host": host})
         log(f"workspace ready: {ws}")
+        log(f"template commit {rec['factory_commit'][:7]}, benchmark tooling commit {rec['bench_commit'][:7]}"
+            + (f", exact copy of {rec['like']}, client files dated {rec['input_date']}" if rec["like"] else ""))
     if a.budget_usd is not None or a.budget_native is not None:  # set at the start, raised on a resume
         manifest = read_json(out / "manifest.json", {})
         manifest.setdefault("budget", {}).update({k: v for k, v in (("usd", a.budget_usd), ("native", a.budget_native)) if v is not None})
@@ -1032,7 +1163,7 @@ def cmd_run(a) -> int:
         log(f"round {n}: phase {before.get('phase', 'intake')}")
         s = run_session(cfg, a.tool, out, ws, n, cfg["start_prompt"], limits["session_timeout_min"])
         after = state_of(ws)
-        decisions = answer_people(cfg, ws, out, n)
+        decisions = answer_people(cfg, ws, out, n, inputs["answers_file"], inputs["input_date"])
         s.update(phase_start=before.get("phase", "intake"), phase_end=after.get("phase", "intake"),
                  decisions=[d["id"] for d in decisions], repo_changed=repo_signature(ws) != sig)
         write_json(out / "sessions" / f"{n:03d}.json", s)
@@ -1688,8 +1819,27 @@ def hm(seconds) -> str:
     return "–" if seconds is None else f"{int(seconds) // 3600}h {int(seconds) % 3600 // 60:02d}m"
 
 
+RUN_SOURCES = (  # what a run started from, read from its manifest; "" when the run did not record it
+    ("Commit szablonu fabryki", lambda mf: (mf.get("factory_commit") or "")[:7]),
+    ("Commit narzędzi benchmarku", lambda mf: (mf.get("bench_commit") or mf.get("factory_commit") or "")[:7]),
+    ("Brief (sha)", lambda mf: mf.get("brief_sha") or ""),
+    ("Odpowiedzi klienta (sha)", lambda mf: mf.get("answers_sha") or ""),
+    ("Prompt startowy (sha)", lambda mf: sha12(str(mf["prompt"]).encode("utf-8")) if mf.get("prompt") else ""))
+
+
+def source_differences(runs: list[dict], names: list[str]) -> list[str]:
+    """One line per RUN_SOURCES entry in which the runs differ."""
+    lines = []
+    for label, read in RUN_SOURCES:
+        values = [read(m["manifest"]) for m in runs]
+        if len(set(values)) > 1:
+            lines.append(f"- **{label}**: " + ", ".join(f"{n} `{v or '–'}`" for n, v in zip(names, values)))
+    return lines
+
+
 def build_report(cfg: dict, runs: list[dict]) -> str:
     names = [f"{m['manifest']['tool']} rep {m['manifest'].get('rep', 1)}" for m in runs]
+    differences = source_differences(runs, names)
     for m in runs:  # a metrics.json written before the count existed still names each session's source
         m["total"].setdefault("no_usage", sum(1 for s in m["sessions"] if s.get("source") == "none"))
 
@@ -1698,11 +1848,14 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
         return lines + ["| " + label + " | " + " | ".join(get(m) for m in runs) + " |" for label, get in rows] + [""]
     sc = lambda m, *keys: _dig(m.get("score") or {}, keys)  # noqa: E731
     md = ["# Benchmark narzędzi: pełny cykl fabryki dla TeamBoard", "",
-          f"Wygenerowano {now()}. Ten sam brief, te same odpowiedzi klienta, ten sam commit fabryki i ten sam model; "
-          "różni się narzędzie (i maszyna, na której działało).", ""]
+          f"Wygenerowano {now()}. " + ("Przebiegi nie startowały z tych samych danych wejściowych (sekcja „Różnice danych "
+                                       "wejściowych”); różni się też narzędzie (i maszyna, na której działało)." if differences
+                                       else "Ten sam brief, te same odpowiedzi klienta, ten sam commit fabryki i ten sam "
+                                       "model; różni się narzędzie (i maszyna, na której działało)."), ""]
+    md += ["## Różnice danych wejściowych", "", *differences, ""] if differences else []
     md += table("Przebieg", [
         ("Model", lambda m: m["manifest"].get("model", "–")),
-        ("Commit fabryki", lambda m: m["manifest"].get("factory_commit", "")[:7]),
+        *[(label, lambda m, read=read: read(m["manifest"]) or "–") for label, read in RUN_SOURCES],
         ("Ukończony (G3 zatwierdzone)", lambda m: fmt(m["finished"])),
         ("Ostatnia faza", lambda m: fmt(m["phase"])),
         ("Ingerencje człowieka: podpowiedzi / poprawki",
@@ -1793,6 +1946,11 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
             ", ".join(s["decisions"] or []) + (" (nieudana)" if s["failed"] else "")
             + (" (bez hooków)" if s.get("session_starts") == 0 else "")) for s in m["sessions"]] + [""]
     md += ["## Jak czytać", "",
+           "- 'Commit szablonu fabryki' to commit, z którego przebieg wziął kopię fabryki, brief, odpowiedzi klienta i prompty. "
+           "'Commit narzędzi benchmarku' to commit skryptów benchmarku (e2e.py) przy starcie; w przebiegach sprzed tego "
+           "pomiaru jest nim commit szablonu. Różny commit szablonu, brief, odpowiedzi albo prompt znaczy, że narzędzia nie "
+           "dostały tego samego: takich wyników nie porównuj wprost. Różny commit narzędzi przy równych pozostałych wierszach "
+           "jest zwykły, gdy drugi przebieg startuje później: agent dostał to samo.",
            "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla obu narzędzi (e2e.json), więc pokazuje, ile pracy "
            "modelu zużyło narzędzie. Jednostki narzędzia to to, co faktycznie schodzi z planu; przelicz je własną stawką z umowy.",
            "- 'Sesje bez pomiaru zużycia' to sesje, z których narzędzie nie oddało żadnych danych (przerwane, zanim je "
@@ -2135,9 +2293,9 @@ counter.write_text(str(n + 1))
 print(f"fake run {n + 1} of {name}: exit {seq[min(n, len(seq) - 1)]}")
 sys.exit(int(seq[min(n, len(seq) - 1)]))
 '''
-UNATTENDED_CASES = [  # FAKE_SEQ, exit code of the wrapper, starts of run, text in the result file
-    ("2,4,3,0", 0, 4, "DONE: built (G3 approved), scored and packed"),
-    ("3,3,3", 1, 3, "STOPPED (exit 3): 3 times rounds without progress")]
+UNATTENDED_CASES = [  # FAKE_SEQ, exit code of the wrapper, starts of run, text in the result file, extra options
+    ("2,4,3,0", 0, 4, "DONE: built (G3 approved), scored and packed", ["-TemplateRef", "abc1234"]),
+    ("3,3,3", 1, 3, "STOPPED (exit 3): 3 times rounds without progress", ["-Like", "like.json"])]
 
 
 def unattended_parts(shells: list[str], tmp_path: Path) -> dict:
@@ -2153,11 +2311,11 @@ def unattended_parts(shells: list[str], tmp_path: Path) -> dict:
     (root / "benchmark" / "e2e.json").write_text('{"limits": {"stalled_rounds": 7}}\n', encoding="utf-8")
     for shell in shells:
         marks, logs = [], b""
-        for i, (seq, code, starts, text) in enumerate(UNATTENDED_CASES, 1):
+        for i, (seq, code, starts, text, extra) in enumerate(UNATTENDED_CASES, 1):
             name = f"{shell}-{i}"
             got, _ = sh([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "run-unattended.ps1"),
                          "-Remote", "https://example.invalid/o/r.git", "-Name", name, "-BenchDir", str(root),
-                         "-Python", sys.executable, "-LimitWaitMinutes", "0", "-NoKeepAlive"],
+                         "-Python", sys.executable, "-LimitWaitMinutes", "0", "-NoKeepAlive", *extra],
                         root, 300, env=winps_env({**os.environ, "FAKE_SEQ": seq}))
             files = [root / "benchmark" / "runs" / f"unattended-copilot-{name}{end}" for end in (".log", ".result.txt")]
             log, result = (f.read_bytes() if f.exists() else b"" for f in files)
@@ -2165,6 +2323,7 @@ def unattended_parts(shells: list[str], tmp_path: Path) -> dict:
             parts[f"{shell} FAKE_SEQ={seq}"] = (got, len(re.findall(rb"attempt \d+ of 40", log)), text.encode() in result) == (code, starts, True)
         parts[f"{shell} no byte order mark"] = b"\xef\xbb\xbf" not in marks
         parts[f"{shell} configured rounds"] = b"no progress in 7 rounds: retry 1/2" in logs
+        parts[f"{shell} passes -TemplateRef and -Like"] = b"--template-ref abc1234" in logs and b"--like like.json" in logs
     return parts
 
 
@@ -2182,6 +2341,137 @@ def stale_state_parts(cfg: dict, tmp_path: Path) -> dict:
             "the workspace has no .sdlc folder": not (ws / ".sdlc").exists(),
             "its first commit tracks no .sdlc file": tracked == "",
             "probe sees no hooks": probe_factory(ws, "", {"skills_seen": "PS-0", "agents_seen": "PA-0"})["hooks_ran"] == "fail"}
+
+
+def ref_fixture(tmp_path: Path) -> dict:
+    """Selftest: a factory-like repository with the commits base (no benchmark inputs), old (all of them), and new
+    (new brief, answers, prompt, interview text; no decision, gate, by). CI clones of the factory are shallow."""
+    repo = tmp_path / "refs"
+    _commit_files(repo, "AGENTS.md", "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md", "marker-old.txt")
+    shas = {"repo": repo, "base": resolve_ref(repo, "HEAD")}
+    (repo / "benchmark" / "app").mkdir(parents=True)
+    for tag, answers in (("old", {"interview": "old interview", "decision": "old decision", "gate": "old gate",
+                                  "by": "old-client"}), ("new", {"interview": "new interview"})):
+        (repo / REF_BRIEF).write_bytes(f"{tag} brief\n".encode())  # LF only: a Windows git may convert CRLF on add
+        (repo / REF_ANSWERS).write_bytes(f"{tag} answers\n".encode())
+        (repo / REF_CONFIG).write_bytes(json.dumps({"start_prompt": f"{tag} prompt", "answers": answers}).encode())
+        _commit_files(repo, *(["marker-new.txt"] if tag == "new" else []))
+        shas[tag] = resolve_ref(repo, "HEAD")
+    return shas
+
+
+def refusal_of(fn, *args) -> str:
+    try:
+        fn(*args)
+    except SystemExit as e:
+        return str(e)
+    return ""
+
+
+def template_ref_parts(cfg: dict, tmp_path: Path, fx: dict) -> dict:
+    """Selftest: run_inputs and prepare_workspace take template, brief, answers, and texts from a named commit."""
+    repo, old, before = fx["repo"], fx["old"], json.dumps(cfg)
+    brief, answers = (HERE / "app" / "brief.md").read_bytes(), (HERE / "app" / "client-answers.md").read_bytes()
+    i, new, base, none = (run_inputs(cfg, ref, repo) for ref in (old[:7], fx["new"], fx["base"], None))
+    texts = lambda got: [got["cfg"]["answers"][k] for k in ("interview", "decision", "gate", "by")]  # noqa: E731
+    ws, client = tmp_path / "tr" / "workspace", tmp_path / "tr" / "workspace" / "context" / "client"
+    sha = prepare_workspace(cfg, ws, None, factory=repo, out=tmp_path / "tr", ref=old, brief=i["brief"], date="2026-12-05")
+    subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=ws, capture_output=True, text=True).stdout.strip()
+    briefs = {p.name: p.read_bytes() for p in client.iterdir()}
+    put_client_answers(ws, b"old answers\n", "2026-12-05")
+    put_client_answers(ws, b"other\n")
+    empty = tmp_path / "tr-empty"
+    (empty / "context" / "client").mkdir(parents=True)
+    put_client_answers(empty)
+    _commit_files(tmp_path / "not-factory", "note.txt")
+    lone = resolve_ref(tmp_path / "not-factory", "HEAD")
+    return {"full sha": i["template_ref"] == old, "brief": i["brief"] == b"old brief\n",
+            "answers file": i["answers_file"] == b"old answers\n", "prompt": i["cfg"]["start_prompt"] == "old prompt",
+            "answer texts": texts(i) == ["old interview", "old decision", "old gate", "old-client"],
+            "tools and limits current": i["cfg"]["tools"] == cfg["tools"] and i["cfg"]["limits"] == cfg["limits"],
+            "cfg unchanged": json.dumps(cfg) == before, "no fallbacks": i["fallbacks"] == [],
+            "every answers key is read": {k.split(".")[1] for k in REF_TEXTS if "." in k}
+            == {k for k in cfg["answers"] if not k.startswith("$")},
+            "partial commit": new["cfg"]["start_prompt"] == "new prompt" and texts(new)[:2] == ["new interview", cfg["answers"]["decision"]]
+            and new["fallbacks"] == [f"{REF_CONFIG}: answers.{k}" for k in ("decision", "gate", "by")],
+            "commit without inputs": (base["brief"], base["answers_file"], base["cfg"]["start_prompt"]) == (brief, answers, cfg["start_prompt"])
+            and base["fallbacks"] == [REF_BRIEF, REF_ANSWERS] + [f"{REF_CONFIG}: {k}" for k in REF_TEXTS],
+            "no ref": none["template_ref"] is None and none["brief"] == brief and none["fallbacks"] == [] and none["cfg"] == cfg,
+            "unknown commit": "git fetch origin" in refusal_of(run_inputs, cfg, "0" * 40, repo)
+            and "is not in this checkout" in refusal_of(resolve_ref, repo, "--all"),
+            "workspace from the commit": sha == old and (ws / "marker-old.txt").exists() and not (ws / "marker-new.txt").exists()
+            and not (ws / "benchmark").exists() and resolve_ref(repo, "HEAD") == fx["new"] != old
+            and subject == f"chore: factory template {old[:7]}",
+            "brief dated": briefs == {"2026-12-05-teamboard-brief.md": b"old brief\n"},
+            "answers once": {p.name: p.read_bytes() for p in client.glob("*-client-answers.md")}
+            == {"2026-12-05-client-answers.md": b"old answers\n"},
+            "answers today": (empty / "context" / "client" / f"{dt.date.today().isoformat()}-client-answers.md").read_bytes() == answers,
+            "no template": "is not a commit of the factory template" in refusal_of(
+                lambda: prepare_workspace(cfg, tmp_path / "nt" / "workspace", None, factory=tmp_path / "not-factory", ref=lone))
+            and not (tmp_path / "nt").exists()}
+
+
+def like_parts(cfg: dict, tmp_path: Path, fx: dict) -> dict:
+    """Selftest: --like starts an exact copy of another run's start or refuses; a resume keeps its own template."""
+    repo, old, new = fx["repo"], fx["old"], fx["new"]
+    like = {"tool": "copilot", "name": "v2", "rep": 1, "created": "2026-12-05T23:59:59+00:00", "factory_commit": old,
+            "brief_sha": sha12(b"old brief\n"), "answers_sha": sha12(b"old answers\n"), "prompt": "old prompt"}
+
+    def saved(name: str, data: dict, encoding: str = "utf-8") -> str:
+        (tmp_path / "like").mkdir(exist_ok=True)
+        (tmp_path / "like" / name).write_text(json.dumps(data), encoding=encoding)
+        return str(tmp_path / "like" / name)
+    refused = lambda tr=None, lp=None, mf=None: refusal_of(start_inputs, cfg, tr, lp, mf, repo)  # noqa: E731
+    f = saved("manifest.json", like)
+    got, one, plain = start_inputs(cfg, None, f, None, repo), start_inputs(cfg, old[:7], None, None, repo), start_inputs(cfg, None, None, None, repo)
+    mf = got["record"]
+    resumed, again = start_inputs(cfg, None, f, mf, repo), start_inputs(cfg, None, None, mf, repo)
+    on_new, checked = start_inputs(cfg, None, None, {"factory_commit": new}, repo), start_inputs(cfg, old, None, {"factory_commit": old}, repo)
+    bad_brief, other = saved("brief.json", {**like, "brief_sha": "0" * 12}), refused(tr=new, mf=mf)
+    differ = refused(lp=bad_brief)
+    return {"match": mf == {"factory_commit": old, "template_ref": old, "bench_commit": new, "like": str(Path(f).resolve()),
+                            "fallbacks": [], "brief_sha": like["brief_sha"], "answers_sha": like["answers_sha"],
+                            "prompt": "old prompt", "input_date": "2026-12-05"} and got["input_date"] == "2026-12-05",
+            "--template-ref": one["record"]["like"] is None and one["template_ref"] == old and one["input_date"] is None,
+            "no options": plain["template_ref"] is None and plain["record"]["factory_commit"] == plain["record"]["bench_commit"] == new
+            and plain["record"]["brief_sha"] == sha12((HERE / "app" / "brief.md").read_bytes())
+            and plain["record"]["prompt"] == cfg["start_prompt"] and plain["input_date"] is None,
+            "created missing or no date": all("manifest.json" in refused(lp=saved(n, d)) for n, d in (
+                ("nc.json", {k: v for k, v in like.items() if k != "created"}), ("yd.json", {**like, "created": "yesterday"}))),
+            "brief differs": "not an exact copy" in differ and "brief_sha" in differ and "answers_sha" not in differ,
+            "prompt differs": "prompt: theirs 'old prompt '" in refused(lp=saved("p.json", {**like, "prompt": "old prompt "})),
+            "key missing": "answers_sha: theirs None" in refused(lp=saved("na.json", {k: v for k, v in like.items() if k != "answers_sha"})),
+            "both options": "not both" in refused(tr=old, lp=f),
+            "missing file": "manifest.json" in refused(lp=str(tmp_path / "like" / "none.json")),
+            "utf-8-sig": refused(lp=saved("sig.json", like, "utf-8-sig")) == "",
+            "unknown commit": "git fetch origin" in refused(lp=saved("zero.json", {**like, "factory_commit": "0" * 40})),
+            "resume": resumed["record"] == mf and resumed["cfg"]["start_prompt"] == "old prompt"
+            and resumed["answers_file"] == b"old answers\n",
+            "resume keeps date": again["brief"] == b"old brief\n" and again["input_date"] == "2026-12-05",
+            "resume on another template": all(t in other for t in (old[:7], new[:7], "a run keeps its template")),
+            "resume no exact copy": "brief_sha" in refused(lp=bad_brief, mf=mf),
+            "resume of a HEAD run": on_new["cfg"]["start_prompt"] == cfg["start_prompt"] and on_new["input_date"] is None,
+            "options checked, not applied": checked["cfg"]["start_prompt"] == cfg["start_prompt"],
+            "resume of an unknown commit": "git fetch origin" in refused(mf={"factory_commit": "0" * 40, "template_ref": "0" * 40})}
+
+
+def report_source_parts(cfg: dict, runs: list[dict]) -> dict:
+    """Selftest: the report names template and tooling commits and lists the inputs in which runs differ."""
+    md = build_report(cfg, runs)
+    two = build_report(cfg, [*runs, {**runs[0], "manifest": {**runs[0]["manifest"], "factory_commit": "1234567"}}])
+    section = two.split("## Różnice danych wejściowych")[-1].split("## Przebieg")[0]
+    a = {"manifest": {"factory_commit": "a" * 40, "brief_sha": "b1", "answers_sha": "c1", "prompt": "p"}}
+    names, plus = ["copilot rep 1", "factory rep 1"], lambda **kw: {"manifest": {**a["manifest"], **kw}}  # noqa: E731
+    return {"rows": "| Commit szablonu fabryki | abcdef1 |" in md and "| Commit narzędzi benchmarku | abcdef1 |" in md,
+            "same inputs": "Ten sam brief" in md and "## Różnice danych wejściowych" not in md,
+            "differing inputs": "## Różnice danych wejściowych" in two and "`abcdef1`" in section and "`1234567`" in section
+            and "Ten sam brief" not in two,
+            "one run": source_differences([a], names[:1]) == [],
+            "same bench commit": source_differences([a, plus(bench_commit="a" * 40)], names) == [],
+            "other bench commit": source_differences([a, plus(bench_commit="d" * 40)], names)
+            == ["- **Commit narzędzi benchmarku**: copilot rep 1 `aaaaaaa`, factory rep 1 `ddddddd`"],
+            "label order": [x.split("**")[1] for x in source_differences([a, plus(factory_commit="e" * 40, prompt="q")], names)]
+            == ["Commit szablonu fabryki", "Commit narzędzi benchmarku", "Prompt startowy (sha)"]}
 
 
 def loader_events_parts(ws: Path, codes: dict, said: str) -> dict:
@@ -2376,9 +2666,12 @@ def cmd_selftest(_a) -> int:
         checks.append(("only sessions/NNN.json are rounds", [p.name for p in session_records(out)] == ["001.json", "002.json"]
                        and session_records(tmp_path / "no-run") == []))
         write_json(out / "metrics.json", m)
-        md = build_report(cfg, find_metrics([str(out)], tmp_path))
+        runs = find_metrics([str(out)], tmp_path)
+        md = build_report(cfg, runs)
         checks.append(("report", "factory rep 1" in md and "| implementation |" in md and "<table" in bench.md_to_html(md)
                        and "≥" not in md.split("## Jak czytać")[0] and m["total"]["no_usage"] == 0))
+        checks.append(named_row("report names the template and tooling commits and lists differing inputs",
+                                report_source_parts(cfg, runs)))
         checks.append(("a run without notes reports no interventions", m["interventions"] == {"hint": 0, "fix": 0, "items": []}
                        and "| Ingerencje człowieka: podpowiedzi / poprawki | 0 / 0 |" in md and "## Ingerencje człowieka" not in md
                        and "| – |" in build_report(cfg, [{k: v for k, v in m.items() if k != "interventions"}])))
@@ -2605,6 +2898,10 @@ def cmd_selftest(_a) -> int:
         checks.append(("a session is refused when hook or guard files changed", hooks_are_verified(cfg, tmp_path)))
         checks.append(("sessions count their session.start events", sessions_count_starts(cfg, tmp_path)))
         checks.append(named_row("workspace drops the factory checkout's .sdlc state", stale_state_parts(cfg, tmp_path)))
+        fx = ref_fixture(tmp_path)
+        checks.append(named_row("a run takes its template and inputs from a named commit", template_ref_parts(cfg, tmp_path, fx)))
+        checks.append(named_row("--like copies another run's start and a resume keeps its own template",
+                                like_parts(cfg, tmp_path, fx)))
         checks.append(("a session is refused when git puts the workspace's top level elsewhere",
                        toplevel_is_verified(cfg, tmp_path)))
         shells = powershells()
@@ -2656,11 +2953,18 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--rep", type=int, default=1)
         sp.set_defaults(fn=fn)
         return sp
+
+    def template_options(sp) -> None:
+        sp.add_argument("--template-ref", metavar="COMMIT", help="first start: take the factory template, brief, client "
+                        "answers, and agent texts from this commit of the factory checkout")
+        sp.add_argument("--like", metavar="MANIFEST", help="first start: exact copy of another run's start, from the "
+                        "factory_commit of its manifest.json (refused when brief, answers, or prompt would differ)")
     sp = sub.add_parser("check", aliases=["preflight"])
     sp.add_argument("--tool", choices=list(load_config()["tools"]), help="check only this tool (default: both)")
     sp.set_defaults(fn=cmd_check)
-    add("probe", cmd_probe, named=False)
+    template_options(add("probe", cmd_probe, named=False))
     sp = add("run", cmd_run)
+    template_options(sp)
     sp.add_argument("--remote", help="empty GitHub repository (github.com, <tenant>.ghe.com, or GitHub Enterprise Server) with "
                     "rulesets, gh signed in to its host as admin, for this tool's application (first run only)")
     sp.add_argument("--max-rounds", type=int, default=0)

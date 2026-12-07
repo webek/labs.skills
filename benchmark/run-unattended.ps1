@@ -3,6 +3,7 @@
 # the factory checkout, after benchmark\preflight-run.ps1 printed READY.
 #
 #   .\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/<repo>.git -Name v1 [-Tool copilot] [-BudgetUsd 300]
+#       [-Like <manifest.json> | -TemplateRef <commit>]
 #
 # Log: benchmark\runs\unattended-<tool>-<name>.log (every line with a time stamp).
 # Final state: benchmark\runs\unattended-<tool>-<name>.result.txt (DONE, STOPPED ... or FAILED ...).
@@ -13,6 +14,8 @@ param(
     [int]$Rep = 1,
     [double]$BudgetUsd = -1,          # -1: keep what the run has; 0 removes the limit
     [double]$BudgetNative = -1,
+    [string]$TemplateRef = '',        # first start: factory commit for the template, brief, answers, and prompts
+    [string]$Like = '',               # first start: manifest.json of the run to copy exactly (relative to -BenchDir)
     [string]$BenchDir = (Get-Location).Path,
     [string]$Python = 'python',
     [string]$Distro = 'Ubuntu',
@@ -89,6 +92,8 @@ Write-Log "unattended run: tool $Tool, name $Name, rep $Rep, remote $Remote, log
 $runArgs = @('run', '--tool', $Tool, '--name', $Name, '--rep', "$Rep", '--remote', $Remote)   # --remote is used only when the workspace does not exist yet
 if ($BudgetUsd -ge 0) { $runArgs += @('--budget-usd', "$BudgetUsd") }
 if ($BudgetNative -ge 0) { $runArgs += @('--budget-native', "$BudgetNative") }
+if ($TemplateRef) { $runArgs += @('--template-ref', $TemplateRef) }
+if ($Like) { $runArgs += @('--like', $Like) }
 
 function Invoke-Unblock([string]$why) {
     Write-Log "unblock ($why): statistics, open pull requests up to date with main, merge; recorded as an intervention"

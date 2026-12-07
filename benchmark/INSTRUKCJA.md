@@ -210,6 +210,8 @@ python benchmark/e2e.py run --tool factory --name v1 --remote https://github.com
 
 Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-factory.git`.
 
+Jeśli przebieg na maszynie A już wystartował, maszyna B musi dostać ten sam commit fabryki, brief i prompty: zob. „Ten sam szablon, brief i prompty co inny przebieg” niżej.
+
 Uruchamiasz to sam, w zwykłym terminalu (nie przez agenta). Przebieg trwa wiele godzin; nie zamykaj terminala i
 wyłącz usypianie komputera. Skrypt sam odpowiada na pytania agenta, zatwierdza bramki i po intake zakłada rulesety
 w repozytorium aplikacji (każda próba w `github-setup.txt`; nieudaną ponawia przy wznowieniu).
@@ -330,6 +332,40 @@ Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki dz
 | 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
 
 Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`, `-UnblockFirst` i `-UnblockOnStall` (patrz „Ingerencja człowieka”), `-UnblockPrefer pr|main` (strona konfliktów, domyślnie `pr`), `-UnblockDrafts` (`unblock` obejmuje drafty).
+
+### Ten sam szablon, brief i prompty co inny przebieg (`-Like`, `-TemplateRef`)
+
+Porównanie jest uczciwe tylko wtedy, gdy oba narzędzia dostały to samo: ten sam commit fabryki (szablon), ten sam brief, te same odpowiedzi klienta i te same prompty. Zwykły start bierze szablon z `HEAD` klonu fabryki, więc przebieg uruchomiony później, po `git pull`, dostałby nowszą fabrykę. Opcja `--like` (w `run-unattended.ps1`: `-Like`) bierze to wszystko z commita, z którego startował tamten przebieg; skrypty benchmarku (`run`, `unblock`, `note`, `score`, `pack`) zostają aktualne.
+
+Przykład: przebieg Copilota nazywa się `v2`, a przebieg Factory ma dostać dokładnie to samo.
+
+1. Z maszyny z Copilotem weź plik `benchmark\runs\v2\copilot\rep-1\manifest.json` (jest też w paczce `v2-copilot-rep-1.zip` jako `copilot/rep-1/manifest.json`). Skopiuj plik, nie wklejaj jego treści.
+2. Na maszynie z Factory zapisz go poza katalogami przebiegów, np. jako `benchmark\runs\v2-copilot-manifest.json` (`benchmark\runs\` jest ignorowany przez git).
+3. W klonie fabryki zrób `git pull`: skrypty benchmarku mają być aktualne, a commit tamtego przebiegu musi być w klonie (gdy nie leży na `main`: `git fetch origin <commit>`). Potem `check` jak zwykle, a sondę i kontrolę uruchom z tą samą opcją, żeby sprawdzały narzędzie na szablonie, z którego ruszy przebieg: `python benchmark/e2e.py probe --tool factory --like benchmark\runs\v2-copilot-manifest.json` i `.\benchmark\preflight-run.ps1 -Org <org> -Repo <nowe-puste-repo> -Tool factory -Like benchmark\runs\v2-copilot-manifest.json`. Kontrola odrzuca sondę zrobioną na innym commicie szablonu.
+4. Załóż nowe, puste repozytorium aplikacji dla Factory (krok 0) i uruchom:
+
+```powershell
+.\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/<nowe-puste-repo>.git -Name v2 -Tool factory -Like benchmark\runs\v2-copilot-manifest.json
+```
+
+Bez skryptu: `python benchmark/e2e.py run --tool factory --name v2 --remote <url> --like benchmark/runs/v2-copilot-manifest.json`.
+
+Co robi `--like`:
+
+- bierze `factory_commit` z podanego manifestu i z tego commita pobiera kopię fabryki (`git archive`), `benchmark/app/brief.md`, `benchmark/app/client-answers.md` oraz z `benchmark/e2e.json` prompt każdej sesji (`start_prompt`) i teksty odpowiedzi (`answers`: wywiad, decyzje `Q-###`, decyzja bramki, podpis);
+- zanim cokolwiek utworzy, porównuje `brief_sha`, `answers_sha` i `prompt` z tamtym manifestem. Przy różnicy kończy z kodem 1 i komunikatem `refused: not an exact copy …`, a `run-unattended.ps1` zapisuje `STOPPED (exit 1)`. Różnica znaczy, że tamten przebieg startował z plików zmienionych względem swojego commita i z samego gita nie da się go odtworzyć;
+- nadaje plikom w `context/client/` (brief i odpowiedzi klienta) datę z pola `created` tamtego manifestu, więc agent widzi te same nazwy plików co w tamtym przebiegu; bez `--like` jest to data dnia;
+- zapisuje w `manifest.json` nowego przebiegu `factory_commit` i `template_ref` (commit szablonu), `bench_commit` (commit skryptów benchmarku przy starcie), `like` (ścieżka manifestu), `input_date` (data w nazwach plików) i `fallbacks`.
+
+`--template-ref <commit>` (`-TemplateRef`) bierze to samo z commita podanego ręcznie, bez porównania z manifestem. Nie łącz obu opcji. Gdy commit nie zawiera któregoś pliku albo tekstu, `run` bierze bieżący, wypisuje `WARNING: template commit … has no …` i zapisuje go w `fallbacks`.
+
+Opcje działają przy pierwszym starcie, gdy powstaje workspace. Przy wznowieniu przebieg zostaje przy swoim szablonie i swoich promptach, także po zmianie `e2e.json`; te same opcje możesz podawać dalej, więc komenda `run-unattended.ps1` się nie zmienia. Gdy opcja wskazuje inny commit niż ten, z którego powstał przebieg, `run` odmawia (kod 1): załóż nowy przebieg (inna `-Name` albo `-Rep`, nowe puste repozytorium).
+
+Raport pokazuje w tabeli „Przebieg” commit szablonu, commit skryptów benchmarku oraz skróty briefu, odpowiedzi i promptu. Gdy porównywane przebiegi różnią się którymkolwiek, raport zaczyna się od sekcji „Różnice danych wejściowych”. Różny commit skryptów przy tym samym szablonie jest zwykły (drugi przebieg startuje później) i nie zmienia tego, co dostał agent.
+
+Pole `created` jest w UTC, a nazwy plików tamtego przebiegu mają datę lokalną. Jeśli tamten przebieg startował blisko północy albo odpowiedzi klienta trafiły do niego innego dnia niż brief, porównaj `input_date` z nazwami plików w `context/client/` jego repozytorium aplikacji, zanim uruchomisz przebieg.
+
+Poprawki hooków i guarda dodane do fabryki po commicie szablonu celowo nie trafiają do takiego przebiegu, tak samo jak nie miał ich tamten przebieg (dla szablonu `4fee042` są to TASK-348, TASK-349 i TASK-350). Dlatego sonda z `--like` może dać inny wynik niż sonda na `HEAD`. Jeśli nie przechodzi, nie poprawiaj szablonu, bo przestałby być tym samym: zdecyduj, czy uruchamiasz przebieg mimo to (`run` nie wymaga sondy), a w raporcie patrz na wiersz „Sesje bez działających hooków fabryki”.
 
 ## 5. Ocena
 
