@@ -1,0 +1,59 @@
+# Seen in the Copilot benchmark project (2026-12-06): 12 of its 15 open PRs were Dependabot bumps, most of them
+# major versions (.NET 11, PostgreSQL 19, TypeScript 7, xunit 4) with a red build or scan. No reviewer subagent
+# picks up a bot PR, so they never get the required sdlc/review status and stay open. Rule: Dependabot opens only
+# minor and patch updates; a major upgrade is an ADR and a task spec.
+
+id: TASK-352
+title: "Dependabot opens no major version updates"
+covers: []
+role: devops-engineer
+tier: light
+depends_on: []
+branch: fix/TASK-352-dependabot-ignore-majors
+base: main
+goal: "Every Dependabot entry of the factory ignores major versions, and the security standard requires the same of every entry a project adds."
+
+context:
+  - path: .github/dependabot.yml
+    why: "the factory's own entries (pip, npm, github-actions)"
+  - path: sdlc/standards/security-compliance.md
+    why: "Tooling table; the new rule goes directly after it"
+    lines: 44-56
+
+change:
+  - path: .github/dependabot.yml
+    action: modify
+    what: "an ignore block for version-update:semver-major on every entry, and a header line that points to the rule"
+  - path: sdlc/standards/security-compliance.md
+    action: modify
+    what: "section Dependency updates after the Tooling table"
+  - path: changes/unreleased/TASK-352-dependabot-ignore-majors.md
+    action: create
+    what: "changelog fragment, type Changed"
+
+contract: |
+  ignore:
+    - dependency-name: "*"
+      update-types: ["version-update:semver-major"]
+
+steps:
+  - Add the ignore block before commit-message in each entry of .github/dependabot.yml.
+  - Add the Dependency updates section to security-compliance.md.
+  - Add the changelog fragment.
+
+acceptance:
+  - run: python -c "import yaml;d=yaml.safe_load(open('.github/dependabot.yml'));assert all(u['ignore'][0]['update-types']==['version-update:semver-major'] for u in d['updates'])"
+    expect: exit 0
+  - check: security-compliance.md has a Dependency updates section that requires the ignore block in every project entry
+
+out_of_scope:
+  - existing client projects (their dependabot.yml changes through their own PRs)
+
+limits:
+  max_changed_lines: 60
+  max_files: 4
+  max_turns: 20
+  timeout_minutes: 15
+
+review: quick
+notes: ""

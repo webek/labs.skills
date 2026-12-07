@@ -51,3 +51,8 @@ NIS2 applies to organizations, not to applications. Ask in discovery whether the
 | DAST | OWASP ZAP baseline + authenticated scan | verification |
 | SBOM | Syft (CycloneDX) | release |
 | License check | stack license checker | verification |
+
+### Dependency updates
+
+- Every entry in `.github/dependabot.yml`, the factory's own and the ones a project adds, has `ignore: [{dependency-name: "*", update-types: ["version-update:semver-major"]}]`. Dependabot then opens only minor and patch updates. Reason: no reviewer subagent picks up a bot PR, so it never gets the required `sdlc/review` status, and a major bump (a new runtime, database, or framework version) usually breaks the build, so these PRs pile up unmerged.
+- A major upgrade is a decision: an ADR (a one-way door when it replaces an accepted technology version, `sdlc/standards/decisions.md`), then a task spec like any other change. A vulnerability that only a major version fixes is planned the same way, from its security alert.
