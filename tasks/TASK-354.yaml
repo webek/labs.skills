@@ -1,0 +1,78 @@
+# Seen in the Copilot benchmark run (2026-12-07): exit 3, every open pull request of the application conflicted with
+# main, so nothing merged and the agent made no progress. The person wants one command on the benchmark machine that
+# saves the statistics, brings every open pull request up to date with main, merges what is green and reviewed,
+# records the step as an intervention, and lets the run go on.
+
+id: TASK-354
+title: "Benchmark unblocks conflicting pull requests in one command"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-353]
+branch: feature/TASK-354-bench-unblock-prs
+base: main
+goal: "One command saves the run's statistics, merges main into every open pull request of the application, merges what passes, and records a fix intervention."
+
+context:
+  - path: benchmark/e2e.py
+    why: "cmd_note/add_intervention (TASK-353), sh, gh_env, manifest_host, workspace_of, collect_metrics, checkpoint, find_metrics (reads every metrics.json), selftest, main"
+  - path: benchmark/run-unattended.ps1
+    why: "the restart loop and its exit-3 branch"
+  - path: benchmark/INSTRUKCJA.md
+    why: "exit codes, unattended run, Ingerencja człowieka"
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "unblock command (runs_in_progress, select_prs, update_branch, review_status, wait_merged, sync_workspace, cmd_unblock), parser, docstring, selftest rows"
+  - path: benchmark/run-unattended.ps1
+    action: modify
+    what: "-UnblockFirst, -UnblockOnStall, -UnblockPrefer, -UnblockDrafts"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "section on unblock and the new switches"
+  - path: benchmark/README.md
+    action: modify
+    what: "one paragraph on unblock"
+  - path: changes/unreleased/TASK-354-bench-unblock-prs.md
+    action: create
+    what: "changelog fragment, type Added"
+
+contract: |
+  e2e.py unblock --tool T --name N [--rep R] [--prefer pr|main] [--include-drafts] [--wait-min 30] [--dry-run]
+  - refuses inside an agent session and while an `e2e.py run` process runs on the machine
+  - snapshots/<stamp>-unblock/: metrics-before.json, status-before.txt, prs-before.json, progress.json,
+    decisions.jsonl, manifest.json; after: unblock.json, prs-after.json (never a file named metrics.json)
+  - works in a scratch clone of the workspace whose origin is the manifest's remote; oldest pull request first;
+    forks never, drafts only with --include-drafts (then marked ready)
+  - merges origin/main into the branch (no rebase, no force push); conflicts: -X ours|theirs, then whole files
+  - carries a success sdlc/review status to the new head only when the merge had no conflict
+  - gh pr merge --squash --auto --delete-branch; waits for the merge only when the head has a success review
+  - workspace switched to the new main when it is clean
+  - records MANUAL-n, type fix, with every pull request's outcome; exit 0 when all merged, else 1
+  run-unattended.ps1 -UnblockFirst | -UnblockOnStall [-UnblockPrefer pr|main] [-UnblockDrafts]
+
+steps:
+  - Add the unblock functions and cmd_unblock after cmd_note; parser and module docstring.
+  - Selftest rows for select_prs and update_branch against a local bare origin (clean merge, conflict on both preferences, delete/modify).
+  - Switches in run-unattended.ps1.
+  - INSTRUKCJA.md, README.md, changelog fragment.
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: exit 0, rows "unblock picks pull requests" and "unblock merges main into a branch" ok
+  - run: pwsh -NoProfile -Command "$null = [scriptblock]::Create((Get-Content -Raw benchmark/run-unattended.ps1))"
+    expect: exit 0
+
+out_of_scope:
+  - resolving conflicts by meaning (an agent does that in the run's next rounds when checks fail)
+  - changing how run counts progress or stalls
+
+limits:
+  max_changed_lines: 400
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: "Merging main instead of rebasing: one resolution per pull request and no force push; the squash merge gives the same main."

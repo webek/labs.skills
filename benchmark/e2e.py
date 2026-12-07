@@ -8,6 +8,9 @@
   e2e.py status --name N                             rounds, phase, tokens, cost, budget left so far
   e2e.py note --tool T --name N --type hint|fix --reason R --action A
                                                      HUMAN ONLY: record a manual step in the run (shown in the report)
+  e2e.py unblock --tool T --name N [--prefer pr|main] [--include-drafts] [--dry-run]
+                                                     HUMAN ONLY, run stopped: save statistics, merge main into every open
+                                                     pull request, merge what passes, record it as an intervention
   e2e.py score --tool T --name N [--no-hidden]       build, tests, code metrics, artifacts, security, hidden tests
   e2e.py pack --tool T --name N                      one zip with every measurement (and the repository as a git bundle)
   e2e.py report DIR_OR_ZIP [DIR_OR_ZIP ...]          comparison report (md + html) from one or more result folders
@@ -1218,6 +1221,221 @@ def cmd_note(a) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ unblock
+
+FAILED_CHECK = ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+
+
+def runs_in_progress() -> list[str]:
+    """Process ids of an `e2e.py run` on this machine: unblock never changes the repository under a running session."""
+    if os.name == "nt":
+        code, text = sh(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object "
+                         "{ $_.CommandLine -match 'e2e\\.py\"?\\s+run\\b' } | ForEach-Object { $_.ProcessId }"],
+                        FACTORY, 60, env=winps_env())
+    else:
+        code, text = sh(["pgrep", "-f", r"e2e\.py\"? +run( |$)"], FACTORY, 30)
+    return [p for p in text.split() if p.isdigit() and int(p) != os.getpid()]
+
+
+def select_prs(prs: list[dict], include_drafts: bool) -> tuple[list[dict], list[dict]]:
+    """(to update, skipped), oldest first: a pull request from a fork is never touched, a draft only when asked."""
+    todo, skipped = [], []
+    for pr in sorted(prs, key=lambda p: p["number"]):
+        why = ("pull request from a fork" if pr.get("isCrossRepository")
+               else "draft (add --include-drafts)" if pr.get("isDraft") and not include_drafts else None)
+        if why:
+            skipped.append({**pr, "skipped": why})
+        else:
+            todo.append(pr)
+    return todo, skipped
+
+
+def update_branch(clone: Path, head: str, prefer: str, base: str = "main") -> dict:
+    """Merge origin/<base> into a pull request branch in a scratch clone and push it: one resolution, no force push,
+    and the squash merge keeps <base> linear anyway. A conflicting hunk takes the side `prefer` names (pr: the
+    branch, main: <base>); a file changed on one side and deleted on the other takes that side's whole file."""
+    res = {"behind": 0, "conflicts": [], "pushed": False, "sha": None, "error": None}
+
+    def git(*args: str) -> tuple[int, str]:
+        return sh(["git", *args], clone, 600)
+    for args in (("fetch", "--quiet", "--prune", "origin"), ("checkout", "--quiet", "-B", "unblock", f"origin/{head}")):
+        code, text = git(*args)
+        if code:
+            res["error"] = f"git {args[0]}: {text[-200:]}"
+            return res
+    code, text = git("rev-list", "--count", f"HEAD..origin/{base}")
+    res["behind"] = int(text) if code == 0 and text.isdigit() else 0
+    if res["behind"]:
+        if git("merge", "--no-edit", "--quiet", f"origin/{base}")[0]:
+            res["conflicts"] = git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
+            git("merge", "--abort")
+            side = "ours" if prefer == "pr" else "theirs"
+            if git("merge", "--no-edit", "--quiet", "-X", side, f"origin/{base}")[0]:
+                for f in git("diff", "--name-only", "--diff-filter=U")[1].splitlines():
+                    if git("checkout", f"--{side}", "--", f)[0] == 0:
+                        git("add", "--", f)
+                    else:  # that side deleted it
+                        git("rm", "--quiet", "--", f)
+                code, text = git("commit", "--no-edit", "--quiet")
+                if code:
+                    git("merge", "--abort")
+                    res["error"] = f"the merge of {base} left conflicts: {text[-200:]}"
+                    return res
+        code, text = git("push", "--quiet", "origin", f"HEAD:refs/heads/{head}")
+        if code:
+            res["error"] = f"git push: {text[-200:]}"
+            return res
+        res["pushed"] = True
+    res["sha"] = git("rev-parse", "HEAD")[1]
+    return res
+
+
+def gh_json(args: list[str], env: dict):
+    code, text = sh(["gh", *args], FACTORY, 120, env=env, stdout_only=True)
+    try:
+        return json.loads(text) if code == 0 else None
+    except ValueError:
+        return None
+
+
+def review_status(repo: str, sha: str, env: dict) -> dict | None:
+    """The newest sdlc/review status of a commit (the reviewer subagent's verdict), or None."""
+    found = gh_json(["api", f"repos/{repo}/commits/{sha}/statuses"], env) or []
+    return next((s for s in found if s.get("context") == "sdlc/review"), None)
+
+
+def wait_merged(repo: str, number: int, env: dict, minutes: float) -> str:
+    """Wait until GitHub merges the pull request (auto-merge after its checks), a check fails, or time runs out."""
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        pr = gh_json(["pr", "view", str(number), "--repo", repo, "--json", "state,mergeStateStatus,statusCheckRollup"], env) or {}
+        if pr.get("state") == "MERGED":
+            return "merged"
+        if pr.get("state") == "CLOSED":
+            return "closed"
+        failed = [c.get("name") or c.get("context") or "?" for c in pr.get("statusCheckRollup") or []
+                  if (c.get("conclusion") or c.get("state") or "").upper() in FAILED_CHECK]
+        if failed:
+            return "checks failed: " + ", ".join(failed)
+        if time.monotonic() > deadline:
+            return f"not merged after {minutes:g} min ({pr.get('mergeStateStatus', 'state unknown')})"
+        time.sleep(20)
+
+
+def sync_workspace(ws: Path) -> str:
+    """Put a clean workspace on the new main, so the next session does not start on a branch that was merged."""
+    code, text = sh(["git", "status", "--porcelain"], ws)
+    if code or text:
+        return "workspace has uncommitted changes: left as it is"
+    for args in (("fetch", "--quiet", "--prune", "origin"), ("switch", "--quiet", "main"), ("pull", "--quiet", "--ff-only")):
+        code, text = sh(["git", *args], ws, 600)
+        if code:
+            return f"workspace: git {args[0]} failed ({text[-160:]})"
+    return "workspace on the new main"
+
+
+def save_snapshot(cfg: dict, out: Path, prs: list) -> Path:
+    """The run's statistics before unblock changes anything; never a file named metrics.json (report reads those)."""
+    snap = out / "snapshots" / f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-unblock"
+    snap.mkdir(parents=True)
+    m = collect_metrics(cfg, out)
+    write_json(snap / "metrics-before.json", m)
+    write_json(snap / "prs-before.json", prs)
+    for name in ("progress.json", "decisions.jsonl", "manifest.json"):
+        if (out / name).exists():
+            shutil.copy(out / name, snap / name)
+    (snap / "status-before.txt").write_text(checkpoint(cfg, out, m, write=False)[0] + "\n", encoding="utf-8")
+    return snap
+
+
+def unblock_one(clone: Path, repo: str, pr: dict, env: dict, a) -> dict:
+    """Bring one pull request up to date with main, keep its review when nothing conflicted, and merge it."""
+    n = pr["number"]
+    r = {"number": n, "title": pr["title"], "head": pr["headRefName"], "old_sha": pr["headRefOid"]}
+    r.update(update_branch(clone, pr["headRefName"], a.prefer))
+    if r["error"]:
+        r["result"] = "not updated: " + r["error"]
+    else:
+        review = review_status(repo, r["sha"], env)
+        old = review_status(repo, pr["headRefOid"], env) if r["pushed"] else None
+        if not review and old and old.get("state") == "success" and not r["conflicts"]:
+            # main merged in without a conflict leaves the reviewed change as it was: the verdict carries over
+            gh_json(["api", f"repos/{repo}/statuses/{r['sha']}", "-f", "state=success", "-f", "context=sdlc/review",
+                     "-f", f"description=carried from {pr['headRefOid'][:7]} by e2e.py unblock (main merged in, no conflict)",
+                     "-f", f"target_url={old.get('target_url') or ''}"], env)
+            review, r["review"] = old, "carried over"
+        if pr.get("isDraft"):
+            sh(["gh", "pr", "ready", str(n), "--repo", repo], FACTORY, 120, env=env)
+        code, text = sh(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--auto", "--delete-branch"], FACTORY, 120, env=env)
+        if code and "auto" in text.lower():  # the repository does not allow auto-merge: merge now if it can
+            code, text = sh(["gh", "pr", "merge", str(n), "--repo", repo, "--squash", "--delete-branch"], FACTORY, 120, env=env)
+        if not review or review.get("state") != "success":
+            r["result"] = "waits for sdlc/review (auto-merge is on; the agent reviews it in a next round)"
+        elif code:
+            r["result"] = f"merge refused: {text[-200:]}"
+        else:
+            r["result"] = wait_merged(repo, n, env, a.wait_min)
+    side = "PR" if a.prefer == "pr" else "main"
+    conflict = f", conflicts taken from the {side} side: {', '.join(r['conflicts'])}" if r["conflicts"] else ""
+    r["summary"] = f"#{n} {r['result']}" + (f" (main merged in{conflict})" if r["pushed"] else "")
+    return r
+
+
+def cmd_unblock(a) -> int:
+    if any(os.environ.get(k) for k in SESSION_ENV):
+        raise SystemExit("e2e.py unblock acts as the person of the run; it is not run from an agent session")
+    cfg = load_config()
+    out = rep_dir(cfg, a.name, a.tool, a.rep)
+    manifest = read_json(out / "manifest.json", {}) or {}
+    if not manifest.get("repo") or not manifest.get("remote"):
+        raise SystemExit(f"no run with an application repository here: {out}")
+    ws, repo = workspace_of(cfg, out), manifest["repo"]
+    env = gh_env(manifest_host(manifest), {k: v for k, v in os.environ.items() if k not in SESSION_ENV})
+    busy = runs_in_progress()
+    if busy and not a.dry_run:
+        raise SystemExit(f"e2e.py run is running (process {', '.join(busy)}): stop it first, or let "
+                         "run-unattended.ps1 -UnblockOnStall call unblock between two starts")
+    prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--base", "main", "--limit", "200", "--json",
+                   "number,title,headRefName,headRefOid,isDraft,isCrossRepository,mergeable,mergeStateStatus"], env)
+    if prs is None:
+        raise SystemExit(f"gh cannot list the pull requests of {repo}")
+    todo, skipped = select_prs(prs, a.include_drafts)
+    for pr in skipped:
+        log(f"#{pr['number']} skipped: {pr['skipped']}")
+    for pr in todo:
+        log(f"#{pr['number']} {pr['headRefName']}: {pr.get('mergeable')}, {pr.get('mergeStateStatus')}"
+            + (" (draft)" if pr.get("isDraft") else ""))
+    if not todo or a.dry_run:
+        log("no open pull request to update" if not todo else "dry run: nothing changed")
+        return 0
+    snap = save_snapshot(cfg, out, prs)
+    log(f"statistics saved in {snap}")
+    results = []
+    with tempfile.TemporaryDirectory(prefix="e2e-unblock-") as tmp:
+        clone = Path(tmp) / "repo"
+        code, text = sh(["git", "clone", "--quiet", "--no-local", str(ws), str(clone)], FACTORY, 1800)
+        if code:
+            raise SystemExit(f"cannot clone the workspace: {text[-300:]}")
+        sh(["git", "remote", "set-url", "origin", manifest["remote"]], clone)  # the run's repository, not the agent's remote
+        for key in ("user.name", "user.email"):
+            value = sh(["git", "config", key], ws)[1]
+            if value:
+                sh(["git", "config", key, value], clone)
+        for pr in todo:
+            results.append(unblock_one(clone, repo, pr, env, a))
+            log(results[-1]["summary"])
+    note = sync_workspace(ws)
+    log(note)
+    write_json(snap / "unblock.json", {"ts": now(), "prefer": a.prefer, "results": results, "skipped": skipped, "workspace": note})
+    write_json(snap / "prs-after.json", gh_json(["pr", "list", "--repo", repo, "--state", "open", "--base", "main", "--limit",
+                                                 "200", "--json", "number,title,headRefName,isDraft,mergeable,mergeStateStatus"], env))
+    rec = add_intervention(cfg, out, "fix", f"e2e.py unblock: {len(todo)} open pull request(s), "
+                           f"{sum(1 for r in results if r['conflicts'])} with conflicts",
+                           "; ".join(r["summary"] for r in results) + f"; statistics before: {snap.relative_to(out).as_posix()}")
+    log(f"{rec['id']} recorded in {out / 'decisions.jsonl'}")
+    return 0 if all(r["result"] == "merged" for r in results) else 1
+
+
 # ------------------------------------------------------------------ score
 
 def walk_files(root: Path, suffixes: tuple) -> list[Path]:
@@ -1679,6 +1897,50 @@ def git_in(ws: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
 
 
+def unblock_merge_parts(tmp_path: Path) -> dict:
+    """Selftest: update_branch against a local bare origin, for a clean merge, a branch already current, a conflicting
+    hunk with either preference, and a file the PR changed while main deleted it."""
+    seed, origin, clone = tmp_path / "ub-seed", tmp_path / "ub-origin.git", tmp_path / "ub-clone"
+    ident = ("-c", "user.name=e2e-benchmark", "-c", "user.email=e2e-benchmark@localhost", "-c", "commit.gpgsign=false")
+
+    def commit(branch: str, files: dict, gone: tuple = ()) -> None:
+        git_in(seed, "checkout", "-q", branch)
+        for name, text in files.items():
+            (seed / name).write_text(text, encoding="utf-8")
+        for name in gone:
+            git_in(seed, "rm", "-q", name)
+        git_in(seed, "add", "-A")
+        git_in(seed, *ident, "commit", "-q", "-m", f"{branch} change")
+    _commit_files(seed, "a.txt", "c.txt")
+    for b in ("feat", "feat2", "clean", "del"):
+        git_in(seed, "branch", b)
+    commit("feat", {"a.txt": "pr\n"})
+    commit("feat2", {"a.txt": "pr\n"})
+    commit("clean", {"d.txt": "d\n"})
+    commit("del", {"c.txt": "changed by the PR\n"})
+    commit("main", {"a.txt": "main\n", "b.txt": "b\n"}, gone=("c.txt",))
+    git_in(seed, "branch", "current")
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True, capture_output=True)
+    git_in(clone, "config", "user.name", "e2e-benchmark")
+    git_in(clone, "config", "user.email", "e2e-benchmark@localhost")
+    git_in(clone, "config", "commit.gpgsign", "false")
+    show = lambda ref, name: subprocess.run(["git", "-C", str(origin), "show", f"{ref}:{name}"],  # noqa: E731
+                                            capture_output=True, text=True).stdout
+    pr, main, clean, cur, gone = (update_branch(clone, "feat", "pr"), update_branch(clone, "feat2", "main"),
+                                  update_branch(clone, "clean", "pr"), update_branch(clone, "current", "pr"),
+                                  update_branch(clone, "del", "pr"))
+    head = lambda b: subprocess.run(["git", "-C", str(origin), "rev-parse", b], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    return {"conflict keeps the PR side": pr["conflicts"] == ["a.txt"] and pr["pushed"] and show("feat", "a.txt") == "pr\n"
+            and show("feat", "b.txt") == "b\n" and head("feat") == pr["sha"] and not pr["error"],
+            "conflict keeps the main side": main["conflicts"] == ["a.txt"] and show("feat2", "a.txt") == "main\n",
+            "clean merge": clean["behind"] == 1 and clean["conflicts"] == [] and clean["pushed"]
+            and show("clean", "d.txt") == "d\n" and show("clean", "b.txt") == "b\n",
+            "current branch untouched": cur["behind"] == 0 and not cur["pushed"] and cur["sha"] == head("current"),
+            "modify/delete keeps the PR file": gone["conflicts"] == ["c.txt"] and gone["pushed"]
+            and show("del", "c.txt") == "changed by the PR\n" and not gone["error"]}
+
+
 def hooks_are_verified(cfg: dict, tmp_path: Path) -> bool:
     """Selftest: hooks_changed, record_hooks, hooks_refusal, and run_session refusing a changed hook or guard file."""
     ok = (hooks_changed({"a": "1", "b": "2", "c": "3"}, {"a": "1", "b": "9", "d": "4"}) == "changed: b; missing: c; added: d"
@@ -2086,6 +2348,17 @@ def cmd_selftest(_a) -> int:
             "row": "| Ingerencje człowieka: podpowiedzi / poprawki | 1 / 1 |" in md,
             "list": f"| factory rep 1 | MANUAL-1 | {rounds} |" in md, "escaped pipe": "exit 3 \\| PRs conflict" in md,
             "hint label": "podpowiedź" in md}))
+        prs = [{"number": 9, "isDraft": True}, {"number": 3}, {"number": 5, "isCrossRepository": True}, {"number": 4}]
+        todo, skipped = select_prs(prs, False)
+        with_drafts = select_prs(prs, True)[0]
+        checks.append(named_row("unblock picks pull requests", {
+            "oldest first": [p["number"] for p in todo] == [3, 4],
+            "fork and draft skipped": [(p["number"], p["skipped"][:5]) for p in skipped] == [(5, "pull "), (9, "draft")],
+            "drafts when asked": [p["number"] for p in with_drafts] == [3, 4, 9]}))
+        checks.append(named_row("unblock merges main into a branch", unblock_merge_parts(tmp_path)))
+        checks.append(("unblock statistics are not read as a run",
+                       save_snapshot(cfg, out, []).joinpath("metrics-before.json").exists()
+                       and len(find_metrics([str(out)], tmp_path / "fm")) == 1))
         lost = empty_usage()
         write_json(out / "sessions" / "003.json", {
             "n": 3, "started": "2031-01-01T12:00:00+00:00", "ended": "2031-01-01T13:00:00+00:00", "wall_s": 600.0, "failed": True,
@@ -2350,6 +2623,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="hint: you told the agent something (handoff note, Q-### answer); fix: you changed the repository or PRs yourself")
     sp.add_argument("--reason", required=True, help="why you stepped in, e.g. the exit code and what blocked the run")
     sp.add_argument("--action", required=True, help="what you did, e.g. which PRs you rebased and merged")
+    sp = add("unblock", cmd_unblock)
+    sp.add_argument("--prefer", choices=["pr", "main"], default="pr",
+                    help="side a conflicting hunk takes when main is merged into a pull request (default: pr)")
+    sp.add_argument("--include-drafts", action="store_true", help="also update, mark ready, and merge draft pull requests")
+    sp.add_argument("--wait-min", type=float, default=30, help="minutes to wait for each reviewed pull request to merge")
+    sp.add_argument("--dry-run", action="store_true", help="list what would be updated; change nothing")
     sp = add("score", cmd_score)
     sp.add_argument("--no-hidden", action="store_true", help="skip starting the application and the hidden tests")
     sp.add_argument("--running", action="store_true", help="the application is already running (APP_TEST_CLOCK=1)")

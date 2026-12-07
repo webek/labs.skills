@@ -264,6 +264,34 @@ Gdy przebieg stoi i trzeba mu pomóc, każdy taki krok zapisz, zanim wznowisz pr
 python benchmark/e2e.py note --tool copilot --name v1 --type fix --reason "exit 3: all open PRs conflict with main" --action "rebased and merged PRs #12, #14, #15"
 ```
 
+Gdy przebieg stoi, bo otwarte PR-y mają konflikty z `main`, jedną komendą zrobisz to samo automatycznie (przebieg musi być zatrzymany):
+
+```powershell
+python benchmark/e2e.py unblock --tool copilot --name v1
+```
+
+Komenda:
+
+1. Zapisuje statystyki sprzed zmian w `snapshots/<czas>-unblock/` katalogu przebiegu: metryki, checkpoint, `progress.json`, `decisions.jsonl` i listę PR-ów.
+2. W tymczasowej kopii repozytorium, od najstarszego PR-a, scala `main` do gałęzi PR-a. Jest to merge, nie rebase, więc nie trzeba force-pusha, a squash i tak daje liniowy `main`. Konfliktowe fragmenty biorą stronę PR-a (`--prefer main` bierze stronę `main`).
+3. Pushuje gałąź i włącza auto-merge (squash).
+4. Czeka na scalenie, jeśli PR ma zatwierdzone review. Review z poprzedniego commita przenosi tylko wtedy, gdy scalenie `main` przeszło bez konfliktu. PR z konfliktem albo bez review zostaje z włączonym auto-merge, a agent zrobi review w następnej rundzie.
+5. Przełącza czysty workspace na nowy `main`.
+6. Zapisuje ingerencję `fix` z wynikiem każdego PR-a.
+
+Drafty i PR-y z forków pomija; drafty dołącza `--include-drafts`. Podgląd bez zmian daje `--dry-run`.
+
+Jeśli `unblock` ma się uruchamiać sam, dodaj do `run-unattended.ps1` (punkt 4):
+
+- `-UnblockFirst`: jeden `unblock` przed pierwszym startem, np. po kodzie 3.
+- `-UnblockOnStall`: `unblock` po każdym kodzie 3, przed ponownym startem.
+
+```powershell
+.\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/teamboard-copilot.git -Name v1 -Tool copilot -BudgetNative 3000 -UnblockFirst -UnblockOnStall
+```
+
+Konflikty rozstrzygane mechanicznie mogą zepsuć build. Wtedy checki PR-a nie przejdą, PR nie zostanie scalony, a agent poprawi go w następnych rundach. Każde `unblock` liczy się w raporcie jako poprawka człowieka.
+
 Wpis trafia do `decisions.jsonl` w katalogu przebiegu z kolejnym ID (`MANUAL-1`, `MANUAL-2`, …), numerem ostatniej rundy i bieżącą fazą. `status` pokazuje liczbę ingerencji. Ręcznie nie zmieniaj plików hooków ani guarda, bo `run` zatrzyma się wtedy z kodem 1.
 
 ### Przebieg bez nadzoru (Windows)
@@ -290,7 +318,7 @@ Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki dz
 |---|---|
 | 0 | `score`, potem `pack`; wynik `DONE` |
 | 2 | czeka `-LimitWaitMinutes` (60) minut i startuje ponownie, najwyżej `-MaxLimitWaits` (72) razy z rzędu |
-| 3 | startuje ponownie, najwyżej `-MaxStalls` (2) razy w całym przebiegu |
+| 3 | startuje ponownie, najwyżej `-MaxStalls` (2) razy w całym przebiegu; z `-UnblockOnStall` najpierw `e2e.py unblock` |
 | 4 | od razu startuje ponownie |
 | 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
 
