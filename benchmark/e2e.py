@@ -6,6 +6,8 @@
   e2e.py run --tool T --name N --remote URL [--budget-usd X] [--budget-native Y]
                                                      HUMAN ONLY: build the application from the brief; same command resumes
   e2e.py status --name N                             rounds, phase, tokens, cost, budget left so far
+  e2e.py note --tool T --name N --type hint|fix --reason R --action A
+                                                     HUMAN ONLY: record a manual step in the run (shown in the report)
   e2e.py score --tool T --name N [--no-hidden]       build, tests, code metrics, artifacts, security, hidden tests
   e2e.py pack --tool T --name N                      one zip with every measurement (and the repository as a git bundle)
   e2e.py report DIR_OR_ZIP [DIR_OR_ZIP ...]          comparison report (md + html) from one or more result folders
@@ -1081,6 +1083,11 @@ def collect_metrics(cfg: dict, out: Path) -> dict:
             "questions": {"interview": sum(d["kind"] == "interview" for d in decisions),
                           "decision": sum(d["kind"] == "decision" for d in decisions),
                           "gate": sum(d["kind"] == "gate" for d in decisions)},
+            "interventions": {"hint": sum(d["kind"] == "intervention" and d.get("type") == "hint" for d in decisions),
+                              "fix": sum(d["kind"] == "intervention" and d.get("type") != "hint" for d in decisions),
+                              "items": [{"id": d["id"], "round": d.get("round"), "type": d.get("type", "fix"),
+                                         "phase": d.get("group"), "reason": d.get("question", ""), "action": d.get("answer", "")}
+                                        for d in decisions if d["kind"] == "intervention"]},
             "score": read_json(out / "score" / "score.json")}
 
 
@@ -1149,6 +1156,33 @@ def cmd_status(a) -> int:
               f"tokens {t['tokens_total']:,}, cost ${t['cost_usd']}, native {t['native']}, agent time {t['wall_s'] // 60} min"
               + (f"; {t['no_usage']} session(s) WITHOUT USAGE DATA, sums are a lower bound" if t["no_usage"] else ""))
         print("  " + checkpoint(cfg, path, m, write=False)[0])  # progress.json belongs to the running `run`
+        iv = m["interventions"]
+        if iv["items"]:
+            print(f"  interventions by a person: {iv['hint']} hint(s), {iv['fix']} fix(es)")
+    return 0
+
+
+def add_intervention(cfg: dict, out: Path, kind: str, reason: str, action: str) -> dict:
+    """Append a person's manual step (a hint to the agent or a fix by hand) to decisions.jsonl; returns the record."""
+    path = out / "decisions.jsonl"
+    old = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
+    rec = {"ts": now(), "round": len(list((out / "sessions").glob("*.json"))) if (out / "sessions").exists() else 0,
+           "id": f"MANUAL-{sum(d.get('kind') == 'intervention' for d in old) + 1}", "kind": "intervention", "type": kind,
+           "group": state_of(workspace_of(cfg, out)).get("phase", "intake"), "question": reason, "answer": action}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def cmd_note(a) -> int:
+    if any(os.environ.get(k) for k in SESSION_ENV):
+        raise SystemExit("e2e.py note records what a person did; it is not run from an agent session")
+    cfg = load_config()
+    out = rep_dir(cfg, a.name, a.tool, a.rep)
+    if not (out / "manifest.json").exists():
+        raise SystemExit(f"no run here: {out}")
+    rec = add_intervention(cfg, out, a.type, a.reason.strip(), a.action.strip())
+    log(f"{rec['id']} recorded ({rec['type']}, after round {rec['round']}, phase {rec['group']}) in {out / 'decisions.jsonl'}")
     return 0
 
 
@@ -1392,6 +1426,8 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
         ("Commit fabryki", lambda m: m["manifest"].get("factory_commit", "")[:7]),
         ("Ukończony (G3 zatwierdzone)", lambda m: fmt(m["finished"])),
         ("Ostatnia faza", lambda m: fmt(m["phase"])),
+        ("Ingerencje człowieka: podpowiedzi / poprawki",
+         lambda m: "{hint} / {fix}".format(**m["interventions"]) if "interventions" in m else "–"),
         ("Maszyna", lambda m: f"{m['manifest'].get('machine', {}).get('os', '–')}, {m['manifest'].get('machine', {}).get('cores', '–')} rdzeni"),
         ("Wersja narzędzia", lambda m: m["manifest"].get("machine", {}).get("tool", "–"))])
     md += table("Koszt i zużycie", [
@@ -1461,6 +1497,13 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
         ("Sesje ze śladem materiałów benchmarku", lambda m: fmt(len(sc(m, "contamination") or []) if m.get("score") else None)),
         ("Testy autoryzacji (ukryte, obszar auth)", lambda m: fmt((sc(m, "hidden", "by_category") or {}).get("auth"), "%")),
         ("Pytania wywiadu / decyzje Q / bramki", lambda m: "{interview} / {decision} / {gate}".format(**m["questions"]))])
+    if any((m.get("interventions") or {}).get("items") for m in runs):
+        md += ["## Ingerencje człowieka", "", "| Przebieg | ID | Po rundzie | Faza | Rodzaj | Powód | Co zrobiono |",
+               "|---|---|---:|---|---|---|---|"]
+        md += ["| {} | {} | {} | {} | {} | {} | {} |".format(
+            name, i["id"], fmt(i["round"]), fmt(i["phase"]), "podpowiedź" if i["type"] == "hint" else "poprawka",
+            i["reason"].replace("|", "\\|"), i["action"].replace("|", "\\|"))
+            for name, m in zip(names, runs) for i in (m.get("interventions") or {}).get("items", [])] + [""]
     md += ["## Sesje", ""]
     for name, m in zip(names, runs):
         md += [f"### {name}", "", "| # | Faza | Czas | Tury | Tokeny | USD | Jedn. | Odpowiedzi |", "|---:|---|---:|---:|---:|---:|---:|---|"]
@@ -1479,6 +1522,9 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
            "- 'Sesje bez działających hooków fabryki' to sesje bez zdarzenia `session.start`: narzędzie nie uruchomiło "
            "hooków fabryki, więc guard nie sprawdzał poleceń agenta (w tabeli sesji dopisek „bez hooków”). Taki przebieg "
            "nie mierzy pracy fabryki z jej zabezpieczeniami; '–' oznacza przebieg sprzed tego pomiaru.",
+           "- 'Ingerencje człowieka' to kroki, które osoba zapisała komendą `e2e.py note`: podpowiedź dla agenta "
+           "(np. notatka handoff) albo poprawka zrobiona ręcznie (np. rebase konfliktowych PR-ów). Przebieg z poprawkami nie "
+           "mierzy samego narzędzia; porównuj go z innymi ostrożnie. '–' oznacza przebieg sprzed tego pomiaru.",
            "- Sesja jest przypisana do fazy, w której się zaczęła. Etap 'testing and security' to fazy verification i acceptance; "
            "testy pisane razem z kodem są w 'implementation'.",
            "- Czas sesji zależy głównie od modelu i narzędzia; czasy buildu, testów i startu zależą od maszyny.",
@@ -1898,6 +1944,19 @@ def cmd_selftest(_a) -> int:
         md = build_report(cfg, find_metrics([str(out)], tmp_path))
         checks.append(("report", "factory rep 1" in md and "| implementation |" in md and "<table" in bench.md_to_html(md)
                        and "≥" not in md.split("## Jak czytać")[0] and m["total"]["no_usage"] == 0))
+        checks.append(("a run without notes reports no interventions", m["interventions"] == {"hint": 0, "fix": 0, "items": []}
+                       and "| Ingerencje człowieka: podpowiedzi / poprawki | 0 / 0 |" in md and "## Ingerencje człowieka" not in md
+                       and "| – |" in build_report(cfg, [{k: v for k, v in m.items() if k != "interventions"}])))
+        first = add_intervention(cfg, out, "fix", "exit 3 | PRs conflict", "rebased and merged #4, #5")
+        second = add_intervention(cfg, out, "hint", "stalled", "handoff note")
+        m = collect_metrics(cfg, out)
+        write_json(out / "metrics.json", m)
+        md = build_report(cfg, find_metrics([str(out)], tmp_path))
+        checks.append(("interventions are recorded and reported", first["id"] == "MANUAL-1" and second["id"] == "MANUAL-2"
+                       and first["round"] == 2 and first["kind"] == "intervention"
+                       and m["interventions"]["fix"] == 1 and m["interventions"]["hint"] == 1 and m["questions"]["interview"] == 1
+                       and "| Ingerencje człowieka: podpowiedzi / poprawki | 1 / 1 |" in md
+                       and "| factory rep 1 | MANUAL-1 | 2 |" in md and "exit 3 \\| PRs conflict" in md and "podpowiedź" in md))
         lost = empty_usage()
         write_json(out / "sessions" / "003.json", {
             "n": 3, "started": "2031-01-01T12:00:00+00:00", "ended": "2031-01-01T13:00:00+00:00", "wall_s": 600.0, "failed": True,
@@ -2149,6 +2208,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this; 0 removes the limit")
     sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this; 0 removes the limit")
     sp = add("status", cmd_status, tool=False)
+    sp = add("note", cmd_note)
+    sp.add_argument("--type", required=True, choices=["hint", "fix"],
+                    help="hint: you told the agent something (handoff note, Q-### answer); fix: you changed the repository or PRs yourself")
+    sp.add_argument("--reason", required=True, help="why you stepped in, e.g. the exit code and what blocked the run")
+    sp.add_argument("--action", required=True, help="what you did, e.g. which PRs you rebased and merged")
     sp = add("score", cmd_score)
     sp.add_argument("--no-hidden", action="store_true", help="skip starting the application and the hidden tests")
     sp.add_argument("--running", action="store_true", help="the application is already running (APP_TEST_CLOCK=1)")

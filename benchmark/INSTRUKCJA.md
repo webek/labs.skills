@@ -171,7 +171,7 @@ Kody zakończenia:
 |---|---|---|
 | 0 | skończone (G3 zatwierdzone) | krok 5 |
 | 2 | limit planu narzędzia | po resecie limitu ta sama komenda (bez `--remote`) |
-| 3 | 3 rundy bez postępu | przeczytaj ostatni `benchmark/runs/v1/<narzędzie>/rep-1/sessions/NNN.stdout.txt`, potem ta sama komenda |
+| 3 | 3 rundy bez postępu | przeczytaj ostatni `benchmark/runs/v1/<narzędzie>/rep-1/sessions/NNN.stdout.txt`, potem ta sama komenda; jeśli agent sam nie wyjdzie z blokady (np. wszystkie PR-y mają konflikty z `main`), pomóż mu i zapisz to (niżej „Ingerencja człowieka”) |
 | 4 | limit rund | ta sama komenda |
 | 5 | budżet wyczerpany | ta sama komenda z wyższym `--budget-usd` / `--budget-native` |
 | 6 | nie udało się założyć rulesetów w repozytorium aplikacji | przeczytaj `github-setup.txt` w katalogu przebiegu, napraw uprawnienia, ta sama komenda (ponowi konfigurację przed kolejną sesją) |
@@ -193,6 +193,19 @@ Postęp w drugim terminalu:
 ```powershell
 python benchmark/e2e.py status --name v1
 ```
+
+### Ingerencja człowieka
+
+Gdy przebieg stoi i trzeba mu pomóc, każdy taki krok zapisz, zanim wznowisz przebieg. Raport pokazuje liczbę ingerencji i ich listę, bo przebieg z ręczną pomocą nie mierzy już samego narzędzia.
+
+- `hint`: podpowiedź dla agenta, bez zmian w kodzie, np. notatka `python <workspace>\sdlc\tools\handoff.py note "…"`, którą przeczyta następna sesja.
+- `fix`: zmiana zrobiona ręcznie w repozytorium aplikacji albo w PR-ach, np. rebase gałęzi na `origin/main`, `git push --force-with-lease` i scalenie.
+
+```powershell
+python benchmark/e2e.py note --tool copilot --name v1 --type fix --reason "exit 3: all open PRs conflict with main" --action "rebased and merged PRs #12, #14, #15"
+```
+
+Wpis trafia do `decisions.jsonl` w katalogu przebiegu z kolejnym ID (`MANUAL-1`, `MANUAL-2`, …), numerem ostatniej rundy i bieżącą fazą. `status` pokazuje liczbę ingerencji. Ręcznie nie zmieniaj plików hooków ani guarda, bo `run` zatrzyma się wtedy z kodem 1.
 
 ### Przebieg bez nadzoru (Windows)
 
