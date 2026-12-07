@@ -1,0 +1,369 @@
+# The person's goal: the Factory run must get exactly what the Copilot run got - the same factory template, the same
+# prompts, the same client material - so the same application is built and the comparison is fair. The Copilot run
+# (name v2) started on an older factory commit; its manifest.json records factory_commit, brief_sha, answers_sha, prompt.
+# Today run archives HEAD of the checkout and reads the brief, the answers file, and every text from the working tree.
+# Line numbers below: benchmark/e2e.py at origin/main b89f90e; find by name if they moved.
+
+id: TASK-356
+title: "Benchmark run starts from the template commit of another run"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-356-bench-template-ref
+base: main
+goal: "A run can take its factory template, brief, client answers, and agent texts from a named commit or another run's manifest, while the benchmark scripts stay current."
+
+context:
+  - path: benchmark/e2e.py
+    why: "head_lacks (264) and prepare_workspace (327): archive of HEAD at 344, brief copy at 378"
+    lines: 264-383
+  - path: benchmark/e2e.py
+    why: "cmd_run: creation block and manifest (984-999), prompt and answer_people calls (1033-1035); answer_people is at 623-664 (answers file copy at 636); admin_tool (450) already reads the manifest's factory_commit"
+    lines: 977-1073
+  - path: benchmark/e2e.py
+    why: "build_report: intro (1700) and the Przebieg table (1703-1711); the Jak czytac list is at 1790-1811, _dig at 1814"
+    lines: 1691-1712
+  - path: benchmark/e2e.py
+    why: "selftest style: _commit_files (1846), named_row, UNATTENDED_CASES and unattended_parts, stale_state_parts; rows are appended at 2379-2381 (report) and 2606-2613; parser 2664-2670; module docstring 1-22"
+    lines: 2095-2186
+  - path: benchmark/run-unattended.ps1
+    why: "param block (9-29), usage comment (5), $runArgs (89-91); ASCII only, CRLF line ends"
+    lines: 1-30
+  - path: benchmark/INSTRUKCJA.md
+    why: "machine B command (205-211) and the unattended section; the new section goes before '## 5. Ocena' (334)"
+    lines: 192-334
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "inputs from a commit (constants, sha12, resolve_ref, ref_file, run_inputs, read_like, start_refusal, start_inputs, put_client_answers), prepare_workspace ref and brief, cmd_run, parser, docstring, report rows and differences, cmd_probe, selftest rows"
+  - path: benchmark/run-unattended.ps1
+    action: modify
+    what: "-TemplateRef and -Like passed to run"
+  - path: benchmark/preflight-run.ps1
+    action: modify
+    what: "-TemplateRef and -Like (param block 14-24, .EXAMPLE 12): template commit row, probe row checks the probed template (54-63)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "pointer after the machine B command (211) and the new section before '## 5. Ocena' (texts in contract)"
+  - path: benchmark/README.md
+    action: modify
+    what: "paragraph after line 25, run prompt sentence (92), manifest line in Wyniki (174) (texts in contract)"
+  - path: changes/unreleased/TASK-356-bench-template-ref.md
+    action: create
+    what: "changelog fragment, type Added, made with changelog.py new"
+
+contract: |
+  Every refusal is SystemExit(<text>), exit code 1. Never an argparse error: exit 2 means "usage limit" to
+  run-unattended.ps1, which would wait and retry.
+
+  CLI
+    e2e.py run --tool T --name N --remote URL [--like MANIFEST | --template-ref COMMIT] [--budget-usd X] [--budget-native Y]
+      --template-ref COMMIT  (metavar COMMIT) any commit-ish of the factory checkout
+      --like MANIFEST        (metavar MANIFEST) another run's manifest.json; the commit is its factory_commit
+    e2e.py probe --tool T [--like MANIFEST | --template-ref COMMIT]      same options, same resolution (start_inputs)
+    run-unattended.ps1 -TemplateRef <commit> | -Like <path>
+    preflight-run.ps1  -TemplateRef <commit> | -Like <path>
+
+  What comes from the commit <sha> (map of every text an agent receives in a run)
+    template tree         git archive <sha>                                    prepare_workspace
+    brief                 <sha>:benchmark/app/brief.md                         context/client/<date>-teamboard-brief.md
+    client answers file   <sha>:benchmark/app/client-answers.md                context/client/<date>-client-answers.md
+    <date> of both names  --like: the first 10 characters of the other manifest's created (input_date); else today
+    session prompt        <sha>:benchmark/e2e.json start_prompt                run_session, every round
+    interview reply       <sha>:benchmark/e2e.json answers.interview           questions.py answer
+    Q-### reply           <sha>:benchmark/e2e.json answers.decision            questions.py answer
+    gate decision         <sha>:benchmark/e2e.json answers.gate                state.py gate
+    signature             <sha>:benchmark/e2e.json answers.by                  questions.py submit --by, state.py gate --by
+    admin scripts         unchanged: admin_tool already reads <manifest factory_commit>:sdlc/tools/*
+  From the current checkout, unchanged: tools, limits, budget, prices, phase_groups, score, requirements of
+  e2e.json and all code (the stripping rules of prepare_workspace, the gate note text, PROBE_PROMPT).
+
+  Constants (next to HEAD_NEEDS)
+    REF_BRIEF = "benchmark/app/brief.md"; REF_ANSWERS = "benchmark/app/client-answers.md"; REF_CONFIG = "benchmark/e2e.json"
+    REF_TEXTS = ("start_prompt", "answers.interview", "answers.decision", "answers.gate", "answers.by")
+    LIKE_KEYS = ("brief_sha", "answers_sha", "prompt")
+
+  Functions (after hooks_refusal; only warn_fallbacks logs)
+    sha12(data: bytes) -> str
+      hashlib.sha256(data).hexdigest()[:12]; the existing brief_sha / answers_sha format.
+    resolve_ref(repo: Path, ref: str) -> str
+      git rev-parse --verify --quiet --end-of-options "<ref>^{commit}" in repo -> the full 40-character sha. Failure:
+      "commit <ref> is not in this checkout (<repo>): get it with `git fetch origin` (a commit on no branch: `git fetch origin <ref>`), then run the same command"
+    ref_file(repo: Path, sha: str, path: str) -> bytes | None
+      stdout of git show "<sha>:<path>" as raw bytes (capture_output, no text mode); None when git exits non-zero.
+    head_lacks(repo: Path = FACTORY, ref: str = "HEAD") -> list[str]      changed: "<ref>:<entry>" instead of "HEAD:<entry>"
+    run_inputs(cfg: dict, ref: str | None, repo: Path = FACTORY) -> dict
+      {"template_ref": str | None, "brief": bytes, "answers_file": bytes, "cfg": dict, "fallbacks": list[str]}
+      The current files are always HERE/app/brief.md and HERE/app/client-answers.md (also when repo is a fixture).
+      ref None: template_ref None, both current files, cfg = {**cfg}, fallbacks [].
+      ref given: template_ref = resolve_ref(repo, ref), then in this order:
+        brief = ref_file(.., REF_BRIEF); None -> the current file and fallbacks += [REF_BRIEF]
+        answers_file = ref_file(.., REF_ANSWERS); None -> the current file and fallbacks += [REF_ANSWERS]
+        old = ref_file(.., REF_CONFIG) decoded as UTF-8 JSON; missing, undecodable, or not JSON -> {}
+        for key in REF_TEXTS: text = _dig(old, key.split(".")); when it is not a str: _dig(cfg, key.split("."))
+          and fallbacks += [f"{REF_CONFIG}: {key}"]
+        cfg = {**cfg, "start_prompt": <text>, "answers": {**cfg["answers"], "interview": .., "decision": .., "gate": .., "by": ..}}
+      The cfg argument itself is never changed.
+    read_like(path: str) -> dict
+      json of Path(path).expanduser(), read as utf-8-sig. Unreadable, not an object, factory_commit not a non-empty
+      str, or created not a str that starts with YYYY-MM-DD (re.match(r"\d{4}-\d{2}-\d{2}", ..)):
+      "--like <path>: not a run's manifest.json (unreadable, or no factory_commit or created); copy the file
+      benchmark/runs/<name>/<tool>/rep-<n>/manifest.json of the other run itself, do not paste its text"
+    start_refusal(record: dict, wanted: str | None, like: dict | None) -> str | None      first rule that hits
+      1. wanted and record.get("factory_commit") != wanted (only a resume can hit it; <have 7> is
+         (record.get("factory_commit") or "unknown")[:7]):
+         "refused: this run was created from template commit <have 7>, but --template-ref / --like name <wanted 7>;
+         a run keeps its template. For that commit start a new run (another --name or --rep, a new empty
+         repository), or leave the option out to continue this one"
+      2. like and differing = [k for k in LIKE_KEYS if like.get(k) != record.get(k)] (exact ==, no trimming; a key
+         one side lacks differs): "refused: not an exact copy of the run in --like (<tool> <name> rep <rep>, template
+         commit <7>); these differ:" + one line per key "\n  <key>: theirs <like value !r>, this run <record value !r>"
+         + "\nThat run did not start from the files of its commit, or this checkout filled in what the commit lacks;
+         the two runs would not build from the same inputs"
+      else None.
+    start_inputs(cfg: dict, template_ref: str | None, like_path: str | None, manifest: dict | None, repo: Path = FACTORY) -> dict
+      manifest None = the workspace is created now; a dict = a resume (the run's manifest.json). Checks in this order:
+      a. both options: "give --like or --template-ref, not both: --like takes the commit from the other run's manifest"
+      b. like = read_like(like_path) when given
+      c. named = like["factory_commit"] if like else template_ref; wanted = resolve_ref(repo, named) if named else None
+      d. inputs = run_inputs(cfg, wanted if manifest is None else manifest.get("template_ref"), repo)
+         (a resume reads from the commit in its manifest: the options are checked, never applied)
+      e. inputs["record"] = manifest on a resume; for a new run, with head = resolve_ref(repo, "HEAD"):
+         {"factory_commit": inputs["template_ref"] or head, "template_ref": inputs["template_ref"], "bench_commit": head,
+          "like": str(Path(like_path).expanduser().resolve()) if like_path else None, "fallbacks": inputs["fallbacks"],
+          "brief_sha": sha12(brief), "answers_sha": sha12(answers_file), "prompt": inputs["cfg"]["start_prompt"],
+          "input_date": like["created"][:10] if like else None}
+      f. inputs["input_date"] = inputs["record"].get("input_date")   (a resume keeps the date of its manifest; None = today)
+      g. start_refusal(inputs["record"], wanted, like) -> SystemExit; else return inputs.
+    warn_fallbacks(inputs: dict) -> None      the only one that logs; called by cmd_run and cmd_probe
+      for name in inputs["fallbacks"]:
+        log(f"WARNING: template commit {inputs['template_ref'][:7]} has no {name}: the current one of this checkout is used")
+    put_client_answers(ws: Path, data: bytes | None = None, date: str | None = None) -> None
+      when ws/context/client has no *-client-answers.md: write_bytes(data, or the current file's bytes when None) to
+      f"{date or dt.date.today().isoformat()}-client-answers.md".
+      answer_people(cfg, ws, out, round_no, answers_file: bytes | None = None, input_date: str | None = None) calls
+      it where it copied the file (636).
+    prepare_workspace(cfg, ws, remote, *, factory=FACTORY, out=None, ref: str = "HEAD", brief: bytes | None = None,
+                      date: str | None = None) -> str
+      the brief file is f"{date or dt.date.today().isoformat()}-teamboard-brief.md";
+      head_lacks(factory, ref); for ref "HEAD" the present message stays word for word, otherwise:
+      "commit <ref 7> has no <entries>: it is not a commit of the factory template; name a commit that holds the factory"
+      sha = git rev-parse <ref>; git archive <sha>; the brief file gets write_bytes(brief, or the current file's bytes
+      when None). Everything else as it is; the present selftest calls stay unchanged.
+
+  cmd_run (after the "exists but this run has no manifest.json" check, before the creation block)
+    manifest = read_json(out / "manifest.json", {}) if ws.exists() else None
+    inputs = start_inputs(cfg, a.template_ref, a.like, manifest); cfg = inputs["cfg"]; warn_fallbacks(inputs)
+    creation (the --remote and check_github_remote checks stay first in the block):
+      prepare_workspace(cfg, ws, a.remote, out=out, ref=inputs["template_ref"] or "HEAD", brief=inputs["brief"],
+      date=inputs["input_date"]); manifest.json = the present keys with factory_commit, brief_sha, answers_sha, prompt
+      replaced by **inputs["record"] (adds template_ref, bench_commit, like, fallbacks, input_date); after "workspace ready":
+      log(f"template commit {rec['factory_commit'][:7]}, benchmark tooling commit {rec['bench_commit'][:7]}"
+          + (f", exact copy of {rec['like']}, client files dated {rec['input_date']}" if rec["like"] else ""))
+    loop: answer_people(cfg, ws, out, n, inputs["answers_file"], inputs["input_date"]); run_session keeps
+      cfg["start_prompt"] (now the commit's).
+    Without options nothing changes for the agent: HEAD, the working-tree files, today's date; template_ref and
+    input_date null.
+
+  cmd_probe (the probe checks the tool on the template the run will use)
+    inputs = start_inputs(cfg, a.template_ref, a.like, None); warn_fallbacks(inputs)     (so --like also refuses a
+      start that would not be an exact copy, before any session is paid for)
+    prepare_workspace(cfg, ws, None, out=out, ref=inputs["template_ref"] or "HEAD", brief=inputs["brief"], date=inputs["input_date"])
+    PROBE_PROMPT, plant_probe_codes, probe_factory unchanged. summary.json gains
+      "template_commit": record["factory_commit"] (full sha; HEAD's without options), "bench_commit": record["bench_commit"]
+    and the output gains, before the PROBE OK / PROBE FAILED line: print(f"template commit {template_commit[:7]}")
+    Parser: one helper adds --template-ref and --like to the run and the probe parser (same metavar and help).
+
+  preflight-run.ps1 (ASCII, CRLF)
+    [string]$TemplateRef = '', [string]$Like = ''   (relative -Like is read from -BenchDir); second .EXAMPLE with -Like.
+    Before the probe row, a row 'template commit':
+      named = factory_commit of the JSON file -Like, else -TemplateRef, else HEAD
+      want  = git rev-parse --verify --quiet "<named>^{commit}"
+      both options          FAIL  "give -Like or -TemplateRef, not both"
+      want empty            FAIL  "<named> is not in this checkout (or -Like is not a run's manifest.json): git fetch origin"
+      else                  OK    "<want 7> (the run and the probe take the factory template from it)"
+    Probe row; probeCmd = "python benchmark/e2e.py probe --tool <Tool>" + " --like <Like>" or " --template-ref <TemplateRef>";
+    every "run python benchmark/e2e.py probe --tool $Tool" in the present texts becomes "run <probeCmd>". Order:
+      1. no summary.json                                   FAIL (present text)
+      2. a check not ok                                    FAIL (present text)
+      3. want known and summary.template_commit != want; a summary without template_commit (made before this
+         change) passes only when neither option is given
+                                                           FAIL "ran on template <template_commit 7, or 'unrecorded'>, the run will use <want 7>: run <probeCmd>"
+      4. older than the HEAD commit                        FAIL (present text)
+      5. else                                              OK   "all five checks ok on template <want 7> (<started>)"
+
+  Report (build_report)
+    RUN_SOURCES = (label, reader of a manifest), all "" when absent:
+      "Commit szablonu fabryki"      (mf.get("factory_commit") or "")[:7]
+      "Commit narzędzi benchmarku"   (mf.get("bench_commit") or mf.get("factory_commit") or "")[:7]
+      "Brief (sha)"                  mf.get("brief_sha") or ""
+      "Odpowiedzi klienta (sha)"     mf.get("answers_sha") or ""
+      "Prompt startowy (sha)"        sha12(prompt as UTF-8) when the manifest has a prompt, else ""
+    Table Przebieg: these five rows replace the row "Commit fabryki" (cell: the value, or "–" when "").
+    source_differences(runs: list[dict], names: list[str]) -> list[str]
+      for each RUN_SOURCES entry whose values over runs are not all equal, one line:
+      "- **<label>**: <name 1> `<value or –>`, <name 2> `<value or –>`"
+    No difference: the intro stays as it is. Otherwise its second sentence becomes
+      "Przebiegi nie startowały z tych samych danych wejściowych (sekcja „Różnice danych wejściowych”); różni się też narzędzie (i maszyna, na której działało)."
+      and, between the intro and "## Przebieg": "## Różnice danych wejściowych", "", the lines, "".
+    First item of "Jak czytać":
+      "- 'Commit szablonu fabryki' to commit, z którego przebieg wziął kopię fabryki, brief, odpowiedzi klienta i prompty. 'Commit narzędzi benchmarku' to commit skryptów benchmarku (e2e.py) przy starcie; w przebiegach sprzed tego pomiaru jest nim commit szablonu. Różny commit szablonu, brief, odpowiedzi albo prompt znaczy, że narzędzia nie dostały tego samego: takich wyników nie porównuj wprost. Różny commit narzędzi przy równych pozostałych wierszach jest zwykły, gdy drugi przebieg startuje później: agent dostał to samo."
+
+  run-unattended.ps1
+    [string]$TemplateRef = '',   # first start: factory commit for the template, brief, answers, and prompts
+    [string]$Like = '',          # first start: manifest.json of the run to copy exactly (relative to -BenchDir)
+    after the budget lines: if ($TemplateRef) { $runArgs += @('--template-ref', $TemplateRef) }; same for --like.
+    Usage comment (line 5): add [-Like <manifest.json> | -TemplateRef <commit>].
+
+  Selftest (uses only commits of a fixture repository: CI clones of the factory are shallow)
+    ref_fixture(tmp_path) -> {"repo", "base", "old", "new"} (full shas, read with resolve_ref(repo, "HEAD")):
+      base: _commit_files(repo, "AGENTS.md", "sdlc/tools/x.py", "tasks/_template.yaml", ".claude/skills/s/SKILL.md", "marker-old.txt")
+      old:  write_bytes b"old brief\n", b"old answers\n", and e2e.json {"start_prompt": "old prompt", "answers":
+            {"interview": "old interview", "decision": "old decision", "gate": "old gate", "by": "old-client"}}; _commit_files(repo)
+      new:  b"new brief\n", b"new answers\n", {"start_prompt": "new prompt", "answers": {"interview": "new interview"}};
+            _commit_files(repo, "marker-new.txt")
+      Bytes with LF only, written with write_bytes (a Windows git may convert CRLF on add).
+    refusal_of(fn, *args) -> str: the SystemExit text of fn(*args), "" when it returns.
+    Row "a run takes its template and inputs from a named commit" = template_ref_parts(cfg, tmp_path, fx), i = run_inputs(cfg, old[:7], repo):
+      full sha: i["template_ref"] == old | brief b"old brief\n" | answers_file b"old answers\n" | cfg start_prompt "old prompt"
+      | the four answers texts are the old ones | i["cfg"]["tools"] == cfg["tools"] and limits equal | cfg["start_prompt"] unchanged
+      | fallbacks [] | every answers key of e2e.json is in REF_TEXTS: {k.split(".")[1] for k in REF_TEXTS if "." in k} == {k for k in cfg["answers"] if not k.startswith("$")}
+      | run_inputs(cfg, new, repo): prompt "new prompt", interview "new interview", decision == cfg's, fallbacks ==
+        ["benchmark/e2e.json: answers.decision", "benchmark/e2e.json: answers.gate", "benchmark/e2e.json: answers.by"]
+      | run_inputs(cfg, base, repo): brief and answers_file == the current files, prompt == cfg's, fallbacks ==
+        [REF_BRIEF, REF_ANSWERS] + [f"{REF_CONFIG}: {k}" for k in REF_TEXTS]
+      | run_inputs(cfg, None, repo): template_ref None, brief == the current file, fallbacks [], its cfg == cfg
+      | "git fetch origin" in refusal_of(run_inputs, cfg, "0" * 40, repo) | "is not in this checkout" in refusal_of(resolve_ref, repo, "--all")
+      | sha = prepare_workspace(cfg, tmp_path / "tr" / "workspace", None, factory=repo, out=tmp_path / "tr", ref=old,
+        brief=i["brief"], date="2026-12-05"): sha == old, marker-old.txt there, marker-new.txt and benchmark/ not,
+        resolve_ref(repo, "HEAD") == new != old, git log -1 --format=%s == f"chore: factory template {old[:7]}",
+        context/client holds exactly 2026-12-05-teamboard-brief.md with b"old brief\n"
+      | put_client_answers(ws, b"old answers\n", "2026-12-05") then put_client_answers(ws, b"other\n"): the only
+        *-client-answers.md is 2026-12-05-client-answers.md with b"old answers\n"
+      | in an empty folder with context/client: put_client_answers(folder) writes f"{dt.date.today().isoformat()}-client-answers.md"
+        with the current file's bytes
+      | a repository with only note.txt committed, prepare_workspace(.., ref=<its sha>): "is not a commit of the factory template", no workspace folder left
+    Row "--like copies another run's start and a resume keeps its own template" = like_parts(cfg, tmp_path, fx),
+      like = {"tool": "copilot", "name": "v2", "rep": 1, "created": "2026-12-05T23:59:59+00:00", "factory_commit": old,
+      "brief_sha": sha12(b"old brief\n"), "answers_sha": sha12(b"old answers\n"), "prompt": "old prompt"} in a file f;
+      got = start_inputs(cfg, None, str(f), None, repo):
+      match: got["record"] == {"factory_commit": old, "template_ref": old, "bench_commit": new, "like": str(f.resolve()),
+        "fallbacks": [], "brief_sha": .., "answers_sha": .., "prompt": "old prompt", "input_date": "2026-12-05"}
+        and got["input_date"] == "2026-12-05"
+      | start_inputs(cfg, old[:7], None, None, repo): record like None, template_ref old, input_date None
+      | no options: template_ref None, factory_commit == bench_commit == new, brief_sha == sha12(current brief),
+        prompt == cfg's, input_date None
+      | created missing, and created "yesterday": "manifest.json" in the text
+      | brief_sha "0" * 12: "not an exact copy" and "brief_sha" in the text, "answers_sha" not
+      | prompt "old prompt " (one space more): "prompt: theirs 'old prompt '" in the text
+      | no answers_sha key: "answers_sha: theirs None" | both options: "not both" | missing file: "manifest.json"
+      | the same manifest saved as utf-8-sig starts | factory_commit "0" * 40: "git fetch origin"
+      resume, manifest = got["record"]:
+      | start_inputs(cfg, None, str(f), manifest, repo): record == manifest, prompt "old prompt", answers_file b"old answers\n"
+      | no options: brief b"old brief\n" and input_date "2026-12-05" (the manifest's, not today's) | --template-ref new: text has old[:7], new[:7], "a run keeps its template"
+      | --like with brief_sha "0" * 12: "brief_sha" in the text
+      | manifest {"factory_commit": new}: prompt == cfg's and input_date None | manifest {"factory_commit": old} with --template-ref old: prompt == cfg's (checked, not applied)
+      | manifest {"factory_commit": "0" * 40, "template_ref": "0" * 40}: "git fetch origin"
+    Row "report names the template and tooling commits and lists differing inputs" = report_source_parts(cfg, runs),
+      appended after the "report" check with runs = find_metrics([str(out)], tmp_path) (manifest factory_commit "abcdef1"):
+      "| Commit szablonu fabryki | abcdef1 |" and "| Commit narzędzi benchmarku | abcdef1 |" in the report of runs, "Ten sam brief" in it,
+      no "## Różnice danych wejściowych" | report of runs + [the same run with factory_commit "1234567"]: the section, "`abcdef1`",
+      "`1234567`" in it, "Ten sam brief" not | with a = {"manifest": {"factory_commit": "a" * 40, "brief_sha": "b1", "answers_sha": "c1", "prompt": "p"}}
+      and names ["copilot rep 1", "factory rep 1"]: source_differences([a], names[:1]) == [] | a and a + bench_commit "a" * 40: []
+      | a and a + bench_commit "d" * 40: ["- **Commit narzędzi benchmarku**: copilot rep 1 `aaaaaaa`, factory rep 1 `ddddddd`"]
+      | a and a + factory_commit "e" * 40, prompt "q": labels in order Commit szablonu fabryki, Commit narzędzi benchmarku, Prompt startowy (sha)
+    Wrapper: UNATTENDED_CASES get a fifth element, ["-TemplateRef", "abc1234"] and ["-Like", "like.json"], added to the
+      command; part f"{shell} passes -TemplateRef and -Like": b"--template-ref abc1234" in logs and b"--like like.json" in logs.
+
+  INSTRUKCJA.md, after line 211 (one paragraph):
+    Jeśli przebieg na maszynie A już wystartował, maszyna B musi dostać ten sam commit fabryki, brief i prompty: zob. „Ten sam szablon, brief i prompty co inny przebieg” niżej.
+  INSTRUKCJA.md, new section before "## 5. Ocena" (verbatim; <fence> = three backticks):
+    ### Ten sam szablon, brief i prompty co inny przebieg (`-Like`, `-TemplateRef`)
+
+    Porównanie jest uczciwe tylko wtedy, gdy oba narzędzia dostały to samo: ten sam commit fabryki (szablon), ten sam brief, te same odpowiedzi klienta i te same prompty. Zwykły start bierze szablon z `HEAD` klonu fabryki, więc przebieg uruchomiony później, po `git pull`, dostałby nowszą fabrykę. Opcja `--like` (w `run-unattended.ps1`: `-Like`) bierze to wszystko z commita, z którego startował tamten przebieg; skrypty benchmarku (`run`, `unblock`, `note`, `score`, `pack`) zostają aktualne.
+
+    Przykład: przebieg Copilota nazywa się `v2`, a przebieg Factory ma dostać dokładnie to samo.
+
+    1. Z maszyny z Copilotem weź plik `benchmark\runs\v2\copilot\rep-1\manifest.json` (jest też w paczce `v2-copilot-rep-1.zip` jako `copilot/rep-1/manifest.json`). Skopiuj plik, nie wklejaj jego treści.
+    2. Na maszynie z Factory zapisz go poza katalogami przebiegów, np. jako `benchmark\runs\v2-copilot-manifest.json` (`benchmark\runs\` jest ignorowany przez git).
+    3. W klonie fabryki zrób `git pull`: skrypty benchmarku mają być aktualne, a commit tamtego przebiegu musi być w klonie (gdy nie leży na `main`: `git fetch origin <commit>`). Potem `check` jak zwykle, a sondę i kontrolę uruchom z tą samą opcją, żeby sprawdzały narzędzie na szablonie, z którego ruszy przebieg: `python benchmark/e2e.py probe --tool factory --like benchmark\runs\v2-copilot-manifest.json` i `.\benchmark\preflight-run.ps1 -Org <org> -Repo <nowe-puste-repo> -Tool factory -Like benchmark\runs\v2-copilot-manifest.json`. Kontrola odrzuca sondę zrobioną na innym commicie szablonu.
+    4. Załóż nowe, puste repozytorium aplikacji dla Factory (krok 0) i uruchom:
+
+    <fence>powershell
+    .\benchmark\run-unattended.ps1 -Remote https://<host>/<org>/<nowe-puste-repo>.git -Name v2 -Tool factory -Like benchmark\runs\v2-copilot-manifest.json
+    <fence>
+
+    Bez skryptu: `python benchmark/e2e.py run --tool factory --name v2 --remote <url> --like benchmark/runs/v2-copilot-manifest.json`.
+
+    Co robi `--like`:
+
+    - bierze `factory_commit` z podanego manifestu i z tego commita pobiera kopię fabryki (`git archive`), `benchmark/app/brief.md`, `benchmark/app/client-answers.md` oraz z `benchmark/e2e.json` prompt każdej sesji (`start_prompt`) i teksty odpowiedzi (`answers`: wywiad, decyzje `Q-###`, decyzja bramki, podpis);
+    - zanim cokolwiek utworzy, porównuje `brief_sha`, `answers_sha` i `prompt` z tamtym manifestem. Przy różnicy kończy z kodem 1 i komunikatem `refused: not an exact copy …`, a `run-unattended.ps1` zapisuje `STOPPED (exit 1)`. Różnica znaczy, że tamten przebieg startował z plików zmienionych względem swojego commita i z samego gita nie da się go odtworzyć;
+    - nadaje plikom w `context/client/` (brief i odpowiedzi klienta) datę z pola `created` tamtego manifestu, więc agent widzi te same nazwy plików co w tamtym przebiegu; bez `--like` jest to data dnia;
+    - zapisuje w `manifest.json` nowego przebiegu `factory_commit` i `template_ref` (commit szablonu), `bench_commit` (commit skryptów benchmarku przy starcie), `like` (ścieżka manifestu), `input_date` (data w nazwach plików) i `fallbacks`.
+
+    `--template-ref <commit>` (`-TemplateRef`) bierze to samo z commita podanego ręcznie, bez porównania z manifestem. Nie łącz obu opcji. Gdy commit nie zawiera któregoś pliku albo tekstu, `run` bierze bieżący, wypisuje `WARNING: template commit … has no …` i zapisuje go w `fallbacks`.
+
+    Opcje działają przy pierwszym starcie, gdy powstaje workspace. Przy wznowieniu przebieg zostaje przy swoim szablonie i swoich promptach, także po zmianie `e2e.json`; te same opcje możesz podawać dalej, więc komenda `run-unattended.ps1` się nie zmienia. Gdy opcja wskazuje inny commit niż ten, z którego powstał przebieg, `run` odmawia (kod 1): załóż nowy przebieg (inna `-Name` albo `-Rep`, nowe puste repozytorium).
+
+    Raport pokazuje w tabeli „Przebieg” commit szablonu, commit skryptów benchmarku oraz skróty briefu, odpowiedzi i promptu. Gdy porównywane przebiegi różnią się którymkolwiek, raport zaczyna się od sekcji „Różnice danych wejściowych”. Różny commit skryptów przy tym samym szablonie jest zwykły (drugi przebieg startuje później) i nie zmienia tego, co dostał agent.
+
+    Pole `created` jest w UTC, a nazwy plików tamtego przebiegu mają datę lokalną. Jeśli tamten przebieg startował blisko północy albo odpowiedzi klienta trafiły do niego innego dnia niż brief, porównaj `input_date` z nazwami plików w `context/client/` jego repozytorium aplikacji, zanim uruchomisz przebieg.
+
+    Poprawki hooków i guarda dodane do fabryki po commicie szablonu celowo nie trafiają do takiego przebiegu, tak samo jak nie miał ich tamten przebieg (dla szablonu `4fee042` są to TASK-348, TASK-349 i TASK-350). Dlatego sonda z `--like` może dać inny wynik niż sonda na `HEAD`. Jeśli nie przechodzi, nie poprawiaj szablonu, bo przestałby być tym samym: zdecyduj, czy uruchamiasz przebieg mimo to (`run` nie wymaga sondy), a w raporcie patrz na wiersz „Sesje bez działających hooków fabryki”.
+
+  README.md, new paragraph after line 25:
+    **Ten sam commit dla obu narzędzi.** `run` bierze szablon z `HEAD` klonu fabryki, a brief, odpowiedzi i prompty z plików roboczych. Gdy drugi przebieg startuje później, `run --like <manifest.json pierwszego przebiegu>` (albo `--template-ref <commit>`) bierze kopię fabryki, `app/brief.md`, `app/client-answers.md` oraz `start_prompt` i `answers` z `e2e.json` z commita pierwszego przebiegu, a `--like` odmawia startu, gdy `brief_sha`, `answers_sha` albo `prompt` wyszłyby inne niż w tamtym manifeście. Z bieżącego klonu pochodzą tylko skrypty benchmarku i ustawienia narzędzi (`tools`, `limits`, `budget`, `prices`, `score`). Manifest zapisuje commit szablonu (`factory_commit`, `template_ref`) i commit skryptów (`bench_commit`); raport pokazuje oba i wypisuje, czym różnią się porównywane przebiegi. Z `--like` pliki w `context/client/` dostają też datę startu tamtego przebiegu (`input_date`). `probe` przyjmuje te same opcje i zapisuje commit szablonu w `summary.json`, a `preflight-run.ps1 -Like` / `-TemplateRef` wymaga sondy zrobionej na tym szablonie. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), „Ten sam szablon, brief i prompty co inny przebieg”.
+  README.md line 92: "z promptem z `e2e.json`" -> "z promptem z `e2e.json` (bieżącego albo, w przebiegu z `--like` / `--template-ref`, z commita szablonu)"
+  README.md line 174:
+    manifest.json     narzędzie, model, commit szablonu fabryki i commit skryptów benchmarku, hashe briefu i odpowiedzi, prompt, maszyna i wersje
+
+  Changelog fragment (--text):
+    Benchmark: `e2e.py run --like <manifest.json of another run>` and `--template-ref <commit>` take the factory template, the brief, the client's answers, and every text the agent receives from that commit while the benchmark scripts stay current; `--like` refuses to start when the brief, the answers, or the prompt would differ; the manifest records `template_ref` and `bench_commit`, the report shows both and lists the inputs in which compared runs differ; with `--like` the client files get the other run's start date; `probe` takes the same options and records the template in `summary.json`; `run-unattended.ps1` and `preflight-run.ps1` take `-Like` / `-TemplateRef`.
+
+steps:
+  - "e2e.py: constants and sha12, resolve_ref, ref_file, run_inputs, read_like, start_refusal, start_inputs, warn_fallbacks after hooks_refusal; head_lacks takes ref."
+  - "prepare_workspace takes ref, brief, date; put_client_answers replaces the file copy in answer_people (new answers_file and input_date parameters)."
+  - "cmd_run and cmd_probe: start_inputs, warn_fallbacks, manifest and summary.json keys, log lines; both options on both parsers; run and probe lines of the module docstring."
+  - "Report: RUN_SOURCES rows, source_differences, intro, section, first Jak czytac item."
+  - "Selftest: ref_fixture, refusal_of, template_ref_parts, like_parts, report_source_parts, three named_row rows, the wrapper part."
+  - "run-unattended.ps1: both parameters, usage comment, pass-through. preflight-run.ps1: both parameters, template commit row, probe row. Keep both ASCII with CRLF."
+  - "INSTRUKCJA.md and README.md texts from the contract; python sdlc/tools/changelog.py new TASK-356 bench-template-ref --type Added --text <text>."
+  - "Run the acceptance commands until they pass."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "exit 0; rows ok: 'a run takes its template and inputs from a named commit', '--like copies another run's start and a resume keeps its own template', 'report names the template and tooling commits and lists differing inputs', 'unattended wrapper repeats run by its exit code'; no FAIL line"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: OK
+  - run: python benchmark/e2e.py run --help
+    expect: lists --template-ref COMMIT and --like MANIFEST
+  - run: python benchmark/e2e.py probe --help
+    expect: lists --template-ref COMMIT and --like MANIFEST
+  - run: pwsh -NoProfile -Command "$null = [scriptblock]::Create((Get-Content -Raw benchmark/preflight-run.ps1))"
+    expect: exit 0
+  - run: pwsh -NoProfile -Command "$null = [scriptblock]::Create((Get-Content -Raw benchmark/run-unattended.ps1))"
+    expect: exit 0
+  - check: "benchmark/INSTRUKCJA.md holds the command with -Name v2 -Tool factory -Like benchmark\\runs\\v2-copilot-manifest.json and the manifest path benchmark\\runs\\v2\\copilot\\rep-1\\manifest.json"
+  - check: "cmd_probe writes template_commit and bench_commit to summary.json; preflight-run.ps1 fails the probe row when summary.template_commit is not the commit of -Like / -TemplateRef"
+  - check: "changes/unreleased/TASK-356-bench-template-ref.md exists with type Added"
+
+out_of_scope:
+  - "what the probe checks (PROBE_PROMPT, probe codes, probe_factory): only its template and brief change"
+  - "hook and guard fixes made after the template commit: such a run goes without them on purpose, as the other run did"
+  - "the local date or the arrival day of the other run's client files: input_date is the date part of its created, for both files"
+  - "a run without the options: HEAD and the working-tree files, as today"
+  - "texts that live in the benchmark code (gate note, stripping rules of prepare_workspace): they follow the tooling commit, which the report shows"
+  - "an override for a --like difference, comparing model names, copying the other run's files instead of reading git"
+  - "score, pack, unblock, note, status"
+
+limits:
+  max_changed_lines: 400
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 60
+
+review: quick
+notes: "Simplest design: git archive and git show of one resolved sha; no worktree, no checkout of the old commit, no copy of the inputs in the results folder (a resume reads the commit named in the manifest again). cmd_run only swaps cfg for inputs cfg, so run_session and answer_people keep their code. On a resume the options are checked against the run's factory_commit instead of ignored: run-unattended.ps1 repeats the same arguments on every restart (must pass), and a workspace that already exists on another template must not continue as a 'copy' (must stop). No argparse mutually exclusive group (exit 2 is the wrapper's usage-limit code). Reuse _dig, read_json, write_json, _commit_files, named_row, log. No classes; every new function under 25 lines, selftest part functions under 45; rules live in start_refusal (commit and exact copy) and run_inputs (what comes from the commit, fallbacks) and nowhere else. Verified on b89f90e: the blob of benchmark/app/brief.md hashes to the same 12 characters as the working-tree file (.gitattributes eol=lf), so hash raw bytes only."
