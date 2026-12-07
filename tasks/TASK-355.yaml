@@ -23,7 +23,15 @@
 # are the whole patch against main again (same patch file name, the v6 file must not be applied) and differ from
 # v6 in four places (V1b, V4, V5, V9); the branch and PR #71 stay, and the test and docs edits are the changes to
 # what the branch holds from v6. The coordinator's merge rule for this PR is no regression against main, so v7 also
-# keeps main's refusal of ln with -s in a cluster of more than four letters, which v5 and v6 allowed.
+# keeps main's refusal of ln with -s in a cluster of more than four letters, which v5 and v6 allowed. PR #71 head
+# 4e9adae holds the v7 tests and docs; its owner patch (blob f0f8727) was never applied.
+# v8 (2026-12-07): the deep review of v7 (PR #71, comment 7492868575) closed the v6 findings and found one blocker,
+# a regression against main in a line that came with v5: when a cluster ends in t (cp -rt <folder>) and the copy has
+# one word, main's destination `.` was lost, and PowerShell's -Passt (-PassThru) and -Pspat (-PSPath) read as such
+# a cluster: cp evil/.claude -Recurse -Passt passed. This v8 contract replaces v7 in place: the guard edits are
+# the whole patch against main again (same patch file name, the v7 file must not be applied) and differ from v7 in
+# one line (V6c); the branch and PR #71 stay, and the test and docs edits are the changes to what the branch holds
+# from v7.
 
 id: TASK-355
 title: Close the brace list, rsync, and long option cluster gaps of the harness settings guard
@@ -40,26 +48,26 @@ context:
     why: "READ ONLY in every checkout (edits go to copy b only). The branch holds main's file (blob efd5e06). Anchors: destination_flag (67-72), GNU_COPIES (130), HUMAN_BUDGET (137-138), write_operands (226-243), gnu_flag (246-249), copy_config (259-271), check_writes (274-302), lex (368-391), raw_segments (398-423), check_command (777-808)"
     lines: 60-140
   - path: sdlc/tools/tests/test_tools.py
-    why: "On the branch (8bf8efd, blob c14ac86) GuardTests (312) holds the three v6 tests at 854-950, directly before test_long_write_commands_are_decided_in_time (952); edits T7a-T7e change lines 879, 889, 921, 932, and 949-950; helper guard() (313-315) runs the hook process, self.root is the fixture root with copies of sdlc/ and .claude/ (no .github)"
-    lines: 850-952
+    why: "On the branch (4e9adae, blob c9d131d) GuardTests (312) holds the three v7 tests at 854-960, directly before test_long_write_commands_are_decided_in_time (962); edits T8a-T8b change lines 881-883 and add a line after 896; helper guard() (313-315) runs the hook process, self.root is the fixture root with copies of sdlc/ and .claude/ (no .github)"
+    lines: 850-962
   - path: sdlc/REFERENCE.md
-    why: "guard rules table (Polish); on the branch the row `| Konfiguracja harnessów i guard | ...` (249, one line of about 8300 characters) holds the edits of v5 and v6 and gets edits R8-R10; read it with grep -n, never print it whole"
+    why: "guard rules table (Polish); on the branch the row `| Konfiguracja harnessów i guard | ...` (249, one line of about 8900 characters) holds the edits of v5 to v7 and gets edit R11; read it with grep -n, never print it whole"
     lines: 249
 
 change:
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edits T7a-T7e: five small changes inside the three tests the branch holds from v6"
+    what: "edits T8a-T8b: two small changes inside the first of the three tests the branch holds from v7"
   - path: sdlc/REFERENCE.md
     action: modify
-    what: "edits R8-R10 inside the row `Konfiguracja harnessów i guard` (Polish)"
+    what: "edit R11 inside the row `Konfiguracja harnessów i guard` (Polish)"
   - path: changes/unreleased/TASK-355-guard-brace-rsync.md
     action: create
     what: "edit F. The file is new against main and exists on the branch since v5: replace its bullet by the bullet of the contract with the Edit tool (front matter stays); do not create it again"
 
 contract: |
-  Facts (verified by the planner on 2026-12-07 against origin/main b89f90e, guard blob efd5e06, and the branch head
-  8bf8efd; do not derive them again)
+  Facts (verified by the planner on 2026-12-07 against origin/main 92caee0, guard blob efd5e06 as at b89f90e, and
+  the branch head 4e9adae; do not derive them again)
   - The four findings of the review of v4, all exit 0 on main: (1) `rsync -t evil/ .claude/`, `rsync -a -t evil/
     .claude/`, `rsync -t evil/settings.local.json .claude/`: destination_flag() reads -t as GNU's target-folder
     flag, so `evil/` counts as the destination and `.claude/` as a source; (2) `rm {x,.claude/settings.json}`, `rm
@@ -95,6 +103,18 @@ contract: |
     PowerShell 5.1 and PowerShell 7 overwrite the folder). main has the same gap at four letters: `cp evil/.claude
     . -Recurse -PasT` passes main. (11, minor) shell_line() of v6 runs once per heredoc, so a line that opens N
     heredocs is read N times: 300 heredocs and 500 list words take v6 2.0 s and main 0.85 s (reviewer).
+  - The finding of the review of v7 (PR #71, comment 7492868575): (12, blocker, a regression against main) in
+    check_writes() `first` is true for rsync and for a GNU copy with a cluster that ends in t (`cp -rt <folder>
+    a`), and the line after it, `targets = named or (words if first else words[1:]) or ["."]`, then takes all
+    words as destinations. With one word that word is the only destination and main's `.` is lost, and with it the
+    check of what the copy lands in the current folder. cluster() reads `-Passt` (-PassThru) and `-Pspat`
+    (-PSPath) as such a cluster, so `cp evil/.claude -Recurse -Passt` and `cp -Pspat evil/.claude -Recurse` are
+    refused on main and pass on v5, v6, and v7; Windows PowerShell 5.1 and PowerShell 7 copy evil/.claude to
+    ./.claude there (reviewer, with a stand-in folder). The same line lets `rsync evil/.claude` and `cp -afrvt
+    evil/.claude` pass, which main refuses (harmless: rsync with one word lists files, GNU cp stops with "missing
+    file operand"). main has the gap at up to four letters: `cp evil/.claude -Cont -Recurse` (-Container), `cp -Lit
+    evil/.claude -Recurse`, and `cp -Pat evil/.claude -Recurse` pass main, because it reads a word of two to four
+    letters that ends in t as `cp -rt`.
   - PowerShell reads none of this as bash does: there a backslash is an ordinary character and a quote after it
     opens a quoted stretch (measured with Windows PowerShell 5.1 and PowerShell 7: `Test-Path d\'s.json'` finds
     d\s.json). `Remove-Item .claude\'settings.json'` is refused on main and must stay refused. So the guard cannot
@@ -123,11 +143,12 @@ contract: |
     the tokenizer cuts a word at white space inside `$(...)` or after a backslash. A sequence's step is not
     applied (more words, never fewer).
   - Prototype of this contract (planner, Windows 11, Python 3.14, Git Bash 5.3.15, WSL bash 5.2.21): patched blob
-    f0f8727d74df75fa84c4d96c9dae388b8ac38d5a, 271 insertions and 29 deletions in guard_command.py only (against the
-    v6 patch 32 insertions and 21 deletions: BASH_QUOTE and its comment, bash_quotes(), the docstring of cluster(),
-    gnu_flag(), copy_config(), and the decorator and docstring of shell_line()); whole test_tools.py 147 passed
-    (144 on main plus the three tests of this task) in 861 s under the load of 17 parallel jobs (about 270 s on
-    a quiet machine); all three tests fail on main's guard (the
+    0b464856ca915fd2336090efb53f93f16c2144d9, 272 insertions and 30 deletions in guard_command.py only (against the
+    v7 patch 1 insertion and 1 deletion, the targets line of check_writes(); against the v6 patch 33 insertions
+    and 22 deletions); whole test_tools.py 147 passed (144 on main plus the three tests of this task) in 1170
+    s under the load of 20 parallel jobs (about 270 s on a quiet machine, measured for the v7 patch); on the v7
+    patch (blob f0f8727) the first test fails at `cp evil/.claude -Recurse -Passt` and the other two pass; all
+    three tests fail on main's guard (the
     first at `rsync -t evil/ .claude/`: None != HUMAN_CONFIG, the second errors: no attribute braces, the third at
     `echo \' ; rm -rf .claude ; echo \'`) and on the v5 patch (the first at `rm q{/../{}},}.claude/settings.json`,
     the second at `{0..10}`, the third at the same command as on main); on the v6 patch the first fails at `cp
@@ -145,31 +166,30 @@ contract: |
     into the same words as bash 5.3 and 5.2 make; before the `'$'` spelling of finding 9, 2994 of them lost a `$`.
     The brace code is the one of v6, unchanged: all 335922 words of up to 7 pieces of `{ } , q /../ X` are equal
     word for word in bash 5.3 and in bash 5.2 (old=True), and braces() has 0 words with a bash word missing.
-  - Differential run of this contract against main's guard, the v5 patch, and the v6 patch:
-    5194116 decisions, each command without and with a cwd: 5106816 of 39 verbs x 20 flags (ten new: `-PassTHru`,
-    `-PassT`, `-PasT`, `-PspaTH`, `-bfvsn`, `-sfnvb`, `-r -T`, `--no-target-directory`, `-fvnT`, `-Force
-    -PassThru`) x 31 paths x 24 spellings of the path (those of v6 and `$$'\'<path>`) x 2 second words x 2 word
-    orders (a third, with the flags last, for the PowerShell flags), and 87300 of 2425 commands inside 18 frames
-    (the 13 of v6 and five with `$$`). This contract allows 0 decisions that main refused and 0 that the v5 patch
-    refused. The decisions that v5 and v6 allowed and main refused are refused again: the 48 of `cp -afrTv <harness
-    folder> <other place>` and those of `ln` with `-s` in a cluster of five letters (`ln -bfvsn
-    .claude/settings.json hl`, `ln -sfnvb ...`; 346 in this grid). A second run for the clusters alone, 621840
-    decisions of cp, mv, install, and ln with random clusters of one to seven of their option letters, ending in a
-    letter that takes a value (S, t, g, m, o) or not, before and after a harness path: 0 that main refuses and this
-    contract allows. It allows 12704 that the v6 patch refused, all with the spelling `$$'\'<path>`: v6 read the
-    start of `$'...'` there; bash's word is `<PID>\<path>`, and this contract decides it as main and the v5 patch do
-    (`cp evil.json $$'\'.claude` like `cp evil.json x/.claude`, allowed; `rm $$'\'.claude/settings.json` is refused
-    by all four). It refuses 8826 that the v6 patch allowed: 6420 copies with -T in any spelling of a folder named
-    like a harness folder (`cp`, `cp -r`, `env A=1 cp` 4212, `ln` and `ln -s` 1452, `install` 756; 2916 of them
-    with `-PassTHru`, `-PassT`, `-PasT`, or `-PspaTH`, 3504 with a GNU spelling), each refused by main without -T
-    (`cp -rT .claude evil.json` like `cp -r .claude evil.json`), 418 of `ln -bfvsn` and `ln -sfnvb` with a harness
-    file as the source, and 1988 in the frame `echo \' $$'\' ; <command> ; echo \'`; in the other 17 frames every
-    decision is the one of the v6 patch. Against main it refuses 1402733 decisions more.
-  - Ordinary commands: the 198 bash and PowerShell commands of the v6 corpus (braces, escaped quotes, `$'...'`, heredocs,
-    sequences) and 28 more (-T in every spelling on ordinary folders, PowerShell's -PassThru, -PassT, and -PSPath, `$$`,
-    a `$` before an escaped quote, lines that open several heredocs) are decided the same by main's guard, the v5
-    patch, the v6 patch, and this contract (904 decisions as the Bash and as the PowerShell tool, with and without a
-    cwd), none refused.
+  - Differential run of this contract against main's guard and the v7 patch (one and two words):
+    9894708 decisions, each command without and with a cwd: 9807408 of 39 verbs x 26 flags (those of the v7 run and
+    `-Recurse -Passt`, `-Pspat -Recurse`, `-Cont -Recurse`, `-Lit`, `-Pat`, `-afrvt`) x 31 paths x 24 spellings of
+    the path, with two words (a second word in 2 orders, a third order with the flags last for the PowerShell
+    flags) and, new, with one word (flags first and flags last; 2959632 decisions), and 87300 of 2425 commands
+    inside 18 frames. This contract allows 0 decisions that main refused and 0 that the v7 patch refused. The v7
+    patch allowed 3168 that main refused, all with one word (rsync 2752, cp 336, ln 32, install, mv, and git mv 16
+    each); this contract refuses them all. It refuses 4704 that the v7 patch allowed, every one with one word, and
+    with two words every decision is the one of the v7 patch. Against main it refuses 2680714 decisions more. Two
+    more runs against main with one and two words: 546150 decisions of cp, mv, install, ln, and rsync with random
+    clusters of one to seven of their option letters, ending in a letter that takes a value (S, t, g, m, o) or
+    not, and 860904 decisions of cp, mv, and rsync with every prefix of 17 parameters of Copy-Item (-Path,
+    -LiteralPath, -Destination, -Container, -Force, -Filter, -Include, -Exclude, -Recurse, -PassThru, -Credential,
+    -WhatIf, -Confirm, -FromSession, -ToSession, -PSPath, -ErrorAction) in every letter case up to eight letters
+    and 64 random cases for each longer prefix: 0 that main refuses and this contract allows in both (the v7 patch
+    allowed 40530 and 61118 of them). The comparison with the v5 and v6 patches was made for v7 (5194116
+    decisions): v7 allowed 0 that v5 refused and 12704 that v6 refused, all with the spelling `$$'\'<path>`, which
+    v6 misread; with two words this contract decides as v7.
+  - Ordinary commands: the 226 bash and PowerShell commands of the v7 corpus (braces, escaped quotes, `$'...'`, heredocs, sequences,
+    -T in every spelling on ordinary folders, PowerShell's -PassThru, -PassT, and -PSPath, `$$`) and 24 more with
+    one word or a cluster that ends in t (`rsync -av src/`, `rsync dist/`, `cp -rt backup notes.md`, `cp -t dist
+    a.txt b.txt`, `cp notes.md -PassThru`, `cp src -Recurse -Container`, `cp docs/a.md -Cont -Recurse`, `mv
+    draft.md -Force`) are decided the same by main's guard, the v7 patch, and this contract (1000 decisions as the
+    Bash and as the PowerShell tool, with and without a cwd), none refused.
   - Timing through `sh sdlc/tools/hook.sh guard` (3 runs each):
     an ordinary command 0.4 to 0.7 s (`git status`, `mkdir -p project/{src/{components,pages},public,tests}`, `cp -rT
     src dist`, a line of three heredocs for python); each refusal of the findings 0.4 to 0.8 s, with exit 2 and
@@ -190,6 +210,11 @@ contract: |
     times at the edge of it. In process, a line that opens 300 heredocs after 500 list words (finding 11): 0.02 s,
     where the v6 patch takes 2.4 to 2.8 s and main 0.9 to 1.0 s; with 600 heredocs 0.03 s (v6 5.8 to 6.6 s, main
     2.8 to 2.9 s).
+    Measured on the v7 patch (blob f0f8727), from which this contract differs in one line of check_writes().
+    Through the launcher of this contract: `cp evil/.claude -Recurse -Passt`, `cp -Pspat evil/.claude -Recurse`,
+    `rsync evil/.claude`, and `cp -afrvt evil/.claude` exit 2, as on main (0 on the v7 patch); `cp evil/.claude
+    -Cont -Recurse`, `cp -Lit evil/.claude -Recurse`, and `cp -rt evil/.claude` exit 2 (0 on main and on v7);
+    `rsync -av src/` and `cp -rt backup notes.md` exit 0.
   - What TASK-348 guarantees stays: every word is looked up once, PAIR_LIMIT, the 5 s watchdog with its 6 s
     backstop, lex() and the git rm cut in linear time. lex(), TOKEN, and unquote() are not changed, so the test
     that lex() equals TOKEN.findall() keeps its meaning. BASH_QUOTE and BRACE_PIECE are alternations in which every
@@ -210,6 +235,12 @@ contract: |
     up to four letters only, exactly as main reads it, so `ln -bfvsn .claude/settings.json hl` stays refused as on
     main and `ln -sfn .claude/settings.json hl` stays allowed. The rule of both: a cluster of more than four
     letters only adds refusals, so this guard allows no command that main refuses.
+  - What a cluster that ends in t adds: check_writes(). `first` (rsync, or a GNU copy with a cluster that ends in
+    t) adds the first word to the destinations and takes nothing away: the words after the first, or `.` when
+    there is none, stay destinations exactly as on main (`targets = named or (words[:1] if first else []) +
+    (words[1:] or ["."])`). With two or more words the destinations are the ones of v7. So a PowerShell parameter
+    that looks like such a cluster (-Passt, -Pspat, -Cont, -Lit, -Pat) cannot hide a copy of one word into the
+    current folder (finding 12), and main's destinations are a subset of this guard's in every case.
   - Which letters are a cluster of short options: cluster(exe, arg) with GNU_SHORT; GNU_COPIES is its key set.
     gnu_flag(exe, args, letter, name, long) and the `first` line of check_writes() (cp -rt <folder>) ask it; no other
     place matches cluster text. Decision table of cluster(): every letter after the dash is in GNU_SHORT[exe],
@@ -252,8 +283,9 @@ contract: |
   once in main's file (blob efd5e06). Code is shown with 6 extra spaces; a line that starts a block at 6 spaces
   starts at column 0 in the file. No new line is longer than 120 characters. Against v6 four edits differ: V1b (the
   BASH_QUOTE line and the comment above it), V4 (the docstring of cluster), V5 (three changes instead of two), and
-  V9 (the decorator and the docstring of shell_line). The code blocks below are complete: apply all of V1-V9 to a
-  fresh copy of main's file, not to a copy that holds v6.
+  V9 (the decorator and the docstring of shell_line). Against v7 one edit differs: V6c (the targets line of
+  check_writes, one line). The code blocks below are complete: apply all of V1-V9 to a fresh copy of main's file,
+  not to a copy that holds v6 or v7.
 
   Edit V1 - constants, two changes:
     a) the line `GNU_COPIES = {"cp", "mv", "install", "ln"}  # take -t <folder> (also as -rt <folder>) and -T` (130)
@@ -348,8 +380,10 @@ contract: |
        it, which stays:
             words, named = write_operands(args, exe)
             if any(ANSWER_PATH.search(a) for a in words + named):
-    c) the line that starts `first = exe in GNU_COPIES and any(re.fullmatch(r"-[A-Za-z]{1,3}t", a)` (288) becomes:
+    c) the line that starts `first = exe in GNU_COPIES and any(re.fullmatch(r"-[A-Za-z]{1,3}t", a)` (288) and the
+       line after it, `targets = named or (words if first else words[1:]) or ["."]` (289), become these two:
                 first = exe == "rsync" or exe in GNU_COPIES and any(cluster(exe, a).endswith("t") for a in args)  # cp -rt x a
+                targets = named or (words[:1] if first else []) + (words[1:] or ["."])  # a -t only adds the first word
 
   Edit V7 - eight new functions directly after lex() (368-391), that is after its last line `return found +
   [command[start:]] if pos > start else found` and the two blank lines that follow it, before `def tokens(`; two
@@ -594,36 +628,21 @@ contract: |
             interpreter as code."""
             for n, (sep, raw) in enumerate(segs):
 
-  Edits T7a-T7e - sdlc/tools/tests/test_tools.py on the branch, with the Edit tool: five small changes inside the
-  three tests that the branch holds from v6 (854-950). Everything else stays. Each old text occurs once in the file. Code is shown with 6 extra spaces (in the file: statements 8
-  or 12 spaces, list lines 20 or 27). No new import.
-    a) first test: directly before the line `self.assertEqual(guard_command.check_command("cp -r
-       {evil,.github/copilot}", root), human)  # a missing folder` (879) insert these six lines:
-                for cmd in ["cp evil/.claude . -Recurse -PassTHru", "cp evil/.claude . -Recurse -PasT",
-                            "cp -Recurse -PspaTH evil/.claude .", "cp -rT .claude backup/", "cp -afrTv .claude backup/",
-                            "ln -bfvsn .claude/settings.json hl"]:
+  Edits T8a-T8b - sdlc/tools/tests/test_tools.py on the branch, with the Edit tool: two small changes inside the
+  first of the three tests that the branch holds from v7 (854-960). Everything else stays. Each old text occurs
+  once in the file. Code is shown with 6 extra spaces (in the file: list lines 20 spaces, comment lines 12). No new
+  import.
+    a) first test, the second list of refused commands: its last line `"ln -bfvsn .claude/settings.json hl"]:` and
+       the two comment lines after it (881-883) become these five lines (four more commands and a longer comment;
+       the assertEqual line after them stays):
+                            "ln -bfvsn .claude/settings.json hl", "cp evil/.claude -Recurse -Passt",
+                            "cp -Pspat evil/.claude -Recurse", "cp evil/.claude -Cont -Recurse", "rsync evil/.claude"]:
                     # a long cluster only adds refusals: PowerShell's cp reads -PassT, -PasT, and -PSPath where GNU reads -T
-                    # (both readings count), and ln's -s counts in a cluster of up to four letters only, as before
-                    self.assertEqual(guard_command.check_command(cmd), human, cmd)
-    b) first test, the list of allowed commands: the line `"cp -afrTv src dist", "cp -afrlv src dist", "cp -afrTv
-       .claude backup/",` (889) becomes these two lines (its third command is refused now and stands in the list of a; the
-       second line is new):
-                            "cp -afrTv src dist", "cp -afrlv src dist", "cp -rT newagents .claude/agents",
-                            "ln -sfnv .claude/settings.json hl", "ln -s -bfvn .claude/settings.json hl",
-    c) second test, its last line `self.assertLess(time.perf_counter() - start, 3.0, cmd[:20])` (921; the two
-       lines like it further down end with cmd[:30] and cmd[:40] and stay) becomes:
-                    self.assertLess(time.perf_counter() - start, 5.0, cmd[:20])  # the watchdog's limit
-    d) third test, the first list: the line that holds only the command with `$'a\'b'` and `$'c\'d'` (932) gets a
-       second command:
-                            r"echo $'a\'b' ; rm -rf .claude ; echo $'c\'d'", r"echo \' $$'\' ; rm -rf .claude ; echo \'",
-    e) third test: its last two lines, the row `(r"C:\dir\x", r"C:\dir\x")]:` and the assertEqual line after it
-       (949-950), become these five: two more rows, and three new lines at the end of the test (the blank line
-       after the test stays):
-                                   (r"C:\dir\x", r"C:\dir\x"), (r"$$'a\' b", r"$$'a\' b"), (r"q$\'x", "q'$'\"'\"x")]:
-                    self.assertEqual(guard_command.bash_quotes(text), bash, text)
-                guard_command.shell_line.cache_clear()
-                self.assertIsNone(check("python3 x.py <<A <<B <<C\n1\nA\n2\nB\n3\nC"))
-                self.assertEqual(guard_command.shell_line.cache_info().misses, 1)  # the line of three heredocs is read once
+                    # (both readings count), ln's -s counts in a cluster of up to four letters only, as before, and a copy of
+                    # one word lands in the current folder also when a cluster ends in t (-Passt, -Pspat, -Cont) or with rsync
+    b) first test, the list of allowed commands: directly after the line `"ln -sfnv .claude/settings.json hl", "ln
+       -s -bfvn .claude/settings.json hl",` (896) insert this line:
+                            "rsync -av src/", "cp -rt backup notes.md", "cp notes.md -PassThru",
 
   What the cases prove (input -> expected), for the three tests as they stand after these edits. First test: each
   of the 38 commands of its first list -> HUMAN_CONFIG without a cwd:
@@ -639,15 +658,19 @@ contract: |
   and pass on v6, the second passes on main too), and `cp -rT .claude backup/` and `cp -afrTv .claude backup/` ->
   HUMAN_CONFIG (the price of reading -T both ways: without -T the copy is backup/.claude, refused like `cp -r
   .claude backup/`), and `ln -bfvsn .claude/settings.json hl` -> HUMAN_CONFIG (refused on main, allowed by v5 and
-  v6: -s counts in a cluster of up to four letters only). `cp -r {evil,.github/copilot}` with the fixture root -> HUMAN_CONFIG (missing_folder needs a
+  v6: -s counts in a cluster of up to four letters only). New in v8, finding 12: `cp evil/.claude -Recurse
+  -Passt`, `cp -Pspat evil/.claude -Recurse`, and `rsync evil/.claude` -> HUMAN_CONFIG (a copy of one word lands
+  ./.claude; refused on main, allowed by v5, v6, and v7), and `cp evil/.claude -Cont -Recurse` -> HUMAN_CONFIG
+  (allowed on main too, which reads -Cont as `cp -rt`). `cp -r {evil,.github/copilot}` with the fixture root -> HUMAN_CONFIG (missing_folder needs a
   cwd). A list
   hides nothing from the other rules either: `{git,push,--force,origin,main}`, `terraform {apply,-auto-approve}`,
-  `{kubectl,delete} pod x` -> refused. The hook process refuses two of the commands with exit 2. 23 ordinary
+  `{kubectl,delete} pod x` -> refused. The hook process refuses two of the commands with exit 2. 26 ordinary
   commands with the fixture root -> None: rsync with -t, --delete, --exclude, and a log file elsewhere; lists that
   name no harness file; `cp .claude/settings.json{,.bak}` (a backup of the settings); `{}` of find; a quoted list;
   awk; long clusters on other folders; `cp -rT newagents .claude/agents` (both readings of -T land in a folder
   that agents may write); `ln -sfnv .claude/settings.json hl` and `ln -s -bfvn .claude/settings.json hl` (symbolic
-  links: -s in a cluster of four letters and on its own, allowed as on main); PowerShell's -PassThru and -LiteralPath; a script block; `ls q{/../{a,b}} x{0..10}`. Second test: braces() for
+  links: -s in a cluster of four letters and on its own, allowed as on main); new in v8, one word or a cluster that
+  ends in t on ordinary folders (`rsync -av src/`, `cp -rt backup notes.md`, `cp notes.md -PassThru`); PowerShell's -PassThru and -LiteralPath; a script block; `ls q{/../{a,b}} x{0..10}`. Second test: braces() for
   23 words as bash 5.3 expands them (the list, nesting, a list after a list, sequences down, zero-padded, with a
   step, from 0, with a plus sign, an empty item, `{a}` kept, the `}` rule, `{}` at the start, quoted and escaped
   text, `${x}`, two lists that nothing closes: their items first, then the word as bash leaves it, and the four
@@ -676,40 +699,35 @@ contract: |
   `shell_line.cache_info().misses` is 1 (the line was read once; on v6 shell_line has no cache and the line fails
   with AttributeError).
 
-  Edits R8-R10 - sdlc/REFERENCE.md on the branch, inside the row `| Konfiguracja harnessów i guard | ... |` (249),
-  which holds the edits of v5 and v6. Three replacements with the Edit tool; each old text occurs once in the
-  file; change nothing else in the row.
-    R8 old: z klastrem krótkich opcji dowolnej długości (`cp -afrTv`, `cp -afrlv`),
-    R8 new: z klastrem krótkich opcji dowolnej długości (`cp -afrTv`, `cp -afrlv`; z `-T` kopia liczy się na dwa sposoby, jako sam cel i pod nazwą źródła w celu, bo dla `cp` PowerShella `-PassT`, `-PasT` i `-PspaTH` to `-PassThru` i `-PSPath`: `cp evil/.claude . -Recurse -PassT`; `-s` polecenia `ln` liczy się jak dotąd tylko w klastrze do czterech liter, więc `ln -bfvsn .claude/settings.json hl` pozostaje odmową),
-    R9 old: a w `$'...'` znak `\'` go nie zamyka;
-    R9 new: a w `$'...'` znak `\'` go nie zamyka (`$$` to PID powłoki, więc apostrof po nim otwiera zwykły cudzysłów, a `$` tuż przed `\'` jest zwykłym znakiem);
-    R10 old: (`rsync -a .claude/ backup/`; użyj `cp -r`),
-    R10 new: (`rsync -a .claude/ backup/`; użyj `cp -r`), kopia folderu harnessu w inne miejsce z `-T` (`cp -rT .claude backup/`: odmowa jak dla `cp -r .claude backup/`; użyj `cp -r .claude/. backup/`),
+  Edit R11 - sdlc/REFERENCE.md on the branch, inside the row `| Konfiguracja harnessów i guard | ... |` (249),
+  which holds the edits of v5 to v7. One replacement with the Edit tool; the old text occurs once in the file;
+  change nothing else in the row.
+    R11 old: więc `ln -bfvsn .claude/settings.json hl` pozostaje odmową),
+    R11 new: więc `ln -bfvsn .claude/settings.json hl` pozostaje odmową; klaster zakończony na `t` (`cp -rt <folder>`) tylko dodaje pierwszy argument jako cel, więc kopia jednego argumentu nadal trafia do bieżącego folderu, także gdy tak wygląda `-Passt` albo `-Cont` PowerShella: `cp evil/.claude -Recurse -Passt`, `cp evil/.claude -Cont -Recurse`),
 
   Edit F - changes/unreleased/TASK-355-guard-brace-rsync.md exists on the branch (front matter type Security, ids
   TASK-355, one bullet): replace its bullet with the Edit tool by this one line:
-    - Guard: ways past the protection of the harness hook and permission files are closed (reviews of TASK-348 and of this change). A bash brace list no longer hides a path or a command: every command is checked as written and once more with each list written out, as bash 5.3 expands it and as bash up to 5.2 does, so `rm {x,.claude/settings.json}`, `cp {evil.json,.claude/settings.local.json}`, `{rm,-rf,.claude}`, `rm .cl{aude,x}/settings.json`, `rm q{/../{}},}.claude/settings.json`, and `terraform {apply,-auto-approve}` are refused like the plain commands; nested lists and sequences (`{1..3}`, `{a..c}`) count, quoted or escaped text and `${name}` do not. A backslash before a quote is read as bash reads it: outside quotes `\'` and `\"` are characters and open no quoted text, so the commands in `echo \' ; rm -rf .claude ; echo \'` are checked; after `$$`, the shell's PID, a quote is an ordinary quote (`echo \' $$'\' ; rm -rf .claude ; echo \'`); the reading as written stays, because PowerShell opens a quote there. A heredoc is code for a shell that stands anywhere on the line that opens it, also one spelled as a list (`{bash,} <<EOF`, `cat x | bash <<EOF`). For `rsync` every word and every option value counts as written: `-t` keeps times there and names no target folder (`rsync -t evil/ .claude/`), and `--log-file`, `--write-batch`, and `--backup-dir` name files it writes. A cluster of short options is read at any length (`cp -afrTv evil .claude`, `cp -afrlv .claude/settings.json hl`); with `-T` a copy counts both ways, as the destination itself and under its source's name, because PowerShell's `cp` reads `-PassT` and `-PasT` as `-PassThru` (`cp evil/.claude . -Recurse -PassT`), and the `-s` of `ln` counts in a cluster of up to four letters only, as before (`ln -bfvsn .claude/settings.json hl` stays refused). Brace lists that add more than 1024 words to one command, or stand in a word of more than 1024 characters, are refused unchecked (`echo {1..5000}`; use `seq` or a `for ((...))` loop). Newly refused although harmless: `rsync` with a harness file or folder as its source (`rsync -a .claude/ backup/`; use `cp -r`), a harness folder copied elsewhere with `-T` (`cp -rT .claude backup/`, as `cp -r .claude backup/` already is), a brace list with a harness file that bash would not expand (no closing brace, a PowerShell script block), and a heredoc for another command on a line that also runs a shell, when its text reads as a refused command.
+    - Guard: ways past the protection of the harness hook and permission files are closed (reviews of TASK-348 and of this change). A bash brace list no longer hides a path or a command: every command is checked as written and once more with each list written out, as bash 5.3 expands it and as bash up to 5.2 does, so `rm {x,.claude/settings.json}`, `cp {evil.json,.claude/settings.local.json}`, `{rm,-rf,.claude}`, `rm .cl{aude,x}/settings.json`, `rm q{/../{}},}.claude/settings.json`, and `terraform {apply,-auto-approve}` are refused like the plain commands; nested lists and sequences (`{1..3}`, `{a..c}`) count, quoted or escaped text and `${name}` do not. A backslash before a quote is read as bash reads it: outside quotes `\'` and `\"` are characters and open no quoted text, so the commands in `echo \' ; rm -rf .claude ; echo \'` are checked; after `$$`, the shell's PID, a quote is an ordinary quote (`echo \' $$'\' ; rm -rf .claude ; echo \'`); the reading as written stays, because PowerShell opens a quote there. A heredoc is code for a shell that stands anywhere on the line that opens it, also one spelled as a list (`{bash,} <<EOF`, `cat x | bash <<EOF`). For `rsync` every word and every option value counts as written: `-t` keeps times there and names no target folder (`rsync -t evil/ .claude/`), and `--log-file`, `--write-batch`, and `--backup-dir` name files it writes. A cluster of short options is read at any length (`cp -afrTv evil .claude`, `cp -afrlv .claude/settings.json hl`); with `-T` a copy counts both ways, as the destination itself and under its source's name, because PowerShell's `cp` reads `-PassT` and `-PasT` as `-PassThru` (`cp evil/.claude . -Recurse -PassT`), and the `-s` of `ln` counts in a cluster of up to four letters only, as before (`ln -bfvsn .claude/settings.json hl` stays refused). A cluster that ends in `t` (`cp -rt <folder>`) only adds its first word as a destination: a copy of one word still lands in the current folder, also when PowerShell's `-Passt` or `-Cont` looks like such a cluster (`cp evil/.claude -Recurse -Passt`, `cp evil/.claude -Cont -Recurse`). Brace lists that add more than 1024 words to one command, or stand in a word of more than 1024 characters, are refused unchecked (`echo {1..5000}`; use `seq` or a `for ((...))` loop). Newly refused although harmless: `rsync` with a harness file or folder as its source (`rsync -a .claude/ backup/`; use `cp -r`), a harness folder copied elsewhere with `-T` (`cp -rT .claude backup/`, as `cp -r .claude backup/` already is), a brace list with a harness file that bash would not expand (no closing brace, a PowerShell script block), and a heredoc for another command on a line that also runs a shell, when its text reads as a refused command.
 
   Edit P - the body of pull request #71: save the current one (`gh pr view 71 --json body --jq .body`, written to
   .sdlc/runs/TASK-355-pr-body.md), change it with the Edit tool, and set it with `gh pr edit 71 --body-file
   <file>`. Keep the sections; change:
-    - What and why: first line "v7 after the deep review of the v6 patch (1 blocker, 1 major, 1 minor finding)",
-      then the findings 9 to 11 of the Facts in your words, after what the body says about v6, and the patch
-      facts: "(v7; it replaces the v6 patch of the same name, which must not be applied)", index
-      efd5e06..<your blob>, your measured stat. "What the patch adds": add the bullet `What a copy lands` of Rule
-      placement and correct the bullets on bash_quotes and shell_line.
-    - The table of findings: add the three rows "Findings of the review of v6" of this spec's notes below it.
-    - How to test: what edits T7a-T7e add to the tests (the paragraph above, in your words), your acceptance
+    - What and why: first line "v8 after the deep review of the v7 patch (1 blocker, a regression against main)",
+      then finding 12 of the Facts in your words, after what the body says about v7, and the patch facts: "(v8; it
+      replaces the v7 patch of the same name, which must not be applied)", index efd5e06..<your blob>, your
+      measured stat. "What the patch adds": add the bullet `What a cluster that ends in t adds` of Rule placement.
+    - The table of findings: add the row "Finding of the review of v7" of this spec's notes below it.
+    - How to test: what edits T8a-T8b add to the tests (the paragraph above, in your words), your acceptance
       results (test counts, the timings of the second test, blob, stat). Tick lint and test only if you ran them.
-    - Security and privacy: what is closed (findings 1 to 11), and the limits that stay, from out_of_scope items 2
+    - Security and privacy: what is closed (findings 1 to 12), and the limits that stay, from out_of_scope items 2
       to 4.
-    - Risks and rollback: the list "Refused although harmless, new", and replace what the body says about the 48
-      `cp -afrTv` decisions by the paragraph "What this guard allows that main refuses" of this spec's notes;
+    - Risks and rollback: add the part "new in v8" of the list "Refused although harmless, new", and make sure
+      the body carries the paragraph "What this guard allows that main refuses" of this spec's notes (nothing);
       rollback is reverting the squash commit.
 
-  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-009 (the planner rewrote it for v7): in its Blocks
+  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-009 (the planner rewrote it for v8): in its Blocks
   line replace everything from "Patch status:" to the end of the line (it ends with "updates this sentence).") by
-      Patch status: the v7 patch is in place since <date of your run> (<your stat>; it reads `index efd5e06..<your blob, 7 characters>`).
+      Patch status: the v8 patch is in place since <date of your run> (<your stat>; it reads `index efd5e06..<your blob, 7 characters>`).
   Change nothing else in the entry.
 
   Working under today's guard (main's guard runs in this session and refuses a shell command that names a harness
@@ -723,65 +741,65 @@ contract: |
   Part 1: the pull request (branch and PR #71 exist)
     `git fetch origin`, then `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
     efd5e06a131ea4272bde61dd76741b70f874dee8, and `git rev-parse origin/fix/TASK-355-guard-brace-rsync` must print
-    a commit that starts with 8bf8efd. Any other hash: stop and report blocked with the hash (the anchors and the
+    a commit that starts with 4e9adae. Any other hash: stop and report blocked with the hash (the anchors and the
     pinned patch of this contract are for that blob, the test and docs edits for that head). Switch to the branch
     (`git switch fix/TASK-355-guard-brace-rsync`; a runner worktree is detached at origin/main: `git switch -c
     fix/TASK-355-guard-brace-rsync --track origin/fix/TASK-355-guard-brace-rsync`). Copy <main
-    checkout>/tasks/TASK-355.yaml over tasks/TASK-355.yaml and commit it alone first: `docs(spec): v7 contract after
-    the review of v6 [TASK-355]` (<main checkout> = output of `python -c "import sys; sys.path.insert(0,
-    'sdlc/tools'); import paths; print(paths.main_worktree())"`). Then edits T7a-T7e, edits R8-R10, edit F. Before the
-    owner patch the three tests fail in this checkout: expected. Commit `fix(guard): close the findings of the v6
-    review [TASK-355]` with the three files by name (never git add -A); check the message with `python
+    checkout>/tasks/TASK-355.yaml over tasks/TASK-355.yaml and commit it alone first: `docs(spec): v8 contract after
+    the review of v7 [TASK-355]` (<main checkout> = output of `python -c "import sys; sys.path.insert(0,
+    'sdlc/tools'); import paths; print(paths.main_worktree())"`). Then edits T8a-T8b, edit R11, edit F. Before the
+    owner patch the three tests fail in this checkout: expected. Commit `fix(guard): keep the current folder for a
+    one-word copy [TASK-355]` with the three files by name (never git add -A); check the message with `python
     sdlc/tools/git_lint.py commit <file>`; body lines <= 100 characters; trailer `Co-Authored-By: Claude Opus 5.5
     <noreply@anthropic.com>`. Push with the explicit branch name (no force). The pull request stays a draft; no
     auto-merge.
 
   Part 2: the owner patch (guard_command.py is edited only in copy b, never in a checkout)
-    Copies from the worktree root after part 1, in a new folder (.sdlc/runs/ is gitignored; the folders of v5 and
-    v6 stay as they are, delete nothing):
-      git checkout-index -a --prefix=.sdlc/runs/TASK-355-v7-copies/a/
-      git checkout-index -a --prefix=.sdlc/runs/TASK-355-v7-copies/b/
-    a is never edited. Apply V1-V9 to .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/guard_command.py with the Edit tool.
+    Copies from the worktree root after part 1, in a new folder (.sdlc/runs/ is gitignored; the folders of v5 to
+    v7 stay as they are, delete nothing):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-355-v8-copies/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-355-v8-copies/b/
+    a is never edited. Apply V1-V9 to .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py with the Edit tool.
     Patch (exit 1 of diff = differences):
-      git -C .sdlc/runs/TASK-355-v7-copies diff --no-index --no-prefix --output=TASK-355-guard-brace-rsync.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+      git -C .sdlc/runs/TASK-355-v8-copies diff --no-index --no-prefix --output=TASK-355-guard-brace-rsync.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
     Its paths read a/sdlc/tools/guard_command.py and b/...; git apply strips the first component, so it applies from
-    the worktree root as it is. Copy it over <main checkout>/.sdlc/patches/TASK-355-guard-brace-rsync.patch (the v6
+    the worktree root as it is. Copy it over <main checkout>/.sdlc/patches/TASK-355-guard-brace-rsync.patch (the v7
     patch of that name is replaced). Edit Q. Then edit P.
 
 steps:
-  - "git fetch origin; main's guard blob must be efd5e06 and the branch head 8bf8efd, else stop and report blocked. Switch to the branch and commit the v7 spec alone (part 1)."
-  - "Apply edits T7a-T7e with the Edit tool; run the three tests alone: all fail here because the guard is still main's."
-  - "Edits R8-R10 and F; commit the three files by name (message from a file, git_lint commit) and push with the explicit branch name."
+  - "git fetch origin; main's guard blob must be efd5e06 and the branch head 4e9adae, else stop and report blocked. Switch to the branch and commit the v8 spec alone (part 1)."
+  - "Apply edits T8a-T8b with the Edit tool; run the three tests alone: all fail here because the guard is still main's."
+  - "Edit R11 and edit F; commit the three files by name (message from a file, git_lint commit) and push with the explicit branch name."
   - "Make copies a and b with git checkout-index; apply V1-V9 to copy b's guard_command.py with the Edit tool."
   - "Run acceptance 1 to 7 (copy b whole test_tools.py, the three tests alone, copy a fails, three refusals of the patched guard, the blob hash)."
-  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it over the v6 patch in the main checkout's .sdlc/patches/."
+  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it over the v7 patch in the main checkout's .sdlc/patches/."
   - "Edit Q (the Patch status sentence of Q-009 in the main checkout) and edit P (the body of pull request 71 with the measured results)."
   - "Report the pull request URL, the commit SHA, the patch stat and blob, the timings of the second test, and that Q-009 is updated; status done."
 
 acceptance:
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/tests -p test_tools.py"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/tests -p test_tools.py"
     expect: "copy b with the patched guard: success true, 0 failed, 0 errors; about 147 tests (three more than on main), among them the five guard tests of TASK-348 and the three of this task"
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-new -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/tests -p test_tools.py -k test_brace_lists -k test_escaped_quotes"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-new -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/tests -p test_tools.py -k test_brace_lists -k test_escaped_quotes"
     expect: "3 tests, ok, in well under 30 s (planner: 3 s); the four commands at the limit are decided in under 5 s each"
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v7-copies/a/sdlc/tools/tests -p test_tools.py -k test_brace_lists -k test_escaped_quotes"
-    expect: "copy a (main's guard): 3 tests, none passes (the first fails at rsync -t evil/ .claude/ with None != HUMAN_CONFIG, the second errors: guard_command has no attribute braces, the third fails at the first command with None != HUMAN_CONFIG). On the v6 patch the planner measured: the first fails at cp evil/.claude . -Recurse -PassTHru, the third at the command with $$, the second passes (v7 only raises its time limit)"
-  - run: "python .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/guard_command.py \"rm q{/../{}},}.claude/settings.json\""
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v8-copies/a/sdlc/tools/tests -p test_tools.py -k test_brace_lists -k test_escaped_quotes"
+    expect: "copy a (main's guard): 3 tests, none passes (the first fails at rsync -t evil/ .claude/ with None != HUMAN_CONFIG, the second errors: guard_command has no attribute braces, the third fails at the first command with None != HUMAN_CONFIG). On the v7 patch (blob f0f8727) the planner measured: the first fails at cp evil/.claude -Recurse -Passt, the other two pass"
+  - run: "python .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py \"rm q{/../{}},}.claude/settings.json\""
     expect: "exit 2; stderr contains 'hooks, hook switches, and permissions of the agent harnesses'"
-  - run: "python .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/guard_command.py \"cp evil/.claude . -Recurse -PassTHru\""
-    expect: "exit 2, same reason (finding 10; main's guard gives the same answer, the v6 patch exits 0)"
-  - run: "python .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/guard_command.py \"echo {1..5000}\""
+  - run: "python .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py \"cp evil/.claude -Recurse -Passt\""
+    expect: "exit 2, same reason (finding 12; main's guard gives the same answer, the v7 patch exits 0)"
+  - run: "python .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py \"echo {1..5000}\""
     expect: "exit 2; stderr contains 'the brace lists of this command are too large to check'"
-  - run: "git hash-object .sdlc/runs/TASK-355-v7-copies/b/sdlc/tools/guard_command.py"
-    expect: "f0f8727d74df75fa84c4d96c9dae388b8ac38d5a, the blob of the planner's prototype (the patch then reads index efd5e06..f0f8727). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
+  - run: "git hash-object .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py"
+    expect: "0b464856ca915fd2336090efb53f93f16c2144d9, the blob of the planner's prototype (the patch then reads index efd5e06..0b46485). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
   - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-355-guard-brace-rsync.patch"
-    expect: "one file, sdlc/tools/guard_command.py, 271 insertions(+), 29 deletions(-) (a different count means an edit was not copied as written: compare with the contract); git apply --check of the same file from the worktree root exits 0; no added line is longer than 120 characters"
+    expect: "one file, sdlc/tools/guard_command.py, 272 insertions(+), 30 deletions(-) (a different count means an edit was not copied as written: compare with the contract); git apply --check of the same file from the worktree root exits 0; no added line is longer than 120 characters"
   - run: "git diff --stat origin/main...HEAD"
     expect: "tasks/TASK-355.yaml and the three files of change, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-355-guard-brace-rsync"
     expect: ok
-  - run: "python sdlc/tools/git_lint.py title \"fix(guard): close the findings of the v6 review [TASK-355]\""
+  - run: "python sdlc/tools/git_lint.py title \"fix(guard): keep the current folder for a one-word copy [TASK-355]\""
     expect: title ok
-  - check: "pull request 71 is a draft without auto-merge and its body states findings 1 to 11, the limits, the new refusals, and the measured results; the v7 patch is in the main checkout's .sdlc/patches/ (its second line reads index efd5e06..f0f8727); Q-009 has the new Patch status sentence; guard_command.py was not written in any checkout"
+  - check: "pull request 71 is a draft without auto-merge and its body states findings 1 to 12, the limits, the new refusals, and the measured results; the v8 patch is in the main checkout's .sdlc/patches/ (its second line reads index efd5e06..0b46485); Q-009 has the new Patch status sentence; guard_command.py was not written in any checkout"
 
 out_of_scope:
   - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1 or hook.py in any checkout: the owner applies the patch"
@@ -829,6 +847,10 @@ notes: |
   | 10 | major, regression against main | a PowerShell parameter cut short reads as a GNU cluster with -T (`cp evil/.claude . -Recurse -PassT`, `-PassTHru`, `-PspaTH`), and the copy named after its source was no longer checked | copy_config() reads -T both ways: the destination itself and the copy under its source's name. This also closes `-PasT`, which passes main, and takes back the 48 `cp -afrTv` decisions of v5 and v6. For the same reason the -s of ln counts in a cluster of up to four letters only, as on main: gnu_flag(..., long=False) |
   | 11 | minor | shell_line() runs once per heredoc, so a line that opens many is read many times | functools.lru_cache on shell_line(): once per line |
 
+  Finding of the review of v7 (add to the PR body):
+  | # | Severity | Finding | Fix |
+  | 12 | blocker, regression against main | with a cluster that ends in t (`cp -rt <folder>`) a copy of one word lost main's destination `.`, and PowerShell's `-Passt` and `-Pspat` read as such a cluster: `cp evil/.claude -Recurse -Passt` and `cp -Pspat evil/.claude -Recurse` passed, and so did `rsync evil/.claude` | check_writes(): the cluster only adds the first word, `targets = named or (words[:1] if first else []) + (words[1:] or ["."])`. This also closes `-Cont`, `-Lit`, and `-Pat`, which pass main |
+
   Why -T is read both ways and not through a table of PowerShell parameters (the review named both): a table of
   the parameters and aliases of Copy-Item and Move-Item differs between Windows PowerShell 5.1 and PowerShell 7
   and has to be complete to be safe; it would be a second place that can drift, like the one finding 7 removed.
@@ -874,10 +896,14 @@ notes: |
   (`Write-Output C:\tmp\'x ; Remove-Item .claude\settings.json'`); a command with very many words that hold
   braces and a comma or `..` (about 250 KB of them), which now ends at the 5 s watchdog; new in v7: a harness
   folder copied elsewhere with -T (`cp -rT .claude backup/`, `cp -r -T sdlc /tmp/copy`), refused like the same
-  copy without -T; use `cp -r .claude/. backup/`.
+  copy without -T; use `cp -r .claude/. backup/`; new in v8: a copy with a target-folder cluster and no source,
+  when the folder is named like a harness folder (`cp -rt evil/.claude`, where GNU cp stops with "missing file
+  operand"). Refused again as on main, where v5 to v7 allowed them, and harmless too: rsync with one word that is
+  a harness folder (`rsync evil/.claude` only lists files) and `cp -afrvt evil/.claude`.
   What this guard allows that main refuses (for the PR body, Risks; it replaces the paragraph on the 48 `cp
-  -afrTv` decisions): nothing. In the differential (Facts) this guard allows no decision that main refuses. Two
-  readings of a long cluster could take a refusal away, and both are bound: -T is read both ways (finding 10), and
+  -afrTv` decisions): nothing. In the differential (Facts) this guard allows no decision that main refuses, with
+  one word and with two. Three readings of a cluster could take a refusal away, and all are bound: a cluster that
+  ends in t only adds the first word as a destination (finding 12), -T is read both ways (finding 10), and
   the -s of ln counts in a cluster of up to four letters only, as on main (gnu_flag with long=False). So `ln
   -bfvsn .claude/settings.json hl` stays refused although it makes a symbolic link, which `ln -sfn` and `ln -s
   -bfvn` make and pass. v5 and v6 allowed that command; the coordinator decided to keep main's refusal (merge
