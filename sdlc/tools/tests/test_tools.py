@@ -871,6 +871,8 @@ class GuardTests(ToolTestCase):
                     "rm {x,.claude/settings.json,\\ }", "rm {x},.claude/settings.json}",
                     "bash -c 'rm {x,.claude/settings.json}'",
                     "echo {rm,.claude/settings.json} | bash", "cp .claude/settings.json{.bak,}",
+                    "rm q{/../{}},}.claude/settings.json", "tee q{/../{}},}.claude/settings.json < evil.json",
+                    "rm -rf {q/../.claud{e,x}}", "tee {q/../.claude/settings.local.{json,x}} < evil.json",
                     "cp -afrTv evil .claude", "cp -afrlv .claude/settings.json hl", "mv -fvnT evil .claude",
                     "ln -bfvin .claude/settings.json hl", "cp -arfvt .github/hooks evil/sdlc.json"]:
             self.assertEqual(guard_command.check_command(cmd), human, cmd)
@@ -886,28 +888,66 @@ class GuardTests(ToolTestCase):
                     "find . -name '*.pyc' -exec rm {} +", "rm '{x,.claude/settings.json}'", "awk '{print $1,$2}' f.txt",
                     "cp -afrTv src dist", "cp -afrlv src dist", "cp -afrTv .claude backup/",
                     "cp notes.md .claude\\agents -PassThru", "cp -LiteralPath a -Destination b",
-                    "Get-ChildItem | ForEach-Object {$_.Name}"]:
+                    "Get-ChildItem | ForEach-Object {$_.Name}", "ls q{/../{a,b}} x{0..10}"]:
             self.assertIsNone(guard_command.check_command(cmd, root), cmd)
 
     def test_brace_lists_are_written_out_as_bash_does_within_limits(self) -> None:
-        """braces() makes the words bash makes (TASK-355); lists that add more than BRACE_LIMIT words, or stand in a
-        longer word, are refused unchecked, and the most that is checked is decided in time."""
+        """braces() makes the words bash makes, 5.3 and (old) up to 5.2 (TASK-355); lists that add more than
+        BRACE_LIMIT words, or stand in a longer word, are refused unchecked, and the most that is checked is decided
+        in time."""
         import time
         import guard_command
         for word, words in [("a{b,c}d", ["abd", "acd"]), ("{a,b{c,d}}{e,f}", ["ae", "af", "bce", "bcf", "bde", "bdf"]),
                             ("{3..1}", ["3", "2", "1"]), ("{08..10}", ["08", "09", "10"]), ("{a..e..2}", list("abcde")),
+                            ("{0..10}", [str(n) for n in range(11)]), ("{+1..3}", ["1", "2", "3"]),
                             ("x{,.bak}", ["x", "x.bak"]), ("{a}{b,c}", ["{a}b", "{a}c"]), ("{a},b}", ["a}", "b"]),
                             ("{}a,b}", ["{}a,b}"]), ("{a,'b,c'}", ["a", "'b,c'"]), ("\"{a,b}\"", ["\"{a,b}\""]),
                             ("\\{a,b}", ["\\{a,b}"]), ("${x}{a,b}", ["${x}a", "${x}b"]), ("{a}", ["{a}"]),
                             ("{}", ["{}"]), ("{a,b", ["a", "b", "{a,b"]),
-                            ("{a,{b,c}", ["a", "b", "c", "{a,b", "{a,c"])]:
+                            ("{a,{b,c}", ["a", "b", "c", "{a,b", "{a,c"]),
+                            ("q{/../{}},}x", ["q{/../}}x", "q{/../x"]), ("q{/../{a}},}x", ["q{/../a}}x", "q{/../x"]),
+                            ("q{/../{a,b}}", ["q{/../a}", "q{/../b}"]), ("{a..{b,c}}", ["{a..b}", "{a..c}"])]:
             self.assertEqual(guard_command.braces(word), words, word)
+        for word, words in [("q{/../{a,b}}", ["q/../a", "q/../b"]), ("{a..{b,c}}", ["a..b", "a..c"]),
+                            ("q{/../{}},}x", ["q{/../{}},}x"]), ("a{b,c}d", ["abd", "acd"])]:
+            self.assertEqual(guard_command.braces(word, old=True), words, word)  # bash up to 5.2
+        self.assertEqual(guard_command.GNU_COPIES, set(guard_command.GNU_SHORT))
         for cmd in ["echo {1..5000}", "rm " + "{a,b}" * 11, "echo {1..600} {1..600}", ": " + "{" * 32000]:
             self.assertEqual(guard_command.check_command(cmd), guard_command.HUMAN_BRACES, cmd[:20])
-        for cmd in ["rm " + "{a,b}" * 10, "rm {1..1024}" + "a" * 1000, ": " + ("{" * 1000 + " ") * 250]:
-            start = time.perf_counter()  # the most that is checked: 1024 words of 1000 characters, 250 KB of braces
+        for cmd in ["rm " + "{a,b}" * 10, "rm {1..1024}" + "a" * 1000, ": " + ("{" * 1000 + " ") * 250,
+                    "rm " + "{a," * 255 + "}" * 255]:  # 1024 words of 1000 characters, 250 KB of braces, 255 levels
+            start = time.perf_counter()
             self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
             self.assertLess(time.perf_counter() - start, 3.0, cmd[:20])
+
+    def test_escaped_quotes_and_heredoc_shells_are_read_as_bash_does(self) -> None:
+        """bash takes \\' and \\" outside quotes as characters, where the guard opened a quoted stretch that hid the
+        commands after it, and a heredoc is code for a shell anywhere on its line, also one a brace list spells
+        (TASK-355, review of v5): every refusal in the first list was allowed before."""
+        import guard_command
+        human, check = guard_command.HUMAN_CONFIG, guard_command.check_command
+        for cmd in [r"echo \' ; rm -rf .claude ; echo \'", r'echo \" ; rm -rf .claude ; echo "x"',
+                    r"rm {\',.claude/settings.json,\'}", r'rm {\",.claude/settings.json,\"}',
+                    r"echo x \'>.claude/settings.local.json \'", r"echo \\\' ; rm -rf .claude ; echo \\\'",
+                    r"echo $'a\'b' ; rm -rf .claude ; echo $'c\'d'",
+                    "{bash,} <<'EOF'\nrm -rf .claude\nEOF", "{bash,-s} <<'EOF'\nrm -rf .claude\nEOF",
+                    "cat x | bash <<'EOF'\nrm -rf .claude\nEOF", "cat <<'EOF' | bash\nrm -rf .claude\nEOF",
+                    "echo \\' ; bash <<'EOF' ; echo \\'\nrm -rf .claude\nEOF"]:
+            self.assertEqual(check(cmd), human, cmd)
+        for cmd in [r"echo \' ; git push --force origin main ; echo \'", r"echo $'\'' $(rm -rf .claude) $'\''",
+                    "{bash,} <<'EOF'\ngit push --force origin main\nEOF"]:
+            self.assertIsNotNone(check(cmd), cmd)  # the other rules and $(...) read these commands too
+        self.assertEqual(self.guard(r"echo \' ; rm -rf .claude ; echo \'"), 2)  # the hook process
+        for cmd in [r"Remove-Item .claude\'settings.json'", r'Remove-Item .claude\"settings.json"']:
+            self.assertEqual(check(cmd), human, cmd)  # PowerShell opens a quoted stretch there: refused as before
+        for cmd in [r'echo \"hello\" \'world\'', r'git commit -m "say \"hi\" to all"', r"sed 's/\"//g' notes.txt",
+                    r"find . -name \*.py -exec grep -l \'x\' {} \;", r"echo \\' ; rm -rf .claude ; echo \\'",
+                    "cat <<'EOF' > notes.md\nrm -rf .claude\nEOF", "\\'bash <<'EOF'\nrm -rf .claude\nEOF"]:
+            self.assertIsNone(check(cmd, str(self.root)), cmd)
+        for text, bash in [(r"echo \' x", "echo \"'\" x"), (r'echo \" x', "echo '\"' x"), (r"$'a\'b'", "$'a'\"'\"'b'"),
+                           (r"a\\'b'", r"a\\'b'"), (r'"a\"b"', r'"a\"b"'), (r"'a\' b", r"'a\' b"),
+                           (r"C:\dir\x", r"C:\dir\x")]:
+            self.assertEqual(guard_command.bash_quotes(text), bash, text)
 
     def test_long_write_commands_are_decided_in_time(self) -> None:
         """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
