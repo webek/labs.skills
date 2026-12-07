@@ -1,0 +1,917 @@
+# Follow-up to TASK-348 (the harness settings guard). The deep review of the v4 patch (PR #61, comment 7480661594,
+# 2026-12-07) closed all earlier findings and found four more ways to write or delete a harness hook or permission
+# file past the guard; all four also pass on the guard before TASK-348: (1) rsync's -t was read as GNU's
+# target-folder flag, (2) a bash brace list around a path beats every rule (rm {x,.claude/settings.json}), (3) a
+# cluster of more than four short options is not read (cp -afrTv evil .claude), (4) the values of rsync's options
+# are not checked (rsync --log-file=.claude/settings.json a b). The person merged v4 as it was (PR #61, main b89f90e,
+# guard blob efd5e06) and asked for this follow-up. The fix is in sdlc/tools/guard_command.py, which only a person
+# changes, so this spec has two results, as TASK-348 had: a draft pull request with what an agent may change (tests,
+# docs, changelog) and an owner patch plus a Q entry (Q-009, written by the planner). TASK-351 depends on this task.
+# v5 (2026-12-07) was the first contract of this task: draft PR #71 (head b7be2eb) with two tests, the REFERENCE row,
+# and the changelog fragment, and an owner patch (blob 73c19da) that was never applied.
+# v6 (2026-12-07): the deep review of v5 (PR #71, comment 7484360829) asked for changes: a brace list hides the shell
+# that reads a heredoc ({bash,} <<EOF), braces() misses words that bash 5.3 makes of a group with a .. that is no
+# sequence (rm q{/../{}},}.claude/settings.json), and GNU_COPIES and GNU_SHORT can drift apart. It also found, on
+# main already, that the guard opens a quoted stretch at \' and \", which bash reads as characters: echo \' ; <any
+# command> ; echo \' hides the command from every rule. The coordinator folded that into v6: PR #71 head 8bf8efd
+# with three tests, and an owner patch (blob c6040d5) that was never applied.
+# v7 (2026-12-07): the deep review of v6 (PR #71, comment 7487452863) closed the v5 findings but three and asked for
+# changes: (B1) the quote reading takes $$' for the start of $'...', so echo \' $$'\' ; <any command> ; echo \'
+# still hides the command; (M1, a regression against main) a PowerShell parameter cut short reads as a GNU cluster
+# with -T (cp evil/.claude . -Recurse -PassT), which dropped main's reading of the copy; (m1) the line that opens
+# several heredocs is read once per heredoc. This v7 contract replaces v6 in place and is small: the guard edits
+# are the whole patch against main again (same patch file name, the v6 file must not be applied) and differ from
+# v6 in four places (V1b, V4, V5, V9); the branch and PR #71 stay, and the test and docs edits are the changes to
+# what the branch holds from v6. The coordinator's merge rule for this PR is no regression against main, so v7 also
+# keeps main's refusal of ln with -s in a cluster of more than four letters, which v5 and v6 allowed. PR #71 head
+# 4e9adae holds the v7 tests and docs; its owner patch (blob f0f8727) was never applied.
+# v8 (2026-12-07): the deep review of v7 (PR #71, comment 7492868575) closed the v6 findings and found one blocker,
+# a regression against main in a line that came with v5: when a cluster ends in t (cp -rt <folder>) and the copy has
+# one word, main's destination `.` was lost, and PowerShell's -Passt (-PassThru) and -Pspat (-PSPath) read as such
+# a cluster: cp evil/.claude -Recurse -Passt passed. This v8 contract replaces v7 in place: the guard edits are
+# the whole patch against main again (same patch file name, the v7 file must not be applied) and differ from v7 in
+# one line (V6c); the branch and PR #71 stay, and the test and docs edits are the changes to what the branch holds
+# from v7.
+
+id: TASK-355
+title: Close the brace list, rsync, and long option cluster gaps of the harness settings guard
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-348]
+branch: fix/TASK-355-guard-brace-rsync
+base: main
+goal: "The guard refuses writes to harness hook and permission files also behind a bash brace list, an rsync option, a long option cluster, an escaped quote, or a heredoc for a shell that a list spells."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout (edits go to copy b only). The branch holds main's file (blob efd5e06). Anchors: destination_flag (67-72), GNU_COPIES (130), HUMAN_BUDGET (137-138), write_operands (226-243), gnu_flag (246-249), copy_config (259-271), check_writes (274-302), lex (368-391), raw_segments (398-423), check_command (777-808)"
+    lines: 60-140
+  - path: sdlc/tools/tests/test_tools.py
+    why: "On the branch (4e9adae, blob c9d131d) GuardTests (312) holds the three v7 tests at 854-960, directly before test_long_write_commands_are_decided_in_time (962); edits T8a-T8b change lines 881-883 and add a line after 896; helper guard() (313-315) runs the hook process, self.root is the fixture root with copies of sdlc/ and .claude/ (no .github)"
+    lines: 850-962
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish); on the branch the row `| Konfiguracja harnessów i guard | ...` (249, one line of about 8900 characters) holds the edits of v5 to v7 and gets edit R11; read it with grep -n, never print it whole"
+    lines: 249
+
+change:
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits T8a-T8b: two small changes inside the first of the three tests the branch holds from v7"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit R11 inside the row `Konfiguracja harnessów i guard` (Polish)"
+  - path: changes/unreleased/TASK-355-guard-brace-rsync.md
+    action: create
+    what: "edit F. The file is new against main and exists on the branch since v5: replace its bullet by the bullet of the contract with the Edit tool (front matter stays); do not create it again"
+
+contract: |
+  Facts (verified by the planner on 2026-12-07 against origin/main 92caee0, guard blob efd5e06 as at b89f90e, and
+  the branch head 4e9adae; do not derive them again)
+  - The four findings of the review of v4, all exit 0 on main: (1) `rsync -t evil/ .claude/`, `rsync -a -t evil/
+    .claude/`, `rsync -t evil/settings.local.json .claude/`: destination_flag() reads -t as GNU's target-folder
+    flag, so `evil/` counts as the destination and `.claude/` as a source; (2) `rm {x,.claude/settings.json}`, `rm
+    -rf {x,.github/hooks}`, `cp {evil.json,.claude/settings.local.json}`, `mv`, `tee
+    {/dev/null,.claude/settings.local.json}`, `truncate`, `git rm`, `ln`, `cp -r {evil,.github/copilot}`: the guard
+    reads the word as written, bash makes two words of it; (3) `cp -afrTv evil .claude` (with -T the copy becomes
+    .claude), `cp -afrlv .claude/settings.json hl` (a hard link): gnu_flag() reads clusters of up to four letters
+    only; (4) `rsync --log-file=.claude/settings.json a b`, `rsync --log-file .claude/settings.json a b`, `rsync
+    --write-batch=.claude/settings.json a b`: the first word of a copy counts as its source, and an option's value
+    is a word.
+  - The findings of the review of v5 (PR #71, comment 7484360829), all exit 0 on main and on the v5 patch: (5) a
+    heredoc body is read as shell code only when the first command of the line that opens it is a shell, as that
+    line is written: `{bash,} <<'EOF'` and `{bash,-s} <<'EOF'` with `rm -rf .claude` or a force push as the body
+    pass, and so do `cat x | bash <<'EOF'` and `cat <<'EOF' | bash` (the planner found these two while fixing it);
+    (6) braces() of v5 was built from samples of bash 5.3 and misses words: bash 5.3 makes `q{/../}}.claude/...`
+    and `q{/../.claude/...` of `q{/../{}},}.claude/...` (after `mkdir 'q{'` the first is the harness file), and bash
+    5.2 (WSL, Linux) makes `q/../a q/../b` of `q{/../{a,b}}` and `x/../ya x/../yb` of `{x/../y{a,b}}`, so `rm -rf
+    {q/../.claud{e,x}}` reaches the folder there; v5 also zero-padded `{0..10}` and did not count `{+1..3}`; (7)
+    cluster() raises KeyError for a verb in GNU_COPIES without an entry in GNU_SHORT; (8) lex(), unquote(), and
+    BRACE_PIECE open a quoted stretch at every quote character. bash reads a backslash outside quotes as "the next
+    character is text", also before a quote: in `echo \' ; rm -rf .claude ; echo \'` it runs all three commands,
+    the guard sees one echo. The same holds for `\"`, for a redirect (`echo x \'>.claude/settings.local.json \'`),
+    for a list (`rm {\',.claude/settings.json,\'}`), and from the other side for `$'...'`, where bash reads `\'` as a
+    character that does not end the stretch (`echo $'a\'b' ; <command> ; echo $'c\'d'`).
+  - The findings of the review of v6 (PR #71, comment 7487452863): (9, blocker) BASH_QUOTE of v6 takes the `$'` in
+    `$$'` for the start of `$'...'`. `$$` is bash's PID and the quote after it an ordinary one: in `echo \' $$'\' ;
+    rm -rf .claude ; echo \'` bash 5.3 and 5.2 run the rm, and main, v5, and v6 exit 0. (10, major, a regression
+    against main) in PowerShell cp is Copy-Item, and a parameter may be cut to any unambiguous prefix in any letter
+    case: `-PassT` and `-PassTHru` are -PassThru, `-PspaTH` is -PSPath. All their letters are options of GNU cp, so
+    cluster() reads a -T in them, and copy_config() of v5 and v6 then dropped the copy named after its source: `cp
+    evil/.claude . -Recurse -PassTHru`, `cp evil/.claude . -Recurse -PassT`, and `cp -Recurse -PspaTH evil/.claude
+    .` are refused on main and pass on v5 and v6 (the reviewer measured with a stand-in folder that Windows
+    PowerShell 5.1 and PowerShell 7 overwrite the folder). main has the same gap at four letters: `cp evil/.claude
+    . -Recurse -PasT` passes main. (11, minor) shell_line() of v6 runs once per heredoc, so a line that opens N
+    heredocs is read N times: 300 heredocs and 500 list words take v6 2.0 s and main 0.85 s (reviewer).
+  - The finding of the review of v7 (PR #71, comment 7492868575): (12, blocker, a regression against main) in
+    check_writes() `first` is true for rsync and for a GNU copy with a cluster that ends in t (`cp -rt <folder>
+    a`), and the line after it, `targets = named or (words if first else words[1:]) or ["."]`, then takes all
+    words as destinations. With one word that word is the only destination and main's `.` is lost, and with it the
+    check of what the copy lands in the current folder. cluster() reads `-Passt` (-PassThru) and `-Pspat`
+    (-PSPath) as such a cluster, so `cp evil/.claude -Recurse -Passt` and `cp -Pspat evil/.claude -Recurse` are
+    refused on main and pass on v5, v6, and v7; Windows PowerShell 5.1 and PowerShell 7 copy evil/.claude to
+    ./.claude there (reviewer, with a stand-in folder). The same line lets `rsync evil/.claude` and `cp -afrvt
+    evil/.claude` pass, which main refuses (harmless: rsync with one word lists files, GNU cp stops with "missing
+    file operand"). main has the gap at up to four letters: `cp evil/.claude -Cont -Recurse` (-Container), `cp -Lit
+    evil/.claude -Recurse`, and `cp -Pat evil/.claude -Recurse` pass main, because it reads a word of two to four
+    letters that ends in t as `cp -rt`.
+  - PowerShell reads none of this as bash does: there a backslash is an ordinary character and a quote after it
+    opens a quoted stretch (measured with Windows PowerShell 5.1 and PowerShell 7: `Test-Path d\'s.json'` finds
+    d\s.json). `Remove-Item .claude\'settings.json'` is refused on main and must stay refused. So the guard cannot
+    switch lex() to bash's rule: it has to read a command both ways.
+  - rsync: -t is --times; it has no target-folder option; its destination is the last plain argument; `-target` is
+    the cluster -t -a -r -g -e t; --log-file, --write-batch, --only-write-batch, --backup-dir, --partial-dir, and
+    --temp-dir name files or folders it writes, also as a separate word; --remove-source-files deletes the sources.
+    So for rsync every word and every option value counts as written.
+  - Short options without a value (GNU coreutils 9, BSD, busybox): cp abcdfHilLNnPpRrsTuvXxZ, mv bfhinTuvZ, install
+    bCcDdpsTUvZ, ln bdFfhiLnPrsTvw. -S and -t take a value in all four, -g, -m, and -o in install; a value option
+    ends a cluster. Written in full, PowerShell's -PassThru, -Recurse, -LiteralPath, and -Force hold a letter that
+    is no option of cp; cut short or in another letter case a parameter may not (-PassT, -PasT, -PspaTH: finding
+    10), so reading a cluster must never take away the reading without it.
+  - bash brace expansion is ported from bash's source (braces.c of 5.3 and of 5.2: brace_gobbler, brace_expand,
+    expand_amble, valid_seqterm), not rebuilt from samples. It runs on the unquoted text of a word, before every
+    other expansion. A group is a `{` with a `}` after a comma or a `..` (not one right before a `}`) outside inner
+    braces; `{` and `${` open inner braces, `}` closes them, and a `}` without an open inner brace before the comma
+    or `..` is text (`{a},b}` is `a}` and `b`). A group with a comma at its own level is a list; its items are
+    expanded again. Another group is a sequence `{x..y}` or `{x..y..step}` of whole numbers (zero-padded when x or y
+    has a leading zero and more than one digit) or single letters; when it is none, it stays as written. `{}` at
+    the start of a word or right after a group is text. The two versions differ only around `..`: bash 5.3 skips
+    the `{` of a group without a comma that cannot be a sequence and looks for groups inside it; bash up to 5.2
+    takes it, and when a comma is anywhere inside (nested or quoted) expands what it holds and drops its braces.
+    expand() of this contract is that algorithm for both versions; braces() adds one superset: for a word with a
+    `{` that no `}` closes and a comma or `..`, also the words it makes with the missing `}` at its end, because
+    the tokenizer cuts a word at white space inside `$(...)` or after a backslash. A sequence's step is not
+    applied (more words, never fewer).
+  - Prototype of this contract (planner, Windows 11, Python 3.14, Git Bash 5.3.15, WSL bash 5.2.21): patched blob
+    0b464856ca915fd2336090efb53f93f16c2144d9, 272 insertions and 30 deletions in guard_command.py only (against the
+    v7 patch 1 insertion and 1 deletion, the targets line of check_writes(); against the v6 patch 33 insertions
+    and 22 deletions); whole test_tools.py 147 passed (144 on main plus the three tests of this task) in 1170
+    s under the load of 20 parallel jobs (about 270 s on a quiet machine, measured for the v7 patch); on the v7
+    patch (blob f0f8727) the first test fails at `cp evil/.claude -Recurse -Passt` and the other two pass; all
+    three tests fail on main's guard (the
+    first at `rsync -t evil/ .claude/`: None != HUMAN_CONFIG, the second errors: no attribute braces, the third at
+    `echo \' ; rm -rf .claude ; echo \'`) and on the v5 patch (the first at `rm q{/../{}},}.claude/settings.json`,
+    the second at `{0..10}`, the third at the same command as on main); on the v6 patch the first fails at `cp
+    evil/.claude . -Recurse -PassTHru` and the third at `echo \' $$'\' ; rm -rf .claude ; echo \'`, and the second
+    passes. The guard against bash itself, the same scripts run by bash 5.3 and 5.2 with the same result: of 60000
+    random lines `echo L ; git push --force origin main ; echo R`, L and R of up to 6 pieces of `\'`, `\"`, `'`, `"`,
+    `$'`, `$$`, `$`, `\\`, `$"`, `\$`, `${a}`, letters, and blanks, bash runs the middle command in 18882 and this
+    contract refuses every one (main allows 962 of them, the v6 patch 1); of 100000 lines of up to 10 pieces with
+    more of `$`, `$$`, `$'`, and `\'`, bash runs it in 22257 and this contract refuses every one (main allows
+    3451, the v6 patch 72). With backticks and `$(` among the pieces (12000 lines, 2143 run) it allows 4, as the
+    v6 patch does (main 58), all with a quote that a backtick substitution opens and does not close
+    (out_of_scope).
+    bash_quotes() against bash: the 100000 lines of v6 (45866 accepted by bash) are read into bash's words as
+    before, and of 100000 new lines with a bare `$` and `$"` among the pieces bash accepts 45064 and all are read
+    into the same words as bash 5.3 and 5.2 make; before the `'$'` spelling of finding 9, 2994 of them lost a `$`.
+    The brace code is the one of v6, unchanged: all 335922 words of up to 7 pieces of `{ } , q /../ X` are equal
+    word for word in bash 5.3 and in bash 5.2 (old=True), and braces() has 0 words with a bash word missing.
+  - Differential run of this contract against main's guard and the v7 patch (one and two words):
+    9894708 decisions, each command without and with a cwd: 9807408 of 39 verbs x 26 flags (those of the v7 run and
+    `-Recurse -Passt`, `-Pspat -Recurse`, `-Cont -Recurse`, `-Lit`, `-Pat`, `-afrvt`) x 31 paths x 24 spellings of
+    the path, with two words (a second word in 2 orders, a third order with the flags last for the PowerShell
+    flags) and, new, with one word (flags first and flags last; 2959632 decisions), and 87300 of 2425 commands
+    inside 18 frames. This contract allows 0 decisions that main refused and 0 that the v7 patch refused. The v7
+    patch allowed 3168 that main refused, all with one word (rsync 2752, cp 336, ln 32, install, mv, and git mv 16
+    each); this contract refuses them all. It refuses 4704 that the v7 patch allowed, every one with one word, and
+    with two words every decision is the one of the v7 patch. Against main it refuses 2680714 decisions more. Two
+    more runs against main with one and two words: 546150 decisions of cp, mv, install, ln, and rsync with random
+    clusters of one to seven of their option letters, ending in a letter that takes a value (S, t, g, m, o) or
+    not, and 860904 decisions of cp, mv, and rsync with every prefix of 17 parameters of Copy-Item (-Path,
+    -LiteralPath, -Destination, -Container, -Force, -Filter, -Include, -Exclude, -Recurse, -PassThru, -Credential,
+    -WhatIf, -Confirm, -FromSession, -ToSession, -PSPath, -ErrorAction) in every letter case up to eight letters
+    and 64 random cases for each longer prefix: 0 that main refuses and this contract allows in both (the v7 patch
+    allowed 40530 and 61118 of them). The comparison with the v5 and v6 patches was made for v7 (5194116
+    decisions): v7 allowed 0 that v5 refused and 12704 that v6 refused, all with the spelling `$$'\'<path>`, which
+    v6 misread; with two words this contract decides as v7.
+  - Ordinary commands: the 226 bash and PowerShell commands of the v7 corpus (braces, escaped quotes, `$'...'`, heredocs, sequences,
+    -T in every spelling on ordinary folders, PowerShell's -PassThru, -PassT, and -PSPath, `$$`) and 24 more with
+    one word or a cluster that ends in t (`rsync -av src/`, `rsync dist/`, `cp -rt backup notes.md`, `cp -t dist
+    a.txt b.txt`, `cp notes.md -PassThru`, `cp src -Recurse -Container`, `cp docs/a.md -Cont -Recurse`, `mv
+    draft.md -Force`) are decided the same by main's guard, the v7 patch, and this contract (1000 decisions as the
+    Bash and as the PowerShell tool, with and without a cwd), none refused.
+  - Timing through `sh sdlc/tools/hook.sh guard` (3 runs each):
+    an ordinary command 0.4 to 0.7 s (`git status`, `mkdir -p project/{src/{components,pages},public,tests}`, `cp -rT
+    src dist`, a line of three heredocs for python); each refusal of the findings 0.4 to 0.8 s, with exit 2 and
+    Copilot's deny JSON (`echo \' $$'\' ; git push --force origin main ; echo \'`, as the PowerShell tool `cp
+    evil/.claude . -Recurse -PassTHru`, `-PassT`, `-PasT`, and `cp -Recurse -PspaTH evil/.claude .`, `cp -rT .claude
+    backup/`, `ln -bfvsn .claude/settings.json hl`, `echo \' ; rm -rf .claude ; echo \'`, `{bash,} <<'EOF'` with a
+    force push, `rm q{/../{}},}.claude/settings.json`, `rsync -t evil/ .claude/`, `cp -afrTv evil .claude`,
+    `terraform {apply,-auto-approve}`); the same commands through the launcher of main's guard, the v5 patch, and
+    the v6 patch: the `$$` command exits 0 on all three, the three PowerShell copies with `-PassTHru`, `-PassT`,
+    and `-PspaTH` exit 2 on main and 0 on v5 and v6, `-PasT` exits 0 on all three, and `ln -bfvsn
+    .claude/settings.json hl` exits 2 on main and 0 on v5 and v6. The most that is checked: 1024 words of ten pairs
+    0.9 to 1.0 s, 1024 written-out words of 1000 characters 1.4 to 1.8 s, 255 lists inside each other 0.5 to 0.7
+    s; large commands: 120 KB of `{a}` words 0.9 to 1.5 s, 1 MB of words of 1000 open braces 1.1 to 1.3 s, 2 MB of
+    words of 1024 open braces 1.8 to 1.9 s, 880 KB of `$'a\'b'` words 2.3 to 2.5 s; over the limit: `rm
+    {1..100000}` and 2048 words are refused in 0.5 to 0.7 s, a 2 MB word of braces in 2.0 to 2.3 s. As in v6, very
+    large commands end at the 5 s watchdog, which refuses (5.5 to 5.6 s): 1 MB of `{a..a}` words and 250 KB of
+    words of 500 `{`, a comma, and 500 `}`; about 1 MB of `\'` words takes 3.0 to 5.5 s over two runs of three, at
+    times at the edge of it. In process, a line that opens 300 heredocs after 500 list words (finding 11): 0.02 s,
+    where the v6 patch takes 2.4 to 2.8 s and main 0.9 to 1.0 s; with 600 heredocs 0.03 s (v6 5.8 to 6.6 s, main
+    2.8 to 2.9 s).
+    Measured on the v7 patch (blob f0f8727), from which this contract differs in one line of check_writes().
+    Through the launcher of this contract: `cp evil/.claude -Recurse -Passt`, `cp -Pspat evil/.claude -Recurse`,
+    `rsync evil/.claude`, and `cp -afrvt evil/.claude` exit 2, as on main (0 on the v7 patch); `cp evil/.claude
+    -Cont -Recurse`, `cp -Lit evil/.claude -Recurse`, and `cp -rt evil/.claude` exit 2 (0 on main and on v7);
+    `rsync -av src/` and `cp -rt backup notes.md` exit 0.
+  - What TASK-348 guarantees stays: every word is looked up once, PAIR_LIMIT, the 5 s watchdog with its 6 s
+    backstop, lex() and the git rm cut in linear time. lex(), TOKEN, and unquote() are not changed, so the test
+    that lex() equals TOKEN.findall() keeps its meaning. BASH_QUOTE and BRACE_PIECE are alternations in which every
+    branch that reads a quoted stretch may end without its closing quote, so a failed try is never repeated. The
+    work on one word with a list is bounded by its length (at most BRACE_LIMIT characters): expand() looks at each
+    `{` once per level and reads on to the end of the word at most, at most about 0.2 s for a word; many such words
+    in one command end at the watchdog, which refuses.
+
+  Rule placement (one place per rule)
+  - Where rsync writes: destination_flag(flag, exe) says that rsync has no destination flag, and check_writes()
+    counts every word of rsync (plain words and option values, bound or not) as a destination. Nothing else knows
+    rsync.
+  - What a copy lands: copy_config(). With -T in any spelling (-T, inside a cluster, --no-target-directory) it
+    reads the copy both ways and refuses when either is a harness path: the destination itself (GNU's -T) and
+    <destination>/<name of the source> (the reading without -T, which is PowerShell's when the "cluster" is
+    -PassT or -PspaTH). So a -T only adds a reading. The other letter with which a cluster takes a refusal away is
+    ln's -s (a symbolic link is no second name for its source): gnu_flag(..., long=False) reads it in a cluster of
+    up to four letters only, exactly as main reads it, so `ln -bfvsn .claude/settings.json hl` stays refused as on
+    main and `ln -sfn .claude/settings.json hl` stays allowed. The rule of both: a cluster of more than four
+    letters only adds refusals, so this guard allows no command that main refuses.
+  - What a cluster that ends in t adds: check_writes(). `first` (rsync, or a GNU copy with a cluster that ends in
+    t) adds the first word to the destinations and takes nothing away: the words after the first, or `.` when
+    there is none, stay destinations exactly as on main (`targets = named or (words[:1] if first else []) +
+    (words[1:] or ["."])`). With two or more words the destinations are the ones of v7. So a PowerShell parameter
+    that looks like such a cluster (-Passt, -Pspat, -Cont, -Lit, -Pat) cannot hide a copy of one word into the
+    current folder (finding 12), and main's destinations are a subset of this guard's in every case.
+  - Which letters are a cluster of short options: cluster(exe, arg) with GNU_SHORT; GNU_COPIES is its key set.
+    gnu_flag(exe, args, letter, name, long) and the `first` line of check_writes() (cp -rt <folder>) ask it; no other
+    place matches cluster text. Decision table of cluster(): every letter after the dash is in GNU_SHORT[exe],
+    optionally followed by one last letter of S t g m o -> the letters (any length); else one to four letters of
+    any kind -> the letters (as on main, because another cp than GNU's may know more options); else "" (not a
+    cluster).
+  - What bash makes of a word: braces(word, old), with gobble() (bash's brace_gobbler), brace_group() (which `{`
+    opens a group; the only place that knows how 5.3 and 5.2 differ in finding one), sequence_start() (5.3's first
+    look), sequence() (the words of {x..y}), and expand() (bash's brace_expand with expand_amble; the only place
+    that knows how the versions differ in reading a group). The whole table is in their docstrings below.
+  - How much is written out: BRACE_LIMIT = 1024, in three places and nowhere else: expand() (one word may make at
+    most 1024 words), braces() (a word that holds an unquoted `{` and is longer than 1024 characters is not read),
+    brace_readings() (the lists of one command add at most 1024 words). Each raises OverflowError; check_words()
+    turns it into the refusal HUMAN_BRACES. At the exact boundary: 1024 added words and a word of 1024 characters
+    are checked, 1025 are refused.
+  - How bash reads a backslash before a quote: bash_quotes(command) with BASH_QUOTE, and nowhere else. It does not
+    change what a rule sees: it spells the command so that the parser of this file (lex, unquote, redirect_targets,
+    substitutions, BRACE_PIECE), which opens a quoted stretch at every quote, reads the words bash reads: `\'`
+    becomes `"'"`, `\"` becomes `'"'`, and inside `$'...'` a `\'` becomes `'"'"'`. Everything else, also `\\` and a
+    backslash before any other character, stays as written. `$$` (the shell's PID) is one piece, so the quote after
+    it opens an ordinary stretch and no `$'...'` (finding 9). A `$` or `\$` right before `\'` or `\"` is a
+    character for bash; it is written `'$'`, because next to the spelled quote the parser here would read `$"..."`
+    or `$'...'` and drop it from the word (found by the planner's fuzz with a bare `$`; with the `$` dropped a
+    folder name would not be looked up as bash reads it).
+  - The readings of a command, in this order, the first refusal wins: check_command() reads the command as written
+    (main's reading: every refusal of main stays, with its reason) and, when bash_quotes() changes it, as bash
+    reads its quotes. For each text check_text() checks what $(...) and backticks run and passes the words of lex()
+    to check_words(), which checks them as written and then with every brace list written out as bash 5.3 does and
+    as bash up to 5.2 does (brace_readings(): only the readings that differ); on a written-out reading
+    check_patterns() reads the whole text and check_segments() every command. check_segments() is the loop that
+    check_command() had (each command, and text piped into an interpreter).
+  - Which heredoc is shell code: shell_line(opener). A shell is among the commands of the line that opens the
+    heredoc, in any of the readings above. main asked only the first command of the line as written. Its answer
+    is kept per line (functools.lru_cache, as missing_folder() has it): a line that opens many heredocs is read
+    once (finding 11).
+  - The whole-command patterns: check_patterns(text), called at the head of check_command() (as the loop it
+    replaces) and on each written-out text.
+
+  Guard edits V1-V9: apply them to copy b's guard_command.py only (part 2), with the Edit tool. Each anchor occurs
+  once in main's file (blob efd5e06). Code is shown with 6 extra spaces; a line that starts a block at 6 spaces
+  starts at column 0 in the file. No new line is longer than 120 characters. Against v6 four edits differ: V1b (the
+  BASH_QUOTE line and the comment above it), V4 (the docstring of cluster), V5 (three changes instead of two), and
+  V9 (the decorator and the docstring of shell_line). Against v7 one edit differs: V6c (the targets line of
+  check_writes, one line). The code blocks below are complete: apply all of V1-V9 to a fresh copy of main's file,
+  not to a copy that holds v6 or v7.
+
+  Edit V1 - constants, two changes:
+    a) the line `GNU_COPIES = {"cp", "mv", "install", "ln"}  # take -t <folder> (also as -rt <folder>) and -T` (130)
+       becomes these four lines:
+        # The GNU copies take -t <folder> (also as -rt <folder>) and -T. Their short options without a value (GNU, BSD,
+        # busybox); -S and -t take one, for install also -g, -m, and -o.
+        GNU_SHORT = {"cp": "abcdfHilLNnPpRrsTuvXxZ", "mv": "bfhinTuvZ", "install": "bCcDdpsTUvZ", "ln": "bdFfhiLnPrsTvw"}
+        GNU_COPIES = set(GNU_SHORT)
+    b) directly after the second line of HUMAN_BUDGET, `"name the destination of a copy or move (cp -t <folder>,
+       -Destination <folder>)")` (138), insert:
+        # Brace lists (braces): a shell word is read as quoted stretches and escaped characters, which are text, and as {,
+        # ${, }, commas, the .. of a sequence (not the one right before a }), and runs of other characters. SEQUENCE is what
+        # the braces of {1..3} and {a..e..2} hold.
+        BRACE_PIECE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\[^'"]|\$\{|\.\.(?!\})|[{},]|[^{},'"\\$.]+|.""", re.S)
+        SEQUENCE = re.compile(r"([+-]?[0-9]+|[A-Za-z])\.\.([+-]?[0-9]+|[A-Za-z])(?:\.\.[+-]?[0-9]+)?")
+        BRACE_LIMIT = 1024  # the words the brace lists of a command may add, and the length of a word that holds a list
+        HUMAN_BRACES = (f"the brace lists of this command are too large to check (more than {BRACE_LIMIT} words, or a list in "
+                        f"a word of more than {BRACE_LIMIT} characters): count with seq or a for ((...)) loop, put text that "
+                        "is no list in quotes, or split the command")
+        # bash's quoting where it differs from the parser here (bash_quotes): outside quotes a backslash takes the next
+        # character, a quote too, and $'...' ends at the first ' without a backslash before it. $$ is the shell's PID, so
+        # the ' after it opens an ordinary stretch; a $ or \$ right before \' or \" is a character and no start of $'...'
+        # or $"...". A stretch that nothing closes runs to the end.
+        BASH_QUOTE = re.compile(r"""\\(['"])|(\\?\$)(?=\\['"])|\\.|\$\$(?!\\['"])|(\$')((?:\\.|[^'\\])*)'?"""
+                                r"""|'[^']*'?|"(?:\\.|[^"\\])*"?|[^\\'"$]+|.""", re.S)
+
+  Edit V2 - destination_flag (67-72): its first three lines, from the def line to the line `if flag == "-t" or
+  long_option(low, "target-directory"):  # GNU -T is not -t`, become these eight (the two return lines after them
+  stay):
+        def destination_flag(flag: str, exe: str = "") -> bool:
+            """flag names the destination of a copy by exe: GNU's -t and --target-directory, PowerShell's -Destination,
+            -NewName, and -Target, also shortened. rsync has no such flag: its -t keeps times and its -target is the cluster
+            -t -a -r -g -e t, so its destination is a plain word."""
+            low = flag.lower()
+            if exe == "rsync":
+                return False
+            if flag == "-t" or long_option(low, "target-directory"):  # GNU -T is not -t
+
+  Edit V3 - write_operands (226-243), two changes:
+    a) the def line and the three lines of its docstring become:
+        def write_operands(args: list[str], exe: str = "") -> tuple[list[str], list[str]]:
+            """(words, destinations) of a write command: words are the arguments that are not options plus values bound to
+            an option (-Path:x, --output=x); destinations are the values of -Destination, -NewName, -Target, -t, and
+            --target-directory, bound or not (destination_flag: none for rsync). A PowerShell list counts as its items
+            (listed)."""
+    b) the line `if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value` (237) becomes:
+                if destination_flag(flag, exe):  # PowerShell accepts -Dest and -Destination:value
+
+  Edit V4 - the whole function gnu_flag (246-249) becomes these two functions (two blank lines between them):
+        def cluster(exe: str, arg: str) -> str:
+            """The letters of arg when it is a cluster of short options of the GNU copy exe: of any length when every letter
+            is an option of exe (GNU_SHORT: cp -afrTv; the last may take a value, as in cp -rt <folder>), and any letters up
+            to four, because another cp than GNU's may know more. "" for the rest (-Recurse, -LiteralPath). A PowerShell
+            parameter cut short can look like a cluster too (-PassT, -PspaTH for cp), so copy_config reads -T both ways."""
+            known = re.fullmatch(rf"-[{GNU_SHORT[exe]}]*[Stgmo]?", arg)
+            return arg[1:] if known or re.fullmatch(r"-[A-Za-z]{1,4}", arg) else ""
+
+
+        def gnu_flag(exe: str, args: list[str], letter: str, name: str, long: bool = True) -> bool:
+            """A GNU option of exe among args: --name, also abbreviated (long_option), or its letter in a short cluster
+            (cluster: -rT, -al, -sfn, -afrTv). long=False: only in a cluster of up to four letters, as before clusters of
+            any length were read; for an option that allows a command (ln -s), so a longer cluster only adds refusals."""
+            return any(long_option(a, name) or letter in cluster(exe, a) and (long or len(a) < 6) for a in args)
+
+  Edit V5 - copy_config (259-271), three changes:
+    a) the last three lines of its docstring and the two lines after it, that is everything from `of each other
+       word>, a file or a folder (with -T the destination itself): text built from each spelling of the` (261)
+       through `names = {s: "" if bare else copied_name(exe, s) for s in words}` (265), become these seven:
+            of each other word>, a file or a folder: text built from each spelling of the destination, so every word is
+            looked up once. With -T the copy is read both ways, as the destination itself (GNU) and under its name (for
+            PowerShell's cp, -PassT and -PasT are -PassThru). A move takes away every word before the last (all of them
+            with a named destination). A hard link (ln without -s, cp -l) is a second name for its source, so the source
+            counts."""
+            bare = exe in GNU_COPIES and gnu_flag(exe, args, "T", "no-target-directory")
+            names = {s: {copied_name(exe, s)} | ({""} if bare else set()) for s in words}
+    b) the line that starts `hard = not gnu_flag(args, "s", "symbolic")` (267) becomes these two:
+            soft = exe == "ln" and gnu_flag(exe, args, "s", "symbolic", long=False)  # -bfvsn stays refused, like a hard link
+            hard = not soft if exe == "ln" else exe == "cp" and gnu_flag(exe, args, "l", "link")
+    c) the last two lines of the function, `or any(config_match(config_form(f"{form}/{name}"), folders=True)` and
+       the line after it (270-271), become:
+                    or any(config_match(config_form(f"{form}/{name}"), folders=True) for t in targets
+                           for name in {n for s in words if s != t for n in names[s]} for form in path_forms(t, cwd)))
+
+  Edit V6 - check_writes (274-302), three changes:
+    a) in its docstring the two lines from `like -ErrorAction Stop or /Y may follow the destination; with -rt
+       <folder> the first word too); a rename writes` to `in the source's folder; copy_config adds what else it
+       does. More than PAIR_LIMIT destination and source pairs` (277-278) become these three:
+            like -ErrorAction Stop or /Y may follow the destination; with -rt <folder> the first word too, and every word
+            of rsync, whose options name files it writes: --log-file=x, --write-batch x); a rename writes in the
+            source's folder; copy_config adds what else it does. More than PAIR_LIMIT destination and source pairs
+    b) the line `words, named = write_operands(args)` (283) gets the second argument; shown with the line after
+       it, which stays:
+            words, named = write_operands(args, exe)
+            if any(ANSWER_PATH.search(a) for a in words + named):
+    c) the line that starts `first = exe in GNU_COPIES and any(re.fullmatch(r"-[A-Za-z]{1,3}t", a)` (288) and the
+       line after it, `targets = named or (words if first else words[1:]) or ["."]` (289), become these two:
+                first = exe == "rsync" or exe in GNU_COPIES and any(cluster(exe, a).endswith("t") for a in args)  # cp -rt x a
+                targets = named or (words[:1] if first else []) + (words[1:] or ["."])  # a -t only adds the first word
+
+  Edit V7 - eight new functions directly after lex() (368-391), that is after its last line `return found +
+  [command[start:]] if pos > start else found` and the two blank lines that follow it, before `def tokens(`; two
+  blank lines between the functions and after the last one (spell inside bash_quotes has one blank line after it):
+        def bash_quotes(command: str) -> str:
+            """command as bash reads a backslash before a quote, spelled for the parser here, which opens a quoted stretch
+            at every quote. Outside quotes bash takes \\' and \\" as that character, so both commands of echo \\' ; rm x ;
+            echo \\' run: they are written "'" and '"'. A $ right before one is written '$', or the parser here would read
+            $"..." or $'...'. Inside $'...' a \\' does not end the stretch: it is written '"'"'. PowerShell opens a quoted
+            stretch at such a quote, so check_command reads the command as written too."""
+            def spell(m: re.Match) -> str:
+                if m[1]:
+                    return "\"'\"" if m[1] == "'" else "'\"'"
+                if m[2]:
+                    return "'$'"
+                if not m[3]:
+                    return m[0]
+                inner = re.sub(r"\\.", lambda e: "'\"'\"'" if e[0] == "\\'" else e[0], m[4], flags=re.S)
+                return m[3] + inner + m[0][len(m[3]) + len(m[4]):]
+
+            return BASH_QUOTE.sub(spell, command) if "\\" in command else command
+
+
+        def gobble(toks: list[str], i: int, want: str) -> tuple[int, str]:
+            """bash's brace_gobbler on the pieces of a word (BRACE_PIECE): the place of the first want ({, a comma, or })
+            from toks[i] on that is outside inner braces, len(toks) when there is none. { and ${ open inner braces and }
+            closes them. A } counts only after a comma or a sequence mark (..) outside inner braces; the second result is
+            that mark, the comma when both came."""
+            level, kind = 0, ""
+            while i < len(toks):
+                piece = toks[i]
+                if piece == want and not level and (kind or want != "}"):
+                    break
+                if piece in ("{", "${"):
+                    level += 1
+                elif piece == "}" and level:
+                    level -= 1
+                elif want == "}" and not level and (piece == "," or piece == ".." and not kind):
+                    kind = piece
+                i += 1
+            return i, kind
+
+
+        def sequence_start(text: str) -> bool:
+            """bash 5.3's first look at text, what a { holds up to and with its } (valid_seqterm): it can be a sequence when
+            it starts like a number or like a letter before a dot, and what follows its first .. is of the same kind."""
+            rest = text.partition("..")[2]
+            number, other = re.match(r"[+-]?[0-9]", text), re.match(r"[+-]?[0-9]", rest)
+            letters = re.match(r"[A-Za-z]\.", text) and re.match(r"[A-Za-z][}.]", rest)
+            return bool(number and other or not number and not other and letters)
+
+
+        def brace_group(toks: list[str], base: int, old: bool) -> tuple[int, int, str]:
+            """The first brace group from toks[base] on that bash expands: (place of its {, place of its }, its mark from
+            gobble); both places are len(toks) when there is none. As in bash, a { at toks[base] right before a } is text,
+            and so is a { without a } after a comma or a .. of its own level. bash up to 5.2 (old) takes every other group.
+            bash 5.3 leaves the { of a group without a comma that cannot be a sequence (sequence_start) as text and looks
+            for a group again from the piece after it."""
+            i, last = base, len(toks) - toks[::-1].index("}") if "}" in toks else 0  # no group opens after the last }
+            while i < last:
+                i = gobble(toks, i, "{")[0]
+                if i < last and not (i == base and toks[i + 1] == "}"):
+                    j, kind = gobble(toks, i + 1, "}")
+                    if j < len(toks) and (old or kind == "," or sequence_start("".join(toks[i + 1:j + 1]))):
+                        return i, j, kind
+                i += 1
+            return len(toks), len(toks), ""
+
+
+        def sequence(text: str) -> list[str] | None:
+            """The words of bash's {x..y} and {x..y..step} when text, what one pair of braces holds, is such a sequence:
+            whole numbers (zero-padded as bash does when x or y has a leading zero) or single letters, counted from x to y;
+            None when it is none. The step is not applied: every value in between is a word, which only adds words to
+            check."""
+            m = SEQUENCE.fullmatch(text)
+            if not m or m[1].isalpha() != m[2].isalpha():
+                return None
+            letters = m[1].isalpha()
+            first, last = (ord(m[1]), ord(m[2])) if letters else (int(m[1]), int(m[2]))
+            if max(abs(first), abs(last)) >= 2 ** 63:  # more than bash counts with
+                return None
+            step = 1 if first <= last else -1
+            width = max(len(m[1]), len(m[2])) if re.match(r"-?0.", m[1]) or re.match(r"-?0.", m[2]) else 0
+            return [chr(v) if letters else str(v).zfill(width) for v in range(first, last + step, step)[:BRACE_LIMIT + 1]]
+
+
+        def expand(toks: list[str], old: bool) -> list[str]:
+            """bash's brace_expand on the pieces of a word, as bash 5.3 does it or (old) as bash up to 5.2 does: the words
+            the first brace group stands for, each followed by every word the rest of the pieces stands for. A group with a
+            comma at its own level is a list: the words of all its items (expand again). Another group is a sequence
+            (sequence); when it is none it stays as written, with the rest as it is when the word ends there. bash up to
+            5.2 takes a group for a list when a comma is anywhere inside it and drops its braces ({a..{b,c}} is a..b a..c);
+            bash 5.3 only with a comma at its own level. OverflowError above BRACE_LIMIT words."""
+            out, base = [""], 0
+            while base < len(toks):
+                i, j, kind = brace_group(toks, base, old)
+                if i == len(toks):
+                    break
+                amble, text = toks[i + 1:j], "".join(toks[i + 1:j])
+                if "," not in re.findall(r"\\.|,", text, re.S) if old else kind == "..":
+                    words = sequence(text) or ["{" + text + "}"]
+                    if words == ["{" + text + "}"] and j + 1 == len(toks):
+                        break
+                else:
+                    words, start = [], 0
+                    while start <= len(amble):
+                        end = gobble(amble, start, ",")[0]
+                        words += expand(amble[start:end], old)
+                        start = end + 1
+                if len(out) * len(words) > BRACE_LIMIT:
+                    raise OverflowError("brace list")
+                out, base = [o + "".join(toks[base:i]) + w for o in out for w in words], j + 1
+            return [o + "".join(toks[base:]) for o in out]
+
+
+        def braces(word: str, old: bool = False) -> list[str]:
+            """The words bash makes of one raw word by brace expansion, in bash's order (expand): a{b,c}d is abd acd; lists
+            nest and repeat ({a,b{c,d}}{e,f}), {1..3} and {a..c} count. Quoted or escaped text is not read, ${ opens braces
+            that hold no list, and {a} stays as written. old: as bash up to 5.2 does, which differs around a ..; a command
+            is read both ways (brace_readings). When the word has a { that no } closes, the words it makes with the missing
+            } at its end come first: the tokenizer may have cut the word short. A word without a { that is read comes back
+            alone. OverflowError when the word would make more than BRACE_LIMIT words or is longer than BRACE_LIMIT
+            characters, which bounds the work on one word (the caller refuses)."""
+            toks = BRACE_PIECE.findall(word) if "{" in word else []
+            if "{" not in toks:
+                return [word]
+            if len(word) > BRACE_LIMIT:
+                raise OverflowError("brace word")
+            words, level = expand(toks, old), 0
+            for piece in toks:
+                level += 1 if piece in ("{", "${") else -1 if piece == "}" and level else 0
+            if level and ("," in toks or ".." in toks):  # without a comma or a .. the missing } makes no group
+                words = list(dict.fromkeys(expand(toks + ["}"] * level, old) + words))
+            return words
+
+
+        def brace_readings(plain: list[str]) -> list[list[str]]:
+            """plain, the output of lex(), with every brace list written out (braces): as bash 5.3 does and as bash up to
+            5.2 does, which differ only for a word with a .. in it. Only the readings that differ from plain and from each
+            other. OverflowError when the lists of one command add more than BRACE_LIMIT words."""
+            new, old = [], []
+            for word in plain:
+                words = braces(word)
+                new += words
+                old += braces(word, old=True) if ".." in word else words
+                if max(len(new), len(old)) > len(plain) + BRACE_LIMIT:
+                    raise OverflowError("brace lists")
+            return [wide for wide in ([new] if new == old else [new, old]) if wide != plain]
+
+  Edit V8 - raw_segments (398-423) becomes a wrapper and word_segments takes its body:
+    a) its first three lines (the def line, the docstring, `segs: list[tuple[str, list[str]]] = []`) become these
+       eight; the rest of the old body follows unchanged and is now the body of word_segments:
+        def raw_segments(command: str) -> list[tuple[str, list[str]]]:
+            """Commands as (separator before it, raw words with their quotes)."""
+            return word_segments(lex(command))
+
+
+        def word_segments(words: list[str]) -> list[tuple[str, list[str]]]:
+            """The commands that words, the output of lex() or of braces(), make up: (separator before it, raw words)."""
+            segs: list[tuple[str, list[str]]] = []
+    b) in that body the line `for t in lex(command):` (403) becomes `for t in words:`; shown with the line after
+       it, which stays:
+            for t in words:
+                if t == "|" and cur and cur[-1].endswith(">"):  # the >| redirect, not a pipe
+
+  Edit V9 - check_command (777-808): its first 20 lines, from the def line (777) through the line `for n, (sep,
+  raw) in enumerate(segs):` (796), become the lines below: five new functions around a new check_command. The loop
+  body that follows them (from `reason = check_segment(raw, cwd, depth)` to the final `return None`) stays as it is
+  and is now the body of check_segments. shell_line carries `@functools.lru_cache(maxsize=None)`; functools is
+  imported at the top of the file:
+        def check_patterns(text: str) -> str | None:
+            """The reason of the first whole-command pattern (PATTERNS) that text matches."""
+            return next((reason for pattern, reason in PATTERNS if re.search(pattern, text)), None)
+
+
+        @functools.lru_cache(maxsize=None)
+        def shell_line(opener: str) -> bool:
+            """A shell is among the commands of opener, the line that opens a heredoc, in one of the readings of that line:
+            as written, as bash reads its quotes (bash_quotes), or with its brace lists written out ({bash,} <<EOF). Lists
+            too large to write out count as a shell; check_words refuses that line. Kept per line: a line may open many
+            heredocs."""
+            try:
+                for text in dict.fromkeys((opener, bash_quotes(opener))):
+                    plain = lex(text)
+                    for words in [plain] + brace_readings(plain):
+                        segs = (strip_wrappers([w for w in map(unquote, raw) if w]) for _, raw in word_segments(words))
+                        if any(seg and name_of(seg[0]) in SHELLS for seg in segs):
+                            return True
+            except OverflowError:
+                return True
+            return False
+
+
+        def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str | None:
+            reason = check_patterns(command)
+            if reason:
+                return reason
+            command, bodies = split_heredocs(command)
+            for opener, body in bodies:  # text fed to an interpreter is code; any other heredoc is data (a message)
+                reason = check_code(body)
+                if not reason and depth < 3 and shell_line(opener):
+                    reason = check_command(body, cwd, depth + 1)
+                if reason:
+                    return reason
+            for text in dict.fromkeys((command, bash_quotes(command))):  # as written, then as bash reads its quotes
+                reason = check_text(text, cwd, depth)
+                if reason:
+                    return reason
+            return None
+
+
+        def check_text(command: str, cwd: str | None, depth: int) -> str | None:
+            """One reading of a command line without its heredoc bodies: what its $(...) and backticks run, then its words."""
+            if depth < 3:
+                for inner in substitutions(command):
+                    reason = check_command(inner, cwd, depth + 1)
+                    if reason:
+                        return reason
+            return check_words(lex(command), cwd, depth)
+
+
+        def check_words(plain: list[str], cwd: str | None, depth: int) -> str | None:
+            """The words of a command line (lex) as written, as before, and with every brace list written out
+            (brace_readings): bash makes several words of a list, so rm {x,.claude/settings.json} removes both files and
+            {rm,-rf,.claude} is a command. The patterns read the written-out text too."""
+            reason = check_segments(word_segments(plain), cwd, depth)
+            if reason:
+                return reason
+            try:
+                wides = brace_readings(plain)
+            except OverflowError:  # too many words, or too long a word, to write out: refused unchecked (fail closed)
+                return HUMAN_BRACES
+            for wide in wides:
+                reason = check_patterns(" ".join(wide)) or check_segments(word_segments(wide), cwd, depth)
+                if reason:
+                    return reason
+            return None
+
+
+        def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, depth: int) -> str | None:
+            """The commands of one reading (check_words): each on its own (check_segment), and the text a pipe feeds into an
+            interpreter as code."""
+            for n, (sep, raw) in enumerate(segs):
+
+  Edits T8a-T8b - sdlc/tools/tests/test_tools.py on the branch, with the Edit tool: two small changes inside the
+  first of the three tests that the branch holds from v7 (854-960). Everything else stays. Each old text occurs
+  once in the file. Code is shown with 6 extra spaces (in the file: list lines 20 spaces, comment lines 12). No new
+  import.
+    a) first test, the second list of refused commands: its last line `"ln -bfvsn .claude/settings.json hl"]:` and
+       the two comment lines after it (881-883) become these five lines (four more commands and a longer comment;
+       the assertEqual line after them stays):
+                            "ln -bfvsn .claude/settings.json hl", "cp evil/.claude -Recurse -Passt",
+                            "cp -Pspat evil/.claude -Recurse", "cp evil/.claude -Cont -Recurse", "rsync evil/.claude"]:
+                    # a long cluster only adds refusals: PowerShell's cp reads -PassT, -PasT, and -PSPath where GNU reads -T
+                    # (both readings count), ln's -s counts in a cluster of up to four letters only, as before, and a copy of
+                    # one word lands in the current folder also when a cluster ends in t (-Passt, -Pspat, -Cont) or with rsync
+    b) first test, the list of allowed commands: directly after the line `"ln -sfnv .claude/settings.json hl", "ln
+       -s -bfvn .claude/settings.json hl",` (896) insert this line:
+                            "rsync -av src/", "cp -rt backup notes.md", "cp notes.md -PassThru",
+
+  What the cases prove (input -> expected), for the three tests as they stand after these edits. First test: each
+  of the 38 commands of its first list -> HUMAN_CONFIG without a cwd:
+  finding 1 (rsync -t in four forms, `-target` as a cluster), finding 4 (--log-file bound and as a separate word,
+  --write-batch, --backup-dir, and --remove-source-files, which deletes its source), finding 2 (a list around the
+  path for rm, cp, mv, tee, truncate, git rm, and ln; the list at the command position; a list in a folder segment;
+  after `..`; a sequence of one letter; a nested list with a quoted item; an escaped blank as an item; `{x},...}`,
+  where the first `}` is text; inside bash -c; piped into bash; `cp .claude/settings.json{.bak,}`, which copies the
+  backup over the settings), finding 6 (two words that only bash 5.3 expands to the harness file and two that only
+  bash 5.2 does), finding 3 (-T and -l in clusters of five letters for cp, mv, and ln, and -t as the last of
+  five). New in v7, finding 10: `cp evil/.claude . -Recurse -PassTHru`, the same with `-PasT`, and `cp -Recurse
+  -PspaTH evil/.claude .` -> HUMAN_CONFIG (PowerShell lands ./.claude; the first and the third are refused on main
+  and pass on v6, the second passes on main too), and `cp -rT .claude backup/` and `cp -afrTv .claude backup/` ->
+  HUMAN_CONFIG (the price of reading -T both ways: without -T the copy is backup/.claude, refused like `cp -r
+  .claude backup/`), and `ln -bfvsn .claude/settings.json hl` -> HUMAN_CONFIG (refused on main, allowed by v5 and
+  v6: -s counts in a cluster of up to four letters only). New in v8, finding 12: `cp evil/.claude -Recurse
+  -Passt`, `cp -Pspat evil/.claude -Recurse`, and `rsync evil/.claude` -> HUMAN_CONFIG (a copy of one word lands
+  ./.claude; refused on main, allowed by v5, v6, and v7), and `cp evil/.claude -Cont -Recurse` -> HUMAN_CONFIG
+  (allowed on main too, which reads -Cont as `cp -rt`). `cp -r {evil,.github/copilot}` with the fixture root -> HUMAN_CONFIG (missing_folder needs a
+  cwd). A list
+  hides nothing from the other rules either: `{git,push,--force,origin,main}`, `terraform {apply,-auto-approve}`,
+  `{kubectl,delete} pod x` -> refused. The hook process refuses two of the commands with exit 2. 26 ordinary
+  commands with the fixture root -> None: rsync with -t, --delete, --exclude, and a log file elsewhere; lists that
+  name no harness file; `cp .claude/settings.json{,.bak}` (a backup of the settings); `{}` of find; a quoted list;
+  awk; long clusters on other folders; `cp -rT newagents .claude/agents` (both readings of -T land in a folder
+  that agents may write); `ln -sfnv .claude/settings.json hl` and `ln -s -bfvn .claude/settings.json hl` (symbolic
+  links: -s in a cluster of four letters and on its own, allowed as on main); new in v8, one word or a cluster that
+  ends in t on ordinary folders (`rsync -av src/`, `cp -rt backup notes.md`, `cp notes.md -PassThru`); PowerShell's -PassThru and -LiteralPath; a script block; `ls q{/../{a,b}} x{0..10}`. Second test: braces() for
+  23 words as bash 5.3 expands them (the list, nesting, a list after a list, sequences down, zero-padded, with a
+  step, from 0, with a plus sign, an empty item, `{a}` kept, the `}` rule, `{}` at the start, quoted and escaped
+  text, `${x}`, two lists that nothing closes: their items first, then the word as bash leaves it, and the four
+  words of finding 6) and for 4 words as bash 5.2 expands them (old=True); GNU_COPIES is the key set of GNU_SHORT;
+  four commands over the limit -> HUMAN_BRACES (5000 words of one sequence; 2048 words of eleven pairs; two
+  sequences of 600 words in one command; a word of 32000 open braces); the most that is checked -> None in under
+  5 s each, the limit of the hook's watchdog; new in v7, it was 3 s, which 1024 words of 1000 characters missed
+  twice on the planner's machine under the load of 13 parallel jobs (3.07 s and 3.46 s; alone about 0.8 s)
+  (1024 words of ten pairs; 1024 words of 1000 characters; 250 words of 1000 open braces; 255 lists
+  inside each other in a word of 1020 characters, which also proves that the recursion of expand() is safe at the
+  deepest nesting a word can hold). Third test: 13 commands -> HUMAN_CONFIG without a cwd: finding 8 (`\'` and
+  `\"` around rm -rf .claude; in a list; before a redirect; `$'a\'b'`; `\\\'`, an escaped backslash and an escaped
+  quote), finding 9, new in v7 (`echo \' $$'\' ; rm -rf .claude ; echo \'`: after the PID the quote is an ordinary
+  one, which the `\'` inside it does not keep open), and finding 5 (`{bash,}` and `{bash,-s}`; a shell after a pipe on the opener line; a heredoc piped into a
+  shell; a shell between escaped quotes). A force push between escaped quotes and in a `{bash,}` heredoc, and
+  `$(rm -rf .claude)` between two `$'\''` -> refused (assertIsNotNone: the other rules decide the first two, and
+  TASK-351 adds a hint to the reason of a substitution). The hook process refuses the first command with exit 2.
+  `Remove-Item .claude\'settings.json'` and the same with `\"` -> HUMAN_CONFIG (PowerShell's reading, as on main).
+  7 commands -> None: escaped quotes in echo, git commit -m, sed, find; `echo \\' ; rm -rf .claude ; echo \\'`
+  (bash reads `\\` as a backslash and the quote opens a stretch that holds the rm as text); a heredoc for cat with
+  rm -rf .claude as its text; `\'bash <<'EOF'` (the command is named 'bash, no shell). bash_quotes() for 9 texts:
+  `\'` and `\"` outside quotes, `\'` inside `$'...'`, four texts it must not change (`\\'`, `\"` inside double
+  quotes, `\'` inside single quotes, a Windows path), and, new in v7, `$$'a\' b` (unchanged: no `$'...'` starts
+  after the PID) and `q$\'x` -> `q'$'"'"x` (the `$` before an escaped quote stays a character). Finding 11, new in v7: after
+  `shell_line.cache_clear()` a python command whose line opens three heredocs -> None, and
+  `shell_line.cache_info().misses` is 1 (the line was read once; on v6 shell_line has no cache and the line fails
+  with AttributeError).
+
+  Edit R11 - sdlc/REFERENCE.md on the branch, inside the row `| Konfiguracja harnessów i guard | ... |` (249),
+  which holds the edits of v5 to v7. One replacement with the Edit tool; the old text occurs once in the file;
+  change nothing else in the row.
+    R11 old: więc `ln -bfvsn .claude/settings.json hl` pozostaje odmową),
+    R11 new: więc `ln -bfvsn .claude/settings.json hl` pozostaje odmową; klaster zakończony na `t` (`cp -rt <folder>`) tylko dodaje pierwszy argument jako cel, więc kopia jednego argumentu nadal trafia do bieżącego folderu, także gdy tak wygląda `-Passt` albo `-Cont` PowerShella: `cp evil/.claude -Recurse -Passt`, `cp evil/.claude -Cont -Recurse`),
+
+  Edit F - changes/unreleased/TASK-355-guard-brace-rsync.md exists on the branch (front matter type Security, ids
+  TASK-355, one bullet): replace its bullet with the Edit tool by this one line:
+    - Guard: ways past the protection of the harness hook and permission files are closed (reviews of TASK-348 and of this change). A bash brace list no longer hides a path or a command: every command is checked as written and once more with each list written out, as bash 5.3 expands it and as bash up to 5.2 does, so `rm {x,.claude/settings.json}`, `cp {evil.json,.claude/settings.local.json}`, `{rm,-rf,.claude}`, `rm .cl{aude,x}/settings.json`, `rm q{/../{}},}.claude/settings.json`, and `terraform {apply,-auto-approve}` are refused like the plain commands; nested lists and sequences (`{1..3}`, `{a..c}`) count, quoted or escaped text and `${name}` do not. A backslash before a quote is read as bash reads it: outside quotes `\'` and `\"` are characters and open no quoted text, so the commands in `echo \' ; rm -rf .claude ; echo \'` are checked; after `$$`, the shell's PID, a quote is an ordinary quote (`echo \' $$'\' ; rm -rf .claude ; echo \'`); the reading as written stays, because PowerShell opens a quote there. A heredoc is code for a shell that stands anywhere on the line that opens it, also one spelled as a list (`{bash,} <<EOF`, `cat x | bash <<EOF`). For `rsync` every word and every option value counts as written: `-t` keeps times there and names no target folder (`rsync -t evil/ .claude/`), and `--log-file`, `--write-batch`, and `--backup-dir` name files it writes. A cluster of short options is read at any length (`cp -afrTv evil .claude`, `cp -afrlv .claude/settings.json hl`); with `-T` a copy counts both ways, as the destination itself and under its source's name, because PowerShell's `cp` reads `-PassT` and `-PasT` as `-PassThru` (`cp evil/.claude . -Recurse -PassT`), and the `-s` of `ln` counts in a cluster of up to four letters only, as before (`ln -bfvsn .claude/settings.json hl` stays refused). A cluster that ends in `t` (`cp -rt <folder>`) only adds its first word as a destination: a copy of one word still lands in the current folder, also when PowerShell's `-Passt` or `-Cont` looks like such a cluster (`cp evil/.claude -Recurse -Passt`, `cp evil/.claude -Cont -Recurse`). Brace lists that add more than 1024 words to one command, or stand in a word of more than 1024 characters, are refused unchecked (`echo {1..5000}`; use `seq` or a `for ((...))` loop). Newly refused although harmless: `rsync` with a harness file or folder as its source (`rsync -a .claude/ backup/`; use `cp -r`), a harness folder copied elsewhere with `-T` (`cp -rT .claude backup/`, as `cp -r .claude backup/` already is), a brace list with a harness file that bash would not expand (no closing brace, a PowerShell script block), and a heredoc for another command on a line that also runs a shell, when its text reads as a refused command.
+
+  Edit P - the body of pull request #71: save the current one (`gh pr view 71 --json body --jq .body`, written to
+  .sdlc/runs/TASK-355-pr-body.md), change it with the Edit tool, and set it with `gh pr edit 71 --body-file
+  <file>`. Keep the sections; change:
+    - What and why: first line "v8 after the deep review of the v7 patch (1 blocker, a regression against main)",
+      then finding 12 of the Facts in your words, after what the body says about v7, and the patch facts: "(v8; it
+      replaces the v7 patch of the same name, which must not be applied)", index efd5e06..<your blob>, your
+      measured stat. "What the patch adds": add the bullet `What a cluster that ends in t adds` of Rule placement.
+    - The table of findings: add the row "Finding of the review of v7" of this spec's notes below it.
+    - How to test: what edits T8a-T8b add to the tests (the paragraph above, in your words), your acceptance
+      results (test counts, the timings of the second test, blob, stat). Tick lint and test only if you ran them.
+    - Security and privacy: what is closed (findings 1 to 12), and the limits that stay, from out_of_scope items 2
+      to 4.
+    - Risks and rollback: add the part "new in v8" of the list "Refused although harmless, new", and make sure
+      the body carries the paragraph "What this guard allows that main refuses" of this spec's notes (nothing);
+      rollback is reverting the squash commit.
+
+  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-009 (the planner rewrote it for v8): in its Blocks
+  line replace everything from "Patch status:" to the end of the line (it ends with "updates this sentence).") by
+      Patch status: the v8 patch is in place since <date of your run> (<your stat>; it reads `index efd5e06..<your blob, 7 characters>`).
+  Change nothing else in the entry.
+
+  Working under today's guard (main's guard runs in this session and refuses a shell command that names a harness
+  file after a write verb, also inside this spec's examples): write commit messages and the pull request body with
+  the Write tool into .sdlc/runs/ and pass them with `git commit -F <file>` and `gh pr edit --body-file <file>`;
+  the test text goes in with the Edit tool; never paste the test commands into a shell command, except as the
+  quoted argument of copy b's guard_command.py in acceptance 4 to 6 (measured: main's guard allows those). Never
+  put backticks inside a double-quoted shell argument, and never pass Python or text with backslashes through a
+  shell heredoc (use the Write and Edit tools).
+
+  Part 1: the pull request (branch and PR #71 exist)
+    `git fetch origin`, then `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    efd5e06a131ea4272bde61dd76741b70f874dee8, and `git rev-parse origin/fix/TASK-355-guard-brace-rsync` must print
+    a commit that starts with 4e9adae. Any other hash: stop and report blocked with the hash (the anchors and the
+    pinned patch of this contract are for that blob, the test and docs edits for that head). Switch to the branch
+    (`git switch fix/TASK-355-guard-brace-rsync`; a runner worktree is detached at origin/main: `git switch -c
+    fix/TASK-355-guard-brace-rsync --track origin/fix/TASK-355-guard-brace-rsync`). Copy <main
+    checkout>/tasks/TASK-355.yaml over tasks/TASK-355.yaml and commit it alone first: `docs(spec): v8 contract after
+    the review of v7 [TASK-355]` (<main checkout> = output of `python -c "import sys; sys.path.insert(0,
+    'sdlc/tools'); import paths; print(paths.main_worktree())"`). Then edits T8a-T8b, edit R11, edit F. Before the
+    owner patch the three tests fail in this checkout: expected. Commit `fix(guard): keep the current folder for a
+    one-word copy [TASK-355]` with the three files by name (never git add -A); check the message with `python
+    sdlc/tools/git_lint.py commit <file>`; body lines <= 100 characters; trailer `Co-Authored-By: Claude Opus 5.5
+    <noreply@anthropic.com>`. Push with the explicit branch name (no force). The pull request stays a draft; no
+    auto-merge.
+
+  Part 2: the owner patch (guard_command.py is edited only in copy b, never in a checkout)
+    Copies from the worktree root after part 1, in a new folder (.sdlc/runs/ is gitignored; the folders of v5 to
+    v7 stay as they are, delete nothing):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-355-v8-copies/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-355-v8-copies/b/
+    a is never edited. Apply V1-V9 to .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py with the Edit tool.
+    Patch (exit 1 of diff = differences):
+      git -C .sdlc/runs/TASK-355-v8-copies diff --no-index --no-prefix --output=TASK-355-guard-brace-rsync.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Its paths read a/sdlc/tools/guard_command.py and b/...; git apply strips the first component, so it applies from
+    the worktree root as it is. Copy it over <main checkout>/.sdlc/patches/TASK-355-guard-brace-rsync.patch (the v7
+    patch of that name is replaced). Edit Q. Then edit P.
+
+steps:
+  - "git fetch origin; main's guard blob must be efd5e06 and the branch head 4e9adae, else stop and report blocked. Switch to the branch and commit the v8 spec alone (part 1)."
+  - "Apply edits T8a-T8b with the Edit tool; run the three tests alone: all fail here because the guard is still main's."
+  - "Edit R11 and edit F; commit the three files by name (message from a file, git_lint commit) and push with the explicit branch name."
+  - "Make copies a and b with git checkout-index; apply V1-V9 to copy b's guard_command.py with the Edit tool."
+  - "Run acceptance 1 to 7 (copy b whole test_tools.py, the three tests alone, copy a fails, three refusals of the patched guard, the blob hash)."
+  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it over the v7 patch in the main checkout's .sdlc/patches/."
+  - "Edit Q (the Patch status sentence of Q-009 in the main checkout) and edit P (the body of pull request 71 with the measured results)."
+  - "Report the pull request URL, the commit SHA, the patch stat and blob, the timings of the second test, and that Q-009 is updated; status done."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/tests -p test_tools.py"
+    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; about 147 tests (three more than on main), among them the five guard tests of TASK-348 and the three of this task"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-new -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/tests -p test_tools.py -k test_brace_lists -k test_escaped_quotes"
+    expect: "3 tests, ok, in well under 30 s (planner: 3 s); the four commands at the limit are decided in under 5 s each"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-355-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-355-v8-copies/a/sdlc/tools/tests -p test_tools.py -k test_brace_lists -k test_escaped_quotes"
+    expect: "copy a (main's guard): 3 tests, none passes (the first fails at rsync -t evil/ .claude/ with None != HUMAN_CONFIG, the second errors: guard_command has no attribute braces, the third fails at the first command with None != HUMAN_CONFIG). On the v7 patch (blob f0f8727) the planner measured: the first fails at cp evil/.claude -Recurse -Passt, the other two pass"
+  - run: "python .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py \"rm q{/../{}},}.claude/settings.json\""
+    expect: "exit 2; stderr contains 'hooks, hook switches, and permissions of the agent harnesses'"
+  - run: "python .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py \"cp evil/.claude -Recurse -Passt\""
+    expect: "exit 2, same reason (finding 12; main's guard gives the same answer, the v7 patch exits 0)"
+  - run: "python .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py \"echo {1..5000}\""
+    expect: "exit 2; stderr contains 'the brace lists of this command are too large to check'"
+  - run: "git hash-object .sdlc/runs/TASK-355-v8-copies/b/sdlc/tools/guard_command.py"
+    expect: "0b464856ca915fd2336090efb53f93f16c2144d9, the blob of the planner's prototype (the patch then reads index efd5e06..0b46485). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
+  - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-355-guard-brace-rsync.patch"
+    expect: "one file, sdlc/tools/guard_command.py, 272 insertions(+), 30 deletions(-) (a different count means an edit was not copied as written: compare with the contract); git apply --check of the same file from the worktree root exits 0; no added line is longer than 120 characters"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "tasks/TASK-355.yaml and the three files of change, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-355-guard-brace-rsync"
+    expect: ok
+  - run: "python sdlc/tools/git_lint.py title \"fix(guard): keep the current folder for a one-word copy [TASK-355]\""
+    expect: title ok
+  - check: "pull request 71 is a draft without auto-merge and its body states findings 1 to 12, the limits, the new refusals, and the measured results; the v8 patch is in the main checkout's .sdlc/patches/ (its second line reads index efd5e06..0b46485); Q-009 has the new Patch status sentence; guard_command.py was not written in any checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1 or hook.py in any checkout: the owner applies the patch"
+  - "limits of a text guard that stay (allowed on main and after this task): an option with a glued value (cp -t<folder>, cp -rTS.bak, mv -target <folder>, which GNU reads as -t arget), a wildcard in a folder segment (.cl*/x), a path the shell computes at run time, and the rest of the list `Znane granice` in REFERENCE.md"
+  - "gaps that main has and this task leaves, reported by the planner and the reviewer for a bug task of their own (command segmentation and quoting): a word that starts with a command substitution, a backtick, a parenthesis or a brace in the middle of a command starts a new command for the guard and hides the words after it from the command's rule (the path after `rm $(echo x)` or after `rm {a}`); a redirect glued to a word hides the word; a backslash at a line end ends the command for the guard although bash joins the two lines; a backslash inside a command word (git push spelled with a backslash in push); bash -c with an escaped backslash before a quote inside double quotes; a # comment with an apostrophe; a here-string into a shell; in PowerShell a backslash before the closing double quote and a script block with .Invoke(); ANSI-C escapes inside $'...'; robocopy's log file (/LOG:<file>). The planner report of v6 lists a command for each"
+  - "gaps that main has, found by the review of v6 and by the planner's fuzz, for the same bug task: a heredoc opener inside quotes or a comment, a heredoc tag the guard cuts shorter than bash does (a tag with a dash or a backslash), and `. /dev/stdin` or `source /dev/stdin` reading a heredoc (P2); a redirect before the command name (2>/dev/null git push ...) and a wrapper with options before it (env -i, env -u X, sudo -u root, nice -n 5, command -p, time -p, xargs -0) (P3); an apostrophe inside double quotes inside a command substitution inside double quotes, an escaped backtick inside a backtick substitution, and a quote that a backtick substitution opens and does not close (P4)"
+  - "changing lex(), TOKEN, unquote(), redirect_targets(), or substitutions(): bash_quotes() spells bash's reading for them instead (see notes)"
+  - "a table of rsync's options that take a value, or telling an rsync source from its destination: every word counts instead, so rsync from a harness folder is refused although harmless (listed under Risks)"
+  - "applying the step of a sequence ({1..10..2}), bash's $(...) inside a brace word, zsh or fish brace rules, bash older than 5.2 (not measured), and PowerShell script blocks: braces() only adds words there"
+  - "raising BRACE_LIMIT or making it configurable; a limit on the length of a command; telling a data heredoc from a code heredoc on a line that also runs a shell (TASK-351 does that)"
+  - "text that only names a guarded command (commit messages, PR bodies, heredocs, PowerShell strings): TASK-351, which depends on this task and moves the patterns into check_segment"
+  - "reading the -s of ln in a cluster of more than four letters: ln -bfvsn <harness file> <link> makes a symbolic link and stays refused, as on main (merge rule of this PR: no regression against main); ln -s -bfvn and ln -sfn pass"
+
+limits:
+  max_changed_lines: 200
+  max_files: 3
+  max_turns: 80
+  timeout_minutes: 80
+
+review: deep
+notes: |
+  Design (decided, do not reopen): the guard keeps one parser (lex, word_segments, check_segment) and runs it on
+  every reading a shell can give the command: as written (main's behaviour), as bash reads a backslash before a
+  quote, and each of the two with every brace list written out the way bash 5.3 and bash up to 5.2 do. No rule
+  knows braces or backslashes. rsync and option clusters are fixed where the write semantics of commands already
+  live (destination_flag, write_operands, gnu_flag, check_writes).
+
+  Findings of the review of v4 (in the PR body since v5):
+  | # | Severity | Finding | Fix |
+  | 1 | major | rsync -t is read as a target folder, so `rsync -t evil/ .claude/` passes | destination_flag(flag, exe): rsync has no destination flag; check_writes counts every word of rsync |
+  | 2 | major | a bash brace list around a path beats every rule (`rm {x,.claude/settings.json}`) | braces(), brace_readings(), check_words(): readings with every list written out, for the path rules, the command position, git, and the patterns; more than 1024 added words or a list in a word over 1024 characters is refused |
+  | 3 | minor | clusters of more than four short options are not read (`cp -afrTv evil .claude`, `cp -afrlv`) | cluster(exe, arg) with GNU_SHORT: any length when every letter is an option of the verb |
+  | 4 | minor | values of rsync options are not checked (`--log-file=.claude/settings.json`) | check_writes: for rsync the first word is a destination too, and option values are words already |
+
+  Findings of the review of v5 (in the PR body since v6):
+  | # | Severity | Finding | Fix |
+  | 5 | major | a brace list hides the shell that reads a heredoc (`{bash,} <<'EOF'`) | shell_line(opener): a shell among the commands of the opener line, in every reading (as written, bash's quotes, lists written out); this also closes `cat x \| bash <<EOF` and `cat <<EOF \| bash`, which main allowed |
+  | 6 | major | braces() misses words bash 5.3 makes of a group with `..` that is no sequence (`q{/../{}},}X`) | expand() is a port of bash's brace_expand for 5.3 and for 5.2 (old), equal to both on all 335922 words of up to 7 pieces; a command is read both ways. This also closes what only bash 5.2 expands (`rm -rf {q/../.claud{e,x}}`) and v5's wrong `{0..10}` and `{+1..3}` |
+  | 7 | minor | GNU_COPIES and the keys of GNU_SHORT can drift apart (KeyError in cluster) | GNU_COPIES = set(GNU_SHORT) |
+  | 8 | blocker-class, on main too | lex(), unquote(), and BRACE_PIECE open a quoted stretch at `\'` and `\"`, which bash reads as characters: `echo \' ; <command> ; echo \'` hides the command | bash_quotes(command): a second reading of the command with bash's quotes spelled for the parser; also `$'...\'...'`. The reading as written stays, because PowerShell opens a quote there |
+
+  Findings of the review of v6 (add to the PR body):
+  | # | Severity | Finding | Fix |
+  | 9 | blocker | BASH_QUOTE reads `$$'` as the start of `$'...'`: `echo \' $$'\' ; <command> ; echo \'` hides the command | BASH_QUOTE takes `$$` as one piece before `$'`. Found by the planner's fuzz with a bare `$`: a `$` or `\$` right before `\'` or `\"` was dropped from the word (the parser read `$"..."`); it is now written `'$'` |
+  | 10 | major, regression against main | a PowerShell parameter cut short reads as a GNU cluster with -T (`cp evil/.claude . -Recurse -PassT`, `-PassTHru`, `-PspaTH`), and the copy named after its source was no longer checked | copy_config() reads -T both ways: the destination itself and the copy under its source's name. This also closes `-PasT`, which passes main, and takes back the 48 `cp -afrTv` decisions of v5 and v6. For the same reason the -s of ln counts in a cluster of up to four letters only, as on main: gnu_flag(..., long=False) |
+  | 11 | minor | shell_line() runs once per heredoc, so a line that opens many is read many times | functools.lru_cache on shell_line(): once per line |
+
+  Finding of the review of v7 (add to the PR body):
+  | # | Severity | Finding | Fix |
+  | 12 | blocker, regression against main | with a cluster that ends in t (`cp -rt <folder>`) a copy of one word lost main's destination `.`, and PowerShell's `-Passt` and `-Pspat` read as such a cluster: `cp evil/.claude -Recurse -Passt` and `cp -Pspat evil/.claude -Recurse` passed, and so did `rsync evil/.claude` | check_writes(): the cluster only adds the first word, `targets = named or (words[:1] if first else []) + (words[1:] or ["."])`. This also closes `-Cont`, `-Lit`, and `-Pat`, which pass main |
+
+  Why -T is read both ways and not through a table of PowerShell parameters (the review named both): a table of
+  the parameters and aliases of Copy-Item and Move-Item differs between Windows PowerShell 5.1 and PowerShell 7
+  and has to be complete to be safe; it would be a second place that can drift, like the one finding 7 removed.
+  Reading both ways needs no knowledge of PowerShell and follows the rule of this design: the guard does not know
+  which shell reads a line, so a reading is added and none is taken away. It holds for every spelling of -T (-T, a
+  cluster, --no-target-directory), so a decision does not depend on how the option is written. Its price is one
+  harmless refusal: a harness folder copied elsewhere with -T (`cp -rT .claude backup/`), which main refuses
+  without -T already (`cp -r .claude backup/`); `cp -r .claude/. backup/` does the same copy and passes.
+  Why lru_cache on shell_line() and not a dict in check_command() (what the review suggested): TASK-351 moves the
+  call into check_heredoc(), where a dict of check_command() would have to be passed along; the decorator stays
+  with the function, as missing_folder() has it. shell_line() depends on its text alone.
+
+  Why bash_quotes() and not bash's rule inside lex(), unquote(), and BRACE_PIECE (what the review named): PowerShell
+  reads `\'` as a backslash and an opening quote, and the PowerShell tool sends its commands through the same
+  check. With bash's rule in lex(), `Remove-Item .claude\'settings.json'` would pass, which main refuses. The
+  guard does not know which shell reads a line (bash -c inside PowerShell, pwsh -Command inside bash), so it reads
+  both ways, as it already does for brace lists. A rewrite of the text keeps lex() and TOKEN untouched (the
+  equality test of TASK-348 stays meaningful and lex() stays linear) and makes every scanner agree, the ones the
+  review named and redirect_targets() and substitutions() too. Rejected: a dialect flag passed through every
+  function that reads quotes (11 call sites of unquote()).
+  Why a port of bash's algorithm and not another fix of v5's own parser: v5's parser was built from samples and
+  proved wrong twice (finding 6 for 5.3, and for 5.2 where nobody had looked); bash's rule for a `}` depends on
+  where the search started, which one pass with a stack cannot follow. The port is equal to bash on every word
+  tested, so the claim is "the same algorithm", not "no counterexample found".
+  Why the opener line is asked for a shell among all its commands and not only the first: `cat x | bash <<EOF`
+  feeds the heredoc to bash, and TASK-351 already plans this rule; asking only the first command was the same gap
+  as finding 5 without a list.
+
+  Why BRACE_LIMIT is 1024 and one number: every written-out word costs a path lookup (0.2 ms) and its characters
+  are read again, so 1024 words of at most 1024 characters keep the worst allowed command near 1.5 s through the
+  hook; 4096 took 7 s in process. `for i in {1..1000}` passes; the refusal names seq and for ((...)).
+
+  Refused although harmless, new (for the PR body, Risks): rsync whose source is a harness file or folder (`rsync
+  -a .claude/ backup/`, `rsync -a sdlc/ /tmp/copy/`; use cp -r); brace lists that add more than 1024 words or stand
+  in a word of more than 1024 characters (`echo {1..5000}`, `touch f{0001..2000}`); a list with a harness file that
+  bash would not expand (no closing brace; a PowerShell script block `{x,.claude\settings.json}`); `cp {a,b}
+  .claude` (now read as `cp a b .claude`, refused on main too); `cp .claude/settings.json{.bak,}` and `rm -rf
+  build/{.claude,x}` are refused rightly; text that names a pattern through a list (`echo {terraform,apply}`), as
+  `echo terraform apply` is on main; a PowerShell parameter cut to five or more letters that are all cp options
+  (`cp x .claude -PassT`); new in v6: a heredoc for another command on a line that also runs a shell (`bash
+  build.sh && cat <<EOF > notes`), when its text reads as a refused command; a PowerShell command in which a
+  backslash stands before a quote and the text after it, read without that quote, is a refused command
+  (`Write-Output C:\tmp\'x ; Remove-Item .claude\settings.json'`); a command with very many words that hold
+  braces and a comma or `..` (about 250 KB of them), which now ends at the 5 s watchdog; new in v7: a harness
+  folder copied elsewhere with -T (`cp -rT .claude backup/`, `cp -r -T sdlc /tmp/copy`), refused like the same
+  copy without -T; use `cp -r .claude/. backup/`; new in v8: a copy with a target-folder cluster and no source,
+  when the folder is named like a harness folder (`cp -rt evil/.claude`, where GNU cp stops with "missing file
+  operand"). Refused again as on main, where v5 to v7 allowed them, and harmless too: rsync with one word that is
+  a harness folder (`rsync evil/.claude` only lists files) and `cp -afrvt evil/.claude`.
+  What this guard allows that main refuses (for the PR body, Risks; it replaces the paragraph on the 48 `cp
+  -afrTv` decisions): nothing. In the differential (Facts) this guard allows no decision that main refuses, with
+  one word and with two. Three readings of a cluster could take a refusal away, and all are bound: a cluster that
+  ends in t only adds the first word as a destination (finding 12), -T is read both ways (finding 10), and
+  the -s of ln counts in a cluster of up to four letters only, as on main (gnu_flag with long=False). So `ln
+  -bfvsn .claude/settings.json hl` stays refused although it makes a symbolic link, which `ln -sfn` and `ln -s
+  -bfvn` make and pass. v5 and v6 allowed that command; the coordinator decided to keep main's refusal (merge
+  rule of this PR: no regression against main).
+
+  Complexity budget: every new or changed function at most 30 lines (check_writes 30 with its docstring, expand 27,
+  word_segments 26, braces 19, gobble 18, bash_quotes 17, shell_line 16, check_command 16, check_words 16,
+  check_segments 16, brace_group 15, sequence 15, copy_config 16, brace_readings 12, check_text 8, cluster 7, gnu_flag 5,
+  sequence_start 7); no new module, class, or import; the code blocks of the contract are copied, not rewritten.
+  The three tests are tables; add no helper.
+  Tier deep and deep review: security change of the factory guard.

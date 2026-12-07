@@ -64,8 +64,13 @@ def long_option(arg: str, name: str) -> bool:
     return len(option) > 2 and f"--{name}".startswith(option)
 
 
-def destination_flag(flag: str) -> bool:
+def destination_flag(flag: str, exe: str = "") -> bool:
+    """flag names the destination of a copy by exe: GNU's -t and --target-directory, PowerShell's -Destination,
+    -NewName, and -Target, also shortened. rsync has no such flag: its -t keeps times and its -target is the cluster
+    -t -a -r -g -e t, so its destination is a plain word."""
     low = flag.lower()
+    if exe == "rsync":
+        return False
     if flag == "-t" or long_option(low, "target-directory"):  # GNU -T is not -t
         return True
     return len(low) >= 3 and low.startswith("-") and not low.startswith("--") and any(
@@ -127,7 +132,10 @@ MOVE_VERBS = {"mv", "move", "move-item", "mi", "rename-item", "ren", "rni"}
 RENAME_VERBS = {"rename-item", "ren", "rni"}  # the new name lands in the source's folder
 FOLDER_COPIES = {"xcopy", "robocopy"}  # copy what is inside a source folder, not the folder
 LINK_VERBS = {"mklink", "new-item", "ni"}  # can make a folder that is a link to another one
-GNU_COPIES = {"cp", "mv", "install", "ln"}  # take -t <folder> (also as -rt <folder>) and -T
+# The GNU copies take -t <folder> (also as -rt <folder>) and -T. Their short options without a value (GNU, BSD,
+# busybox); -S and -t take one, for install also -g, -m, and -o.
+GNU_SHORT = {"cp": "abcdfHilLNnPpRrsTuvXxZ", "mv": "bfhinTuvZ", "install": "bCcDdpsTUvZ", "ln": "bdFfhiLnPrsTvw"}
+GNU_COPIES = set(GNU_SHORT)
 COPILOT = {"copilot", "copilot.exe", "copilot.cmd", "copilot.ps1"}
 # Fail-closed budgets: a harness lets the call through when its hook times out (15 s). A copy or move with more
 # destination and source pairs than PAIR_LIMIT is refused at once, and a check that still runs after BUDGET_SECONDS
@@ -136,6 +144,21 @@ PAIR_LIMIT = 2500
 BUDGET_SECONDS = 5.0
 HUMAN_BUDGET = ("the guard cannot check this command in time (too many operands or a slow path lookup): split it, or "
                 "name the destination of a copy or move (cp -t <folder>, -Destination <folder>)")
+# Brace lists (braces): a shell word is read as quoted stretches and escaped characters, which are text, and as {,
+# ${, }, commas, the .. of a sequence (not the one right before a }), and runs of other characters. SEQUENCE is what
+# the braces of {1..3} and {a..e..2} hold.
+BRACE_PIECE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\[^'"]|\$\{|\.\.(?!\})|[{},]|[^{},'"\\$.]+|.""", re.S)
+SEQUENCE = re.compile(r"([+-]?[0-9]+|[A-Za-z])\.\.([+-]?[0-9]+|[A-Za-z])(?:\.\.[+-]?[0-9]+)?")
+BRACE_LIMIT = 1024  # the words the brace lists of a command may add, and the length of a word that holds a list
+HUMAN_BRACES = (f"the brace lists of this command are too large to check (more than {BRACE_LIMIT} words, or a list in "
+                f"a word of more than {BRACE_LIMIT} characters): count with seq or a for ((...)) loop, put text that "
+                "is no list in quotes, or split the command")
+# bash's quoting where it differs from the parser here (bash_quotes): outside quotes a backslash takes the next
+# character, a quote too, and $'...' ends at the first ' without a backslash before it. $$ is the shell's PID, so
+# the ' after it opens an ordinary stretch; a $ or \$ right before \' or \" is a character and no start of $'...'
+# or $"...". A stretch that nothing closes runs to the end.
+BASH_QUOTE = re.compile(r"""\\(['"])|(\\?\$)(?=\\['"])|\\.|\$\$(?!\\['"])|(\$')((?:\\.|[^'\\])*)'?"""
+                        r"""|'[^']*'?|"(?:\\.|[^"\\])*"?|[^\\'"$]+|.""", re.S)
 
 # Whole-command patterns for tools without structured parsing here.
 PATTERNS: list[tuple[str, str]] = [
@@ -223,10 +246,11 @@ def listed(word: str) -> list[str]:
     return [w for w in word.removeprefix("@(").split(",") if w]
 
 
-def write_operands(args: list[str]) -> tuple[list[str], list[str]]:
+def write_operands(args: list[str], exe: str = "") -> tuple[list[str], list[str]]:
     """(words, destinations) of a write command: words are the arguments that are not options plus values bound to
     an option (-Path:x, --output=x); destinations are the values of -Destination, -NewName, -Target, -t, and
-    --target-directory, bound or not. A PowerShell list counts as its items (listed)."""
+    --target-directory, bound or not (destination_flag: none for rsync). A PowerShell list counts as its items
+    (listed)."""
     words, named, i = [], [], 0
     while i < len(args):
         a, i = args[i], i + 1
@@ -234,7 +258,7 @@ def write_operands(args: list[str]) -> tuple[list[str], list[str]]:
             words += listed(a)
             continue
         flag, bound, value = re.match(r"([^:=]*)([:=]?)(.*)", a).groups()
-        if destination_flag(flag):  # PowerShell accepts -Dest and -Destination:value
+        if destination_flag(flag, exe):  # PowerShell accepts -Dest and -Destination:value
             if not bound and i < len(args):
                 value, i = args[i], i + 1
             named += listed(value)
@@ -243,10 +267,20 @@ def write_operands(args: list[str]) -> tuple[list[str], list[str]]:
     return words, named
 
 
-def gnu_flag(args: list[str], letter: str, name: str) -> bool:
-    """A GNU option among args: --name, also abbreviated (long_option), or its letter in a short cluster (-rT, -al,
-    -sfn). A PowerShell parameter such as -PassThru or -Target is longer than a cluster."""
-    return any(long_option(a, name) or (re.fullmatch(r"-[A-Za-z]{1,4}", a) and letter in a) for a in args)
+def cluster(exe: str, arg: str) -> str:
+    """The letters of arg when it is a cluster of short options of the GNU copy exe: of any length when every letter
+    is an option of exe (GNU_SHORT: cp -afrTv; the last may take a value, as in cp -rt <folder>), and any letters up
+    to four, because another cp than GNU's may know more. "" for the rest (-Recurse, -LiteralPath). A PowerShell
+    parameter cut short can look like a cluster too (-PassT, -PspaTH for cp), so copy_config reads -T both ways."""
+    known = re.fullmatch(rf"-[{GNU_SHORT[exe]}]*[Stgmo]?", arg)
+    return arg[1:] if known or re.fullmatch(r"-[A-Za-z]{1,4}", arg) else ""
+
+
+def gnu_flag(exe: str, args: list[str], letter: str, name: str, long: bool = True) -> bool:
+    """A GNU option of exe among args: --name, also abbreviated (long_option), or its letter in a short cluster
+    (cluster: -rT, -al, -sfn, -afrTv). long=False: only in a cluster of up to four letters, as before clusters of
+    any length were read; for an option that allows a command (ln -s), so a longer cluster only adds refusals."""
+    return any(long_option(a, name) or letter in cluster(exe, a) and (long or len(a) < 6) for a in args)
 
 
 def copied_name(exe: str, source: str) -> str:
@@ -258,35 +292,39 @@ def copied_name(exe: str, source: str) -> str:
 
 def copy_config(exe: str, args: list[str], targets: list[str], words: list[str], named: bool, cwd: str | None) -> bool:
     """What a copy or move does to harness configuration besides writing its destination. It lands <destination>/<name
-    of each other word>, a file or a folder (with -T the destination itself): text built from each spelling of the
-    destination, so every word is looked up once. A move takes away every word before the last (all of them with a
-    named destination). A hard link (ln without -s, cp -l) is a second name for its source, so the source counts."""
-    bare = exe in GNU_COPIES and gnu_flag(args, "T", "no-target-directory")
-    names = {s: "" if bare else copied_name(exe, s) for s in words}
+    of each other word>, a file or a folder: text built from each spelling of the destination, so every word is
+    looked up once. With -T the copy is read both ways, as the destination itself (GNU) and under its name (for
+    PowerShell's cp, -PassT and -PasT are -PassThru). A move takes away every word before the last (all of them
+    with a named destination). A hard link (ln without -s, cp -l) is a second name for its source, so the source
+    counts."""
+    bare = exe in GNU_COPIES and gnu_flag(exe, args, "T", "no-target-directory")
+    names = {s: {copied_name(exe, s)} | ({""} if bare else set()) for s in words}
     moved = (words if named else words[:-1]) if exe in MOVE_VERBS else []
-    hard = not gnu_flag(args, "s", "symbolic") if exe == "ln" else exe == "cp" and gnu_flag(args, "l", "link")
+    soft = exe == "ln" and gnu_flag(exe, args, "s", "symbolic", long=False)  # -bfvsn stays refused, like a hard link
+    hard = not soft if exe == "ln" else exe == "cp" and gnu_flag(exe, args, "l", "link")
     return (any(guard_config(m, cwd=cwd, folders=True) for m in moved)
             or any(guard_config(s, cwd=cwd) for s in words if hard)
-            or any(config_match(config_form(f"{form}/{name}"), folders=True)
-                   for t in targets for name in {names[s] for s in words if s != t} for form in path_forms(t, cwd)))
+            or any(config_match(config_form(f"{form}/{name}"), folders=True) for t in targets
+                   for name in {n for s in words if s != t for n in names[s]} for form in path_forms(t, cwd)))
 
 
 def check_writes(exe: str, args: list[str], cwd: str | None = None) -> str | None:
     """A write verb at the command position whose argument is a decision file, the answer store, a planted program,
     or harness configuration. A copy or move writes its named destination, else every word after the first (a value
-    like -ErrorAction Stop or /Y may follow the destination; with -rt <folder> the first word too); a rename writes
-    in the source's folder; copy_config adds what else it does. More than PAIR_LIMIT destination and source pairs
+    like -ErrorAction Stop or /Y may follow the destination; with -rt <folder> the first word too, and every word
+    of rsync, whose options name files it writes: --log-file=x, --write-batch x); a rename writes in the
+    source's folder; copy_config adds what else it does. More than PAIR_LIMIT destination and source pairs
     are refused unchecked (fail closed). A copy, move, or link onto a harness folder that is not there yet would make
     its source that folder (missing_folder)."""
     if exe not in WRITE_VERBS:
         return None
-    words, named = write_operands(args)
+    words, named = write_operands(args, exe)
     if any(ANSWER_PATH.search(a) for a in words + named):
         return HUMAN_FILES
     targets = words + named
     if exe in COPY_VERBS:  # the source of a copy is read, not written
-        first = exe in GNU_COPIES and any(re.fullmatch(r"-[A-Za-z]{1,3}t", a) for a in args)  # cp -rt <folder> a b
-        targets = named or (words if first else words[1:]) or ["."]
+        first = exe == "rsync" or exe in GNU_COPIES and any(cluster(exe, a).endswith("t") for a in args)  # cp -rt x a
+        targets = named or (words[:1] if first else []) + (words[1:] or ["."])  # a -t only adds the first word
         if exe in RENAME_VERBS:
             targets = targets + [posixpath.join(posixpath.dirname(s.replace("\\", "/")), t)
                                  for s in words[:1] for t in targets]
@@ -391,16 +429,167 @@ def lex(command: str) -> list[str]:
     return found + [command[start:]] if pos > start else found
 
 
+def bash_quotes(command: str) -> str:
+    """command as bash reads a backslash before a quote, spelled for the parser here, which opens a quoted stretch
+    at every quote. Outside quotes bash takes \\' and \\" as that character, so both commands of echo \\' ; rm x ;
+    echo \\' run: they are written "'" and '"'. A $ right before one is written '$', or the parser here would read
+    $"..." or $'...'. Inside $'...' a \\' does not end the stretch: it is written '"'"'. PowerShell opens a quoted
+    stretch at such a quote, so check_command reads the command as written too."""
+    def spell(m: re.Match) -> str:
+        if m[1]:
+            return "\"'\"" if m[1] == "'" else "'\"'"
+        if m[2]:
+            return "'$'"
+        if not m[3]:
+            return m[0]
+        inner = re.sub(r"\\.", lambda e: "'\"'\"'" if e[0] == "\\'" else e[0], m[4], flags=re.S)
+        return m[3] + inner + m[0][len(m[3]) + len(m[4]):]
+
+    return BASH_QUOTE.sub(spell, command) if "\\" in command else command
+
+
+def gobble(toks: list[str], i: int, want: str) -> tuple[int, str]:
+    """bash's brace_gobbler on the pieces of a word (BRACE_PIECE): the place of the first want ({, a comma, or })
+    from toks[i] on that is outside inner braces, len(toks) when there is none. { and ${ open inner braces and }
+    closes them. A } counts only after a comma or a sequence mark (..) outside inner braces; the second result is
+    that mark, the comma when both came."""
+    level, kind = 0, ""
+    while i < len(toks):
+        piece = toks[i]
+        if piece == want and not level and (kind or want != "}"):
+            break
+        if piece in ("{", "${"):
+            level += 1
+        elif piece == "}" and level:
+            level -= 1
+        elif want == "}" and not level and (piece == "," or piece == ".." and not kind):
+            kind = piece
+        i += 1
+    return i, kind
+
+
+def sequence_start(text: str) -> bool:
+    """bash 5.3's first look at text, what a { holds up to and with its } (valid_seqterm): it can be a sequence when
+    it starts like a number or like a letter before a dot, and what follows its first .. is of the same kind."""
+    rest = text.partition("..")[2]
+    number, other = re.match(r"[+-]?[0-9]", text), re.match(r"[+-]?[0-9]", rest)
+    letters = re.match(r"[A-Za-z]\.", text) and re.match(r"[A-Za-z][}.]", rest)
+    return bool(number and other or not number and not other and letters)
+
+
+def brace_group(toks: list[str], base: int, old: bool) -> tuple[int, int, str]:
+    """The first brace group from toks[base] on that bash expands: (place of its {, place of its }, its mark from
+    gobble); both places are len(toks) when there is none. As in bash, a { at toks[base] right before a } is text,
+    and so is a { without a } after a comma or a .. of its own level. bash up to 5.2 (old) takes every other group.
+    bash 5.3 leaves the { of a group without a comma that cannot be a sequence (sequence_start) as text and looks
+    for a group again from the piece after it."""
+    i, last = base, len(toks) - toks[::-1].index("}") if "}" in toks else 0  # no group opens after the last }
+    while i < last:
+        i = gobble(toks, i, "{")[0]
+        if i < last and not (i == base and toks[i + 1] == "}"):
+            j, kind = gobble(toks, i + 1, "}")
+            if j < len(toks) and (old or kind == "," or sequence_start("".join(toks[i + 1:j + 1]))):
+                return i, j, kind
+        i += 1
+    return len(toks), len(toks), ""
+
+
+def sequence(text: str) -> list[str] | None:
+    """The words of bash's {x..y} and {x..y..step} when text, what one pair of braces holds, is such a sequence:
+    whole numbers (zero-padded as bash does when x or y has a leading zero) or single letters, counted from x to y;
+    None when it is none. The step is not applied: every value in between is a word, which only adds words to
+    check."""
+    m = SEQUENCE.fullmatch(text)
+    if not m or m[1].isalpha() != m[2].isalpha():
+        return None
+    letters = m[1].isalpha()
+    first, last = (ord(m[1]), ord(m[2])) if letters else (int(m[1]), int(m[2]))
+    if max(abs(first), abs(last)) >= 2 ** 63:  # more than bash counts with
+        return None
+    step = 1 if first <= last else -1
+    width = max(len(m[1]), len(m[2])) if re.match(r"-?0.", m[1]) or re.match(r"-?0.", m[2]) else 0
+    return [chr(v) if letters else str(v).zfill(width) for v in range(first, last + step, step)[:BRACE_LIMIT + 1]]
+
+
+def expand(toks: list[str], old: bool) -> list[str]:
+    """bash's brace_expand on the pieces of a word, as bash 5.3 does it or (old) as bash up to 5.2 does: the words
+    the first brace group stands for, each followed by every word the rest of the pieces stands for. A group with a
+    comma at its own level is a list: the words of all its items (expand again). Another group is a sequence
+    (sequence); when it is none it stays as written, with the rest as it is when the word ends there. bash up to
+    5.2 takes a group for a list when a comma is anywhere inside it and drops its braces ({a..{b,c}} is a..b a..c);
+    bash 5.3 only with a comma at its own level. OverflowError above BRACE_LIMIT words."""
+    out, base = [""], 0
+    while base < len(toks):
+        i, j, kind = brace_group(toks, base, old)
+        if i == len(toks):
+            break
+        amble, text = toks[i + 1:j], "".join(toks[i + 1:j])
+        if "," not in re.findall(r"\\.|,", text, re.S) if old else kind == "..":
+            words = sequence(text) or ["{" + text + "}"]
+            if words == ["{" + text + "}"] and j + 1 == len(toks):
+                break
+        else:
+            words, start = [], 0
+            while start <= len(amble):
+                end = gobble(amble, start, ",")[0]
+                words += expand(amble[start:end], old)
+                start = end + 1
+        if len(out) * len(words) > BRACE_LIMIT:
+            raise OverflowError("brace list")
+        out, base = [o + "".join(toks[base:i]) + w for o in out for w in words], j + 1
+    return [o + "".join(toks[base:]) for o in out]
+
+
+def braces(word: str, old: bool = False) -> list[str]:
+    """The words bash makes of one raw word by brace expansion, in bash's order (expand): a{b,c}d is abd acd; lists
+    nest and repeat ({a,b{c,d}}{e,f}), {1..3} and {a..c} count. Quoted or escaped text is not read, ${ opens braces
+    that hold no list, and {a} stays as written. old: as bash up to 5.2 does, which differs around a ..; a command
+    is read both ways (brace_readings). When the word has a { that no } closes, the words it makes with the missing
+    } at its end come first: the tokenizer may have cut the word short. A word without a { that is read comes back
+    alone. OverflowError when the word would make more than BRACE_LIMIT words or is longer than BRACE_LIMIT
+    characters, which bounds the work on one word (the caller refuses)."""
+    toks = BRACE_PIECE.findall(word) if "{" in word else []
+    if "{" not in toks:
+        return [word]
+    if len(word) > BRACE_LIMIT:
+        raise OverflowError("brace word")
+    words, level = expand(toks, old), 0
+    for piece in toks:
+        level += 1 if piece in ("{", "${") else -1 if piece == "}" and level else 0
+    if level and ("," in toks or ".." in toks):  # without a comma or a .. the missing } makes no group
+        words = list(dict.fromkeys(expand(toks + ["}"] * level, old) + words))
+    return words
+
+
+def brace_readings(plain: list[str]) -> list[list[str]]:
+    """plain, the output of lex(), with every brace list written out (braces): as bash 5.3 does and as bash up to
+    5.2 does, which differ only for a word with a .. in it. Only the readings that differ from plain and from each
+    other. OverflowError when the lists of one command add more than BRACE_LIMIT words."""
+    new, old = [], []
+    for word in plain:
+        words = braces(word)
+        new += words
+        old += braces(word, old=True) if ".." in word else words
+        if max(len(new), len(old)) > len(plain) + BRACE_LIMIT:
+            raise OverflowError("brace lists")
+    return [wide for wide in ([new] if new == old else [new, old]) if wide != plain]
+
+
 def tokens(command: str) -> list[str]:
     return [t if t in SEPARATORS else unquote(t) for t in lex(command)]
 
 
 def raw_segments(command: str) -> list[tuple[str, list[str]]]:
     """Commands as (separator before it, raw words with their quotes)."""
+    return word_segments(lex(command))
+
+
+def word_segments(words: list[str]) -> list[tuple[str, list[str]]]:
+    """The commands that words, the output of lex() or of braces(), make up: (separator before it, raw words)."""
     segs: list[tuple[str, list[str]]] = []
     cur: list[str] = []
     sep = ""
-    for t in lex(command):
+    for t in words:
         if t == "|" and cur and cur[-1].endswith(">"):  # the >| redirect, not a pipe
             cur[-1] += "|"
             continue
@@ -774,25 +963,78 @@ def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None
     return None
 
 
+def check_patterns(text: str) -> str | None:
+    """The reason of the first whole-command pattern (PATTERNS) that text matches."""
+    return next((reason for pattern, reason in PATTERNS if re.search(pattern, text)), None)
+
+
+@functools.lru_cache(maxsize=None)
+def shell_line(opener: str) -> bool:
+    """A shell is among the commands of opener, the line that opens a heredoc, in one of the readings of that line:
+    as written, as bash reads its quotes (bash_quotes), or with its brace lists written out ({bash,} <<EOF). Lists
+    too large to write out count as a shell; check_words refuses that line. Kept per line: a line may open many
+    heredocs."""
+    try:
+        for text in dict.fromkeys((opener, bash_quotes(opener))):
+            plain = lex(text)
+            for words in [plain] + brace_readings(plain):
+                segs = (strip_wrappers([w for w in map(unquote, raw) if w]) for _, raw in word_segments(words))
+                if any(seg and name_of(seg[0]) in SHELLS for seg in segs):
+                    return True
+    except OverflowError:
+        return True
+    return False
+
+
 def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str | None:
-    for pattern, reason in PATTERNS:
-        if re.search(pattern, command):
-            return reason
+    reason = check_patterns(command)
+    if reason:
+        return reason
     command, bodies = split_heredocs(command)
     for opener, body in bodies:  # text fed to an interpreter is code; any other heredoc is data (a message)
-        first = strip_wrappers(next(iter(segments(opener)), []))
-        exe = name_of(first[0]) if first else ""
         reason = check_code(body)
-        if not reason and exe in SHELLS and depth < 3:
+        if not reason and depth < 3 and shell_line(opener):
             reason = check_command(body, cwd, depth + 1)
         if reason:
             return reason
+    for text in dict.fromkeys((command, bash_quotes(command))):  # as written, then as bash reads its quotes
+        reason = check_text(text, cwd, depth)
+        if reason:
+            return reason
+    return None
+
+
+def check_text(command: str, cwd: str | None, depth: int) -> str | None:
+    """One reading of a command line without its heredoc bodies: what its $(...) and backticks run, then its words."""
     if depth < 3:
         for inner in substitutions(command):
             reason = check_command(inner, cwd, depth + 1)
             if reason:
                 return reason
-    segs = raw_segments(command)
+    return check_words(lex(command), cwd, depth)
+
+
+def check_words(plain: list[str], cwd: str | None, depth: int) -> str | None:
+    """The words of a command line (lex) as written, as before, and with every brace list written out
+    (brace_readings): bash makes several words of a list, so rm {x,.claude/settings.json} removes both files and
+    {rm,-rf,.claude} is a command. The patterns read the written-out text too."""
+    reason = check_segments(word_segments(plain), cwd, depth)
+    if reason:
+        return reason
+    try:
+        wides = brace_readings(plain)
+    except OverflowError:  # too many words, or too long a word, to write out: refused unchecked (fail closed)
+        return HUMAN_BRACES
+    for wide in wides:
+        reason = check_patterns(" ".join(wide)) or check_segments(word_segments(wide), cwd, depth)
+        if reason:
+            return reason
+    return None
+
+
+def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, depth: int) -> str | None:
+    """The commands of one reading (check_words): each on its own (check_segment), and the text a pipe feeds into an
+    interpreter as code."""
     for n, (sep, raw) in enumerate(segs):
         reason = check_segment(raw, cwd, depth)
         if reason:
