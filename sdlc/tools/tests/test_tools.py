@@ -962,6 +962,157 @@ class GuardTests(ToolTestCase):
         self.assertIsNone(check("python3 x.py <<A <<B <<C\n1\nA\n2\nB\n3\nC"))
         self.assertEqual(guard_command.shell_line.cache_info().misses, 1)  # the line of three heredocs is read once
 
+    def assert_refused(self, reason: str, commands: list[str]) -> None:
+        """check_command refuses each command with reason, also as the body of a heredoc for bash (TASK-357)."""
+        import guard_command
+        for cmd in commands:
+            self.assertEqual(guard_command.check_command(cmd), reason, cmd)
+            self.assertEqual(guard_command.check_command(f"bash <<'EOF'\n{cmd}\nEOF"), reason, cmd)
+
+    FORCE = "plain force-push is not allowed; use --force-with-lease on your own work branch"
+    MAIN = "pushing to 'main' is not allowed; every change reaches main and release/* through a PR"
+
+    def test_a_redirect_glued_to_a_word_does_not_hide_the_word(self) -> None:
+        """Group 1 (TASK-357): rm x>/dev/null removes x and bash<<EOF is bash; the guard read x>/dev/null as one
+        word. Allowed before."""
+        import guard_command
+        self.assert_refused(guard_command.HUMAN_CONFIG, [
+            "rm .claude/settings.json>/dev/null", "rm .claude/settings.json</dev/null", "rm -rf .claude>out.txt 2>&1",
+            "rm .claude/settings.json 2>&1>/dev/null", "bash<<X\nrm -rf .claude\nX"])
+        self.assert_refused(self.MAIN, ["git push origin main>/dev/null", "git push origin main>>log 2>&1"])
+        self.assert_refused(self.FORCE, [  # lex() cuts a redirect at its &, which ended the command
+            "git push 2>&1 --force origin fix/x", "git push &>/dev/null --force origin fix/x",
+            "git push >&/dev/null --force origin fix/x", "git 1>&2 push --force origin fix/x"])
+        self.assertEqual(guard_command.redirect_words(["a", "2>", "&", "1", "&", ">x", "|", "b>", "|", "c", "&", "d"]),
+                         ["a", "2>&", "1", "&>x", "|", "b>|", "c", "&", "d"])
+        self.assertEqual(guard_command.plain_words(["2>x", "a>b", ">", "c", "d", "e2>&1", "<<<", "f", "'g>h'", "i>|j"]),
+                         ["a", "d", "e2", "'g>h'", "i"])
+
+    def test_a_backslash_before_a_line_break_joins_the_two_lines(self) -> None:
+        """Group 2 (TASK-357): bash drops a backslash and the line break after it, outside quotes and inside
+        "...", so the next line belongs to the command; the guard ended the command there. Allowed before."""
+        import guard_command
+        self.assert_refused(guard_command.HUMAN_CONFIG, [
+            "rm \\\n.claude/settings.json", "rm .claude/set\\\ntings.json", 'rm ".claude/set\\\ntings.json"',
+            "r\\\nm -rf .claude"])
+        self.assert_refused(self.FORCE, ["git push \\\n--force origin main", "git pu\\\nsh --force origin main"])
+        self.assertIsNone(guard_command.check_command("echo 'rm \\\n.claude/settings.json'"))  # no join inside '...'
+
+    def test_a_group_inside_a_command_does_not_hide_the_words_after_it(self) -> None:
+        """Groups 5 and 6 (TASK-357): a word that starts with $(, `, ( or { in the middle of a command started a new
+        command for the guard, which took the words after it, and a bracket glued to a word was no bracket. Now a
+        group is a command list of its own and one word of the command that holds it. Allowed before."""
+        import guard_command
+        self.assert_refused(guard_command.HUMAN_CONFIG, [
+            "rm $(echo x) .claude/settings.json", "rm `echo x` .claude/settings.json", "rm -f {a} .claude/settings.json",
+            "rm -f { .claude/settings.json }", "rm -rf $(pwd)/.claude", "rm -rf `pwd`/.claude", "cat <(rm -rf .claude)",
+            "rm -f $(echo x) {a,.claude/settings.json}", "rm `echo a) b (` .claude/settings.json",
+            "Copy-Item (echo evil.json) .claude\\settings.local.json",
+            "Copy-Item (Get-Item evil.json).FullName .claude\\settings.local.json",
+            "echo (Remove-Item (echo x) .claude\\settings.json)", "{Remove-Item .claude\\settings.json}.Invoke()",
+            ".{Remove-Item .claude\\settings.json}", "@(Remove-Item .claude\\settings.json)",
+            "$x=(Remove-Item .claude\\settings.json)", "if($true){Remove-Item .claude\\settings.json}"])
+        self.assert_refused(self.FORCE, ["git push $(echo origin) --force main", "git push { --force origin main }",
+                                         "git push {a --force origin main", "case x in x) git push --force origin main;; esac"])
+        nested = guard_command.nested
+        words = guard_command.lex("rm $(echo x) y `a b` c (d (e) f).g | h")
+        self.assertEqual(nested(words, True), [("", ["echo", "x"]), ("", ["a", "b"]), ("", ["d", "(e)", "f"]),
+                                               ("", ["rm", "$()", "y", "()", "c", "()", ".g"]), ("|", ["h"])])
+        self.assertEqual(nested(["a", "{", "b", "}", "c", "{d", "e}.f"], False), [("", ["a", "{", "b", "}", "c", "{d", "e}.f"])])
+        self.assertEqual(nested(["a", "{", "b", "}", "c", "{d", "e}.f"], True),
+                         [("", ["b"]), ("", ["d", "e"]), ("", ["a", "()", "c", "()", ".f"])])
+        self.assertEqual(nested(["a", "`", "b", "x)", "(y", "`", "c"], True), [("", ["y"]), ("", ["b", "x"]), ("", ["a", "()", "c"])])
+
+    def test_a_backslash_inside_a_word_is_dropped_as_bash_drops_it(self) -> None:
+        """Group 7 (TASK-357): bash reads git pu\\sh as git push and terra\\form as terraform; the guard kept the
+        backslash in a command name, an option, and the text the patterns read. Allowed before."""
+        import guard_command
+        self.assert_refused(self.FORCE, ["git pu\\sh --force origin main", "g\\it push --force origin main",
+                                         "git push --fo\\rce origin fix/x", "git push -\\f origin fix/x"])
+        self.assert_refused(guard_command.HUMAN_CONFIG, ["r\\m .claude/settings.json", "echo rm -rf .claude | b\\ash",
+                                                         "b\\ash -c 'rm -rf .claude'"])
+        for cmd in ["terra\\form apply", "terraform 'apply'", "'terraform' apply", "kubectl del\\ete pod x"]:
+            self.assertIsNotNone(guard_command.check_command(cmd), cmd)
+
+    def test_a_comment_hides_only_its_own_line(self) -> None:
+        """Group 8 (TASK-357): a # that starts a word starts a comment that ends with its line; an apostrophe in it
+        opened a quoted stretch for the guard, which hid the next line. Allowed before."""
+        self.assert_refused(self.FORCE, [
+            "echo hi # it's fine\ngit push --force origin main # it's", "# it's\ngit push --force origin main\n# it's",
+            "echo \\ # ; git push --force origin main", "echo a\\\n#b ; git push --force origin main",
+            "echo \"${#x}\" ; git push --force origin main", "echo ${x/ #/} ; git push --force origin main"])
+
+    def test_ansi_c_escapes_are_read_as_the_characters_they_stand_for(self) -> None:
+        """Group 10 (TASK-357): bash reads $'\\x2eclaude' as .claude; the guard read the escape as written. Allowed
+        before."""
+        import guard_command
+        self.assert_refused(guard_command.HUMAN_CONFIG, [
+            "rm $'\\x2eclaude/settings.json'", "rm $'\\056claude/settings.json'", "rm $'\\u002eclaude/settings.json'",
+            "rm $'\\U0000002eclaude/settings.json'", "rm $'.claude/settings.json\\0junk'", "rm $'.claude/settings\\x2Ejson'",
+            "rm -rf $'\\56claude'"])
+        self.assert_refused(self.FORCE, ["git push $'\\x2d-force' origin fix/x", "git push $'--\\146orce' origin fix/x"])
+        self.assertEqual(guard_command.ansi_c(r"a\x41\101\u0041\U00000041\cb\c?\e\n\'\"\\\z\x4"), "aAAAA\x02\x7f\x1b\n'\"\\\\z\x04")
+        self.assertEqual(guard_command.ansi_c(r"a\0b"), "a")
+
+    def test_redirects_wrapper_options_and_shell_keywords_do_not_hide_the_command_name(self) -> None:
+        """Groups 12 and 14 (TASK-357): the guard took 2>/dev/null, the -u of sudo -u root, and then or do for the
+        name of the command. Now a command is read without its redirects and behind every wrapper option, whose
+        value the next word may be. Allowed before."""
+        import guard_command
+        push = "git push --force origin main"
+        self.assert_refused(self.FORCE, [f"{head} {push}" for head in [
+            "2>/dev/null", "> /dev/null", "</dev/null X=1", "3>&1", "&>/dev/null 2>&1", "env -i", "env -u X", "env -u X -i", "env -u timeout",
+            "sudo -u root", "sudo -E env -i X=1 nice -n 5", "nice -n 5", "command -p", "time -p", "exec -a x",
+            "xargs -0 -n 1", "if true; then", "if x; then :; elif y; then :; else", "while true; do", "!",
+            "for i in 1 2; do"]])
+        self.assert_refused(guard_command.HUMAN_CONFIG, [
+            "</dev/null rm -rf .claude", "xargs -0 rm -rf .claude", "echo rm -rf .claude | sudo -u root bash",
+            "echo rm -rf .claude | 2>/dev/null bash", "sudo -u root bash <<X\nrm -rf .claude\nX"])
+        self.assertEqual(guard_command.commands(["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"]),
+                         [["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"],
+                          ["root", "env", "-i", "git", "push"], ["git", "push"], ["push"]])
+        self.assertEqual(guard_command.check_command("env " + "-u env " * 40 + push), guard_command.HUMAN_WRAPPERS)
+        self.assertIsNone(guard_command.check_command("xargs -0 -n 1 -P 4 -I {} -a f -d , -E e -L 2 -s 5 echo {}"))
+
+    def test_quotes_inside_double_quotes_pair_as_bash_pairs_them(self) -> None:
+        """Group 13 (TASK-357): inside "..." the text of $(...), `...`, and ${...} has quotes of its own; the guard
+        ended the stretch at the first " and let an apostrophe hide the next command. Allowed before."""
+        import guard_command
+        self.assert_refused(self.FORCE, [f"echo {word} ; git push --force origin main ; echo {word}" for word in [
+            "\"$(echo \"'\")\"", "\"${x:-\"'\"}\"", "\"${x:-$(echo \"'\")}\"", "\"`echo \\\"'\\\"`\"",
+            "\"`echo \\`echo \\\\\"'\\\\\"\\``\"", "\"$(echo \"$(echo \"'\")\")\""]])
+        self.assert_refused(guard_command.HUMAN_CONFIG, [
+            "echo \"`echo \\\"'\\\" ; rm -rf .claude ; echo \\\"'\\\"`\"", "bash -c \"echo \\\\' ; rm -rf .claude ; echo \\\\'\"",
+            "echo \"$(rm -rf .claude)\"", "echo `echo \\`rm -rf .claude\\``"])
+        for text, bash in [("git pu\\sh", "git pu's'h"), ("a\\\nb \"c\\\nd\" 'e\\\nf'", "ab '''c''d''' 'e\\\nf'"),
+                           ("echo \"$(echo \"'\")\" x", "echo ''$(echo ''''\"'\"'''')'' x"),
+                           ("rm $'\\x2ea' # c\nx #", "rm '.a' \nx "), ("a#b \"#\" \\# $# ${#x}", "a#b '''#''' '#' $# ${#x}"),
+                           ("q$\\'x", "q'$'''\"'\"''x"), ("$$'a\\' b", "$$'a\\' b"), ("echo `echo \\`echo x\\``", "echo `echo `echo x``"),
+                           ("x=$(a) y)#z # w", "x=$(a) y)"), ("\"${x:-\"'\"}\"", "''${'x:-'''''\"'\"''''}''")]:
+            self.assertEqual(guard_command.bash_reading(text), bash, text)
+
+    def test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time(self) -> None:
+        """What the readings of TASK-357 must not refuse, and their cost: linear in the length of the command."""
+        import time
+        import guard_command
+        for cmd in ["git push origin feature/TASK-1-x 2>&1 | tail -n 5", "echo done > out.txt 2>&1",
+                    "if [ -f x ]; then echo yes; else echo no; fi", "for f in $(ls src); do echo \"$f\"; done",
+                    "sudo -u root ls -la", "env -i PATH=/bin ls", "case $x in a) echo a;; *) echo b;; esac",
+                    "git commit -m \"fix: say \\\"hi\\\" # not a comment\"", "python -c \"print('a(b)c')\"",
+                    "find . -name '*.py' -exec grep -l x {} \\;", "diff <(sort a) <(sort b) > out.txt",
+                    "Get-ChildItem | Where-Object { $_.Name -like '*.md' } | ForEach-Object { $_.FullName }",
+                    "$x = (Get-Item notes.md).FullName; Write-Output $x", "echo $'a\\tb' \"$(date +%F)\" `whoami`",
+                    "C:\\tools\\x.exe --flag C:\\data\\in.txt", "echo 'rm $(echo x) .claude/settings.json'",
+                    "echo \"${x:-a ; rm -rf .claude}\"", "git log --format='%(refname)' main..HEAD # push --force",
+                    "cat <<'EOF' > notes.md\nif true; then git push --force origin main; fi\nEOF"]:
+            self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd)
+        for cmd in ["echo " + '"$(echo "' * 2000, "echo " + "\\a" * 100000, "echo " + "$(a) (b) {c} `d` " * 4000,
+                    "sudo " + "-a " * 20000 + "ls", "echo " + "a>b 2>&1 " * 10000, "echo " + "( " * 50000,
+                    "echo `" + "\\`" * 50000 + "`", "\n".join(f"if [ -f x{i} ]; then cp \"a{i}\" b{i}; fi # {i}" for i in range(1500))]:
+            start = time.perf_counter()
+            self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
+            self.assertLess(time.perf_counter() - start, 5.0, cmd[:20])  # the watchdog's limit
+
     def test_long_write_commands_are_decided_in_time(self) -> None:
         """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
         is looked up once, too many copy pairs are refused unchecked, the tokenizer and the git rm paths are linear,
