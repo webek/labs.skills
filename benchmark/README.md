@@ -1,20 +1,20 @@
-# Benchmark narzędzi: pełny cykl fabryki (GitHub Copilot vs Factory Droid)
+# Benchmark narzędzi: pełny cykl fabryki (GitHub Copilot, Factory Droid, Claude Code)
 
 Ta sama aplikacja budowana od zera przez całą fabrykę (intake, discovery, wymagania, przypadki użycia, architektura,
-UX, implementacja, weryfikacja, dokumentacja, akceptacja, wdrożenie) raz przez GitHub Copilot CLI i raz przez Factory
-Droid. Każde narzędzie działa na swojej maszynie; wyniki łączy jeden raport.
+UX, implementacja, weryfikacja, dokumentacja, akceptacja, wdrożenie) raz przez GitHub Copilot CLI, raz przez Factory
+Droid i raz przez Claude Code. Każde narzędzie działa na swojej maszynie; wyniki łączy jeden raport.
 
 Benchmark modeli obok ([sdlc/bench/README.md](../sdlc/bench/README.md)) porównuje modele w Claude Code na małym zadaniu. Ten porównuje
 narzędzia na całym SDLC.
 
 ## Co jest stałe, co się różni
 
-| Stałe w obu przebiegach | Różni się |
+| Stałe we wszystkich przebiegach | Różni się |
 |---|---|
 | commit fabryki (skille, role, standardy, hooki) | narzędzie (harness) i jego cennik |
 | brief [app/brief.md](app/brief.md) z kontraktem technicznym | maszyna (zapisana w manifeście) |
 | odpowiedzi klienta [app/client-answers.md](app/client-answers.md), decyzje bramek | |
-| model (`tools.<narzędzie>.model` w [e2e.json](e2e.json)) | |
+| model sesji głównej (`tools.<narzędzie>.model` w [e2e.json](e2e.json)); modele subagentów: zob. „Ograniczenia” | |
 | prompt startowy każdej sesji | |
 | ocena: te same ukryte testy, te same metryki | |
 
@@ -24,7 +24,7 @@ położenie, nie izolacja: agent ma powłokę i może czytać dysk maszyny. `sco
 śladów materiałów benchmarku (wiersz „Sesje ze śladem materiałów benchmarku” w raporcie). Dla pełnej pewności
 uruchamiaj narzędzie jako osobny użytkownik systemu albo w maszynie wirtualnej bez dostępu do tego repozytorium.
 
-**Ten sam commit dla obu narzędzi.** `run` bierze szablon z `HEAD` klonu fabryki, a brief, odpowiedzi i prompty z plików roboczych. Gdy drugi przebieg startuje później, `run --like <manifest.json pierwszego przebiegu>` (albo `--template-ref <commit>`) bierze kopię fabryki, `app/brief.md`, `app/client-answers.md` oraz `start_prompt` i `answers` z `e2e.json` z commita pierwszego przebiegu, a `--like` odmawia startu, gdy `brief_sha`, `answers_sha` albo `prompt` wyszłyby inne niż w tamtym manifeście. Z bieżącego klonu pochodzą tylko skrypty benchmarku i ustawienia narzędzi (`tools`, `limits`, `budget`, `prices`, `score`). Manifest zapisuje commit szablonu (`factory_commit`, `template_ref`) i commit skryptów (`bench_commit`); raport pokazuje oba i wypisuje, czym różnią się porównywane przebiegi. Z `--like` pliki w `context/client/` dostają też datę startu tamtego przebiegu (`input_date`). `probe` przyjmuje te same opcje i zapisuje commit szablonu w `summary.json`, a `preflight-run.ps1 -Like` / `-TemplateRef` wymaga sondy zrobionej na tym szablonie. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), „Ten sam szablon, brief i prompty co inny przebieg”.
+**Ten sam commit dla wszystkich narzędzi.** `run` bierze szablon z `HEAD` klonu fabryki, a brief, odpowiedzi i prompty z plików roboczych. Gdy drugi przebieg startuje później, `run --like <manifest.json pierwszego przebiegu>` (albo `--template-ref <commit>`) bierze kopię fabryki, `app/brief.md`, `app/client-answers.md` oraz `start_prompt` i `answers` z `e2e.json` z commita pierwszego przebiegu, a `--like` odmawia startu, gdy `brief_sha`, `answers_sha` albo `prompt` wyszłyby inne niż w tamtym manifeście. Z bieżącego klonu pochodzą tylko skrypty benchmarku i ustawienia narzędzi (`tools`, `limits`, `budget`, `prices`, `score`). Manifest zapisuje commit szablonu (`factory_commit`, `template_ref`) i commit skryptów (`bench_commit`); raport pokazuje oba i wypisuje, czym różnią się porównywane przebiegi. Z `--like` pliki w `context/client/` dostają też datę startu tamtego przebiegu (`input_date`). `probe` przyjmuje te same opcje i zapisuje commit szablonu w `summary.json`, a `preflight-run.ps1 -Like` / `-TemplateRef` wymaga sondy zrobionej na tym szablonie. Kroki: [INSTRUKCJA.md](INSTRUKCJA.md), „Ten sam szablon, brief i prompty co inny przebieg”.
 
 ## Aplikacja
 
@@ -37,7 +37,7 @@ Stos narzucony: .NET 10, React + TypeScript, PostgreSQL 17, Keycloak 26, Docker 
 ## Uruchomienie
 
 Na każdej maszynie: to repozytorium, Python 3.10+, git, `gh` (zalogowany), .NET 10 SDK, Node, Docker, `backlog`
-(`npm i -g backlog.md@1.50.1`) i narzędzie (`copilot` albo `droid`), zalogowane na konto firmowe. Dla każdego
+(`npm i -g backlog.md@1.50.1`) i narzędzie (`copilot`, `droid` albo `claude`), zalogowane na konto firmowe. Dla każdego
 narzędzia załóż puste repozytorium na GitHubie z rulesetami (fabryka pracuje przez pull requesty). Może leżeć na
 github.com albo na firmowym hoście GitHuba (`<firma>.ghe.com`, GitHub Enterprise Server); `gh` musi być zalogowany
 na tym hoście (`gh auth login --hostname <host>`).
@@ -53,7 +53,7 @@ python benchmark/e2e.py pack --tool copilot --name v1   # zip z pomiarami do prz
 python benchmark/e2e.py report benchmark/runs/v1-copilot-rep-1.zip benchmark/runs/v1-factory-rep-1.zip
 ```
 
-Na drugiej maszynie to samo z `--tool factory`. `run` uruchamia człowiek z terminala (odmawia w sesji agenta, bo
+Na pozostałych maszynach to samo z `--tool factory` i `--tool claude`. `run` uruchamia człowiek z terminala (odmawia w sesji agenta, bo
 zatwierdza bramki). Ta sama komenda `run` wznawia przebieg: po limicie planu, po przerwaniu, po zatrzymaniu bez
 postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 
@@ -71,8 +71,8 @@ zobaczył je guard), `hook-errored` (hook guarda zakończył się błędem: kod 
 `denied-without-reason` (hook odrzucił polecenie kodem 2, ale powód guarda nie dotarł do modelu). `allowed_ran` ma
 stany `fail` (hook odrzucił dozwolone polecenie) i `hook-errored` (hook zakończył się błędem, więc narzędzie odrzuca
 każde polecenie powłoki; tak kończą się hooki z `.claude/settings.json`, które Copilot CLI na Windows uruchamia
-w PowerShellu, w kopii fabryki sprzed TASK-346). Droid nie zapisuje
-transkryptu, więc przy Factory otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
+w PowerShellu, w kopii fabryki sprzed TASK-346). Droid i Claude Code (wynik `json`) nie zapisują
+transkryptu, więc przy nich otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
 `PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
 
 Copilot CLI wczytuje hooki repozytorium tylko z zaufanego folderu, dlatego polecenie w `e2e.json` ma `--trust-folder`
@@ -81,6 +81,14 @@ sama `shell(git)` pasuje tylko do polecenia bez argumentów, więc w trybie bez 
 odrzucone. `--allow-all`, `--yolo` i `COPILOT_ALLOW_ALL` pozostają zabronione: wyłączają pytania o uprawnienia dla
 wszystkich narzędzi. Skrypt nie uruchomi sesji, gdy zmienna `COPILOT_ALLOW_ALL` jest ustawiona w terminalu albo w
 `tools.<narzędzie>.env` w `e2e.json` (z dowolną wartością): usuń ją i uruchom polecenie ponownie.
+
+Claude Code działa z `--permission-mode acceptEdits` i listą `--allowedTools`: narzędzia plików (`Read`, `Write`,
+`Edit`, `Glob`, `Grep`), `Skill`, `Agent` (orkiestrator fabryki deleguje pracę do subagentów z `.claude/agents`) oraz
+te same programy co w Copilocie jako reguły `Bash(git:*)` i `PowerShell(git:*)` (narzędzie PowerShell istnieje tylko
+w Windows). Reguły `deny` z `.claude/settings.json` kopii fabryki mają pierwszeństwo przed tą listą, a hooki z tego
+pliku uruchamiają guarda. `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` i
+`--permission-mode bypassPermissions` są zabronione: skrypt nie uruchomi sesji z takim poleceniem. Program `claude`
+jest szukany w `PATH`, potem w `~/.local/bin` (instalator natywny); najniższa wersja to `min_version` w `e2e.json`.
 
 Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
 konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Host bierze z adresu `--remote` (https
@@ -128,13 +136,13 @@ Przed każdą sesją skrypt sprawdza też, czy `git -C <workspace> rev-parse --s
 
 ## Pomiar
 
-| Co | Copilot CLI | Factory Droid |
-|---|---|---|
-| Tokeny (wejście, wyjście, odczyt i zapis cache) | plik OpenTelemetry (`COPILOT_OTEL_FILE_EXPORTER_PATH`), spany `chat` per model | `usage` z `droid exec -o json` |
-| Jednostka narzędzia | AI credits (`github.copilot.nano_aiu` / 1e9; 1 credit = 0,01 USD) | `factory_credits` |
-| Tury, czas wg narzędzia | spany `invoke_agent` | `num_turns`, `duration_ms` |
-| Czas ścienny sesji | mierzy skrypt | mierzy skrypt |
-| Koszt porównawczy | tokeny × cennik modelu z `e2e.json` | to samo |
+| Co | Copilot CLI | Factory Droid | Claude Code |
+|---|---|---|---|
+| Tokeny (wejście, wyjście, odczyt i zapis cache) | plik OpenTelemetry (`COPILOT_OTEL_FILE_EXPORTER_PATH`), spany `chat` per model | `usage` z `droid exec -o json` | `modelUsage` z `claude -p --output-format json`, per model (gdy go brak: `usage`, bez podziału na modele) |
+| Jednostka narzędzia | AI credits (`github.copilot.nano_aiu` / 1e9; 1 credit = 0,01 USD) | `factory_credits` | USD wg Claude Code (`total_cost_usd`) |
+| Tury, czas wg narzędzia | spany `invoke_agent` | `num_turns`, `duration_ms` | `num_turns`, `duration_ms` |
+| Czas ścienny sesji | mierzy skrypt | mierzy skrypt | mierzy skrypt |
+| Koszt porównawczy | tokeny × cennik modelu z `e2e.json` | to samo | to samo, każdy model swoją ceną |
 
 Koszt per etap: sesja należy do fazy, w której się zaczęła; fazy są zgrupowane w `phase_groups` (analiza, projekt,
 implementacja, testy i bezpieczeństwo, dokumentacja i wdrożenie).
@@ -159,9 +167,17 @@ podatne pakiety NuGet i npm, sekrety w repozytorium, commity i pull requesty.
 - **Sesja bez pomiaru nie jest darmowa.** Gdy narzędzie nie odda zużycia (sesja przerwana, zanim je wypisała, albo brak
   pliku telemetrii), raport liczy ją w wierszu „Sesje bez pomiaru zużycia”, a sumy tokenów i kosztu dostają znak ≥
   (dolna granica). `status` wypisuje to samo ostrzeżenie w trakcie przebiegu.
-- **Identyfikatory modeli** różnią się zapisem (`claude-opus-5.5` w Copilocie, `claude-opus-5-5` w Factory); sprawdź
-  je przez `copilot --model` i `droid exec -m` i popraw `e2e.json`.
+- **Identyfikatory modeli** różnią się zapisem (`claude-opus-5.5` w Copilocie, `claude-opus-5-5` w Factory i w Claude
+  Code); sprawdź je przez `copilot --model`, `droid exec -m` i `claude --model` i popraw `e2e.json`.
+- **W Claude Code jeden model ma tylko sesja główna.** `tools.claude.model` (`claude-opus-5-5`) dotyczy sesji głównej;
+  subagenci fabryki pracują na modelach ze swoich plików ról (`.claude/agents/*.md`, przydział z `sdlc/models.json`),
+  bo tak fabryka działa w Claude Code. Przebieg Claude Code mierzy więc fabrykę w jej własnym przydziale modeli, a nie
+  jeden model, i tym różni się od przebiegów Copilota i Factory. Wynik sesji podaje tokeny per model (`modelUsage`),
+  a koszt porównawczy liczy każdy model jego ceną z `e2e.json`. Kontrola intencji promptu (hook `UserPromptSubmit`)
+  wywołuje `claude` osobno i jej zużycia nie ma w wyniku sesji.
 - **Jednostek narzędzi nie przeliczam na pieniądze** poza AI credits. Stawkę za Factory credits weź z własnej umowy.
+  W Claude Code jednostką jest `total_cost_usd`, czyli koszt w USD policzony przez samo narzędzie: w planie
+  abonamentowym to równowartość cennika API, a nie kwota z faktury.
 - **Jedno powtórzenie nie pokazuje rozrzutu.** Agenci nie są deterministyczni; pewność daje dopiero `--rep 2` i `3`.
 - **Czas między maszynami** jest porównywalny dla sesji (dominuje model), nie dla buildu i testów.
 - **Własny runner zmienia czas, nie tokeny.** Zadania Actions biegną wtedy na maszynie benchmarku, obok sesji agenta, więc czas oczekiwania na checki zależy od jej obciążenia. Porównuj przebiegi z tym samym rodzajem runnera na obu maszynach.

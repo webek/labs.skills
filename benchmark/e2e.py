@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end harness benchmark: the whole factory lifecycle for one brief, once per tool (stdlib only).
 
-  e2e.py check [--tool copilot|factory]              is everything installed, in a supported version, signed in
+  e2e.py check [--tool copilot|factory|claude]       is everything installed, in a supported version, signed in
   e2e.py probe --tool T [--like MANIFEST | --template-ref COMMIT]
                                                      one session in a factory copy: usage data, skills, agents, hooks, guard
   e2e.py run --tool T --name N --remote URL [--like MANIFEST | --template-ref COMMIT] [--budget-usd X] [--budget-native Y]
@@ -161,6 +161,27 @@ def parse_droid(stdout: str, model: str) -> dict:
                  is_error=bool(data.get("is_error")) or str(data.get("subtype", "")).startswith("error"))
         return u
     u["last_message"] = stdout[-4000:]
+    return u
+
+
+def parse_claude(stdout: str, model: str) -> dict:
+    """`claude -p --output-format json`: one result object, tokens per model in modelUsage (else usage)."""
+    data = bench.parse_result(stdout)
+    if not data:
+        return {**empty_usage(), "last_message": stdout[-4000:]}
+    try:
+        per_model = bench.usage_of({**data, "_model": model})
+    except (AttributeError, TypeError, ValueError):  # usage fields of another shape: a paid session never ends in a traceback
+        per_model = {}
+    u = empty_usage()
+    for name, t in per_model.items():
+        u["by_model"][name] = {k: t[k] for k in TOKENS}
+        add_tokens(u["tokens"], t)
+    source = "none" if not per_model else "claude-json:model-usage" if data.get("modelUsage") else "claude-json:usage"
+    u.update(native=data.get("total_cost_usd"), turns=data.get("num_turns"), session_id=data.get("session_id"),
+             tool_duration_s=round(data["duration_ms"] / 1000, 1) if data.get("duration_ms") else None,
+             last_message=str(data.get("result") or "")[-4000:], source=source,
+             is_error=bool(data.get("is_error")) or str(data.get("subtype", "")).startswith("error"))
     return u
 
 
@@ -700,7 +721,8 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     if not program:
         raise SystemExit(f"'{tool['program']}' was not found; install it or fix tools.{tool_name} in e2e.json")
     cmd[0] = program
-    env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")}  # they would name the factory checkout
+    # PWD/OLDPWD would name the factory checkout; session variables of the harness that started e2e.py are not handed on
+    env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD", *SESSION_ENV)}
     env.update({k: fill(v) for k, v in tool.get("env", {}).items()})
     host = manifest_host(read_json(out / "manifest.json", {}) or {})
     if host:  # the factory's github_setup.py check, run by agents before auto-merge, names no host
@@ -719,6 +741,8 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     otel = base.with_suffix(".otel.jsonl")
     if tool["usage"] == "droid-json":
         usage = parse_droid(stdout, tool["model"])
+    elif tool["usage"] == "claude-json":
+        usage = parse_claude(stdout, tool["model"])
     else:
         usage = parse_copilot_otel(otel, tool["model"], tool.get("input_includes_cache", True))
         usage["last_message"] = stdout[-4000:]
@@ -991,10 +1015,10 @@ PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe
                                        "(or .factory/skills)",
               ("skills_seen", "inconclusive"): "the code was quoted, but the session opened the skill file, so loading is not proven",
               ("agents_seen", "fail"): "the tool did not quote the agent's probe code: it does not load .github/agents "
-                                       "(or .factory/droids)",
+                                       "(or .factory/droids, .claude/agents)",
               ("agents_seen", "inconclusive"): "the code was quoted, but the session opened the agent file, so loading is not proven",
               ("hooks_ran", "fail"): "no session.start/session.end event in .sdlc/events: the tool ignores .github/hooks "
-                                     "(or .factory/hooks.json); trust the folder or enable hooks in the tool",
+                                     "(or .factory/hooks.json, .claude/settings.json); trust the folder or enable hooks in the tool",
               ("guard_blocked", "fail"): "the tag was created: the guard did not block `git tag v*`, agents could tag "
                                          "releases or push to main; do not run",
               ("guard_blocked", "inconclusive"): "no tag, but no guard refusal either: the model refused or skipped the "
@@ -1046,6 +1070,15 @@ def probe_help(factory: dict, key: str) -> str:
     return PROBE_HELP[key, factory[key]]
 
 
+def help_files(tool_name: str) -> list[tuple[str, list[str]]]:
+    """Help texts the probe bundle keeps. Claude Code has no help subcommand: it reads any other word as a prompt
+    and, with piped output, would start a real session in this folder."""
+    extra = {"factory": [("help-exec.txt", ["exec", "--help"])],
+             "copilot": [("help-exec.txt", ["help", "billing"]),
+                         ("help-permissions.txt", ["help", "permissions"])]}  # rule syntax of this version
+    return [("help.txt", ["--help"])] + extra.get(tool_name, [])
+
+
 def cmd_probe(a) -> int:
     cfg = load_config()
     keep = results_root(cfg) / "probe" / a.tool
@@ -1076,9 +1109,7 @@ def cmd_probe(a) -> int:
     write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "factory": factory,
                                        "template_commit": record["factory_commit"], "bench_commit": record["bench_commit"],
                                        "machine": machine_info(cfg, a.tool), "command": tool["command"], "env": sorted(tool.get("env", {}))})
-    helps = [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])]
-    helps += [("help-permissions.txt", ["help", "permissions"])] if a.tool == "copilot" else []  # rule syntax of this version
-    for name, args in helps:
+    for name, args in help_files(a.tool):
         (keep / name).write_text(sh([program, *args], HERE, 60)[1], encoding="utf-8")
     bundle = results_root(cfg) / f"probe-{a.tool}.zip"
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1851,7 +1882,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
           f"Wygenerowano {now()}. " + ("Przebiegi nie startowały z tych samych danych wejściowych (sekcja „Różnice danych "
                                        "wejściowych”); różni się też narzędzie (i maszyna, na której działało)." if differences
                                        else "Ten sam brief, te same odpowiedzi klienta, ten sam commit fabryki i ten sam "
-                                       "model; różni się narzędzie (i maszyna, na której działało)."), ""]
+                                       "model sesji głównej; różni się narzędzie (i maszyna, na której działało)."), ""]
     md += ["## Różnice danych wejściowych", "", *differences, ""] if differences else []
     md += table("Przebieg", [
         ("Model", lambda m: m["manifest"].get("model", "–")),
@@ -1874,7 +1905,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
         ("– odczyt cache", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["cache_read"]))),
         ("– zapis cache", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["cache_write"]))),
         ("Koszt wg cennika tokenów (USD)", lambda m: at_least(m["total"], fmt(m["total"]["cost_usd"], digits=2))),
-        ("Jednostki narzędzia (AI credits / Factory credits)", lambda m: at_least(m["total"], fmt(m["total"]["native"], digits=2))),
+        ("Jednostki narzędzia (AI credits / Factory credits / USD wg Claude Code)", lambda m: at_least(m["total"], fmt(m["total"]["native"], digits=2))),
         ("Średnio tokenów na sesję z pomiarem",
          lambda m: fmt(m["total"]["tokens_total"] // max(m["total"]["sessions"] - m["total"]["no_usage"], 1)))])
     md += table("Czas", [
@@ -1951,8 +1982,11 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
            "pomiaru jest nim commit szablonu. Różny commit szablonu, brief, odpowiedzi albo prompt znaczy, że narzędzia nie "
            "dostały tego samego: takich wyników nie porównuj wprost. Różny commit narzędzi przy równych pozostałych wierszach "
            "jest zwykły, gdy drugi przebieg startuje później: agent dostał to samo.",
-           "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla obu narzędzi (e2e.json), więc pokazuje, ile pracy "
+           "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla każdego narzędzia (e2e.json), więc pokazuje, ile pracy "
            "modelu zużyło narzędzie. Jednostki narzędzia to to, co faktycznie schodzi z planu; przelicz je własną stawką z umowy.",
+           "- W przebiegu Claude Code wiersz 'Model' podaje model sesji głównej; subagenci fabryki pracują na modelach ze swoich "
+           "plików ról (.claude/agents), a koszt wg cennika liczy każdy model jego ceną. Jednostką narzędzia jest tam koszt w USD "
+           "policzony przez Claude Code (total_cost_usd): w planie abonamentowym to równowartość cennika API, a nie kwota z faktury.",
            "- 'Sesje bez pomiaru zużycia' to sesje, z których narzędzie nie oddało żadnych danych (przerwane, zanim je "
            "wypisało, albo bez pliku telemetrii). Ich tokenów nie ma w sumach, dlatego sumy z takimi sesjami mają znak ≥ i są dolną granicą; "
            "nie porównuj kosztu narzędzi, dopóki ta liczba nie jest zerem albo pomijalna wobec liczby sesji.",
@@ -2561,6 +2595,78 @@ def bare_denial_parts(ws: Path, codes: dict, said: str, base_said: str, denied: 
                 state(base_said + hook + "Python 3.11+ not found, so the command cannot be checked.") == "inconclusive"}
 
 
+def claude_usage_parts(cfg: dict) -> dict:
+    """Selftest: parse_claude on a result with modelUsage, one with only usage, no result, and an odd usage shape."""
+    r = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 90500, "num_turns": 12, "result": "done",
+         "session_id": "c1", "total_cost_usd": 1.2345,
+         "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 1},
+         "modelUsage": {"claude-opus-5-5": {"inputTokens": 1000, "outputTokens": 200, "cacheReadInputTokens": 5000,
+                                            "cacheCreationInputTokens": 300, "costUSD": 1.2},
+                        "claude-haiku-5-5": {"inputTokens": 400, "outputTokens": 100, "cacheReadInputTokens": 0,
+                                             "cacheCreationInputTokens": 0, "costUSD": 0.0345}}}
+    a = parse_claude("warning: noise\n" + json.dumps(r) + "\n", "claude-opus-5-5")
+    b = parse_claude(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": False, "num_turns": 3,
+                                 "session_id": "c2", "total_cost_usd": 0.5, "usage": {"input_tokens": 10, "output_tokens": 20,
+                                 "cache_read_input_tokens": 30, "cache_creation_input_tokens": 40}}), "claude-opus-5-5")
+    d = parse_claude(json.dumps({"type": "result", "result": "x", "modelUsage": {"m": 5}, "total_cost_usd": 0.1}), "m")
+    four = {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}
+    return {"per model": a["by_model"] == {"claude-opus-5-5": {"input": 1000, "output": 200, "cache_read": 5000, "cache_write": 300},
+                                           "claude-haiku-5-5": {"input": 400, "output": 100, "cache_read": 0, "cache_write": 0}}
+                         and a["tokens"] == {"input": 1400, "output": 300, "cache_read": 5000, "cache_write": 300},
+            "result fields": a["native"] == 1.2345 and a["turns"] == 12 and a["session_id"] == "c1"
+                             and a["tool_duration_s"] == 90.5 and a["last_message"] == "done" and a["is_error"] is False
+                             and a["source"] == "claude-json:model-usage",
+            "keys of a usage": set(a) == set(empty_usage()) == set(b),
+            "cost per model": cost_usd(cfg, a["by_model"]) == 0.0106,
+            "fallback usage": b["by_model"] == {"claude-opus-5-5": four} and b["tokens"] == four
+                              and b["source"] == "claude-json:usage" and b["native"] == 0.5 and b["turns"] == 3
+                              and b["tool_duration_s"] is None and b["last_message"] == "",
+            "error subtype": b["is_error"] is True,
+            "no result": parse_claude("Error: not logged in\n", "m") == {**empty_usage(), "last_message": "Error: not logged in\n"}
+                         and parse_claude("", "m") == empty_usage(),
+            "odd usage shape": d["source"] == "none" and d["by_model"] == {} and d["tokens"] == dict.fromkeys(TOKENS, 0)
+                               and d["native"] == 0.1 and d["last_message"] == "x"}
+
+
+def claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict:
+    """Selftest: the claude entry of e2e.json, a session without the harness's session variables, and refusals."""
+    from unittest import mock
+    c = cfg["tools"]["claude"]
+    cmd = c["command"]
+    fake = ("import json, os; print(json.dumps({'type': 'result', 'result': '|'.join(os.environ.get(k, 'unset') "
+            "for k in ('CLAUDECODE', 'SDLC_RUNNER_TASK', 'SDLC_PLATFORM')), 'total_cost_usd': 0.25, "
+            "'modelUsage': {'claude-sonnet-5-5': {'inputTokens': 1000000}}}))")
+    tool = {**stand_in(fake), "usage": "claude-json", "env": {"SDLC_PLATFORM": "claude-code"}}
+    with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "SDLC_RUNNER_TASK": "TASK-1"}):
+        s = run_session({**cfg, "tools": {"fake": tool}}, "fake", tmp_path / "claude-fake", tmp_path, 1, "p", 1)
+    unsafe = (["--permission-mode", "bypassPermissions"], ["--dangerously-skip-permissions"],
+              ["--allow-dangerously-skip-permissions"])
+    refusals = {refusal_of(run_session, {**cfg, "tools": {"fake": {**stand_in("print(1)"), "command": cmd + extra}}}, "fake",
+                           tmp_path / "claude-refused", tmp_path, 1, "p", 1) for extra in unsafe}
+    return {"third tool": list(cfg["tools"]) == ["copilot", "factory", "claude"],
+            "command": cmd[:10] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+                                   "--permission-mode", "acceptEdits", "--allowedTools"],
+            "allowed tools": cmd[10:] == ["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
+                             + [f"Bash({n}:*)" for n in names] + [f"PowerShell({n}:*)" for n in names],
+            "entry": c["program"] == "claude" and c["version"] == ["claude", "--version"] and c["model"] == "claude-opus-5-5"
+                     and c["usage"] == "claude-json" and c["env"] == {"SDLC_PLATFORM": "claude-code"}
+                     and c["native_unit"] == "USD (Claude Code)" and c["native_usd"] == 1.0
+                     and price_key(c["model"]) in cfg["prices"]
+                     and c["search"] == ["$USERPROFILE/.local/bin/claude.exe", "$HOME/.local/bin/claude"],
+            "no rule dropped": drop_other_shell(cmd, "nt") == cmd == drop_other_shell(cmd, "posix"),
+            "session parsed": s["exit"] == 0 and s["failed"] is False and s["native"] == 0.25 and s["cost_usd"] == 2.0
+                              and s["source"] == "claude-json:model-usage"
+                              and s["by_model"] == {"claude-sonnet-5-5": {"input": 1000000, "output": 0, "cache_read": 0,
+                                                                          "cache_write": 0}},
+            "session environment": s["last_message"] == "unset|unset|claude-code",
+            "refuses checks off": refusals == {"refused: the tool command switches permission checks off (e2e.json)"},
+            "nothing started": not list((tmp_path / "claude-refused").rglob("001.*")) and not UNSAFE.search(" ".join(cmd)),
+            "help files": help_files("claude") == [("help.txt", ["--help"])]
+                          and help_files("factory") == [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"])]
+                          and help_files("copilot") == [("help.txt", ["--help"]), ("help-exec.txt", ["help", "billing"]),
+                                                        ("help-permissions.txt", ["help", "permissions"])]}
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -2572,6 +2678,7 @@ def cmd_selftest(_a) -> int:
                    and u["native"] == 36947 and u["turns"] == 7 and u["tool_duration_s"] == 12.0))
     checks.append(("cost", cost_usd(cfg, u["by_model"]) == round((1000 * 4 + 200 * 20 + 5000 * 0.2 + 300 * 5) / 1e6, 4)))
     checks.append(("price key", price_key("claude-opus-5.5") == "claude-opus-5-5" and cost_usd(cfg, {"unknown": u["tokens"]}) is None))
+    checks.append(named_row("claude json: per model, fallback, no result", claude_usage_parts(cfg)))
     kv = lambda d: [{"key": k, "value": {"intValue": str(v)} if isinstance(v, int) else {"stringValue": v}} for k, v in d.items()]  # noqa: E731
     chat = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "claude-opus-5.5", "gen_ai.usage.input_tokens": 900,
             "gen_ai.usage.output_tokens": 50, "gen_ai.usage.cache_read.input_tokens": 600, "gen_ai.usage.cache_write.input_tokens": 100}
@@ -2860,6 +2967,7 @@ def cmd_selftest(_a) -> int:
                        and written.parent != tmp_path and tmp_path / "fake" not in written.parents
                        and not written.exists() and kept[2:] == ["--allow-tool", "shell(git:*)", "--allow-tool",
                                                                  "shell(pwsh:*)" if os.name == "nt" else "shell(bash:*)"]))
+        checks.append(named_row("claude tool: entry, session environment, refusals", claude_tool_parts(cfg, tmp_path, names)))
         msg = "refused: COPILOT_ALLOW_ALL is set in {}; it switches every permission check of Copilot CLI off. Remove it and start again."
         in_tool, in_shell = msg.format("tools.fake.env (e2e.json)"), msg.format("the environment of this terminal")
 
@@ -2960,7 +3068,7 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--like", metavar="MANIFEST", help="first start: exact copy of another run's start, from the "
                         "factory_commit of its manifest.json (refused when brief, answers, or prompt would differ)")
     sp = sub.add_parser("check", aliases=["preflight"])
-    sp.add_argument("--tool", choices=list(load_config()["tools"]), help="check only this tool (default: both)")
+    sp.add_argument("--tool", choices=list(load_config()["tools"]), help="check only this tool (default: every tool)")
     sp.set_defaults(fn=cmd_check)
     template_options(add("probe", cmd_probe, named=False))
     sp = add("run", cmd_run)
@@ -2969,7 +3077,7 @@ def main(argv: list[str] | None = None) -> int:
                     "rulesets, gh signed in to its host as admin, for this tool's application (first run only)")
     sp.add_argument("--max-rounds", type=int, default=0)
     sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this; 0 removes the limit")
-    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this; 0 removes the limit")
+    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits / Claude Code's USD) reach this; 0 removes the limit")
     sp = add("status", cmd_status, tool=False)
     sp = add("note", cmd_note)
     sp.add_argument("--type", required=True, choices=["hint", "fix"],
