@@ -56,7 +56,13 @@ python "$HOME\sdlc-bench\e2e\v1\copilot\rep-1\workspace\sdlc\tools\handoff.py" n
 python benchmark/e2e.py note --tool copilot --name v1 --type hint --reason "exit 3: main red, all PRs fail build-test" --action "handoff note: fix main tests first, rebase conflicting PRs, skip dependabot majors"
 ```
 
-6. Najpierw `run` pod nadzorem, żeby zobaczyć, czy agent podjął podpowiedź. Zostaw otwarty terminal WSL (np. `wsl -d Ubuntu`), bo inaczej maszyna WSL z self-hosted runnerem może się uśpić i checki PR-ów utkną w kolejce:
+CI tej aplikacji nie działa na maszynie z Copilotem. Joby przejmuje self-hosted runner `devlabs-wsl` na maszynie DEVLABS (WSL `Ubuntu-24.04`, usługa systemd, keep-alive `wsl.exe -d Ubuntu-24.04 --exec sleep infinity`; 2026-12-08: `RUNNER READY`). DEVLABS musi być włączona, zalogowana i nie może iść w uśpienie. Po restarcie albo wylogowaniu trzeba tam znowu uruchomić keep-alive (`setup-runner.ps1 ... -KeepAliveOnly`) i sprawdzić runnera:
+
+```powershell
+.\sdlc\actions-runner\check-runner.ps1 -Org goosesoft -Repo psf.benchmark.copilot -SkipRunnerTest -Distro Ubuntu-24.04
+```
+
+6. Najpierw `run` pod nadzorem, żeby zobaczyć, czy agent podjął podpowiedź:
 
 ```powershell
 python benchmark/e2e.py run --tool copilot --name v1
@@ -64,10 +70,10 @@ python benchmark/e2e.py run --tool copilot --name v1
 
 W drugim terminalu sprawdzaj postęp: `python benchmark/e2e.py status --name v1`. Szukaj zielonego `ci` na `main` w psf.benchmark.copilot.
 
-7. Gdy `main` jest zielony i PR-y znów się scalają, a `run` skończył się kodem 2 albo 4, dalej jedź bez nadzoru. Wrapper sam czeka na reset limitów, utrzymuje WSL przy życiu, a na końcu liczy wynik i pakuje paczkę:
+7. Gdy `main` jest zielony i PR-y znów się scalają, a `run` skończył się kodem 2 albo 4, dalej jedź bez nadzoru. Wrapper sam czeka na reset limitów, a na końcu liczy wynik i pakuje paczkę. `-NoKeepAlive`, bo runner nie stoi w WSL tej maszyny:
 
 ```powershell
-.\benchmark\run-unattended.ps1 -Remote https://github.com/goosesoft/psf.benchmark.copilot.git -Name v1
+.\benchmark\run-unattended.ps1 -Remote https://github.com/goosesoft/psf.benchmark.copilot.git -Name v1 -NoKeepAlive
 ```
 
 Jeśli `run` skończy się kodem 3 (brak postępu) mimo podpowiedzi, nie przechodź do wrappera. Przeczytaj ostatni `benchmark\runs\v1\copilot\rep-1\sessions\NNN.stdout.txt` i zdecyduj o następnej ingerencji.
