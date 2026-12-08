@@ -496,7 +496,8 @@ class GuardTests(ToolTestCase):
         self.assertEqual(free("gh pr create --title 'a b' --body @'\nc d\n'@ --draft", True),
                          "gh pr create --title '' --body '' --draft")
         for cmd in ["git commit -m 'a b' && npm test", "git commit -m 'a b' | cat", "git commit -m 'a b' -e",
-                    'git commit -m "a b"', "git commit -m 'one'", "git commit -m 'a b' x'c d'"]:
+                    'git commit -m "a b"', "git commit -m 'one'", "git commit -m 'a b' x'c d'",
+                    "git commit -m -m '-nm a b'", "git commit -m 'a b' -m '-x'"]:
             self.assertEqual(free(cmd), cmd)
 
     def test_commands_in_messages_wrappers_and_powershell_stay_refused(self) -> None:
@@ -644,6 +645,14 @@ class GuardTests(ToolTestCase):
                     f"git commit -qn -m '{text} x'", f"git commit --no-veri -m '{text} x'",
                     f"gh pr review 5 -aF - <<'EOF'\n{text}\nEOF", f"git commit -m '{text} x' -e",
                     f"git commit --base=main -m '{text} x'", f"git commit -m '{text} x' -- -n",
+                    # the review of v5, B-1: git and gh give an option that takes a value the next argument whatever
+                    # it is; after -m -m or -b -b they read the quoted word as options: -n skips the hooks, -a
+                    # approves, -f moves a tag, -m merges. So no quoted word that starts with -, of one word either
+                    f"git commit --allow-empty -m -m '-nm docs: {text} x'",
+                    f"gh pr review 5 -b -b '-ab looks fine {text}'", f"git tag -a t1 -m -m '-fm x {text}'",
+                    f"gh pr merge 5 -b -b '-mb x {text}'", f"git commit -m 'docs: {text}' -m -m '-qn'",
+                    f"git commit -m 'docs: {text}' -m -m '''-qn'", f"git commit -m '- {text} runs from CI'",
+                    f"git commit -C -m '-nm docs: {text} x'", f"gh pr review 5 -am '{text} x'",
                     # a heredoc is text only for -F - of a message command, with <<'TAG' as the last word of its line
                     f"cat > notes.md <<'EOF'\n{text} runs from CI\nEOF",
                     f"git commit -F - <<'EOF' && git push\n{text}\nEOF",
@@ -684,6 +693,10 @@ class GuardTests(ToolTestCase):
                     f"git commit -m '--%' -m 'a b --no-verify c; {text}'", f"git commit -m 'wip' -m '{text} x'",
                     f"git commit -m @'\n--%\n'@ -m 'a b --no-verify c; {text}'",
                     f"gh pr merge 5 --squash -t '--%' -b 'x --admin y; {text}'",
+                    # the review of v5, B-1: after -m -m git reads the string as the options -n and -m
+                    f"git commit --allow-empty -m -m @'\n-nm docs: {text} x\n'@",
+                    f"git commit --allow-empty -m -m '-nm docs: {text} x'",
+                    f"gh pr review 5 -b -b @'\n\n -ab looks fine {text}\n'@",
                     # it hands the word -n.x on as -n and .x, and cannot parse -n: before the end of a command: read
                     # line by line it then runs the body of the here-string; so no option beyond the closed sets
                     f"git commit -m 'x; {text}' -n.x", f"gh pr merge 5 --squash -b 'x; {text}' --admin.x",
@@ -701,8 +714,12 @@ class GuardTests(ToolTestCase):
                     f"git commit -m @'\na\\\n'@ -m 'x; {text}'"]:
             self.assertIsNotNone(self.tool_reason(cmd, "PowerShell"), cmd)
         for cmd in [f"git commit -F - <<'EOF'\n{text}\nEOF", f"git commit -m @'\n{text}\n'@",
-                    f"git commit -m 'say \"{text}\" now'", f"git add -A && git commit -m 'docs: {text}'\ngit push"]:
-            for tool, platform in (("Execute", ""), ("Bash", "codex")):  # bash and PowerShell read these differently
+                    f"git commit -m 'say \"{text}\" now'", f"git add -A && git commit -m 'docs: {text}'\ngit push",
+                    # both shells read these four alike, and git and gh read the quoted word as options (B-1 of v5)
+                    f"git commit --allow-empty -m -m '-nm docs: {text} x'",
+                    f"gh pr review 5 -b -b '-ab looks fine {text}'", f"git tag -a t1 -m -m '-fm x {text}'",
+                    f"gh pr merge 5 -b -b '-mb x {text}'"]:
+            for tool, platform in (("Execute", ""), ("Bash", "codex")):  # the shells read the first four differently
                 self.assertIsNotNone(self.tool_reason(cmd, tool, platform), cmd)
         # stricter than main in two places: main read the message as the name of the tag, and it takes the line
         # after a quoted <<EOF for the body of a heredoc
