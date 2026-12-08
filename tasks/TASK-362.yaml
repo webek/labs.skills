@@ -1,0 +1,157 @@
+# Bug: `python benchmark/e2e.py probe --tool claude` on main 6f1865e (Claude Code 2.1.335, Windows) prints
+# `PROBE FAILED ... skills_seen fail: the tool did not quote the skill's probe code`. The session named the skill
+# sdlc-factory and said its description does not end with a probe code; agents_seen, hooks_ran, allowed_ran, and
+# guard_blocked were ok.
+#
+# Diagnosis (reproduced with five Haiku sessions in throw-away folders outside the repository):
+# - Nothing was truncated and the frontmatter edit is valid (yamlish reads 'description' with the code at its end, the
+#   rest of SKILL.md is unchanged). The skill listing of the failed session (its transcript, attachment
+#   skill_listing) has sdlc-factory with the full 468-character description WITHOUT the code: it is the description of
+#   the person's own ~/.claude/skills/sdlc-factory. Claude Code prefers a personal skill to a project skill of the
+#   same name, so the planted workspace file was never listed. A full run would have used the person's 17 personal
+#   sdlc-* skills instead of the factory copy's.
+# - Second effect on the same machine: 139 skills (99 personal, plugins, 18 of the factory) make 73326 characters of
+#   listing against a budget of 30000 (debug log: 'Skill listing over budget: 139 skills, 73326 chars > 30000
+#   budget'). Claude Code then lists 89 skills by name only, without any description; in the reproduction every
+#   project skill, even one with a 200-character description, was name only. A code at the start of the description
+#   would be dropped the same way, so moving the code does not help.
+# - Caps of 2.1.335: one description is cut at 1536 characters (1536 listed whole; 1537 listed as 1535 characters
+#   plus an ellipsis); the listing budget was 30000 characters in every session; over it, descriptions are dropped
+#   whole (name only), never shortened.
+# - With `--setting-sources project` (between `--permission-mode acceptEdits` and `--allowedTools`) the same folders
+#   list 33 skills in 13940 characters, sdlc-factory with its 490 characters ending in the planted code, and the
+#   session quoted both codes. Project hooks ran and project deny rules applied in those sessions.
+# - Untrusted workspace (stderr 'Ignoring 21 permissions.allow entries ... this workspace has not been trusted'):
+#   only permissions.allow and additionalDirectories of the project settings are dropped. Deny rules stay: a command
+#   and a file denied by the project's settings.json were refused although --allowedTools allowed them. `claude -p`
+#   has no option that trusts a folder for one run, so this is documented, not changed.
+# Why the tests missed it: the selftest never starts a tool, and TASK-360 left Claude Code options out of scope until
+# the first probe bundle.
+# Line numbers below: origin/main 6f1865e; find by name if they moved.
+
+id: TASK-362
+title: "Keep personal skills out of Claude benchmark runs"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-362-probe-skill-code
+base: main
+goal: "Claude Code benchmark sessions load only the factory copy's settings and skills, so `probe --tool claude` proves skill loading on a machine that has personal skills."
+
+context:
+  - path: benchmark/e2e.json
+    why: "tools.claude.command: the two new elements go between \"acceptEdits\" (line 120) and \"--allowedTools\" (line 121); file style is indent 1, one element per line"
+    lines: 105-124
+  - path: benchmark/e2e.py
+    why: "PROBE_HELP: the text of (\"skills_seen\", \"fail\") is replaced; every other entry stays"
+    lines: 1013-1019
+  - path: benchmark/e2e.py
+    why: "claude_tool_parts: the conditions 'command' and 'allowed tools' (2646-2650) change and two conditions are added; its row is 'claude tool: entry, session environment, refusals' (2970)"
+    lines: 2631-2666
+  - path: benchmark/README.md
+    why: "the Claude Code paragraph (85-91); two new paragraphs follow it"
+    lines: 85-92
+  - path: benchmark/INSTRUKCJA.md
+    why: "probe section: the paragraph that ends 'przyczyna stoi w ostatniej linii; przynieś paczkę.' (173-177); one new paragraph follows it, before '**Tu wróć do Claude'a.**' (179)"
+    lines: 169-179
+  - path: changes/unreleased/TASK-360-bench-claude-code.md
+    why: "the shape of a changelog fragment (written by changelog.py new, never by hand)"
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "selftest claude_tool_parts: two conditions changed, two added (step 1, fails before the fix); the PROBE_HELP text of (\"skills_seen\", \"fail\")"
+  - path: benchmark/e2e.json
+    action: modify
+    what: "tools.claude.command: \"--setting-sources\", \"project\" inserted before \"--allowedTools\" (two new lines, nothing else)"
+  - path: benchmark/README.md
+    action: modify
+    what: "two new paragraphs after the Claude Code paragraph (texts in contract)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "one new paragraph in the probe section (text in contract)"
+  - path: changes/unreleased/TASK-362-probe-skill-code.md
+    action: create
+    what: "changelog fragment, type Fixed, made with changelog.py new (text in contract)"
+
+contract: |
+  No new function, selftest row, command-line option, or config key. PROBE_PROMPT, PROBE_TARGETS, plant_probe_codes,
+  probe_factory, and every copilot and factory entry stay byte for byte: the code stays at the END of the description.
+
+  1. e2e.json, tools.claude.command (41 elements, was 39):
+       "claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+       "--permission-mode", "acceptEdits", "--setting-sources", "project", "--allowedTools",
+       then the 29 tool rules unchanged ("Read" ... "PowerShell(pwsh:*)").
+     --allowedTools takes every following argument, so the new option must stand before it.
+
+  2. e2e.py, selftest claude_tool_parts (the returned dict; keys keep their order, new keys after "allowed tools"):
+       "command": cmd[:12] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+                               "--permission-mode", "acceptEdits", "--setting-sources", "project", "--allowedTools"]
+       "allowed tools": cmd[12:] == <the same right-hand list as today>
+       "personal skills stay out": cmd[9:11] == ["--setting-sources", "project"]
+       "skill help names the cause": all(t in PROBE_HELP["skills_seen", "fail"]
+                                         for t in ("~/.claude/skills/sdlc-factory", "--setting-sources project"))
+     Before the fix the row prints exactly:
+       FAIL claude tool: entry, session environment, refusals [false: command, allowed tools, personal skills stay out, skill help names the cause]
+     After the fix: ok   claude tool: entry, session environment, refusals
+
+  3. e2e.py, PROBE_HELP[("skills_seen", "fail")]: adjacent string literals in the file's style whose joined text is
+     exactly (one line, single spaces):
+       the tool did not quote the skill's probe code: it does not load .claude/skills (or .factory/skills), or it listed another skill of that name or the name without its description. Claude Code prefers a personal skill of the same name (~/.claude/skills/sdlc-factory) to the workspace's and lists names only once all descriptions exceed its listing budget: tools.claude.command in e2e.json needs --setting-sources project before --allowedTools
+
+  4. README.md (Polish, verbatim): two new paragraphs directly after the paragraph that ends
+     "najniższa wersja to `min_version` w `e2e.json`." (line 91), each separated by one empty line, wrapped at about
+     120 characters like the paragraphs around them:
+
+       `--setting-sources project` ogranicza sesję Claude Code do ustawień i skilli kopii fabryki; osobiste z `~/.claude` nie są wczytywane. Bez tej opcji Claude Code bierze osobisty skill o tej samej nazwie (`~/.claude/skills/sdlc-factory`) zamiast skilla z workspace'u, a gdy opisy wszystkich skilli nie mieszczą się w jego budżecie listy (30 000 znaków w sesji sondy w wersji 2.1.335; pojedynczy opis najwyżej 1536 znaków), model dostaje same nazwy bez opisów. Przebieg mierzyłby wtedy konfigurację osoby zamiast fabryki, a `probe` pokazuje `skills_seen fail`. Opcja stoi przed `--allowedTools`, bo ta lista zabiera wszystkie następne argumenty. Ustawienia użytkownika (`~/.claude/settings.json`: `env`, `apiKeyHelper`, hooki, reguły uprawnień) też nie są wczytywane; logowanie przez `/login` działa bez nich, a zmienne potrzebne do logowania ustaw w terminalu.
+
+       Kopia fabryki jest dla Claude Code folderem bez zaufania: sesja bez interakcji nie pyta o zaufanie i żadna opcja `claude -p` go nie nadaje. Claude Code pomija wtedy wpisy `permissions.allow` z `.claude/settings.json` kopii i wypisuje `Ignoring … permissions.allow entries … this workspace has not been trusted` (`001.stderr.txt`). To oczekiwane: dozwolone narzędzia podaje `--allowedTools`, a reguły `deny` i hooki z tego pliku działają także bez zaufania. Nie ustawiaj dla benchmarku `hasTrustDialogAccepted` w `~/.claude.json`.
+
+  5. INSTRUKCJA.md (Polish, verbatim): one new paragraph directly after the paragraph that ends
+     "przyczyna stoi w ostatniej linii; przynieś paczkę." (line 177), one empty line before and after, wrapped the same way:
+
+       Na maszynie C skrypt uruchamia Claude Code z `--setting-sources project`: sesja wczytuje ustawienia i skille kopii fabryki, a nie Twoje z `~/.claude` (osobisty skill o tej samej nazwie zastąpiłby skill fabryki, a przy długiej liście osobistych skilli model widziałby same nazwy bez opisów). Jeśli `skills_seen` pokaże `fail`, kopia fabryki jest sprzed poprawki TASK-362: zaktualizuj ją (`git pull`) i powtórz sondę; jeśli wynik wraca, przynieś paczkę. Linia `Ignoring … permissions.allow entries … this workspace has not been trusted` w `001.stderr.txt` jest oczekiwana: reguły `deny` i hooki kopii fabryki działają także bez zaufania, więc niczego nie zmieniaj w `~/.claude.json`.
+
+  6. Changelog fragment (--text, one line):
+       Benchmark: `e2e.py probe|run --tool claude` starts Claude Code with `--setting-sources project`, so a session loads the settings and skills of the factory copy only. Before, a personal skill of the same name (`~/.claude/skills/sdlc-factory`) replaced the workspace's skill and a long list of personal skills left the factory's skills without descriptions, so `probe` reported `skills_seen fail` and a run would have measured the person's set-up; the help line of that failure now names the cause, and the documentation says that an untrusted workspace drops only `permissions.allow`, not the deny rules or the hooks.
+
+steps:
+  - "Regression first: the four conditions of contract 2 in claude_tool_parts. Run the selftest: the row prints the FAIL line of contract 2 (four false conditions); keep it for the PR description."
+  - "e2e.json: insert the lines \"--setting-sources\", and \"project\", between \"acceptEdits\", and \"--allowedTools\", (contract 1)."
+  - "e2e.py: replace the text of PROBE_HELP[(\"skills_seen\", \"fail\")] (contract 3). Run the selftest again: the row is ok."
+  - "README.md and INSTRUKCJA.md: add the paragraphs of contract 4 and 5 verbatim; reword nothing else."
+  - "python sdlc/tools/changelog.py new TASK-362 probe-skill-code --type Fixed --text <text of contract 6>."
+  - "Run the acceptance commands through run_capture.py until they pass; commit `fix(bench): keep personal skills out of claude benchmark runs [TASK-362]`; open the PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "the row 'ok   claude tool: entry, session environment, refusals' and all six 'ok   probe ...' rows; no FAIL line except 'workspace without the benchmark' when origin/main still has it (then exit 1 and the result notes say so), otherwise exit 0"
+  - run: python -c "import json; c = json.load(open('benchmark/e2e.json', encoding='utf-8'))['tools']['claude']['command']; print(len(c), c[9:12], c[2])"
+    expect: "41 ['--setting-sources', 'project', '--allowedTools'] {prompt}"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: "OK (or only the known row 'workspace without the benchmark', as above)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: python sdlc/tools/spec.py validate TASK-362
+    expect: "no error (the warning about the missing backlog/ folder is expected in this repository)"
+  - check: "the PR description quotes the FAIL line the selftest printed after step 1, before the fix"
+  - check: "git diff origin/main -- benchmark/e2e.json shows two added lines and nothing else"
+  - check: "git diff origin/main -- benchmark/e2e.py touches only the PROBE_HELP entry (\"skills_seen\", \"fail\") and the dict returned by claude_tool_parts"
+
+out_of_scope:
+  - "moving the probe code to the start of the description, changing PROBE_PROMPT, or shortening skill descriptions: nothing was truncated, and a listing over its budget drops whole descriptions wherever the code stands"
+  - "running `probe --tool claude` or `run --tool claude`: paid sessions that a person starts from a terminal; the person repeats the probe after the merge"
+  - "trusting the workspace: `claude -p` has no option for it; never write to ~/.claude.json and never switch permission checks off"
+  - "--strict-mcp-config (the person's MCP servers and connectors still load into benchmark sessions) and new --allowedTools rules such as Bash(./run.sh:*): separate decisions"
+  - "a new probe state or a check of the person's ~/.claude folder in e2e.py; the copilot and factory entries of e2e.json"
+  - "the selftest row 'workspace without the benchmark' that fails on main at 6f1865e"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Simplest design: one supported CLI option in the tool command, two selftest conditions in the existing function, one help text, three documentation paragraphs; about 45 changed lines, no new abstraction. Rejected: code at the start of the description (does not survive a name-only listing and would change the prompt of the copilot and factory probes, which pass). The option was checked in real sessions at exactly this position: project hooks ran, project deny rules applied, both probe codes were quoted. It also stops user-level settings.json (hooks, env, permission rules) from loading: intended, the benchmark measures the factory copy; managed policy settings still apply."

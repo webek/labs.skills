@@ -90,6 +90,21 @@ pliku uruchamiają guarda. `--dangerously-skip-permissions`, `--allow-dangerousl
 `--permission-mode bypassPermissions` są zabronione: skrypt nie uruchomi sesji z takim poleceniem. Program `claude`
 jest szukany w `PATH`, potem w `~/.local/bin` (instalator natywny); najniższa wersja to `min_version` w `e2e.json`.
 
+`--setting-sources project` ogranicza sesję Claude Code do ustawień i skilli kopii fabryki; osobiste z `~/.claude` nie
+są wczytywane. Bez tej opcji Claude Code bierze osobisty skill o tej samej nazwie (`~/.claude/skills/sdlc-factory`)
+zamiast skilla z workspace'u, a gdy opisy wszystkich skilli nie mieszczą się w jego budżecie listy (30 000 znaków w
+sesji sondy w wersji 2.1.335; pojedynczy opis najwyżej 1536 znaków), model dostaje same nazwy bez opisów. Przebieg
+mierzyłby wtedy konfigurację osoby zamiast fabryki, a `probe` pokazuje `skills_seen fail`. Opcja stoi przed
+`--allowedTools`, bo ta lista zabiera wszystkie następne argumenty. Ustawienia użytkownika (`~/.claude/settings.json`:
+`env`, `apiKeyHelper`, hooki, reguły uprawnień) też nie są wczytywane; logowanie przez `/login` działa bez nich, a
+zmienne potrzebne do logowania ustaw w terminalu.
+
+Kopia fabryki jest dla Claude Code folderem bez zaufania: sesja bez interakcji nie pyta o zaufanie i żadna opcja
+`claude -p` go nie nadaje. Claude Code pomija wtedy wpisy `permissions.allow` z `.claude/settings.json` kopii i wypisuje
+`Ignoring … permissions.allow entries … this workspace has not been trusted` (`001.stderr.txt`). To oczekiwane:
+dozwolone narzędzia podaje `--allowedTools`, a reguły `deny` i hooki z tego pliku działają także bez zaufania. Nie
+ustawiaj dla benchmarku `hasTrustDialogAccepted` w `~/.claude.json`.
+
 Repozytorium aplikacji (`--remote`) musi być puste, mieć rulesety (publiczne albo GitHub Pro, Team, organizacja), a
 konto `gh` prawa admina; `run` sprawdza to przed utworzeniem workspace'u. Host bierze z adresu `--remote` (https
 albo ssh), zapisuje w `manifest.json` (`host`) i ustawia jako `GH_HOST` dla własnych wywołań `gh`, kroku
