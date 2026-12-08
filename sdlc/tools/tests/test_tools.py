@@ -1057,20 +1057,28 @@ class GuardTests(ToolTestCase):
     def test_redirects_wrapper_options_and_shell_keywords_do_not_hide_the_command_name(self) -> None:
         """Groups 12 and 14 (TASK-357): the guard took 2>/dev/null, the -u of sudo -u root, and then or do for the
         name of the command. Now a command is read without its redirects and behind every wrapper option, whose
-        value the next word may be. Allowed before."""
+        value the next word may be. v2 (deep review of PR #74): a redirect to the file - (>- git push), a named
+        descriptor ({fd}>), a >&- glued to the name, and an assignment with += or to an item hid the name too.
+        Allowed before."""
         import guard_command
         push = "git push --force origin main"
         self.assert_refused(self.FORCE, [f"{head} {push}" for head in [
+            ">-", "2>-", ">>-", "&>-", "&>>-", "<-", "{x}>/dev/null", "{x[0]}>/dev/null", "{x}>&2", "x+=1", "x[0]=1",
+            "x[a[0]]+=1", "time -p --",
             "2>/dev/null", "> /dev/null", "</dev/null X=1", "3>&1", "&>/dev/null 2>&1", "env -i", "env -u X", "env -u X -i", "env -u timeout",
             "sudo -u root", "sudo -E env -i X=1 nice -n 5", "nice -n 5", "command -p", "time -p", "exec -a x",
             "xargs -0 -n 1", "if true; then", "if x; then :; elif y; then :; else", "while true; do", "!",
-            "for i in 1 2; do"]])
+            "for i in 1 2; do"]] + [f"{head}{push}" for head in [">&-", "2>&-", "<&-"]])
         self.assert_refused(guard_command.HUMAN_CONFIG, [
             "</dev/null rm -rf .claude", "xargs -0 rm -rf .claude", "echo rm -rf .claude | sudo -u root bash",
-            "echo rm -rf .claude | 2>/dev/null bash", "sudo -u root bash <<X\nrm -rf .claude\nX"])
+            "echo rm -rf .claude | 2>/dev/null bash", "sudo -u root bash <<X\nrm -rf .claude\nX", "2>>- rm -rf .claude",
+            "{fd}</dev/null rm -rf .claude"])
         self.assertEqual(guard_command.commands(["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"]),
                          [["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"],
                           ["root", "env", "-i", "git", "push"], ["git", "push"], ["push"]])
+        self.assertEqual(guard_command.commands(["x+=1", "git", "push"]), [["x+=1", "git", "push"], ["git", "push"]])
+        self.assertEqual(guard_command.plain_words([">-", "git", "{x}>/dev/null", "a", "x>&", "-b", "<<-EOF", "c", "{1x}>y"]),
+                         ["git", "a", "x", "b", "c", "{1x}"])
         self.assertEqual(guard_command.check_command("env " + "-u env " * 40 + push), guard_command.HUMAN_WRAPPERS)
         self.assertIsNone(guard_command.check_command("xargs -0 -n 1 -P 4 -I {} -a f -d , -E e -L 2 -s 5 echo {}"))
 
@@ -1091,10 +1099,49 @@ class GuardTests(ToolTestCase):
                            ("x=$(a) y)#z # w", "x=$(a) y)"), ("\"${x:-\"'\"}\"", "''${'x:-'''''\"'\"''''}''")]:
             self.assertEqual(guard_command.bash_reading(text), bash, text)
 
+    def test_a_case_pattern_ends_where_bash_ends_it(self) -> None:
+        """Groups 13 and 14 with a case statement (TASK-357 v2, deep review of PR #74): the pattern (x) was an operand
+        of case, and inside "$(...)" the ) of a pattern closed the substitution, so an apostrophe hid the next
+        command. A fourth reading, for a command with esac, reads the patterns as bash 4 and later do. Allowed
+        before."""
+        import guard_command
+        push, quote = "git push --force origin main", "echo \"'\""
+        self.assert_refused(self.FORCE, [f"case x in {pattern} {push};; esac" for pattern in [
+            "(x)", "( x )", "(x|y)", "(y) :;; (x)"]] + [f"case x in (x){push};; esac", f"case x in\n(x)\n{push}\nesac"])
+        self.assert_refused(guard_command.HUMAN_CONFIG, ["case x in (x) rm -rf .claude;; esac"])
+        self.assert_refused(self.FORCE, [f"echo \"$({inner})\" ; {push} ; echo \"$({inner})\"" for inner in [
+            f"case x in x) {quote};; esac", f"case x in (x|y) {quote};; y) :;; esac", f"ca\\\nse x in x) {quote};; es\\\nac",
+            f"! case x in x) {quote};; esac", f"time -p -- case x in x) {quote};; esac", f"true && case x in x) {quote};; esac",
+            f"f() case x in x) {quote};; esac; f", f"function f {{ case x in x) {quote};; esac; }}; f",
+            f"coproc c case x in x) {quote};; esac; wait", f"case x in x) echo esac;; y) {quote};; esac",
+            f"echo case; case x in x) {quote};; esac", f"a=(case x in y); case z in z) {quote};; esac",
+            f" (( case x in y )); case z in z) {quote};; esac", f"case x in x) case y in y) {quote};; esac;; esac",
+            f"case x\nin x) {quote} ;& y) :;; esac"]])
+        for text, bash in [("case x in (x) y;; esac", "case x in x; y;; esac"),
+                           ("case x in ( x|z )y;; (w) :;; esac", "case x in  x|z ;y;; w; :;; esac"),
+                           ("echo \"$(case x in x) a;; esac)\"", "echo ''$(case x in x; a;; esac)''"),
+                           ("a=(case x in y); case z in z) b;; esac", "a=(case x in y); case z in z; b;; esac"),
+                           ("echo case x in (y) esac", "echo case x in (y) esac"),
+                           ("ca\\\nse x in (x) b;; es\\\nac", "case x in x; b;; esac")]:
+            self.assertEqual(guard_command.bash_reading(text, True), bash, text)
+        self.assertEqual(guard_command.readings("case x in (x) y;; esac"), ["case x in (x) y;; esac", "case x in x; y;; esac"])
+        self.assertEqual(guard_command.readings("echo case x in (x)"), ["echo case x in (x)"])  # no esac: no fourth
+
     def test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time(self) -> None:
-        """What the readings of TASK-357 must not refuse, and their cost: linear in the length of the command."""
+        """What the readings of TASK-357 must not refuse, and their cost: linear in the length of the command (v2:
+        CPU time of this thread at 4n against n, the least of up to three tries, so a loaded machine does not fail
+        the test)."""
         import time
         import guard_command
+
+        def cpu(cmd: str) -> float:  # CPU time of one check with the caches of earlier checks cleared
+            for cache in (guard_command.check_raw, guard_command.shell_line, guard_command.path_forms,
+                          guard_command.missing_folder):
+                cache.cache_clear()
+            start = time.thread_time()
+            self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
+            return time.thread_time() - start
+
         for cmd in ["git push origin feature/TASK-1-x 2>&1 | tail -n 5", "echo done > out.txt 2>&1",
                     "if [ -f x ]; then echo yes; else echo no; fi", "for f in $(ls src); do echo \"$f\"; done",
                     "sudo -u root ls -la", "env -i PATH=/bin ls", "case $x in a) echo a;; *) echo b;; esac",
@@ -1104,14 +1151,25 @@ class GuardTests(ToolTestCase):
                     "$x = (Get-Item notes.md).FullName; Write-Output $x", "echo $'a\\tb' \"$(date +%F)\" `whoami`",
                     "C:\\tools\\x.exe --flag C:\\data\\in.txt", "echo 'rm $(echo x) .claude/settings.json'",
                     "echo \"${x:-a ; rm -rf .claude}\"", "git log --format='%(refname)' main..HEAD # push --force",
-                    "cat <<'EOF' > notes.md\nif true; then git push --force origin main; fi\nEOF"]:
+                    "cat <<'EOF' > notes.md\nif true; then git push --force origin main; fi\nEOF",
+                    "case \"$1\" in (start) ./run.sh dev;; esac", "f() { case $1 in a|b) echo \"$1\";; esac; }; f a",
+                    "x=$(( (1+2) * 3 )); case $x in 9) echo nine;; esac", "git commit -m \"case: say esac (x) here\"",
+                    "{fd}>/dev/null echo hi", "cat <<-EOF\nx\nEOF", "x+=1 ls"]:
             self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd)
-        for cmd in ["echo " + '"$(echo "' * 2000, "echo " + "\\a" * 100000, "echo " + "$(a) (b) {c} `d` " * 4000,
-                    "sudo " + "-a " * 20000 + "ls", "echo " + "a>b 2>&1 " * 10000, "echo " + "( " * 50000,
-                    "echo `" + "\\`" * 50000 + "`", "\n".join(f"if [ -f x{i} ]; then cp \"a{i}\" b{i}; fi # {i}" for i in range(1500))]:
-            start = time.perf_counter()
-            self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
-            self.assertLess(time.perf_counter() - start, 5.0, cmd[:20])  # the watchdog's limit
+        for make, n in [(lambda k: "echo " + '"$(echo "' * k, 100), (lambda k: "echo " + "\\a" * k, 10000),
+                        (lambda k: "echo " + "$(a) (b) {c} `d` " * k, 400), (lambda k: "sudo " + "-a " * k + "ls", 4000),
+                        (lambda k: "echo " + "a>b 2>&1 " * k, 1000), (lambda k: "echo " + "( " * k, 5000),
+                        (lambda k: "echo `" + "\\`" * k + "`", 2500),
+                        (lambda k: "\n".join(f"if [ -f x{i} ]; then cp \"a{i}\" b{i}; fi # {i}" for i in range(k)), 60),
+                        (lambda k: "\n".join(f"case $x in a{i}) echo \"$(case y in (b) echo {i};; esac)\";; esac"
+                                             for i in range(k)), 60)]:
+            small = large = float("inf")
+            for _ in range(3):  # the least of three tries: a busy machine only adds time
+                small, large = min(small, cpu(make(n))), min(large, cpu(make(4 * n)))
+                if large < 8 * small + 0.1:
+                    break
+            self.assertLess(large, 8 * small + 0.1, make(1)[:20])  # linear: about 4 times; quadratic: 16 times
+            self.assertLess(large, guard_command.BUDGET_SECONDS, make(1)[:20])  # planner: under 1 s each
 
     def test_long_write_commands_are_decided_in_time(self) -> None:
         """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
