@@ -450,6 +450,12 @@ class GuardTests(ToolTestCase):
                     "echo x > .sdlc/answers.json is blocked\nEOF"]:
             self.assertEqual(self.guard(cmd), 0, cmd)
 
+    def tool_reason(self, command: str, tool: str = "Bash") -> str | None:
+        """The guard's answer to a harness tool, in process: evaluate() reads the tool's name (TASK-351)."""
+        import guard_command
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.root)}
+        return guard_command.evaluate(payload, None)
+
     def test_text_that_only_names_a_command_passes(self) -> None:
         import guard_command
         pr_body = ("gh pr create --title t --body \"$(cat <<'EOF'\n- `gh release create --verify-tag` needs gh 2.21\n"
@@ -460,43 +466,146 @@ class GuardTests(ToolTestCase):
                     "gh pr edit 57 --body 'uses gh release create --verify-tag'",
                     'gh pr edit 57 --body "uses \\`gh release create --verify-tag\\`"',
                     "gh issue comment 5 --body='kubectl drain was a mistake'",
-                    "git -C ../wt commit -m 'terraform apply'",
+                    "git -C ../wt commit -m 'terraform apply'", "git commit -am 'docs: npm publish is for people'",
+                    "git add -A && git commit -m 'fix: terraform apply text' && git push -u origin fix/TASK-1-x",
+                    "cd ../wt && gh pr create --draft --title 'kubectl delete' --body 'terraform destroy: people'",
                     "git commit -F - <<'EOF'\ndocs: npm publish is an external commitment\nEOF",
                     "git commit -F - <<'EOF' && git push -u origin fix/TASK-1-x\nfix: terraform apply text\nEOF",
-                    "cat > notes.md <<'EOF'\nterraform apply runs from CI\nEOF", pr_body]:
-            self.assertIsNone(guard_command.check_command(cmd), cmd)
+                    "cat > notes.md <<'EOF'\nterraform apply runs from CI\nEOF",
+                    "git commit -m \"$(cat <<'EOF'\nfix: terraform apply text\n\nCo-Authored-By: x <x@y.z>\nEOF\n)\"",
+                    "# commit the note\ngit commit -m 'terraform apply is for CI'",
+                    'git commit -m "docs: npm publish is for people" > /dev/null 2>&1 && git push',
+                    'git commit -m "a\\" ; terraform apply ; echo \\"b"', pr_body]:
+            self.assertIsNone(self.tool_reason(cmd), cmd)
         for cmd in ['gh pr edit 57 --body "Needs gh 2.21 (`gh release create --verify-tag`) on the runner."',
                     "$body = @'\nDon't run `gh release create` here.\n'@\ngh pr edit 57 --body $body",
-                    "$m = @\"\nuses `gh release create` on $(Get-Date)\n\"@; git commit -m $m",
+                    "$m = @\"\nuses `gh release create` here\n\"@; git commit -m $m",
                     "git commit -m \"fix: line one`nline two about gh release create\"",
-                    'git commit -m "docs: a list @(gh release create v1) inside a string is text"']:
-            payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
-            self.assertIsNone(guard_command.evaluate(payload, None), cmd)
+                    'git commit -m "docs: a list @(gh release create v1) inside a string is text"',
+                    "git commit -m 'docs: terraform apply runs only from CI'",
+                    "gh pr create --draft `\n  --title 'kubectl delete' `\n  --body \"terraform destroy: people\"",
+                    "git commit -m 'it''s about terraform apply'\r\ngit push -u origin fix/TASK-1-x\r\n",
+                    "git commit -m 'docs: npm publish is for people' > $null; git push"]:
+            self.assertIsNone(self.tool_reason(cmd, "PowerShell"), cmd)
+        # a tool that is neither Bash nor PowerShell: only what both shells read alike is text
+        self.assertIsNone(self.tool_reason("git commit -m 'docs: terraform apply runs only from CI'", "Execute"))
         self.assertEqual(self.guard('gh pr edit 57 --body "Needs (`gh release create`)."', tool="PowerShell"), 0)
+        # what is taken out: a value of several words, a heredoc body; a value of one word stays for the rules
+        free = guard_command.message_free
+        self.assertEqual(free("git tag -a t1 -m 'terraform apply' -m v1.0.0"), "git tag -a t1 -m '' -m v1.0.0")
+        self.assertEqual(free("git commit -F - <<'EOF' --body='a b'\nx\nEOF\ngit push"),
+                         "git commit -F - <<'EOF' --body=''\nEOF\ngit push")
+        self.assertEqual(free("$m = @'\na b\n'@; git commit `\n -m $m", True), "$m = ''; git commit   -m $m")
+        for cmd in ["git commit -m 'a b' && npm test", "git commit -m 'a b' | cat", "git commit -m 'a b' -e"]:
+            self.assertEqual(free(cmd), cmd)
 
     def test_commands_in_messages_wrappers_and_powershell_stay_refused(self) -> None:
-        import guard_command
-        release = "gh release create v1.0.0"
+        release, told = "gh release create v1.0.0", "git commit -m 'x; terraform apply'"
         for cmd in [f"git status && {release}", f"git status; {release}", f"echo x | {release}", f"({release})",
                     f"{{ {release}; }}", f'bash -c "{release}"', f"sh -c '{release}'", f'pwsh -Command "{release}"',
                     f"timeout 60 {release}", f"env A=1 {release}", f'git commit -m "$({release})"',
-                    f'bash -c "echo \\$({release})"', f"git commit -F - <<EOF\nfix: $({release})\nEOF",
-                    f"gh pr create --body \"$(cat <<EOF\n`{release}`\nEOF\n)\"",
-                    "git commit -e -m 'terraform apply'", "GIT_EDITOR=sh git commit -m 'terraform apply'",
+                    "git commit -e -m 'terraform apply'", "git commit --edi -m 'terraform apply'",
+                    "git commit -ae -m 'terraform apply'", "GIT_EDITOR=sh git commit -m 'terraform apply'",
                     "git -c core.editor=sh commit -m 'terraform apply'", 'gh pr create --body "$(terraform apply)"',
                     "bash -c \"$(cat <<'EOF'\nterraform apply\nEOF\n)\"", "cat <<'EOF' | bash\nterraform apply\nEOF",
                     "git commit -F - <<'EOF' | sh\nterraform apply\nEOF", "ssh host <<'EOF'\nterraform apply\nEOF",
                     "python - <<'EOF'\nimport os; os.system('terraform apply')\nEOF",
-                    "git commit -m x && terraform apply", f"cat <<'EOF' | bash\n{release}\nEOF"]:
-            self.assertIsNotNone(guard_command.check_command(cmd), cmd)
-        reason = guard_command.check_command(f'gh pr edit 57 --body "uses `{release}`"')
-        self.assertIn("GitHub Releases are created by the 'release-tag' workflow (in $(...) or backticks", reason)
+                    "git commit -m x && terraform apply", f"cat <<'EOF' | bash\n{release}\nEOF",
+                    # the review of v1, B-3 (a): bash reads no heredoc here
+                    "cat '<<EOF'\nterraform apply\nEOF", 'git commit -m "<<EOF"\nterraform apply\nEOF',
+                    "cat <<< x\nterraform apply", "cat x # <<EOF\nterraform apply\nEOF",
+                    # B-3 (b): bash runs what cat prints
+                    "$(cat <<'EOF'\nterraform apply\nEOF\n)", "eval `cat <<'EOF'\nterraform apply\nEOF\n`",
+                    "{ cat <<'EOF'\nterraform apply\nEOF\n} | bash", "(cat <<'EOF'\nterraform apply\nEOF\n) | bash",
+                    "cat <<'EOF' > >(bash)\nterraform apply\nEOF", "tee <<'EOF' >(bash)\nterraform apply\nEOF",
+                    # B-3 (c): a message value that bash runs, or that is no value
+                    "git commit -m <(terraform apply)", "gh pr create --body <(terraform apply)",
+                    'git commit -m "$(echo "\'")" ; terraform apply ; echo "\'"',
+                    "git commit -m #'\nterraform apply\n#'",
+                    'echo $(echo $(echo $(git commit -m "$(terraform apply)")))',
+                    # text is taken out of a line of message commands, cd, and git add, status, push ... only,
+                    # never before a pipe, and never when it is one word or the line holds a carriage return
+                    "cat > s.sh <<'EOF' && bash s.sh\nterraform apply\nEOF",
+                    "cat > s.sh <<'EOF'\nterraform apply\nEOF\n./s.sh", "git commit -m 'terraform apply' | sh",
+                    "git commit -m 'x; terraform apply' && git log -1 --format=%B | sh",
+                    "alias git=eval\ngit commit -m 'x; terraform apply'", "git commit -m 'a' 'terraform apply'",
+                    "if git commit -m 'terraform apply'; then echo x; fi", "git commit -m \"a\" terraform apply",
+                    "git commit -m 'terraform apply' \\\n&& echo x", "git tag -F -m v1.0.0",
+                    "gh pr merge 5 -m --admin", "git commit -m SDLC_SPEC_GATE",
+                    "git commit -F - <<'EOF'\nEO\rF\nterraform apply\nEOF",
+                    "git commit -F - <<'EOF'\nbody\nEOF\r\nterraform apply\nEOF",
+                    # git or gh would run or store the message on the same line
+                    f"{told} && git rebase -x 'git log -1 --format=%B | sh' HEAD~1",
+                    f"{told} && git -c alias.z='!git log -1 --format=%B | sh' z",
+                    f"{told} && git log -1 --format=%B --output=x.sh && git bisect run sh x.sh",
+                    f"{told} && git log -1 --format=%B > .git/hooks/post-checkout && git checkout -b x",
+                    f"{told} > x.sh", f"{told} && git push --receive-pack='git log -1 --format=%B | sh #' . HEAD",
+                    "gh pr create --title t --body 'x; terraform apply' && gh alias set z '!gh pr view | sh' && gh z"]:
+            self.assertIsNotNone(self.tool_reason(cmd), cmd)
+        reason = self.tool_reason(f'gh pr edit 57 --body "uses `{release}`"')
+        self.assertIn("created by the 'release-tag' workflow (the shell runs $(...) and backticks first", reason)
+        self.assertNotIn("backticks", self.tool_reason(release))
         for cmd in [release, f"& {release}", f"Invoke-Expression '{release}'", f'git commit -m "a $({release})"',
-                    f"$x = @({release})", "gh `\nrelease create v1.0.0", f"echo 'a\u2019 ; {release} ; \u2018b'",
-                    f'echo "C:\\dir\\" ; {release} ; echo "x"', f"bash -c 'echo `{release}`'",
-                    f'bash -c "echo `$({release})"', f"pwsh -Command 'echo \"C:\\dir\\\" ; {release}'"]:
-            payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
-            self.assertIsNotNone(guard_command.evaluate(payload, None), cmd)
+                    f"bash -c 'echo `{release}`'", f'bash -c "echo `$({release})"',
+                    # the review of v1, B-1: @' at the end of a quoted string opens no here-string
+                    "git commit -m 'fix: a@'\ngh release create v1\n'@'", "$n = '@'\ngh release create v1\n'@'",
+                    "echo 'a@'\nrm -rf .claude\n'@'",
+                    # B-2: a comment is not rewritten, and a backtick before a blank gives the blank
+                    "git status # see `git log`\nrm -rf .claude", "# note`\ngh release create v1",
+                    "# don\u2019t touch the tag here\ngh release create v1\n# it\u2019s done", "` gh release create v1",
+                    # PowerShell runs these: \\" and a typographic quote close a string, a comma or a lone carriage
+                    # return goes on or ends the line, an alias renames git, a variable is run or piped on
+                    'git commit -m "a\\" ; terraform apply ; echo \\"b"',
+                    "git commit -m 'a\u2019 ; terraform apply ; echo \u2018b'",
+                    "Set-Alias git powershell; git commit -m 'x; terraform apply'", "$c = 'terraform apply'; iex $c",
+                    "$c = 'terraform apply' | iex", "$env:GIT_CONFIG_VALUE_0 = 'terraform apply'; git commit -m x",
+                    "powershell -Command ls,\ngit commit -m 'x; terraform apply'",
+                    "git commit -m \"a $(terraform apply)\"", "$m = @\"\na $(terraform apply)\n\"@; git commit -m $m",
+                    "git tag -F -m 'v1.0.0'", "gh pr merge 5 -m \"--admin\"",
+                    "$b = @\"\ntext\n\u201d@\nterraform apply\n$c = @\"\nx\n\"@\ngit commit -m $b",
+                    "$b = @'\ntext\r'@\rterraform apply\r$c = @'\nx\n'@\ngit commit -m $b",
+                    "git commit -m 'a b'\rterraform apply", "git commit -m 'a b'\u00a0;terraform apply",
+                    "git commit -m 'a'\"; terraform apply; echo \"'b'",
+                    f"{told}; git rebase -x 'git log -1 --format=%B | sh' HEAD~1", f"{told} > x.ps1",
+                    f"{told}; git log -1 --format=%B --output=x.ps1; git bisect run pwsh x.ps1",
+                    "$m = 'x; terraform apply' > x.ps1", f"{told}; git log -1 --format=%B | iex",
+                    # Windows PowerShell 5.1 hands a value with double quotes in it to git as several arguments,
+                    # a backslash at the end of a value takes the next one apart, after --% the line is not parsed
+                    "git commit -m 'a b\\' -m 'c --no-verify; terraform apply'",
+                    "$m = @'\na b\\\n'@\ngit commit -m $m -m 'c --no-verify; terraform apply'",
+                    "git commit -m 'a\" b\" --no-verify \"c; terraform apply'",
+                    "git commit -m \"a`\" b`\" --no-verify `\"c; terraform apply\"",
+                    "$m = @'\na\" b\" --no-verify \"c; terraform apply\n'@\ngit commit -m $m",
+                    "git commit --% -m 'x --no-verify y; terraform apply'",
+                    # a here-string in double quotes that ends in a backtick goes on past that line, and a value
+                    # that the line does not spell out ($PWD, $Error, a variable from elsewhere) could hold a
+                    # double quote or end in a backslash
+                    "git commit -m @\"\nx`\n\"@ -m 'a --no-verify; terraform apply' -m @\"\ny\n\"@",
+                    "$a = 'a b'; git commit -m $a\\ -m 'c --no-verify; terraform apply'",
+                    "git commit -m \"on $PWD\" -m 'c --no-verify; terraform apply'",
+                    "git commit -m $m -m 'c --no-verify; terraform apply'",
+                    "$error = 'a b'; git commit -m $error -m 'c --no-verify; terraform apply'",
+                    "$m = @\"\non $branch: terraform apply\n\"@; git commit -m $m"]:
+            self.assertIsNotNone(self.tool_reason(cmd, "PowerShell"), cmd)
+        for cmd in ['git commit -m "a\\" ; terraform apply ; echo \\"b"', "cat > n.md <<'EOF'\nterraform apply\nEOF\n"]:
+            self.assertIsNotNone(self.tool_reason(cmd, "Execute"), cmd)  # bash and PowerShell read these differently
+
+    def test_message_text_is_found_in_time(self) -> None:
+        import time
+        many = 1400
+        slow = [("Bash", "cat " + "<<A " * many + "\n" + "x\nA\n" * many + "gh release create v1", True),
+                ("Bash", "git commit -F - " + "<<'A' " * many + "\n" + "terraform apply\nA\n" * many, False),
+                ("Bash", "git status; " * 3000 + "git commit" + " -m 'terraform apply'" * 3000, False),
+                ("Bash", "git" + " -C x" * 2000 + " commit" + " -m \"$(cat <<'EOF'\nterraform apply\nEOF\n)\"" * 2000,
+                 False),
+                ("PowerShell", "@'\n" * 8000 + "gh release create v1", True),
+                ("PowerShell", "$m = 'x'; " * 3000 + "git commit -m \"terraform apply\"", False)]
+        for tool, cmd, refused in slow:
+            start = time.process_time()
+            reason = self.tool_reason(cmd, tool)
+            spent = time.process_time() - start
+            self.assertEqual(reason is not None, refused, cmd[:60])
+            self.assertLess(spent, 3.0, f"{spent:.1f} s of CPU time for {cmd[:60]}")
 
     def test_tool_owned_files_and_scoped_writers(self) -> None:
         (self.root / ".git").mkdir()
