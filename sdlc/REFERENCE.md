@@ -348,7 +348,7 @@ Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie
 
 | Komenda | Kto | Po co |
 |---|---|---|
-| `gh pr create --base main --title "<typ(zakres): opis [ID]>" --body-file <plik>` | A, C | PR z szablonem |
+| `gh pr create --base main --title '<typ(zakres): opis [ID]>' --body-file <plik>` | A, C | PR z szablonem |
 | `gh pr merge <n> --squash --auto --delete-branch` | A, C | auto-merge po zielonych checkach i wymaganych zatwierdzeniach |
 | `gh pr checks <n>` / `gh pr view <n>` / `gh pr diff <n>` | C, A | stan checków, szczegóły, zmiany |
 | `gh pr review <n> --approve` | **tylko C (team, inna osoba)** | zatwierdzenie |
