@@ -176,6 +176,13 @@ Wypisuje podsumowanie (tokeny, jednostki narzędzia, czas), stan każdego wiersz
 bo bez zaufania Copilot pomija hooki repozytorium, a z nimi guarda. Jeśli `hooks_ran` mimo to pokaże `fail`,
 przyczyna stoi w ostatniej linii; przynieś paczkę.
 
+Na maszynie C skrypt uruchamia Claude Code z `--setting-sources project`: sesja wczytuje ustawienia i skille kopii
+fabryki, a nie Twoje z `~/.claude` (osobisty skill o tej samej nazwie zastąpiłby skill fabryki, a przy długiej liście
+osobistych skilli model widziałby same nazwy bez opisów). Jeśli `skills_seen` pokaże `fail`, kopia fabryki jest sprzed
+poprawki TASK-362: zaktualizuj ją (`git pull`) i powtórz sondę; jeśli wynik wraca, przynieś paczkę. Linia
+`Ignoring … permissions.allow entries … this workspace has not been trusted` w `001.stderr.txt` jest oczekiwana: reguły
+`deny` i hooki kopii fabryki działają także bez zaufania, więc niczego nie zmieniaj w `~/.claude.json`.
+
 **Tu wróć do Claude'a.** Przynieś:
 
 1. plik `benchmark/runs/probe-<narzędzie>.zip` z każdej maszyny (skopiuj go do katalogu `benchmark/runs/` na

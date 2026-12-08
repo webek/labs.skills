@@ -118,6 +118,8 @@
     "json",
     "--permission-mode",
     "acceptEdits",
+    "--setting-sources",
+    "project",
     "--allowedTools",
     "Read",
     "Write",

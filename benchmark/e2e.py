@@ -1012,7 +1012,11 @@ def probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None
 
 PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "allowed_ran", "guard_blocked")
 PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe code: it does not load .claude/skills "
-                                       "(or .factory/skills)",
+                                       "(or .factory/skills), or it listed another skill of that name or the name without "
+                                       "its description. Claude Code prefers a personal skill of the same name "
+                                       "(~/.claude/skills/sdlc-factory) to the workspace's and lists names only once all "
+                                       "descriptions exceed its listing budget: tools.claude.command in e2e.json needs "
+                                       "--setting-sources project before --allowedTools",
               ("skills_seen", "inconclusive"): "the code was quoted, but the session opened the skill file, so loading is not proven",
               ("agents_seen", "fail"): "the tool did not quote the agent's probe code: it does not load .github/agents "
                                        "(or .factory/droids, .claude/agents)",
@@ -2644,10 +2648,13 @@ def claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict:
     refusals = {refusal_of(run_session, {**cfg, "tools": {"fake": {**stand_in("print(1)"), "command": cmd + extra}}}, "fake",
                            tmp_path / "claude-refused", tmp_path, 1, "p", 1) for extra in unsafe}
     return {"third tool": list(cfg["tools"]) == ["copilot", "factory", "claude"],
-            "command": cmd[:10] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
-                                   "--permission-mode", "acceptEdits", "--allowedTools"],
-            "allowed tools": cmd[10:] == ["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
+            "command": cmd[:12] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+                                   "--permission-mode", "acceptEdits", "--setting-sources", "project", "--allowedTools"],
+            "allowed tools": cmd[12:] == ["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
                              + [f"Bash({n}:*)" for n in names] + [f"PowerShell({n}:*)" for n in names],
+            "personal skills stay out": cmd[9:11] == ["--setting-sources", "project"],
+            "skill help names the cause": all(t in PROBE_HELP["skills_seen", "fail"]
+                                              for t in ("~/.claude/skills/sdlc-factory", "--setting-sources project")),
             "entry": c["program"] == "claude" and c["version"] == ["claude", "--version"] and c["model"] == "claude-opus-5-5"
                      and c["usage"] == "claude-json" and c["env"] == {"SDLC_PLATFORM": "claude-code"}
                      and c["native_unit"] == "USD (Claude Code)" and c["native_usd"] == 1.0
