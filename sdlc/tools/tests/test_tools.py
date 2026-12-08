@@ -478,7 +478,8 @@ class GuardTests(ToolTestCase):
                     "git commit -m \"$(cat <<'EOF'\nfix: terraform apply text\n\nCo-Authored-By: x <x@y.z>\nEOF\n)\"",
                     "# commit the note\ngit commit -m 'terraform apply is for CI'",
                     'git commit -m "docs: npm publish is for people" > /dev/null 2>&1 && git push',
-                    'git commit -m "a\\" ; terraform apply ; echo \\"b"', pr_body]:
+                    'git commit -m "a\\" ; terraform apply ; echo \\"b"', pr_body,
+                    'git commit -m "docs: terraform apply costs \\$5 a run"']:
             self.assertIsNone(self.tool_reason(cmd), cmd)
         for cmd in ['gh pr edit 57 --body "Needs gh 2.21 (`gh release create --verify-tag`) on the runner."',
                     "$body = @'\nDon't run `gh release create` here.\n'@\ngh pr edit 57 --body $body",
@@ -562,13 +563,26 @@ class GuardTests(ToolTestCase):
                     "git status | tee notes.md <<'EOF'\nterraform apply\nEOF",
                     "cat > .git/hooks/pre-commit <<'EOF'\nterraform apply\nEOF",
                     "cd .git && cat > config <<'EOF'\n[core]\n\tfsmonitor = terraform apply\nEOF",
-                    "tee -a .GIT/config <<'EOF'\n[core]\n\tfsmonitor = terraform apply\nEOF"]:
+                    "tee -a .GIT/config <<'EOF'\n[core]\n\tfsmonitor = terraform apply\nEOF",
+                    # the review of v3, B-1: bash runs "$[_]", the arithmetic of the last argument of the command
+                    # before, which is the message; so a $ that bash expands leaves the line to the full check
+                    "git commit --allow-empty -m 'x[$(terraform apply)]' ; git commit --allow-empty -m \"$[_] b\"",
+                    "gh pr comment 5 -b 'x[$(terraform apply)]' && gh pr comment 5 -b \"$[_]\"",
+                    f"{told} ; git commit -m $_", f'{told} ; git commit -m "again: $_"',
+                    'git commit -m "terraform apply for $USER"', 'git commit -m "terraform apply $1 $@ $? $$ $!"',
+                    "git commit -m 'terraform apply' $BRANCH", 'git commit -m "terraform apply \\\\$(date)"',
+                    # m-2: git runs the hooks of core.hooksPath, which is sdlc/hooks here
+                    "cat > sdlc/hooks/pre-push <<'EOF'\nterraform apply\nEOF",
+                    "cd sdlc/hooks && cat > pre-push <<'EOF'\nterraform apply\nEOF",
+                    "tee sdlc/HOOKS/pre-commit <<'EOF'\nterraform apply\nEOF"]:
             self.assertIsNotNone(self.tool_reason(cmd), cmd)
         reason = self.tool_reason(f'gh pr edit 57 --body "uses `{release}`"')
         self.assertIn("created by the 'release-tag' workflow (the shell runs $(...) and backticks first", reason)
         self.assertNotIn("backticks", self.tool_reason(release))
         inside = str(self.root / ".git" / "hooks")  # there a relative path is one of git's own files
         self.assertIsNotNone(self.tool_reason("cat > pre-commit <<'EOF'\nterraform apply\nEOF", cwd=inside))
+        hooks = str(self.root / "sdlc" / "hooks")
+        self.assertIsNotNone(self.tool_reason("cat > pre-push <<'EOF'\nterraform apply\nEOF", cwd=hooks))
         # m-1: the hint is for a message in double quotes in bash, not for another refusal or another shell
         self.assertNotIn("backticks", self.tool_reason(f"echo `date`; {release}"))
         self.assertNotIn("backticks", self.tool_reason(f"{release} `\n  --notes x", "PowerShell"))
