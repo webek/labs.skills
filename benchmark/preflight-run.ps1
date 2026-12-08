@@ -20,7 +20,7 @@ param(
     [string]$TestRepo = 'runner-check',
     [string]$GhHost = $(if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }),
     [string]$Tool = 'copilot',
-    [string]$Distro = 'Ubuntu',
+    [string]$Distro = '',             # empty: the distro of the keep-alive, else the WSL default distro
     [string]$RunnerName = "$($env:COMPUTERNAME.ToLower())-wsl",
     [string]$BenchDir = (Get-Location).Path,
     [string]$TemplateRef = '',        # the run takes the factory template from this commit
@@ -28,6 +28,8 @@ param(
     [switch]$SkipRunnerTest
 )
 $ErrorActionPreference = 'Continue'
+. (Join-Path $PSScriptRoot '..\sdlc\actions-runner\wsl-distro.ps1')
+$Distro = (Resolve-RunnerDistro $Distro).Name
 $env:GH_HOST = $GhHost
 $env:SDLC_RUNNER_NAME = $RunnerName
 $script:fails = 0; $script:warns = 0

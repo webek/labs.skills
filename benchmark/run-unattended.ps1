@@ -18,7 +18,7 @@ param(
     [string]$Like = '',               # first start: manifest.json of the run to copy exactly (relative to -BenchDir)
     [string]$BenchDir = (Get-Location).Path,
     [string]$Python = 'python',
-    [string]$Distro = 'Ubuntu',
+    [string]$Distro = '',             # empty: the distro of the keep-alive, else the WSL default distro
     [int]$LimitWaitMinutes = 60,      # wait after a usage limit (exit 2) before the next attempt
     [int]$MaxLimitWaits = 72,         # give up after this many usage-limit waits in a row
     [int]$MaxStalls = 2,              # exit 3 (rounds without progress): retries before stopping
@@ -31,6 +31,8 @@ param(
     [switch]$NoKeepAlive              # do not keep the WSL runner VM alive (runner not in WSL)
 )
 $ErrorActionPreference = 'Continue'
+. (Join-Path $PSScriptRoot '..\sdlc\actions-runner\wsl-distro.ps1')
+$Distro = (Resolve-RunnerDistro $Distro).Name
 Set-Location $BenchDir
 $BenchDir = (Get-Location).Path   # absolute: the .NET file calls below do not follow the PowerShell location
 $env:PYTHONUNBUFFERED = '1'
@@ -72,8 +74,7 @@ function Invoke-Bench([string[]]$argList) {
 
 function Start-KeepAlive {
     if ($NoKeepAlive) { return }
-    $running = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match [regex]::Escape("-d $Distro") -and $_.CommandLine -match 'sleep infinity' }
+    $running = Test-KeepAlive $Distro
     if (-not $running) {
         Start-Process wsl.exe "-d $Distro --exec sleep infinity" -WindowStyle Hidden
         Write-Log "started the WSL keep-alive for $Distro (the runner service stops when the WSL VM idles out)"
