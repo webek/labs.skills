@@ -1,30 +1,27 @@
-# Bug fix of the factory guard (sdlc/tools/guard_command.py, a file only a person changes). The deep reviews of
-# TASK-355 (PR #71, comments 7487452863 and 7494344995) and its out_of_scope list name ways in which a refused command
-# passes the guard on main (1c797bc, guard blob 0b46485, TASK-355 v8); bash runs every one of them. Diagnosis (planner,
-# 2026-12-07, reproduced in process and through `sh sdlc/tools/hook.sh guard`):
-#   Cause A, command boundaries (word_segments 587-613, strip_wrappers 687-708, lex 406-429): the guard takes a word
-#     for the command name or for an operand without parsing redirects, groups, wrapper options, or shell keywords.
-#     Group 1: a redirect glued to a word stays in the word (rm x>/dev/null; bash<<EOF is no shell). Group 12: a
-#     redirect before the name, or the option of a wrapper, is taken for the name (2>/dev/null git push, sudo -u root,
-#     env -u X, nice -n 5, xargs -0); lex() cuts 2>&1 and &>x at the &, which ends the command. Group 14 (new, found
-#     while reproducing): so is a shell keyword (if x; then <cmd>, while x; do <cmd>, ! <cmd>, case x in a) <cmd>).
-#     Groups 5 and 6: word_segments (601-607) starts a new command at a word that begins with $(, `, ( or { and gives
-#     it every later word, so the outer command loses its operands (rm $(echo x) <file>, rm -f {a} <file>); a bracket
-#     glued inside a word is no bracket (x}.Invoke(), $x=(...), @(...), <(...)).
-#   Cause B, bash's reading (bash_quotes 432-448 knows only \' and \"): group 2, a backslash before a line break
-#     joins two lines; group 7, a backslash before any other character is dropped (git pu\sh; the patterns read the
-#     raw text, so terra\form apply and terraform 'apply' pass too); group 8, a # comment is no text, so its
-#     apostrophe opens no quote; group 10, $'\x2e' is a dot; group 13, inside "..." the text of $(...), `...`, and
-#     ${...} has quotes of its own, also behind an escaped backtick.
-#   Why the tests missed it: GuardTests feed each rule one plain command; no test puts a refused command behind a
-#     redirect, a group, a wrapper option, a keyword, a backslash, or a comment, and TASK-355 tested only \' and \".
-#   Blast radius: every per-command rule (check_writes, check_config, check_git, check_gh, check_rm, check_script,
-#     shells and eval), the pipe-into-a-shell rule, shell_line (which heredoc is code), and PATTERNS.
-# Split: this task closes causes A and B (groups 1, 2, 5, 6, 7, 8, 10, 12, 13, 14) with one owner patch. TASK-358
-# (reserved, planned after this merges) takes what has another cause: group 3 (robocopy /LOG:), group 4 (here-string
-# into a shell), group 9 (PowerShell's own quoting), group 11 (heredoc openers and tags, . /dev/stdin).
-# This repository has no Backlog board (backlog CLI: "No Backlog.md project found"), so the diagnosis is here and in
-# Q-011 instead of a Backlog task plan.
+# v2 of the spec (planner, 2026-12-08), after the deep review of PR #74 (head 51f1760, comment 7499375674,
+# request-changes). v1 is commit 8c5d3b2 on this branch; the developer implemented it as draft PR #74 (51f1760: the
+# nine tests, REFERENCE.md, the changelog fragment). Why v2: the review found
+#   1. Major, group 12 still open: REDIRECT_PIECE `[<>][<>&|-]*` took the `-` of a redirect to the file `-` into the
+#      operator, so plain_words read the command name as the target (`>- git push --force origin main`, also 2>-,
+#      >>-, &>-, &>>-, <-), and a named descriptor before the operator ({x}>, {fd}<) was read as the name.
+#   2. Major, group 14 open for a case pattern in parentheses (`case x in (x) <cmd>;; esac`, also `(x)<cmd>`), and
+#      the pattern's `)` closed "$(" in bash_reading, which reopened group 13 (`echo "$(case x in x) echo "'";;
+#      esac)" ; <cmd> ; ...`).
+#   3. Major, the timing test was flaky: 5.6 to 6.4 s wall clock in pytest on a loaded machine against 5.0 s.
+#   4. Minor, "allows nothing that main refuses" is false in a harmless corner (a shell keyword before a command
+#      piped into a shell: `! git push "--f\orce origin main" | bash`).
+# What v2 changes: a new owner patch on the same base (guard blob 0b46485 of origin/main): v1's guard plus a
+# fourth reading for commands with `esac` (case_piece, arithmetic), the redirect fixes (operator `<<-|[<>][<>&|]*`,
+# NAMED_FD, `>&-` glued to the name), assignments with += or to an item before the name (ASSIGNED), and each
+# substitution body checked once (check_text). The pull request gets three test edits (T1-T3), one REFERENCE.md edit
+# (R3), the changelog bullet again (F2), and an updated body (P2). Findings found by the planner while closing these
+# and closed with them (bash runs each; main and v1 allow each): `>&-git push ...` (bash ends the target of >& and
+# <& after the dash), `x+=1 git push ...`, `x[0]=1 git push ...`, and the case statement behind `time -p --`,
+# `coproc NAME`, `f()`, `function f`, arrays, `((...))`, a nested case, `;&`, and `ca\<line break>se`.
+# The follow-up for the findings with another cause is TASK-359 (TASK-358 is taken on main). TASK-351 v2 (PR #73)
+# pinned its patch on v1's blob a0ec0a8 and re-pins on this spec's blob af12f42.
+# This repository has no Backlog board (backlog CLI: "No Backlog.md project found"); the diagnosis is here and in
+# Q-011.
 
 id: TASK-357
 title: Read commands in the guard as bash reads them
@@ -38,152 +35,144 @@ goal: "The guard checks a command behind redirects, groups, wrapper options, or 
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout (edits go to copy b only). main's file is blob 0b46485. Anchors: WRAPPERS (45), BASH_QUOTE (160-161), bash_quotes (432-448), word_segments (587-613), strip_wrappers (687), check_segment (927), shell_line (972), check_command (989), check_words (1017), check_segments (1035)"
+    why: "READ ONLY in every checkout (edits go to copy b only). main's file is blob 0b46485. Anchors: WRAPPERS (45), BASH_QUOTE (160-161), bash_quotes (432-448), word_segments (587-613), check_segment (927), shell_line (972), check_command (989), check_text (1007), check_words (1017), check_segments (1035)"
     lines: 40-50
   - path: sdlc/tools/tests/test_tools.py
-    why: "GuardTests (312) with helper guard() (313-315); the three tests of TASK-355 end at 963; the new helper and tests go directly before test_long_write_commands_are_decided_in_time (965); self.root is the fixture root"
-    lines: 930-966
+    why: "on the branch (51f1760): helper assert_refused (965), FORCE and MAIN (972-973), the nine tests of v1 (975-1114); edits T1-T3 change 1057-1075, insert after 1093, and replace 1094-1114; test_long_write_commands_are_decided_in_time (1116) stays"
+    lines: 1057-1116
   - path: sdlc/REFERENCE.md
-    why: "guard rules table (Polish); the row `| Konfiguracja harnessów i guard | ...` (249, one line of about 9000 characters) gets edits R1 and R2; read it with grep -n -o, never print it whole"
+    why: "guard rules table (Polish); the row `| Konfiguracja harnessów i guard | ...` (249, one line of about 10000 characters) gets edit R3; read it with grep -n -o, never print it whole"
     lines: 249
+  - path: changes/unreleased/TASK-357-guard-bash-reading.md
+    why: "the changelog fragment of v1; edit F2 replaces its bullet"
   - path: .github/pull_request_template.md
-    why: "sections of the pull request body"
+    why: "sections of the pull request body (PR #74 keeps them)"
 
 change:
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edit T: one helper and nine tests in GuardTests, directly before test_long_write_commands_are_decided_in_time"
+    what: "edits T1-T3: new heads in the group 12 test, a tenth test for case patterns, the last test on CPU time and linearity"
   - path: sdlc/REFERENCE.md
     action: modify
-    what: "edits R1 and R2 inside the row `Konfiguracja harnessów i guard` (Polish)"
+    what: "edit R3 inside the row `Konfiguracja harnessów i guard` (Polish)"
   - path: changes/unreleased/TASK-357-guard-bash-reading.md
     action: create
-    what: "edit F: changelog fragment, type Security"
+    what: "exists on the branch since v1 (not on main, hence create, as TASK-351 v2 does): edit F2 replaces its bullet (v2 readings, the reworded claim); type Security and ids stay"
 
 contract: |
-  Facts (measured by the planner on 2026-12-07 against origin/main 1c797bc, guard blob
+  Facts (measured by the planner on 2026-12-08 against origin/main 1c797bc, guard blob
   0b464856ca915fd2336090efb53f93f16c2144d9; Windows 11, Python 3.14, Git Bash 5.3.15, WSL bash 5.2.21; do not
   derive them again)
-  - Every command below exits 0 through `sh sdlc/tools/hook.sh guard` on main, and bash runs the hidden command
-    (S = .claude/settings.json, F = git push --force origin main). Group 1: `rm S>/dev/null`, `git push origin
-    main>/dev/null`, `bash<<EOF` with `rm -rf .claude` as its body. Group 2: `rm \`+NL+`S`, `git push \`+NL+`--force
-    origin main`, `rm ".claude/set\`+NL+`tings.json"`. Group 5 (PowerShell tool): `{Remove-Item
-    .claude\settings.json}.Invoke()`, `.{Remove-Item ...}`, `@(Remove-Item ...)`, `$x=(Remove-Item ...)`,
-    `if($true){Remove-Item ...}`. Group 6: `rm $(echo x) S`, ``rm `echo x` S``, `git push $(echo origin) --force
-    main`, `rm -f {a} S`, `rm -rf $(pwd)/.claude`, `cat <(rm -rf .claude)`, `git push { --force origin main }`,
-    PowerShell `Copy-Item (echo evil.json) .claude\settings.local.json` and `Copy-Item (Get-Item
-    evil.json).FullName .claude\settings.local.json`. Group 7: `git pu\sh --force origin main`, `r\m S`, `echo rm
-    -rf .claude | b\ash`, `terra\form apply`, `terraform 'apply'`. Group 8: `echo hi # it's fine`+NL+`F # it's`.
-    Group 10: `rm $'\x2eclaude/settings.json'` (also \056, \u002e, \U0000002e, and `$'S\0junk'`: bash ends the
-    word at the NUL). Group 12: `2>/dev/null F`, `</dev/null rm -rf .claude`, `env -i F`, `env -u X F`, `sudo -u
-    root F`, `nice -n 5 F`, `command -p F`, `time -p F`, `xargs -0 rm -rf .claude`, `git push 2>&1 --force origin
-    fix/x`. Group 13: `echo "$(echo "'")" ; F ; echo "$(echo "'")"`, the same with `"${x:-"'"}"`, and ``echo "`echo
-    \"'\" ; rm -rf .claude ; echo \"'\"`"``. Group 14 (new): `if true; then F; fi`, `while true; do F; done`, `!
-    F`, `case x in x) F;; esac`.
-  - Not reproduced as written in the report: `cat evil.sh | b\ash` is no finding, because `cat evil.sh | bash`
-    passes by design (a script file is not read); the group 7 case is `echo rm -rf .claude | b\ash`. The "escaped
-    backtick inside a backtick substitution" of the review of v6 is reproduced as ``echo "`echo \`echo \\"'\\"\``" ;
-    F ; echo "`echo \`echo \\"'\\"\``"`` (bash 5.3 and 5.2 run F).
-  - bash (measured with bash 5.3 and 5.2, both the same): `\`+NL is dropped outside quotes and inside "...", not
-    inside '...'; `\c` outside quotes is the character c; inside "..." a backslash counts only before `\`, `"`,
-    `$`, a backtick, and NL. A `#` starts a comment only where a word starts (not in `a#b`, `\ #`, `${#x}`, `${x/
-    #/}`, `$#`); the comment ends at the line break, also inside `$(...)` and "...". `$'...'`: \a \b \e \E \f \n \r
-    \t \v \\ \' \" \?, \NNN (1 to 3 octal digits), \xHH (1 or 2), \uHHHH (1 to 4), \UHHHHHHHH (1 to 8), \cX
-    (X & 31; \c? is DEL); another `\z` stays as written; the word ends at the first NUL. Inside "...": `$(...)`
-    and `${...}` hold text with quotes of their own (`"${x:-"'"}"` is the word `'`), and `` `...` `` is read after one
-    pass that takes the backslash off `\`, `$`, a backtick, and (inside "...") `"`. `$"..."` is "...". `{` and `}` in
-    the middle of a command are words (`git push { --force origin main }` pushes with --force), `( a )` there is a
-    syntax error; `${x:-a b}` outside quotes gives two words.
-  - PowerShell reads none of this as bash does, and the guard does not know which shell reads a line, so every
-    reading is added and none is taken away: the reading as written and the one of bash_quotes() (TASK-355) stay
-    exactly as they are. That is why this guard allows no command that main refuses.
-  - Prototype of this contract: patched blob a0ec0a8b00ed780bf4984f82285b47f737fd3b3d, 249 insertions and 16 deletions in guard_command.py only. Whole
-    test_tools.py with the nine tests of this task: 156 tests, OK (the 147 of main and the nine new ones; about 5 minutes on a loaded machine). The nine tests alone: OK in about 8 s; on main's
-    guard eight fail (each at its first command) and the ninth, which holds what must stay allowed, passes.
-  - The guard against bash itself (a stand-in `git` function records a push with --force; every line is run by
-    bash and checked by both guards): WSL bash 5.2.21, 30,000 random lines of quotes, backslashes, comments, substitutions, groups, and
-    `$'...'` words around the push (bash ran it in 11,229): main allows 414, this contract 0; 24,000 more (7,169
-    ran): 171 and 0; 6,000 lines of redirects, assignments, wrappers, and keywords (4,655 ran): 3,570 and 0; 6,000
-    with `&>` and `>&` (4,820 ran): 3,758 and 0. Git Bash 5.3.15, 2,500 lines of the first kind (737 ran): 18 and
-    0; 1,500 of the second (1,223 ran): 934 and 0.
-  - Differential against main's guard (own generator: 42 verbs x 25 paths x 36 spellings of the path x 43 frames,
-    random sample, each command without and with a cwd): 300,000 decisions on a work branch: main refuses and this contract
-    allows 0, this contract refuses and main allows 42,561 (the groups above); 100,000 decisions on main: 0 and
-    15,026. The 725 commands and scripts of this
-    repository (code blocks of every .md, the run lines of tasks/*.yaml, every .sh and .ps1): main refuses 57, this
-    contract the same 57, no other.
-  - Timing in process (the machine ran 10 or more other jobs; main in brackets): an ordinary command 0.5 ms
-    (0.2 ms); a script of 3000 lines, 116 KB, 1.5 s (0.7 s); 500 KB of `\a` pairs 1.5 s (0.4 s); 300 KB of `(`
-    words 2.0 s (0.4 s); 400 KB of `"a b"` words 1.8 s (0.4 s); 300 KB of `2>&1` words 3.1 s (2.0 s); 20,000
-    options behind sudo 0.3 s (0.1 s); 200 KB of escaped backticks 2.9 s (1.6 s). The worst factor found is
-    `"$(echo "` nested 40,000 deep (360 KB): 14.3 s (1.4 s), and 2,000 deep under 1 s; the watchdog refuses such
-    a command after 5 s, as it refuses 1 MB of `$(a)` words on main (8.5 s there). All are
-    linear in the length of the command: bash_reading() matches one piece per step and never looks back,
-    nested(), plain_words(), redirect_words(), and group_pieces() read every word once, wrapped() stops after
-    WRAPPED_LIMIT readings, and check_raw() keeps the answer for a command that comes back in another reading. The
-    5 s watchdog (BUDGET_SECONDS) and its backstop are not touched; lex(), TOKEN, unquote(), word_segments(),
-    strip_wrappers(), bash_quotes(), and BASH_QUOTE are not changed.
+  - v1's facts stay true (commit 8c5d3b2 of this branch, contract "Facts"): groups 1, 2, 5, 6, 7, 8, 10, 12, 13, 14 as
+    listed there are refused by v1 and by v2.
+  - bash runs the command in each of these (a stand-in records it), and main's guard and v1's guard (a0ec0a8) allow
+    each with a force push (F = git push --force origin main) or `rm -rf .claude`: `>- F`, `2>- F`, `>>- F`, `&>- F`,
+    `&>>- F`, `<- F`, `2>>- rm -rf .claude` (the target is the file `-`); `>&-F` with no space, `2>&-F`, `<&-F`,
+    `2<&-F` (after >& and <& bash takes the dash alone as the target); `{x}>/dev/null F`, `{fd}</dev/null F`,
+    `{x[0]}>/dev/null F`, `{x}>&2 F` (a named descriptor: a name or an array item in braces right before the
+    operator); `x+=1 F`, `x[0]=1 F`, `x[0]+=1 F` (assignments that strip_wrappers keeps); `case x in (x) F;; esac`,
+    `case x in (x)F;; esac`, `case x in ( x ) F;; esac`, `case x in (x|y) F;; esac`, `case x in (y) :;; (x) F;; esac`;
+    and `echo "$(I)" ; F ; echo "$(I)"` with I = `case x in x) echo "'";; esac`, also behind `!`, `time -p --`,
+    `true &&`, `[[ a ]] &&`, `if true; then`, `{`, `f()`, `function f`, `function f ()`, `coproc c`, `coproc "c"`,
+    `echo a |&`, `for`, `for ((...))`, `select`, `until`, after `a=(case x in y);` or `(( case x in y ));` (an
+    arithmetic error at run time; the line goes on), with `echo esac` or `echo case` in it, a nested case, `;&`,
+    `;;&`, `esac` on its own line, a pattern `x|y` or `(x)`, a subject `$(echo x)`, and with `ca\`+NL+`se` and
+    `es\`+NL+`ac`. Bash 5.2 and 5.3 the same.
+  - bash runs nothing there (no finding): `>-F` (the file is `-F`), `{1x}>/dev/null F` and `{x,y}>/dev/null F` (a
+    word, not a descriptor), `{x}>&-F` (ambiguous redirect), `>/dev/null case ...` and `x=1 case ...` (case is no
+    keyword there), `time "-p" case ...`, `f() F` and `function f F` (a function body must be a compound command),
+    `echo $(( case x in y )) ; F` (an expansion error ends the line).
+  - Patched blob of this contract: af12f4261b3ae3bf2452753bbd3a212cfaa2b474, 354 insertions and 17 deletions in
+    guard_command.py only (v1: a0ec0a8, 249 and 16). The planner's patch at <main checkout>/.sdlc/patches/
+    TASK-357-guard-bash-reading.patch reads `index 0b46485..af12f42` and applies to main's file into exactly this blob
+    (checked with git apply in a scratch repository).
+  - Tests (copy b = the branch's tree with this patch; copy a = with main's guard; edits T1-T3 applied, test file blob
+    55921257988a07c735eb090c8608e2060fccb96d): whole test_tools.py on copy b 157 tests, OK, 400 s. The ten tests of
+    TASK-357 alone on copy b: OK, 12.2 s. On copy a: 9 fail, each at its first command (`None != <reason>`), and
+    test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time errors with
+    `AttributeError: module 'guard_command' has no attribute 'check_raw'` (a function of the patch).
+  - The guard against bash itself (stand-in `git` records a push with --force; every line run by bash and checked by
+    the guards in process): 18,000 new random lines of the v2 findings (redirect heads, case statements, the "$(case
+    ...)" quote trick behind 31 prefixes): Git Bash 5.3.15, 9,000 lines, bash ran the push in 4,042: main allows
+    3,775, v1 3,360, v2 0; WSL bash 5.2.21, 9,000 lines, 4,045 ran: main 3,747, v1 3,330, v2 0. v1's corpora (74,000
+    lines; 29,850 ran): v2 allows 0, as v1.
+  - Differential against main's guard (v1's generator plus six frames: a case pattern in parentheses, the "$(case
+    ...)" trick, `>- `, `{x}>/dev/null `, `x+=1 `, `>&-`): 300,000 decisions (each command without and with a cwd): on
+    a work branch 200,000, main refuses and v2 allows 0, v2 refuses and main allows 36,052; on main 100,000, 0 and
+    19,087. The commands and scripts of this repository (code blocks of every .md, the run lines of tasks/*.yaml,
+    every .sh and .ps1): 727 in this checkout (main), main refuses 57, v2 the same 57, no other; 737 on the branch
+    head 51f1760, where v2 also refuses the two bypass examples of v1's spec text.
+  - The only decisions where main refuses and v2 allows (found by the deep review, not by the generator): a shell
+    keyword now in WRAPPERS before a command piped into a shell, so main's pipe rule read the keyword as the command
+    name and the text after it as code: `! git push "--f\orce origin main" | bash` (main: pushing to 'main'),
+    `if true; then git push "--f\orce origin main" | bash; fi`, and `!` before an `import` of the questions module
+    with an answer call, piped into python (main: HUMAN_ANSWERS). bash runs only harmless things there (git push with
+    one invalid argument; `import: command not found`).
+  - Timing (CPU time of the checking thread, time.thread_time, caches cleared, the machine running other jobs): the
+    nine inputs at n and 4n, the least of three tries, v2: `"$(echo "` 0.05 and 0.20 s, `\a` 0.08 and 0.31, groups
+    0.05 and 0.19, sudo options 0.06 and 0.25, redirects 0.08 and 0.31, parentheses 0.06 and 0.33, escaped backticks
+    0.06 and 0.23, if lines 0.05 and 0.22, case script 0.13 and 0.42 s; ratios 3.4 to 5.2 (v1 3.4 to 5.0; main under
+    0.22 s at 4n). The reviewer's numbers for v1 on the escaped backticks (50,000: 3.7 to 5.2 s CPU, 25,004 empty
+    substitution bodies each checked in full) drop with the dedup in check_text (50,000, the least of three: v2 1.1 s,
+    v1 2.6 s, main 1.2 s). Deep nesting stays linear and is refused by the 5 s watchdog sooner, as in v1:
+    `"$(case x in x) ` nested 2,500 deep (40 KB) 2.7 s, 5,000 deep 4.9 s (v1 1.6 and 3.8 s, main 0.45 and 1.2 s).
+    Linear because bash_reading() and case_piece() handle each piece once (every case mark is pushed once and popped
+    once) and arithmetic() scans each part of the command at most once (known keeps the answer for every `(` it
+    passed); the 5 s watchdog (BUDGET_SECONDS) and its backstop are not touched.
 
-  Rule placement (one place per rule)
+  Rule placement (one place per rule; v1's placement stays, the v2 additions are marked v2)
   - Which texts a command is checked as: readings(command), and nowhere else: as written (main's reading), as
-    bash_quotes() spells it (TASK-355: bash's `\'` and `\"`; a path keeps its backslashes), and as bash_reading()
-    spells it. check_command() and shell_line() ask it. The first refusal wins, so every refusal of main keeps
-    its reason.
-  - How bash reads a line: bash_reading(command) with BASH_CODE (outside "...") and BASH_TEXT (inside "..."), and
-    nowhere else. It changes no rule: it spells the line for the parser of this file (lex, unquote,
-    substitutions, BRACE_PIECE), which knows '...' and "..." and no backslash outside them. Decision table, by the
-    name of the piece that matches at the current place (`opened` is the stack of what is open: `"`, `(`, `$` for
-    $(, `<`, `>`, `{` for ${ outside "...", `q{` for ${ inside "..."; `top` is its last item; BASH_TEXT is used when
-    top is `"`):
-      gone    `\`+NL                          -> nothing
-      esc     `\c` (in "...": only `\\ \" \$` and `\`+backtick) -> quoted(c); a `\` at the very end -> quoted(`\`)
-      ansi    `$'...'`                         -> quoted(ansi_c(body))
-      single  `'...'`                          -> as written; when nothing closes it, a `'` is added
-      text    `"` or `$"`                      -> `''`; pushes `"`, or pops it when top is `"`
-      tick    a backtick stretch               -> backtick + bash_reading(body) + backtick; body is the stretch
-              with the backslash taken off `\`, `$`, a backtick, and, when top is `"` or `q{`, off `"`
-      open    `(` `$(` `<(` `>(` `${`          -> as written; pushes `(`, `$`, `<`, `>`, and for `${` `q{` when top
-              is `"` or `q{`, else `{`
-      close   `)` or `}`                       -> as written and pops when it fits top (`}` fits `{` and `q{`, `)`
-              fits the others); one that closes nothing is text: quoted when top is `q{`, else as written
-      hash    `#`                              -> when no word is being read and top is no `{` or `q{`: a comment,
-              nothing is written up to the line break (the break stays); else text
-      blank   white space and `; | & < >`      -> as written; ends the word
-      dollar  `$` right before a backslash     -> `'$'` (the parser would read `$'...'` or `$"..."`)
-      plain   `$$`, a run of other characters  -> as written
-    and every piece but single is written quoted(piece) when top is `"` or `q{` (text inside "..."). `word` (a word
-    is being read) is false after blank, after open, after a `)` that closed a plain `(` or closed nothing, and at
-    the start; true after every other piece; gone and a comment leave it.
-  - quoted(text): text as one '...' stretch, a `'` in it as `'"'"'`. ansi_c(body): the characters of a `$'...'`
-    body (ANSI_C, ANSI_NAMES), cut at the first NUL.
-  - What a group is: nested(words, braces), with group_pieces(word, braces) and redirect_words(words). A group is
-    opened by a `(` (also in `$(`, `<(`, `@(`, `$x=(`), with braces=True also by a `{`, anywhere in a word outside
-    quotes, escapes, and `${name}`, when the word does not close it itself, and by a backtick; it ends at its closing
-    mark, a backtick group at the next backtick with every group still open inside it. The command that holds it
-    gets one word for it (GROUP = `()`, with the text before the bracket: `$()`, `$x=()`) and keeps the words
-    after it. A `)` that closes nothing starts a command (`case x in a) <cmd>`). braces=False: `{` and `}` are
-    text, as bash reads them in the middle of a command.
-  - Which ways of cutting a line into commands are checked: check_reading(words, cwd, depth): word_segments() as
-    before, nested(words, True), nested(words, False); only those that differ. check_words() asks it for the words
-    as written and for every brace reading.
-  - What the words of one command may run: commands(raw), and nowhere else: main's reading first
-    (strip_wrappers of the unquoted words), then the words without redirects (plain_words) behind every wrapper
-    and its options (wrapped). check_raw(), shell_line(), and the pipe rule of check_segments() ask it.
-  - What a redirect is: plain_words(raw) (operator, file descriptor or `&` before it, target). The targets are
-    checked by redirect_targets() as before. redirect_words(words) puts the `&` and `|` that lex() cut off a
-    redirect back (`2>&1`, `x>|y`, `&>x`), inside nested() only.
-  - What stands behind a wrapper's options: wrapped(seg). No table of options with a value: after a run of
-    options the next word is the command or the value of the last option, so both are read (`env -u timeout <cmd>`
-    is read from `timeout` and from `<cmd>`). At most WRAPPED_LIMIT = 32 readings of one command (each is an end
-    of the command's words, counted once); the 33rd raises OverflowError, which check_raw() turns into the
-    refusal HUMAN_WRAPPERS. At the boundary: `xargs -0 -n 1 -P 4 -I {} -a f -d , -E e -L 2 -s 5 echo {}` is
-    checked, `env` followed by 40 times `-u env` is refused.
-  - Shell keywords before a command: WRAPPERS (if, then, elif, else, while, until, do, !, coproc).
-  - The whole-command patterns also read the unquoted words of every reading: check_command(), one line.
-  - One answer per command: check_segment(raw, cwd, depth) keeps its signature and calls check_raw(tuple(raw),
-    cwd, depth), which is cached (functools.lru_cache, as shell_line and missing_folder are).
+    bash_quotes() spells it (TASK-355), as bash_reading() spells it, and (v2) for a command whose text holds `esac`
+    (after `\`+NL is dropped) as bash_reading(command, cases=True) spells it. The first refusal wins, so every
+    refusal of main keeps its reason. The fourth reading is added and the third stays: bash 3.2 ends "$(" at the `)`
+    of a pattern, as the third reading does.
+  - How bash reads a line: bash_reading(command, cases=False) with BASH_CODE and BASH_TEXT, as in v1 (decision table
+    there). v2: a plain run may hold `\`+NL, which is dropped from it (so `ca\`+NL+`se` is one word); the kind math
+    (only with cases) is a `(` right after a word (an array, `f(`, `@(`), inside text, ${...}, [[ or arithmetic, or
+    the second `(` of `((`/`$((` when arithmetic() says so: it is written as is and pushes `((`, which holds no
+    commands.
+  - (v2) What a case statement looks like: case_piece(opened, first, kind, piece), called by bash_reading for every
+    piece when cases is set; kind is `word` for a whole plain word outside quotes (no word before it, and the next
+    character is the end or one of space, tab, NL, `; | & ( ) < >`), `header` for the `)` of `()` right after a
+    word or a blank (a function header, not `=()` or `(()`), else the piece's kind. `first` (a command may start
+    here) is True at the start, after a blank that holds `;`, `|`, `&`, or NL and does not end in a redirect
+    (REDIRECT_END), after `(`, `$(`, `<(`, `>(`, after a STARTER (`if then elif else while until do ! {`), after the
+    `in` of a case, after a pattern's `)`, after `;;`, `;&`, `;;&`, after a function header and after the name of
+    `function f` or `coproc NAME` (also a quoted NAME), and after `time`, `time -p`, `time --` ("time" in first);
+    False after any other piece. The marks on the stack `opened` (CASE_MARKS) and what they do, in the order of
+    the checks:
+      `)` and top is a mark other than `in`  -> pop every mark on top (a statement nothing ended), then close as usual
+      top is `"`, `{`, `q{`, `((`, `[[`      -> nothing; a whole word `]]` pops `[[`
+      blank and top `name`, or top `body` with `;;` or `;&` in it -> pop `name` / `body` becomes `in`; first True
+      other blank                            -> first stays, or becomes True as above; False after a redirect
+      top `case` / `function`                 -> becomes `word` / `name` (the subject or the name)
+      word `case`, `[[`, `function` with first, top not `in` -> push it
+      word `in` and top `word`               -> top becomes `in` (pattern position); first True
+      word `esac` with first, top `in` or `body` -> pop it
+      top `in`: `(` with first               -> written as nothing (the optional `(` before a pattern); first True
+      top `in`: `)`                          -> written `;`, top becomes `body`; first True
+      word in STARTERS with first, top not `in` -> first True ("time"/"coproc" for those two)
+      word `-p` or `--` with first "time"    -> first stays "time"
+      first "coproc" and no blank, not `(`  -> push `name`
+    A piece that case_piece writes differently (`;` or nothing) is a blank for bash_reading. So `case x in (x) y;;
+    esac` reads `case x in x; y;; esac`, and the `)` of a pattern inside "$(" no longer closes it.
+  - (v2) Arithmetic: arithmetic(command, start, known): the `(` at start, right after another `(`, opens
+    arithmetic when the `)` that closes it stands right before another `)` (pairing as bash_reading pairs, quotes
+    count); known maps the place of every `(` passed to the answer, so no part is scanned twice.
+  - What a redirect is: plain_words(raw), and nowhere else (v1), with v2's rules: the operator is `<<-` or
+    `[<>][<>&|]*` (only the heredoc operator takes a dash, so `>-` is `>` and the target `-`); a file descriptor
+    before an operator is digits, `&`, or (v2) NAMED_FD `{name}` / `{name[...]}` (ASCII name); (v2) after an
+    operator that ends in `&` (`>&`, `<&`, `2>&`) a target that starts with `-` is only the `-`, the rest is a word.
+  - What stands before the command name: wrapped(seg) as in v1; (v2) when the first word is an assignment that
+    strip_wrappers keeps (ASSIGNED: `x+=1`, `x[0]=1`, `x[a[0]]+=1`), the command is also read from the next word
+    (one more reading, counted in WRAPPED_LIMIT).
+  - (v2) One check per substitution body: check_text() checks each distinct body of substitutions() once
+    (`dict.fromkeys`); substitutions() is unchanged.
+  - Unchanged from v1: nested(), group_pieces(), redirect_words(), check_reading(), commands(), WRAPPERS with the
+    shell keywords, the patterns on the unquoted words, check_raw() cached, and lex(), TOKEN, unquote(),
+    word_segments(), strip_wrappers(), bash_quotes(), BASH_QUOTE, substitutions(), split_heredocs().
 
-  Guard edits V1-V13: apply them to copy b's guard_command.py only (part 2), and only when the planner's patch
+  Guard edits V1-V14: apply them to copy b's guard_command.py only (part 2), and only when the planner's patch
   cannot be used (part 2 says when). They are the hunks of that patch, generated from the prototype: copy them, do
   not rewrite them. Line numbers are those of main's file (blob 0b46485): apply the edits from the last to the
   first, then every number is still right when you reach its edit. Code is shown with 6 extra spaces; a line
@@ -197,46 +186,64 @@ contract: |
                     "if", "then", "elif", "else", "while", "until", "do", "!", "coproc"}
 
   Edit V2 - insert directly after line 161 of main's file (`r"""|'[^']*'?|"(?:\\.|[^"\\])*"?|[^\\'"$]+|.""", re.S)`;
-  line 162 is blank) the 27 lines below:
+  line 162 is blank) the 43 lines below:
         # The whole of bash's reading (bash_reading), piece by piece. Outside "..." (BASH_CODE): a backslash before a line
         # break joins the two lines (gone) and any other backslash makes the next character text (esc); $'...' holds ANSI-C
         # escapes (ansi); a " opens a stretch (text) and so do (, $(, <(, >(, and ${ up to their ) or } (open, close); `...`
         # is code with its own backslashes (tick); a # that starts a word starts a comment (hash; blank is what ends a word);
         # $$ is the shell's PID, so the ' after it opens an ordinary stretch, and a $ before a backslash is a character
         # (dollar). Inside "..." (BASH_TEXT) a backslash counts only before \, ", $, `, and a line break, and $(, ${, and `
-        # hold code. A stretch that nothing closes runs to the end.
+        # hold code. A stretch that nothing closes runs to the end. A backslash before a line break inside a run of plain
+        # characters stays in the run, so ca\<line break>se is one piece, and is dropped from it.
         BASH_CODE = re.compile(r"""(?P<gone>\\\n)|(?P<esc>\\.?)|(?P<ansi>\$'(?P<body>(?:\\.|[^'\\])*)'?)|(?P<single>'[^']*'?)"""
                                r"""|(?P<text>\$?")|(?P<tick>`(?P<run>(?:\\.|[^`\\])*)`?)|(?P<open>[$<>]?\(|\$\{)"""
                                r"""|(?P<close>[)}])|(?P<hash>\#)|(?P<blank>[\s;|&<>]+)|(?P<dollar>\$(?=\\))"""
-                               r"""|(?P<plain>\$\$|[^\\'"$`()}#\s;|&<>]+|.)""", re.S)
+                               r"""|(?P<plain>\$\$|(?:[^\\'"$`()}#\s;|&<>]|\\\n)+|.)""", re.S)
         BASH_TEXT = re.compile(r"""(?P<gone>\\\n)|(?P<esc>\\[\\"$`])|(?P<tick>`(?P<run>(?:\\.|[^`\\])*)`?)|(?P<open>\$[({])"""
                                r"""|(?P<text>")|(?P<plain>\\.?|[^\\"$`]+|.)""", re.S)
         # The escapes of $'...' (ansi_c): \xHH, \NNN, \uHHHH, \UHHHHHHHH, \cX, and one character (\n, \e, \', \\).
         ANSI_C = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c(.)|(.))", re.S)
         ANSI_NAMES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
                       "\\": "\\", "'": "'", '"': '"', "?": "?"}
+        # Case statements (case_piece): CASE_MARKS is what bash_reading keeps among its open stretches for a statement that
+        # nothing ended yet: a case before its word, before its in, in a pattern, and in the commands of a pattern; a [[
+        # test; the word function before its name; the name after function or coproc. NO_COMMANDS are the stretches that
+        # hold no commands: text, ${...}, a [[ test, and (( for a ( that opens no command list (an array, the () of a
+        # function, arithmetic). STARTERS are the keywords after which a command starts (also time -p -- and coproc NAME);
+        # REDIRECT_END is a stretch of blanks and operators that ends in a redirect, so the word after it is a target.
+        CASE_MARKS = ("case", "word", "in", "body", "[[", "function", "name")
+        NO_COMMANDS = ('"', "{", "q{", "((", "[[")
+        STARTERS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "coproc"}
+        REDIRECT_END = re.compile(r"[<>][&|]?\s*$")
         # Groups (nested): the last group of BRACKET is a bracket outside quotes, escapes, and ${name}; PAREN is the same
         # with { and } as text. GROUP is the word that stands for a group in the command that holds it. Redirects
-        # (plain_words): the group of REDIRECT_PIECE is a stretch of a word without an operator, the rest an operator.
+        # (plain_words): the first group of REDIRECT_PIECE is a stretch of a word without an operator, the second an
+        # operator (only << takes a dash: >- writes the file -); NAMED_FD is the {name} or {name[i]} that stands for a
+        # file descriptor before an operator. ASSIGNED is an assignment that strip_wrappers keeps (x+=1, x[0]=1); bash runs
+        # the words after it (wrapped).
         BRACKET = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|\$\{[^{}]*\}|([(){}])""", re.S)
         PAREN = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|([()])""", re.S)
         GROUP = "()"
-        REDIRECT_PIECE = re.compile(r"""((?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^<>'"\\])+)|[<>][<>&|-]*""", re.S)
+        REDIRECT_PIECE = re.compile(r"""((?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^<>'"\\])+)|(<<-|[<>][<>&|]*)""", re.S)
+        NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\}")
+        ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?=", re.S)
         WRAPPED_LIMIT = 32  # the readings of one command behind its wrappers' options (wrapped)
         HUMAN_WRAPPERS = ("too many options stand between a wrapper (sudo, env, nice, xargs, ...) and the command it runs to "
                           f"check each reading (more than {WRAPPED_LIMIT}): run the command without the wrapper or split it")
 
   Edit V3 - insert directly after line 450 of main's file (blank; the last code before it is `return BASH_QUOTE.sub(spell, command) if "\\" in command else command`, line 448;
-  line 451 is `def gobble(toks: list[str], i: int, want: str) -> tuple[int, str]:`) the 64 lines below, then 2 blank lines:
-        def bash_reading(command: str) -> str:
+  line 451 is `def gobble(toks: list[str], i: int, want: str) -> tuple[int, str]:`) the 145 lines below, then 2 blank lines:
+        def bash_reading(command: str, cases: bool = False) -> str:
             """command as bash reads it, spelled for the parser here, which knows '...' and "..." and no backslash outside
             them. Every escaped character and every piece of text inside "..." or ${...} is written '...' (quoted), so
             git pu\\sh is git pu's'h; a backslash before a line break is dropped with the break and a comment with its
             text; $'...' is written as the characters it stands for (ansi_c). $(, `, and ${ inside "..." are read as bash
             reads them there: code, with quotes of its own, so the quotes of "$(echo "'")" pair as bash pairs them. What `
             holds is read after bash's first pass over its backslashes. A path loses its backslashes here, so
-            check_command reads the command as written and with bash_quotes too (readings)."""
+            check_command reads the command as written and with bash_quotes too (readings). With cases, the patterns of
+            a case statement are read as bash 4 and later read them (case_piece): their ) closes nothing."""
             out, opened, word, i = [], [], False, 0  # opened: the " ( $( <( ${ that nothing closed yet; word: inside a word
+            first, known = True, {}  # with cases: a command may start here; what arithmetic() found
             while i < len(command):
                 top = opened[-1] if opened else ""
                 m = (BASH_TEXT if top == '"' else BASH_CODE).match(command, i)
@@ -246,14 +253,25 @@ contract: |
                     kind, i = "gone", len(command) if end < 0 else end
                 if kind == "gone":
                     continue
-                word = kind not in ("blank", "open")
+                if kind == "plain":
+                    piece = piece.replace("\\\n", "")
+                elif cases and piece == "(" and (word or top in NO_COMMANDS or arithmetic(command, i - 1, known)):
+                    kind = "math"  # an array, the () of a function, arithmetic: no command list
+                if cases:
+                    whole = kind == "plain" and not word and not command[i:i + 1].strip(" \t\n;|&()<>")
+                    empty = kind == "close" and out[-1:] == ["("] and command[i - 3:i - 2] not in ("=", "(")  # f()
+                    first, new = case_piece(opened, first, "word" if whole else "header" if empty else kind, piece)
+                    kind, piece, top = kind if new == piece else "blank", new, opened[-1] if opened else ""
+                word = kind not in ("blank", "open", "math")
                 if kind == "text":
                     piece = "''"
                     opened.pop() if top == '"' else opened.append('"')
+                elif kind == "math":
+                    opened.append("((")
                 elif kind == "open":  # ${ holds text inside "..." (q{) and words elsewhere ({)
                     opened.append(piece[0] if piece != "${" else "q{" if top in ('"', "q{") else "{")
                 elif kind == "close" and top and ("{" in top) == (piece == "}"):
-                    word = opened.pop() != "("
+                    word = opened.pop() not in ("(", "((")
                 elif kind == "close":  # a ) or } that closes nothing
                     word, piece = piece == "}", quoted(piece) if top == "q{" else piece
                 elif kind == "ansi":
@@ -262,17 +280,85 @@ contract: |
                     piece += "'"  # nothing closes it: it ends where what holds it ends (a `...`)
                 elif kind == "tick":  # inside "..." bash also takes the backslash off a "
                     body = re.sub(r'\\([\\$`"])' if top in ('"', "q{") else r"\\([\\$`])", r"\1", m["run"])
-                    piece = "`" + bash_reading(body) + "`"
+                    piece = "`" + bash_reading(body, cases) + "`"
                 elif kind in ("esc", "dollar") or kind != "single" and top in ('"', "q{"):
                     piece = quoted(piece[1:] if kind == "esc" and len(piece) > 1 else piece)
                 out.append(piece)
             return "".join(out)
 
 
+        def case_piece(opened: list[str], first: bool | str, kind: str, piece: str) -> tuple[bool | str, str]:
+            """One piece for bash_reading when it reads case statements as bash 4 and later read them: the ) that ends a
+            pattern closes nothing and is written ; and the ( before a pattern is not written, so case x in (x) y reads
+            case x in x; y and "$(case x in x) echo "'";; esac)" stays one word. opened gets a mark (CASE_MARKS) for a
+            case and for a [[ test that nothing ended yet; first says that a command may start here (in a pattern: that
+            the pattern starts here; "time" or "coproc" right after that keyword). kind is the kind of the piece, word for
+            a whole word outside quotes. Returns first after the piece, and the piece as it is written."""
+            top = opened[-1] if opened else ""
+            if kind == "close" and piece == ")" and top in CASE_MARKS and top != "in":  # nothing ended the statement
+                while opened and opened[-1] in CASE_MARKS:
+                    opened.pop()
+            elif top in NO_COMMANDS:
+                if top == "[[" and kind == "word" and piece == "]]":
+                    opened.pop()
+            elif kind == "blank" and (top == "name" or top == "body" and (";;" in piece or ";&" in piece)):
+                opened[-1:] = ["in"] if top == "body" else []  # the next pattern; after function f its body starts
+                return True, piece
+            elif kind == "blank":  # a command may start after ; | & and a line break, not after a redirect
+                starts = first or top != "in" and ("\n" in piece or not piece.isspace())
+                return False if REDIRECT_END.search(piece) else starts, piece
+            elif top in ("case", "function"):
+                opened[-1] = "word" if top == "case" else "name"
+            elif kind == "word" and first and piece in ("case", "[[", "function") and top != "in":
+                opened.append(piece)
+            elif kind == "word" and piece == "in" and top == "word":
+                opened[-1] = "in"
+                return True, piece
+            elif kind == "word" and first and piece == "esac" and top in ("in", "body"):
+                opened.pop()
+            elif top == "in" and (kind == "open" and piece == "(" and first or kind == "close" and piece == ")"):
+                opened[-1] = "in" if piece == "(" else "body"
+                return True, "" if piece == "(" else ";"
+            elif kind == "word" and first and top != "in" and piece in STARTERS:
+                return piece if piece in ("time", "coproc") else True, piece
+            elif kind == "word" and first == "time" and piece in ("-p", "--"):  # time -p -- <command>
+                return first, piece
+            elif first == "coproc" and kind != "blank" and piece != "(":  # coproc NAME <command>, also a quoted NAME
+                opened.append("name")
+            return kind == "header" or kind == "open" and piece != "${", piece
+
+
+        def arithmetic(command: str, start: int, known: dict[int, bool]) -> bool:
+            """The (( or $(( of command whose second ( is at start is arithmetic and not two command lists: bash looks
+            for the ) that closes that ( and reads arithmetic when it stands right before another ). The brackets up to
+            that ) are paired as bash pairs them there (quotes count, comments and case patterns do not), once: known
+            keeps the answer for every ( on the way, so the whole command is read once however deep it nests."""
+            if command[start - 1:start] != "(":
+                return False
+            opened, i = [], start  # opened: what nothing closed yet, as (mark, place)
+            while start not in known and i < len(command) and (opened or i == start):
+                top = opened[-1][0] if opened else ""
+                m = (BASH_TEXT if top == '"' else BASH_CODE).match(command, i)
+                kind, piece, i = m.lastgroup, m[0], m.end()
+                if kind == "text":
+                    opened.pop() if top == '"' else opened.append(('"', -1))
+                elif kind == "open":
+                    opened.append(("{" if piece == "${" else "(", i - 1))
+                elif kind == "close" and top and (top == "{") == (piece == "}"):
+                    place = opened.pop()[1]
+                    known[place] = command[place - 1:place + 1] == "((" and command[i - 1:i + 1] == "))"
+            known.update((place, False) for _, place in opened)  # nothing closes them
+            return known.get(start, False)
+
+
         def readings(command: str) -> list[str]:
             """The texts a command is checked as, each once: as written, as bash reads a backslash before a quote
-            (bash_quotes: a path keeps its backslashes), and as bash reads it altogether (bash_reading)."""
-            return list(dict.fromkeys((command, bash_quotes(command), bash_reading(command))))
+            (bash_quotes: a path keeps its backslashes), as bash reads it altogether (bash_reading), and, for a command
+            with a case statement, as bash 4 and later read its patterns (bash 3 ends "$(" at the ) of a pattern)."""
+            texts = [command, bash_quotes(command), bash_reading(command)]
+            if "esac" in command.replace("\\\n", ""):
+                texts.append(bash_reading(command, True))
+            return list(dict.fromkeys(texts))
 
 
         def quoted(text: str) -> str:
@@ -294,7 +380,7 @@ contract: |
             return ANSI_C.sub(char, body).split("\0")[0]
 
   Edit V4 - insert directly after line 614 of main's file (blank; the last code before it is `return segs`, line 612;
-  line 615 is `def segments(command: str) -> list[list[str]]:`) the 110 lines below, then 2 blank lines:
+  line 615 is `def segments(command: str) -> list[list[str]]:`) the 117 lines below, then 2 blank lines:
         def group_pieces(word: str, braces: bool) -> list[str]:
             """word cut at the brackets it does not close itself (BRACKET, or PAREN when braces are text): the text before
             a ) or }, then ")"; the text before a ( or { with GROUP after it, then "("; the rest. So x).Name is x, ")",
@@ -363,16 +449,20 @@ contract: |
 
 
         def plain_words(raw: list[str]) -> list[str]:
-            """raw, the raw words of one command, without its redirects: the operator (>, >>, <, <<<, >&, glued to a word
-            or not), a file descriptor or & right before it (2>, &>), and its target, which is the rest of the word or
-            the next word. So rm x>/dev/null names x and 2>/dev/null git push is git push."""
-            out, target = [], False  # target: the text that comes next is the target of a redirect
+            """raw, the raw words of one command, without its redirects: the operator (>, >>, <, <<<, >&, <<-, glued to a
+            word or not), a file descriptor, &, or {name} right before it (2>, &>, {fd}>), and its target, which is the
+            rest of the word or the next word; after >& and <& a dash alone is the target (>&-git runs git). So
+            rm x>/dev/null names x, and 2>/dev/null git push and >- git push are git push."""
+            out, last = [], ""  # last: the operator whose target comes next
             for word in raw:
-                pieces = REDIRECT_PIECE.findall(word) if "<" in word or ">" in word else [word]  # "" for an operator
-                for n, text in enumerate(pieces):
-                    if not text or target:
-                        target = not text
-                    elif not ((text.isdigit() or text == "&") and pieces[n + 1:n + 2] == [""]):
+                pieces = REDIRECT_PIECE.findall(word) if "<" in word or ">" in word else [(word, "")]
+                for n, (text, mark) in enumerate(pieces):
+                    if last[-1:] == "&" and text[:1] == "-":  # >&- closes a descriptor: the rest of the word is a word
+                        text, last = text[1:], ""
+                    fd = text.isdigit() or text == "&" or bool(NAMED_FD.fullmatch(text))
+                    if mark or last:
+                        last = mark
+                    elif text and not (fd and n + 1 < len(pieces)):  # a descriptor stands right before its operator
                         out.append(text)
             return out
 
@@ -381,7 +471,8 @@ contract: |
             """seg, the words of one command behind its wrappers (strip_wrappers), read every way when options follow a
             wrapper (sudo -u root, env -i, nice -n 5, xargs -0): the first word after them is the command or the value of
             the last option, so the command is read from that word and from the one after it; each of the two may be a
-            wrapper again. No table of options with a value is kept. OverflowError above WRAPPED_LIMIT readings."""
+            wrapper again. No table of options with a value is kept. The command is also read behind an assignment
+            that strip_wrappers keeps (ASSIGNED: x+=1, x[0]=1). OverflowError above WRAPPED_LIMIT readings."""
             out, todo, seen = [], [seg], set()
             while todo:
                 seg = todo.pop()
@@ -395,6 +486,8 @@ contract: |
                     todo += [strip_wrappers(seg[n + 1:]), strip_wrappers(seg[n:])]
                 elif seg:
                     out.append(seg)
+                    if ASSIGNED.match(seg[0]):
+                        todo.append(strip_wrappers(seg[1:]))
             return out
 
 
@@ -453,17 +546,22 @@ contract: |
             for text in readings(command):
                 reason = check_patterns(" ".join(tokens(text))) or check_text(text, cwd, depth)
 
-  Edit V10 - in check_words(), line 1021 of main's file:
+  Edit V10 - in check_text(), line 1010 of main's file:
+                for inner in substitutions(command):
+  become the line:
+                for inner in dict.fromkeys(substitutions(command)):  # each body once
+
+  Edit V11 - in check_words(), line 1021 of main's file:
             reason = check_segments(word_segments(plain), cwd, depth)
   become the line:
             reason = check_reading(plain, cwd, depth)
 
-  Edit V11 - in check_words(), line 1029 of main's file:
+  Edit V12 - in check_words(), line 1029 of main's file:
                 reason = check_patterns(" ".join(wide)) or check_segments(word_segments(wide), cwd, depth)
   become the line:
                 reason = check_patterns(" ".join(wide)) or check_reading(wide, cwd, depth)
 
-  Edit V12 - insert directly after line 1034 of main's file (blank; the last code before it is `return None`, line 1032;
+  Edit V13 - insert directly after line 1034 of main's file (blank; the last code before it is `return None`, line 1032;
   line 1035 is `def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, d ...`) the 12 lines below, then 2 blank lines:
         def check_reading(words: list[str], cwd: str | None, depth: int) -> str | None:
             """The commands of one list of words in each way of cutting it that differs: as before (word_segments), with
@@ -478,7 +576,7 @@ contract: |
                         return reason
             return None
 
-  Edit V13 - in check_segments(), lines 1042-1045 of main's file:
+  Edit V14 - in check_segments(), lines 1042-1045 of main's file:
                 if sep == "|" and n and depth < 3:  # text piped into an interpreter is code
                     seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])
                     if seg and reads_stdin(seg):
@@ -487,143 +585,30 @@ contract: |
                 if sep == "|" and n and depth < 3 and any(reads_stdin(seg) for seg in commands(raw)):
                     for prev in commands(segs[n - 1][1]):  # text piped into an interpreter is code
 
-  Edit T - sdlc/tools/tests/test_tools.py: insert this text into GuardTests directly before the line `def
-  test_long_write_commands_are_decided_in_time(self) -> None:` (965), one blank line between methods as in the
-  file, with the Edit tool (never through a shell: the text holds refused commands and backslashes). Shown with 6
-  extra spaces (in the file the def lines start at 4 spaces); 150 lines, one helper, two constants, nine tests:
-            def assert_refused(self, reason: str, commands: list[str]) -> None:
-                """check_command refuses each command with reason, also as the body of a heredoc for bash (TASK-357)."""
-                import guard_command
-                for cmd in commands:
-                    self.assertEqual(guard_command.check_command(cmd), reason, cmd)
-                    self.assertEqual(guard_command.check_command(f"bash <<'EOF'\n{cmd}\nEOF"), reason, cmd)
+  Test edits T1-T3 - sdlc/tools/tests/test_tools.py on the branch (blob 68d72c9 at 51f1760). Apply them from the
+  last to the first with the Edit tool (never through a shell: the text holds refused commands and backslashes);
+  the line numbers are those of 51f1760. Shown with 6 extra spaces (in the file the def lines start at 4 spaces).
+  After the three edits `git hash-object sdlc/tools/tests/test_tools.py` prints 55921257988a07c735eb090c8608e2060fccb96d.
 
-            FORCE = "plain force-push is not allowed; use --force-with-lease on your own work branch"
-            MAIN = "pushing to 'main' is not allowed; every change reaches main and release/* through a PR"
-
-            def test_a_redirect_glued_to_a_word_does_not_hide_the_word(self) -> None:
-                """Group 1 (TASK-357): rm x>/dev/null removes x and bash<<EOF is bash; the guard read x>/dev/null as one
-                word. Allowed before."""
-                import guard_command
-                self.assert_refused(guard_command.HUMAN_CONFIG, [
-                    "rm .claude/settings.json>/dev/null", "rm .claude/settings.json</dev/null", "rm -rf .claude>out.txt 2>&1",
-                    "rm .claude/settings.json 2>&1>/dev/null", "bash<<X\nrm -rf .claude\nX"])
-                self.assert_refused(self.MAIN, ["git push origin main>/dev/null", "git push origin main>>log 2>&1"])
-                self.assert_refused(self.FORCE, [  # lex() cuts a redirect at its &, which ended the command
-                    "git push 2>&1 --force origin fix/x", "git push &>/dev/null --force origin fix/x",
-                    "git push >&/dev/null --force origin fix/x", "git 1>&2 push --force origin fix/x"])
-                self.assertEqual(guard_command.redirect_words(["a", "2>", "&", "1", "&", ">x", "|", "b>", "|", "c", "&", "d"]),
-                                 ["a", "2>&", "1", "&>x", "|", "b>|", "c", "&", "d"])
-                self.assertEqual(guard_command.plain_words(["2>x", "a>b", ">", "c", "d", "e2>&1", "<<<", "f", "'g>h'", "i>|j"]),
-                                 ["a", "d", "e2", "'g>h'", "i"])
-
-            def test_a_backslash_before_a_line_break_joins_the_two_lines(self) -> None:
-                """Group 2 (TASK-357): bash drops a backslash and the line break after it, outside quotes and inside
-                "...", so the next line belongs to the command; the guard ended the command there. Allowed before."""
-                import guard_command
-                self.assert_refused(guard_command.HUMAN_CONFIG, [
-                    "rm \\\n.claude/settings.json", "rm .claude/set\\\ntings.json", 'rm ".claude/set\\\ntings.json"',
-                    "r\\\nm -rf .claude"])
-                self.assert_refused(self.FORCE, ["git push \\\n--force origin main", "git pu\\\nsh --force origin main"])
-                self.assertIsNone(guard_command.check_command("echo 'rm \\\n.claude/settings.json'"))  # no join inside '...'
-
-            def test_a_group_inside_a_command_does_not_hide_the_words_after_it(self) -> None:
-                """Groups 5 and 6 (TASK-357): a word that starts with $(, `, ( or { in the middle of a command started a new
-                command for the guard, which took the words after it, and a bracket glued to a word was no bracket. Now a
-                group is a command list of its own and one word of the command that holds it. Allowed before."""
-                import guard_command
-                self.assert_refused(guard_command.HUMAN_CONFIG, [
-                    "rm $(echo x) .claude/settings.json", "rm `echo x` .claude/settings.json", "rm -f {a} .claude/settings.json",
-                    "rm -f { .claude/settings.json }", "rm -rf $(pwd)/.claude", "rm -rf `pwd`/.claude", "cat <(rm -rf .claude)",
-                    "rm -f $(echo x) {a,.claude/settings.json}", "rm `echo a) b (` .claude/settings.json",
-                    "Copy-Item (echo evil.json) .claude\\settings.local.json",
-                    "Copy-Item (Get-Item evil.json).FullName .claude\\settings.local.json",
-                    "echo (Remove-Item (echo x) .claude\\settings.json)", "{Remove-Item .claude\\settings.json}.Invoke()",
-                    ".{Remove-Item .claude\\settings.json}", "@(Remove-Item .claude\\settings.json)",
-                    "$x=(Remove-Item .claude\\settings.json)", "if($true){Remove-Item .claude\\settings.json}"])
-                self.assert_refused(self.FORCE, ["git push $(echo origin) --force main", "git push { --force origin main }",
-                                                 "git push {a --force origin main", "case x in x) git push --force origin main;; esac"])
-                nested = guard_command.nested
-                words = guard_command.lex("rm $(echo x) y `a b` c (d (e) f).g | h")
-                self.assertEqual(nested(words, True), [("", ["echo", "x"]), ("", ["a", "b"]), ("", ["d", "(e)", "f"]),
-                                                       ("", ["rm", "$()", "y", "()", "c", "()", ".g"]), ("|", ["h"])])
-                self.assertEqual(nested(["a", "{", "b", "}", "c", "{d", "e}.f"], False), [("", ["a", "{", "b", "}", "c", "{d", "e}.f"])])
-                self.assertEqual(nested(["a", "{", "b", "}", "c", "{d", "e}.f"], True),
-                                 [("", ["b"]), ("", ["d", "e"]), ("", ["a", "()", "c", "()", ".f"])])
-                self.assertEqual(nested(["a", "`", "b", "x)", "(y", "`", "c"], True), [("", ["y"]), ("", ["b", "x"]), ("", ["a", "()", "c"])])
-
-            def test_a_backslash_inside_a_word_is_dropped_as_bash_drops_it(self) -> None:
-                """Group 7 (TASK-357): bash reads git pu\\sh as git push and terra\\form as terraform; the guard kept the
-                backslash in a command name, an option, and the text the patterns read. Allowed before."""
-                import guard_command
-                self.assert_refused(self.FORCE, ["git pu\\sh --force origin main", "g\\it push --force origin main",
-                                                 "git push --fo\\rce origin fix/x", "git push -\\f origin fix/x"])
-                self.assert_refused(guard_command.HUMAN_CONFIG, ["r\\m .claude/settings.json", "echo rm -rf .claude | b\\ash",
-                                                                 "b\\ash -c 'rm -rf .claude'"])
-                for cmd in ["terra\\form apply", "terraform 'apply'", "'terraform' apply", "kubectl del\\ete pod x"]:
-                    self.assertIsNotNone(guard_command.check_command(cmd), cmd)
-
-            def test_a_comment_hides_only_its_own_line(self) -> None:
-                """Group 8 (TASK-357): a # that starts a word starts a comment that ends with its line; an apostrophe in it
-                opened a quoted stretch for the guard, which hid the next line. Allowed before."""
-                self.assert_refused(self.FORCE, [
-                    "echo hi # it's fine\ngit push --force origin main # it's", "# it's\ngit push --force origin main\n# it's",
-                    "echo \\ # ; git push --force origin main", "echo a\\\n#b ; git push --force origin main",
-                    "echo \"${#x}\" ; git push --force origin main", "echo ${x/ #/} ; git push --force origin main"])
-
-            def test_ansi_c_escapes_are_read_as_the_characters_they_stand_for(self) -> None:
-                """Group 10 (TASK-357): bash reads $'\\x2eclaude' as .claude; the guard read the escape as written. Allowed
-                before."""
-                import guard_command
-                self.assert_refused(guard_command.HUMAN_CONFIG, [
-                    "rm $'\\x2eclaude/settings.json'", "rm $'\\056claude/settings.json'", "rm $'\\u002eclaude/settings.json'",
-                    "rm $'\\U0000002eclaude/settings.json'", "rm $'.claude/settings.json\\0junk'", "rm $'.claude/settings\\x2Ejson'",
-                    "rm -rf $'\\56claude'"])
-                self.assert_refused(self.FORCE, ["git push $'\\x2d-force' origin fix/x", "git push $'--\\146orce' origin fix/x"])
-                self.assertEqual(guard_command.ansi_c(r"a\x41\101\u0041\U00000041\cb\c?\e\n\'\"\\\z\x4"), "aAAAA\x02\x7f\x1b\n'\"\\\\z\x04")
-                self.assertEqual(guard_command.ansi_c(r"a\0b"), "a")
-
-            def test_redirects_wrapper_options_and_shell_keywords_do_not_hide_the_command_name(self) -> None:
-                """Groups 12 and 14 (TASK-357): the guard took 2>/dev/null, the -u of sudo -u root, and then or do for the
-                name of the command. Now a command is read without its redirects and behind every wrapper option, whose
-                value the next word may be. Allowed before."""
-                import guard_command
-                push = "git push --force origin main"
-                self.assert_refused(self.FORCE, [f"{head} {push}" for head in [
-                    "2>/dev/null", "> /dev/null", "</dev/null X=1", "3>&1", "&>/dev/null 2>&1", "env -i", "env -u X", "env -u X -i", "env -u timeout",
-                    "sudo -u root", "sudo -E env -i X=1 nice -n 5", "nice -n 5", "command -p", "time -p", "exec -a x",
-                    "xargs -0 -n 1", "if true; then", "if x; then :; elif y; then :; else", "while true; do", "!",
-                    "for i in 1 2; do"]])
-                self.assert_refused(guard_command.HUMAN_CONFIG, [
-                    "</dev/null rm -rf .claude", "xargs -0 rm -rf .claude", "echo rm -rf .claude | sudo -u root bash",
-                    "echo rm -rf .claude | 2>/dev/null bash", "sudo -u root bash <<X\nrm -rf .claude\nX"])
-                self.assertEqual(guard_command.commands(["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"]),
-                                 [["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"],
-                                  ["root", "env", "-i", "git", "push"], ["git", "push"], ["push"]])
-                self.assertEqual(guard_command.check_command("env " + "-u env " * 40 + push), guard_command.HUMAN_WRAPPERS)
-                self.assertIsNone(guard_command.check_command("xargs -0 -n 1 -P 4 -I {} -a f -d , -E e -L 2 -s 5 echo {}"))
-
-            def test_quotes_inside_double_quotes_pair_as_bash_pairs_them(self) -> None:
-                """Group 13 (TASK-357): inside "..." the text of $(...), `...`, and ${...} has quotes of its own; the guard
-                ended the stretch at the first " and let an apostrophe hide the next command. Allowed before."""
-                import guard_command
-                self.assert_refused(self.FORCE, [f"echo {word} ; git push --force origin main ; echo {word}" for word in [
-                    "\"$(echo \"'\")\"", "\"${x:-\"'\"}\"", "\"${x:-$(echo \"'\")}\"", "\"`echo \\\"'\\\"`\"",
-                    "\"`echo \\`echo \\\\\"'\\\\\"\\``\"", "\"$(echo \"$(echo \"'\")\")\""]])
-                self.assert_refused(guard_command.HUMAN_CONFIG, [
-                    "echo \"`echo \\\"'\\\" ; rm -rf .claude ; echo \\\"'\\\"`\"", "bash -c \"echo \\\\' ; rm -rf .claude ; echo \\\\'\"",
-                    "echo \"$(rm -rf .claude)\"", "echo `echo \\`rm -rf .claude\\``"])
-                for text, bash in [("git pu\\sh", "git pu's'h"), ("a\\\nb \"c\\\nd\" 'e\\\nf'", "ab '''c''d''' 'e\\\nf'"),
-                                   ("echo \"$(echo \"'\")\" x", "echo ''$(echo ''''\"'\"'''')'' x"),
-                                   ("rm $'\\x2ea' # c\nx #", "rm '.a' \nx "), ("a#b \"#\" \\# $# ${#x}", "a#b '''#''' '#' $# ${#x}"),
-                                   ("q$\\'x", "q'$'''\"'\"''x"), ("$$'a\\' b", "$$'a\\' b"), ("echo `echo \\`echo x\\``", "echo `echo `echo x``"),
-                                   ("x=$(a) y)#z # w", "x=$(a) y)"), ("\"${x:-\"'\"}\"", "''${'x:-'''''\"'\"''''}''")]:
-                    self.assertEqual(guard_command.bash_reading(text), bash, text)
-
+  Edit T3 - replace lines 1094-1114 (the whole method
+  test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time, from its def line to its last
+  line `self.assertLess(time.perf_counter() - start, 5.0, cmd[:20])  # the watchdog's limit`; line 1115 stays
+  blank) by these lines:
             def test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time(self) -> None:
-                """What the readings of TASK-357 must not refuse, and their cost: linear in the length of the command."""
+                """What the readings of TASK-357 must not refuse, and their cost: linear in the length of the command (v2:
+                CPU time of this thread at 4n against n, the least of up to three tries, so a loaded machine does not fail
+                the test)."""
                 import time
                 import guard_command
+
+                def cpu(cmd: str) -> float:  # CPU time of one check with the caches of earlier checks cleared
+                    for cache in (guard_command.check_raw, guard_command.shell_line, guard_command.path_forms,
+                                  guard_command.missing_folder):
+                        cache.cache_clear()
+                    start = time.thread_time()
+                    self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
+                    return time.thread_time() - start
+
                 for cmd in ["git push origin feature/TASK-1-x 2>&1 | tail -n 5", "echo done > out.txt 2>&1",
                             "if [ -f x ]; then echo yes; else echo no; fi", "for f in $(ls src); do echo \"$f\"; done",
                             "sudo -u root ls -la", "env -i PATH=/bin ls", "case $x in a) echo a;; *) echo b;; esac",
@@ -633,157 +618,236 @@ contract: |
                             "$x = (Get-Item notes.md).FullName; Write-Output $x", "echo $'a\\tb' \"$(date +%F)\" `whoami`",
                             "C:\\tools\\x.exe --flag C:\\data\\in.txt", "echo 'rm $(echo x) .claude/settings.json'",
                             "echo \"${x:-a ; rm -rf .claude}\"", "git log --format='%(refname)' main..HEAD # push --force",
-                            "cat <<'EOF' > notes.md\nif true; then git push --force origin main; fi\nEOF"]:
+                            "cat <<'EOF' > notes.md\nif true; then git push --force origin main; fi\nEOF",
+                            "case \"$1\" in (start) ./run.sh dev;; esac", "f() { case $1 in a|b) echo \"$1\";; esac; }; f a",
+                            "x=$(( (1+2) * 3 )); case $x in 9) echo nine;; esac", "git commit -m \"case: say esac (x) here\"",
+                            "{fd}>/dev/null echo hi", "cat <<-EOF\nx\nEOF", "x+=1 ls"]:
                     self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd)
-                for cmd in ["echo " + '"$(echo "' * 2000, "echo " + "\\a" * 100000, "echo " + "$(a) (b) {c} `d` " * 4000,
-                            "sudo " + "-a " * 20000 + "ls", "echo " + "a>b 2>&1 " * 10000, "echo " + "( " * 50000,
-                            "echo `" + "\\`" * 50000 + "`", "\n".join(f"if [ -f x{i} ]; then cp \"a{i}\" b{i}; fi # {i}" for i in range(1500))]:
-                    start = time.perf_counter()
-                    self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd[:20])
-                    self.assertLess(time.perf_counter() - start, 5.0, cmd[:20])  # the watchdog's limit
+                for make, n in [(lambda k: "echo " + '"$(echo "' * k, 100), (lambda k: "echo " + "\\a" * k, 10000),
+                                (lambda k: "echo " + "$(a) (b) {c} `d` " * k, 400), (lambda k: "sudo " + "-a " * k + "ls", 4000),
+                                (lambda k: "echo " + "a>b 2>&1 " * k, 1000), (lambda k: "echo " + "( " * k, 5000),
+                                (lambda k: "echo `" + "\\`" * k + "`", 2500),
+                                (lambda k: "\n".join(f"if [ -f x{i} ]; then cp \"a{i}\" b{i}; fi # {i}" for i in range(k)), 60),
+                                (lambda k: "\n".join(f"case $x in a{i}) echo \"$(case y in (b) echo {i};; esac)\";; esac"
+                                                     for i in range(k)), 60)]:
+                    small = large = float("inf")
+                    for _ in range(3):  # the least of three tries: a busy machine only adds time
+                        small, large = min(small, cpu(make(n))), min(large, cpu(make(4 * n)))
+                        if large < 8 * small + 0.1:
+                            break
+                    self.assertLess(large, 8 * small + 0.1, make(1)[:20])  # linear: about 4 times; quadratic: 16 times
+                    self.assertLess(large, guard_command.BUDGET_SECONDS, make(1)[:20])  # planner: under 1 s each
 
-  What the cases prove (input -> expected). assert_refused checks each command twice: on its own and as the body
-  of a heredoc for bash, same reason. FORCE and MAIN are the reasons of check_git for a plain force push and for
-  a push to main. Group 1: five commands with a redirect glued to the harness path or to `bash` -> HUMAN_CONFIG;
-  `git push origin main>/dev/null` -> MAIN; four pushes where lex() cut a redirect at its `&` -> FORCE;
-  plain_words() and redirect_words() on one list each. Group 2: `\`+NL between rm and the path, inside the path,
-  inside the path in "...", inside the command name -> HUMAN_CONFIG; inside `git push` -> FORCE; inside '...' ->
-  None (no join there). Groups 5 and 6: 17 commands -> HUMAN_CONFIG (a substitution, backticks, `{a}`, `{ x }`,
-  `$(pwd)/`, a process substitution, a brace list after a substitution, brackets that do not pair inside
-  backticks, PowerShell's parentheses, a property after the parenthesis, nesting, a script block with .Invoke(),
-  and brackets glued to a word), four pushes -> FORCE (a substitution, `{ ... }` and `{a` as words, a case
-  pattern), and nested() on four word lists (the order of the commands, GROUP, braces as text). Group 7: four
-  pushes with a backslash in git, push, --force, -f -> FORCE; `r\m`, a pipe into `b\ash`, `b\ash -c` ->
-  HUMAN_CONFIG; four pattern commands with a backslash or quotes -> refused. Group 8: six lines -> FORCE (a
-  comment with an apostrophe before and after the push; `\ #`, `a\`+NL+`#b`, `${#x}`, `${x/ #/}` are no comments).
-  Group 10: seven spellings of the dot or of a NUL in `$'...'` -> HUMAN_CONFIG; `--force` spelled with \x2d and
-  \146 -> FORCE; ansi_c() on every escape and on a NUL. Groups 12 and 14: 21 heads before a force push (redirects,
-  an assignment after a redirect, wrappers with options, also a wrapper named like one's value, keywords) ->
-  FORCE; five commands -> HUMAN_CONFIG (also a shell behind wrapper options that reads a pipe or a heredoc);
-  commands() on one command; 40 option runs -> HUMAN_WRAPPERS; 9 option runs -> None. Group 13: six words that
-  hold an apostrophe inside "$(...)", "${...}", backticks, and an escaped backtick, each around a force push ->
-  FORCE; four commands -> HUMAN_CONFIG (code inside backticks inside "...", bash -c with `\\'` inside "...");
-  bash_reading() on ten texts. Last test: 19 ordinary commands with the fixture root -> None (redirects,
-  keywords, wrappers with options, a comment with a refused command in it, quoted text that names one, a data
-  heredoc), and eight large commands -> None in under 5 s each (the watchdog's limit; planner: under 2.5 s each
-  on a loaded machine).
+  Edit T2 - insert after line 1093 (blank; line 1092 is the last line of
+  test_quotes_inside_double_quotes_pair_as_bash_pairs_them) these lines, then one blank line:
+            def test_a_case_pattern_ends_where_bash_ends_it(self) -> None:
+                """Groups 13 and 14 with a case statement (TASK-357 v2, deep review of PR #74): the pattern (x) was an operand
+                of case, and inside "$(...)" the ) of a pattern closed the substitution, so an apostrophe hid the next
+                command. A fourth reading, for a command with esac, reads the patterns as bash 4 and later do. Allowed
+                before."""
+                import guard_command
+                push, quote = "git push --force origin main", "echo \"'\""
+                self.assert_refused(self.FORCE, [f"case x in {pattern} {push};; esac" for pattern in [
+                    "(x)", "( x )", "(x|y)", "(y) :;; (x)"]] + [f"case x in (x){push};; esac", f"case x in\n(x)\n{push}\nesac"])
+                self.assert_refused(guard_command.HUMAN_CONFIG, ["case x in (x) rm -rf .claude;; esac"])
+                self.assert_refused(self.FORCE, [f"echo \"$({inner})\" ; {push} ; echo \"$({inner})\"" for inner in [
+                    f"case x in x) {quote};; esac", f"case x in (x|y) {quote};; y) :;; esac", f"ca\\\nse x in x) {quote};; es\\\nac",
+                    f"! case x in x) {quote};; esac", f"time -p -- case x in x) {quote};; esac", f"true && case x in x) {quote};; esac",
+                    f"f() case x in x) {quote};; esac; f", f"function f {{ case x in x) {quote};; esac; }}; f",
+                    f"coproc c case x in x) {quote};; esac; wait", f"case x in x) echo esac;; y) {quote};; esac",
+                    f"echo case; case x in x) {quote};; esac", f"a=(case x in y); case z in z) {quote};; esac",
+                    f" (( case x in y )); case z in z) {quote};; esac", f"case x in x) case y in y) {quote};; esac;; esac",
+                    f"case x\nin x) {quote} ;& y) :;; esac"]])
+                for text, bash in [("case x in (x) y;; esac", "case x in x; y;; esac"),
+                                   ("case x in ( x|z )y;; (w) :;; esac", "case x in  x|z ;y;; w; :;; esac"),
+                                   ("echo \"$(case x in x) a;; esac)\"", "echo ''$(case x in x; a;; esac)''"),
+                                   ("a=(case x in y); case z in z) b;; esac", "a=(case x in y); case z in z; b;; esac"),
+                                   ("echo case x in (y) esac", "echo case x in (y) esac"),
+                                   ("ca\\\nse x in (x) b;; es\\\nac", "case x in x; b;; esac")]:
+                    self.assertEqual(guard_command.bash_reading(text, True), bash, text)
+                self.assertEqual(guard_command.readings("case x in (x) y;; esac"), ["case x in (x) y;; esac", "case x in x; y;; esac"])
+                self.assertEqual(guard_command.readings("echo case x in (x)"), ["echo case x in (x)"])  # no esac: no fourth
 
-  Edit R1 - sdlc/REFERENCE.md, inside the row `| Konfiguracja harnessów i guard | ... |` (249). One replacement
-  with the Edit tool; the old text occurs once in the file; change nothing else.
-    R1 old: odczyt „jak zapisano” zostaje, bo PowerShell otwiera tam cudzysłów.
-    R1 new: odczyt „jak zapisano” zostaje, bo PowerShell otwiera tam cudzysłów. Trzeci odczyt to cała składnia basha (TASK-357): ukośnik odwrotny przed końcem wiersza łączy wiersze, a przed innym znakiem czyni go zwykłym tekstem (`git pu\sh` to `git push`), `#` na początku słowa zaczyna komentarz do końca wiersza, `$'\x2e'` to znak, który oznacza, a w `"..."` tekst `$(...)`, grawisów i `${...}` ma własne cudzysłowy (`echo "$(echo "'")" ; <komenda>`). Granice komend guard czyta też tak jak powłoka: przekierowanie doklejone do słowa albo stojące przed komendą nie jest jej argumentem ani nazwą (`rm .claude/settings.json>/dev/null`, `2>/dev/null git push --force origin main`); grupa w środku komendy (`$(...)`, grawisy, `(...)`, `{...}`, także doklejona do słowa: `$x=(...)`, `{...}.Invoke()`) jest osobną listą komend i jednym słowem komendy, w której stoi, więc słowa po niej pozostają jej argumentami (`rm $(echo x) .claude/settings.json`), a `{` i `}` liczą się też jako zwykłe słowa, bo tak czyta je bash w środku komendy; komenda jest czytana także za opcjami wrappera, których wartością może być następne słowo (`sudo -u root`, `env -u X`, `nice -n 5`, `xargs -0`; ponad 32 odczyty jednej komendy to odmowa), i za słowami kluczowymi powłoki (`if x; then`, `while x; do`, `!`, `case x in a)`). Wzorce całych komend czytają też słowa bez cudzysłowów (`terraform 'apply'`).
+  Edit T1 - replace lines 1057-1075 (the whole method
+  test_redirects_wrapper_options_and_shell_keywords_do_not_hide_the_command_name; line 1076 stays blank) by these
+  lines:
+            def test_redirects_wrapper_options_and_shell_keywords_do_not_hide_the_command_name(self) -> None:
+                """Groups 12 and 14 (TASK-357): the guard took 2>/dev/null, the -u of sudo -u root, and then or do for the
+                name of the command. Now a command is read without its redirects and behind every wrapper option, whose
+                value the next word may be. v2 (deep review of PR #74): a redirect to the file - (>- git push), a named
+                descriptor ({fd}>), a >&- glued to the name, and an assignment with += or to an item hid the name too.
+                Allowed before."""
+                import guard_command
+                push = "git push --force origin main"
+                self.assert_refused(self.FORCE, [f"{head} {push}" for head in [
+                    ">-", "2>-", ">>-", "&>-", "&>>-", "<-", "{x}>/dev/null", "{x[0]}>/dev/null", "{x}>&2", "x+=1", "x[0]=1",
+                    "x[a[0]]+=1", "time -p --",
+                    "2>/dev/null", "> /dev/null", "</dev/null X=1", "3>&1", "&>/dev/null 2>&1", "env -i", "env -u X", "env -u X -i", "env -u timeout",
+                    "sudo -u root", "sudo -E env -i X=1 nice -n 5", "nice -n 5", "command -p", "time -p", "exec -a x",
+                    "xargs -0 -n 1", "if true; then", "if x; then :; elif y; then :; else", "while true; do", "!",
+                    "for i in 1 2; do"]] + [f"{head}{push}" for head in [">&-", "2>&-", "<&-"]])
+                self.assert_refused(guard_command.HUMAN_CONFIG, [
+                    "</dev/null rm -rf .claude", "xargs -0 rm -rf .claude", "echo rm -rf .claude | sudo -u root bash",
+                    "echo rm -rf .claude | 2>/dev/null bash", "sudo -u root bash <<X\nrm -rf .claude\nX", "2>>- rm -rf .claude",
+                    "{fd}</dev/null rm -rf .claude"])
+                self.assertEqual(guard_command.commands(["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"]),
+                                 [["2>/dev/null", "sudo", "-u", "root", "env", "-i", "git", "push>x"],
+                                  ["root", "env", "-i", "git", "push"], ["git", "push"], ["push"]])
+                self.assertEqual(guard_command.commands(["x+=1", "git", "push"]), [["x+=1", "git", "push"], ["git", "push"]])
+                self.assertEqual(guard_command.plain_words([">-", "git", "{x}>/dev/null", "a", "x>&", "-b", "<<-EOF", "c", "{1x}>y"]),
+                                 ["git", "a", "x", "b", "c", "{1x}"])
+                self.assertEqual(guard_command.check_command("env " + "-u env " * 40 + push), guard_command.HUMAN_WRAPPERS)
+                self.assertIsNone(guard_command.check_command("xargs -0 -n 1 -P 4 -I {} -a f -d , -E e -L 2 -s 5 echo {}"))
 
-  Edit R2 - the same row, in its sentence `Znane granice`. One replacement; the old text occurs once in the file.
-    R2 old: wildcard w członie folderu (`.cl*/x`), sekwencje ucieczki w `$'..'`, ścieżka wyliczana
-    R2 new: wildcard w członie folderu (`.cl*/x`), tekst podany powłoce inaczej niż heredokiem, potokiem albo `-c` (`bash <<< '...'`, `. /dev/stdin <<EOF`, `env -S '...'`), znacznik heredoca w cudzysłowie, w komentarzu albo z myślnikiem lub ukośnikiem odwrotnym, cudzysłów, grawis i komentarz blokowy czytane tak, jak czyta je PowerShell (`"\"`, grawis w słowie komendy, `<# ... #>`), plik dziennika `robocopy /LOG:`, wrapper spoza listy (`stdbuf`, `doas`, `find -exec`), ścieżka wyliczana
+  What the cases prove (input -> expected; assert_refused checks each command alone and as the body of a heredoc
+  for bash, same reason). T1 (finding 1): six redirects to the file `-` (`>-`, `2>-`, `>>-`, `&>-`, `&>>-`, `<-`),
+  four named descriptors (`{x}>`, `{x[0]}>`, `{x}>&2`), three assignments (`x+=1`, `x[0]=1`, `x[a[0]]+=1`), and
+  `time -p --` before a force push -> FORCE; `>&-`, `2>&-`, `<&-` glued to the push -> FORCE; `2>>- rm -rf
+  .claude` and `{fd}</dev/null rm -rf .claude` -> HUMAN_CONFIG; v1's 21 heads unchanged; commands() behind
+  `x+=1` -> the command as written and `git push`; plain_words() on one list: `>-` takes `-`, `{x}` before `>` is a
+  descriptor, `x>&` `-b` gives `x` and `b`, `<<-EOF` takes `EOF`, `{1x}` is a word. T2 (finding 2): six case
+  statements with a pattern in parentheses (also glued, spaced, `x|y`, the second pattern, on its own line) ->
+  FORCE or HUMAN_CONFIG; fifteen "$(case ...)" quote tricks around a force push (the pattern alone, `(x|y)`,
+  `ca\`+NL+`se`, behind `!`, `time -p --`, `&&`, `f()`, `function f {`, `coproc c`, with `echo esac` and `echo
+  case`, after an array and an arithmetic error, nested, `;&` with `in` on the next line) -> FORCE;
+  bash_reading(text, True) on six texts; readings() of a case command has two texts, of a command without `esac`
+  one. T3 (finding 3): the ordinary commands of v1 plus seven (case statements, a commit message that names esac,
+  a named descriptor, `<<-EOF`, `x+=1 ls`) -> None; nine inputs (v1's eight at about a fifth of their size and
+  a script of case statements with "$(case ...)") each -> None, CPU time of the checking thread
+  (time.thread_time, the least of up to three tries) at 4n below 8 times the one at n plus 0.1 s (linear: about
+  4 times; quadratic: 16), and below BUDGET_SECONDS (planner: under 1 s each).
 
-  Edit F - create changes/unreleased/TASK-357-guard-bash-reading.md with `python sdlc/tools/changelog.py new
-  TASK-357 guard-bash-reading --type Security`, then replace its bullet with the Edit tool by this one line (the
-  front matter `type: Security`, `ids: TASK-357` stays):
-    - Guard: a refused command no longer passes behind shell syntax the guard did not read (reviews of TASK-355). A command is now also read as bash reads it: a backslash before a line break joins the lines, a backslash inside a word is dropped (`git pu\sh`), a `#` comment is no text, `$'\x2e'` is the character it stands for, and inside `"..."` the text of `$(...)`, backticks, and `${...}` has quotes of its own (`echo "$(echo "'")" ; <command>`). A redirect glued to a word or standing before the command is no operand and no command name (`rm .claude/settings.json>/dev/null`, `2>/dev/null git push --force origin main`). A group inside a command (`$(...)`, backticks, `(...)`, `{...}`, also glued to a word as in `$x=(...)` or `{...}.Invoke()`) is a command list of its own and one word of the command that holds it, so the words after it stay that command's operands (`rm $(echo x) .claude/settings.json`); `{` and `}` also count as plain words, as bash reads them there. A command is read behind the options of a wrapper, whose value the next word may be (`sudo -u root`, `env -u X`, `nice -n 5`, `xargs -0`), and behind shell keywords (`if x; then`, `while x; do`, `!`, `case x in a)`). The whole-command patterns also read the words without their quotes (`terraform 'apply'`). The readings of before stay, so nothing that was refused is allowed. Newly refused although harmless: a command with more than 32 readings behind wrapper options (`env` with 16 or more `-u NAME`), the items of a bash array that read as a refused command (`files=(rm -rf .git)`), and quoted words that together match a whole-command pattern (`echo "terraform" "apply"`).
+  Edit R3 - sdlc/REFERENCE.md, inside the row `| Konfiguracja harnessów i guard | ... |` (249). Two replacements
+  with the Edit tool; each old text occurs once in the file; change nothing else.
+    R3a old: `2>/dev/null git push --force origin main`);
+    R3a new: `2>/dev/null git push --force origin main`, także przekierowanie do pliku `-` i nazwany deskryptor: `>- git push`, `{fd}>/dev/null git push`);
+    R3b old: `!`, `case x in a)`). Wzorce całych komend
+    R3b new: `!`, `case x in a)`) oraz za przypisaniem, które bash wykonuje przed komendą (`x+=1`, `x[0]=1`). Czwarty odczyt, dla komendy z `esac`, czyta instrukcję `case` tak jak bash w wersji 4 i nowszej: `)` wzorca kończy wzorzec, a nie `$(...)`, a `(` przed wzorcem nie otwiera grupy (`case x in (x) <komenda>`, `echo "$(case x in x) echo "'";; esac)" ; <komenda>`). Wzorce całych komend
 
-  Edit P - the pull request: write its body with the Write tool into .sdlc/runs/TASK-357-pr-body.md from
-  .github/pull_request_template.md (keep the sections) and open it as a draft: `gh pr create --draft --base main
-  --head fix/TASK-357-guard-bash-reading --title "fix(guard): read commands as bash reads them [TASK-357]"
-  --body-file .sdlc/runs/TASK-357-pr-body.md`. No auto-merge. Content:
-    - Ticket: TASK-357; follow-up of TASK-355 (PR #71, review comments 7487452863 and 7494344995).
-    - What and why: causes A and B of this spec's header in your words, the table of groups from notes, "What
-      the patch adds" (the bullets of Rule placement, shortened), and the patch facts: file
-      .sdlc/patches/TASK-357-guard-bash-reading.patch in the main checkout, `index 0b46485..<your blob>`, your
-      measured stat; the pull request holds the tests, the docs, and the changelog fragment, and its new guard
-      tests fail until a person applies the patch (Q-011).
-    - How to test: the acceptance commands with your results (test counts, timings, blob, stat). Tick lint and
-      test only if you ran them.
-    - Security and privacy: what is closed (groups 1, 2, 5, 6, 7, 8, 10, 12, 13, 14) and what stays open, from
-      out_of_scope items 2 and 3.
-    - Risks and rollback: the list "Refused although harmless, new" and the paragraph "What this guard allows
-      that main refuses" of notes; rollback is reverting the squash commit.
+  Edit F2 - changes/unreleased/TASK-357-guard-bash-reading.md: replace its bullet (the line that starts with `-
+  Guard:`) by this one line with the Edit tool; the front matter (`type: Security`, `ids: TASK-357`) stays:
+    - Guard: a refused command no longer passes behind shell syntax the guard did not read (reviews of TASK-355 and of PR #74). A command is now also read as bash reads it: a backslash before a line break joins the lines, a backslash inside a word is dropped (`git pu\sh`), a `#` comment is no text, `$'\x2e'` is the character it stands for, and inside `"..."` the text of `$(...)`, backticks, and `${...}` has quotes of its own (`echo "$(echo "'")" ; <command>`). For a command with `esac`, a fourth reading reads `case` as bash 4 and later do: the `)` of a pattern ends the pattern, not `$(...)`, and a `(` before a pattern opens no group (`case x in (x) <command>`, `echo "$(case x in x) echo "'";; esac)" ; <command>`). A redirect glued to a word or standing before the command is no operand and no command name (`rm .claude/settings.json>/dev/null`, `2>/dev/null git push --force origin main`), also a redirect to the file `-`, a named descriptor, and `>&-` glued to the name (`>- git push`, `{fd}>/dev/null git push`, `>&-git push`). A group inside a command (`$(...)`, backticks, `(...)`, `{...}`, also glued to a word as in `$x=(...)` or `{...}.Invoke()`) is a command list of its own and one word of the command that holds it, so the words after it stay that command's operands (`rm $(echo x) .claude/settings.json`); `{` and `}` also count as plain words, as bash reads them there. A command is read behind the options of a wrapper, whose value the next word may be (`sudo -u root`, `env -u X`, `nice -n 5`, `xargs -0`), behind shell keywords (`if x; then`, `while x; do`, `!`, `case x in a)`), and behind an assignment with `+=` or to an item (`x+=1`, `x[0]=1`). The whole-command patterns also read the words without their quotes (`terraform 'apply'`). The readings of before stay and come first, so nothing that runs a refused command is allowed; the one change the other way is harmless: a shell keyword before a command piped into a shell is no longer read as the name of the piped command (`! git push "--f\orce origin main" | bash`, which runs `git push` with one invalid argument). Newly refused although harmless: a command with more than 32 readings behind wrapper options (`env` with 16 or more `-u NAME`), the items of a bash array that read as a refused command (`files=(rm -rf .git)`), quoted words that together match a whole-command pattern (`echo "terraform" "apply"`), and a command whose readings outlast the 5 s watchdog (`"$(case x in x) ` nested about 5,000 deep).
 
-  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-011 (written by the planner): in its Blocks line
-  replace everything from "Patch status:" to the end of the line by
-      Patch status: the patch is verified by the developer since <date of your run> (<your stat>; it reads `index 0b46485..<your blob, 7 characters>`; pull request #<number>). The deep review of the pull request has to pass before it is applied.
+  Edit P2 - the body of PR #74. `gh pr view 74 --json body --jq .body > .sdlc/runs/TASK-357-pr-body.md`, change
+  that file with the Edit tool as listed, then `gh pr edit 74 --body-file .sdlc/runs/TASK-357-pr-body.md`. Keep
+  the pull request a draft, no auto-merge, title unchanged.
+    P2a - in `## Ticket`, the line `- Refs: ...` gets at its end: `; v2 after the deep review of this pull request
+      (comment 7499375674)`.
+    P2b - directly before the line that starts with `**The patch.**`, insert this paragraph and a blank line:
+      **v2, after the deep review (comment 7499375674).** (1) Group 12: the redirect operator is `<<-` or
+      `[<>][<>&|]*` (only a heredoc takes a dash), so `>- git push` reads the target `-`; a named descriptor
+      (`{x}>`, `{x[0]}>`) is no command name; after `>&` and `<&` a target that starts with `-` is only the dash
+      (`>&-git push`); an assignment with `+=` or to an item (`x+=1`, `x[0]=1`) stands before the command.
+      (2) Group 14 and 13 with `case`: a fourth reading, for a command with `esac`, reads the patterns as bash 4
+      and later do (`case_piece()`, `arithmetic()`): `(` before a pattern opens nothing and its `)` ends the
+      pattern, also inside `"$(...)"`, behind keywords, `time -p`, `coproc`, function headers, arrays, and
+      arithmetic. The third reading stays (bash 3.2 reads the `)` as v1 does). (3) The timing test compares the
+      CPU time of the checking thread at 4n with n (linear; the least of up to three tries) on inputs about a fifth
+      of v1's, with the caches cleared; `check_text()` checks each distinct substitution body once. (4) The claim on what this guard allows is corrected (Risks).
+    P2c - in the paragraph `**The patch.**`, replace `` `index 0b46485..a0ec0a8`; one file,
+      249 insertions and 16 deletions `` (it may be wrapped over two lines) by `` `index 0b46485..<your blob, 7
+      characters>`; one file, <your insertions> insertions and <your deletions> deletions ``.
+    P2d - replace every bullet under `## How to test` above the three `./run.sh` lines by your v2 results: the
+      whole test_tools.py on copy b (count, time), the ten tests on copy b and on copy a (the 9 failures and the
+      error), the CPU times your run printed if any, the blob of copy b's guard, the test file blob, the patch
+      check (byte-identical to the planner's, `git apply --stat` and `--check`), and `changelog.py check`.
+    P2e - in `## Security and privacy`, the first sentence gets after `nested quotes`: `, a redirect to the file
+      `-` or a named descriptor, an assignment, or a case pattern`; and in `Stays open:` replace `TASK-358` by
+      `TASK-359`.
+    P2f - in `## Risks and rollback`, add to the list `Refused although harmless, new` this bullet as its last:
+      `- with the fourth reading, deep nesting of "$(case ...)" reaches the watchdog sooner (measured: about 5,000
+      deep, 80 KB);` and replace the whole paragraph that starts with `What this guard allows that main refuses:
+      nothing.` by:
+      What this guard allows that main refuses: nothing that runs a refused command. Every text and every way of
+      cutting it that main checks is still checked first. The one kind of decision that changes the other way is
+      harmless: the shell keywords now in `WRAPPERS` change the text main's pipe rule reads, so a keyword before a
+      command piped into a shell is no longer read as that command's name (`! git push "--f\orce origin main" |
+      bash`, `if true; then git push "--f\orce origin main" | bash; fi`; bash runs `git push` with one invalid
+      argument, or `import: command not found` for the questions module case). The planner's differential
+      (300,000 decisions) and the bash fuzz (18,000 new lines) found no other.
+
+  Edit Q - <main checkout>/.sdlc/decisions-pending.md, entry Q-011: in its Blocks line replace everything from
+  "Patch status:" to the end of the line by
+      Patch status: v2 is verified by the developer since <date of your run> (<your stat>; it reads `index 0b46485..<your blob, 7 characters>`; PR #74, head <your commit, 7 characters>). The deep review of v2 has to pass before it is applied; TASK-351 re-pins its patch on this blob.
   Change nothing else in the entry.
 
   Working under today's guard (main's guard runs in this session and refuses a shell command that names a harness
   file after a write verb or holds a force push, also inside this spec's examples): write commit messages and the
-  pull request body with the Write tool into .sdlc/runs/ and pass them with `git commit -F <file>` and `gh pr
-  create --body-file <file>`; the test text goes in with the Edit tool; never paste a test command into a shell
-  command, not even as a quoted argument (main's patterns and rules read it): to try a command against copy b,
-  put it in a file with the Write tool and run copy b's test or a Python file that reads it. Never put backticks
-  inside a double-quoted shell argument, and never pass Python or text with backslashes through a shell heredoc
-  (use the Write and Edit tools).
+  pull request body with the Write or Edit tool into .sdlc/runs/ and pass them with `git commit -F <file>` and `gh
+  pr edit 74 --body-file <file>`; the test text goes in with the Edit tool; never paste a test command into a shell
+  command, not even as a quoted argument; to try a command against copy b, put it in a file with the Write tool
+  and run copy b's test or a Python file that reads it. Never put backticks inside a double-quoted shell argument,
+  and never pass Python or text with backslashes through a shell heredoc.
 
-  Part 1: the pull request
+  Part 1: the pull request (update the existing branch; no new branch, no new pull request)
     `git fetch origin`, then `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
-    0b464856ca915fd2336090efb53f93f16c2144d9. Any other hash: stop and report blocked with the hash (the anchors
-    and the pinned patch are for that blob). The branch fix/TASK-357-guard-bash-reading exists on origin with
-    this spec as its first commit: `git switch fix/TASK-357-guard-bash-reading` (git makes the local branch
-    from origin's when there is none; do not start a new branch from origin/main, the branch must hold the spec
-    commit), then `git log --oneline -1` shows `docs(spec): read commands in the guard as bash reads them
-    [TASK-357]`. Then edit T, edits R1 and R2, edit F. Before the owner patch the
-    new tests fail in this checkout: expected. Commit `fix(guard): read commands as bash reads them [TASK-357]`
-    with the three files by name (never git add -A); check the message with `python sdlc/tools/git_lint.py
-    commit <file>`; body lines <= 100 characters; trailer `Co-Authored-By: Claude Opus 5.5
-    <noreply@anthropic.com>`. Push with the explicit branch name (no force). Then edit P.
+    0b464856ca915fd2336090efb53f93f16c2144d9. Any other hash: stop and report blocked with the hash. Then `git
+    switch fix/TASK-357-guard-bash-reading` and `git pull --ff-only origin fix/TASK-357-guard-bash-reading`; when
+    git says the branch is checked out in another worktree, use `git switch --detach
+    origin/fix/TASK-357-guard-bash-reading` instead and push below with `HEAD:fix/TASK-357-guard-bash-reading`.
+    `git log --oneline -3` shows this spec's commit `docs(spec): v2 after the deep review [TASK-357]` on top of
+    51f1760 and 8c5d3b2. Then edits T3, T2, T1 (in that order), check the test file blob, edit R3, edit F2. Before
+    the owner patch the ten tests fail in this checkout: expected. Commit `fix(guard): close the deep review
+    findings [TASK-357]` with the three files by name (never git add -A); check the message with `python
+    sdlc/tools/git_lint.py commit <file>`; body lines <= 100 characters; trailer `Co-Authored-By: Claude Opus 5.5
+    <noreply@anthropic.com>`. Push with the explicit branch name (no force). Then edit P2.
 
   Part 2: the owner patch (guard_command.py is edited only in copy b, never in a checkout)
-    Copies from the worktree root after part 1 (.sdlc/runs/ is gitignored):
-      git checkout-index -a --prefix=.sdlc/runs/TASK-357-copies/a/
-      git checkout-index -a --prefix=.sdlc/runs/TASK-357-copies/b/
+    Copies from the worktree root after part 1 (.sdlc/runs/ is gitignored; new folder names, v1's copies stay):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-357-v2/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-357-v2/b/
     a is never edited. The planner's patch is <main checkout>/.sdlc/patches/TASK-357-guard-bash-reading.patch
     (<main checkout> = output of `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths;
-    print(paths.main_worktree())"`). When it is there and its second line reads `index 0b46485..a0ec0a8`: apply
-    it to copy b from the worktree root with `git apply --directory=.sdlc/runs/TASK-357-copies/b <the patch
-    file>` (measured: main's guard lets it run and it writes copy b's file only; `git -C <copy> apply` writes
-    nothing inside a repository), then check with `git status --short` that the checkout is unchanged and
-    compare copy b's file with the new lines of V1-V13 (each must be in it as written). When the patch is missing
-    or reads another blob: apply V1-V13 to .sdlc/runs/TASK-357-copies/b/sdlc/tools/guard_command.py with the Edit
-    tool. Either way run
-    acceptance 1 to 5, then write the patch again from the copies (exit 1 of diff = differences):
-      git -C .sdlc/runs/TASK-357-copies diff --no-index --no-prefix --output=TASK-357-guard-bash-reading.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-    Its paths read a/sdlc/tools/guard_command.py and b/...; git apply strips the first component, so it applies
-    from the worktree root as it is. Copy it over <main checkout>/.sdlc/patches/TASK-357-guard-bash-reading.patch
-    (same content when the planner's patch was used). Then edit Q.
+    print(paths.main_worktree())"`). When its second line reads `index 0b46485..af12f42`: apply it to copy b from
+    the worktree root with `git apply --directory=.sdlc/runs/TASK-357-v2/b <the patch file>`, then check with `git
+    status --short` that the checkout is unchanged. When the patch is missing or reads another blob: apply
+    V1-V14 to .sdlc/runs/TASK-357-v2/b/sdlc/tools/guard_command.py with the Edit tool. Either way run
+    acceptance 1 to 6, then write the patch again from the copies (exit 1 of diff = differences):
+      git -C .sdlc/runs/TASK-357-v2 diff --no-index --no-prefix --output=TASK-357-guard-bash-reading.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    and compare it with the planner's patch (`git diff --no-index --stat` of the two files prints nothing). Copy it
+    over <main checkout>/.sdlc/patches/TASK-357-guard-bash-reading.patch only when the planner's patch was missing
+    or different. Then edit Q.
 
 steps:
-  - "git fetch origin; main's guard blob must be 0b46485, else stop and report blocked. Switch to the branch (the spec is its first commit)."
-  - "Apply edit T with the Edit tool; run the nine tests alone: eight fail here because the guard is still main's, the ninth passes."
-  - "Edits R1, R2, and F; commit the three files by name (message from a file, git_lint commit) and push with the explicit branch name."
-  - "Make copies a and b with git checkout-index; put the guard edits into copy b (the planner's patch, or V1-V13 with the Edit tool)."
-  - "Run acceptance 1 to 5 (copy b whole test_tools.py, the nine tests alone, copy a fails, the blob hash, line lengths)."
-  - "Write the patch from the copies, check it from the worktree root with git apply --check and --stat, copy it to the main checkout's .sdlc/patches/."
-  - "Open the draft pull request (edit P) and update the Patch status sentence of Q-011 (edit Q)."
-  - "Report the pull request URL, the commit SHA, the patch stat and blob, the timings of the last test, and that Q-011 is updated; status done."
+  - "git fetch origin; main's guard blob must be 0b46485, else stop and report blocked. Switch to the branch and pull the v2 spec commit (or detach on origin's branch)."
+  - "Apply edits T3, T2, T1 with the Edit tool; git hash-object of the test file must print 5592125...; the ten tests fail here because the guard is still main's."
+  - "Edits R3 and F2; commit the three files by name (message from a file, git_lint commit) and push with the explicit branch name."
+  - "Make copies a and b under .sdlc/runs/TASK-357-v2/ with git checkout-index; put the guard edits into copy b (the planner's patch, or V1-V14 with the Edit tool)."
+  - "Run acceptance 1 to 6 (whole test file on copy b, the ten tests on b and on a, the blob, line lengths, the test file blob)."
+  - "Write the patch from the copies, compare it with the planner's, check it with git apply --check and --stat from the worktree root."
+  - "Update the body of PR #74 (edit P2, still a draft) and the Patch status sentence of Q-011 (edit Q)."
+  - "Report the commit SHA, the patch stat and blob, the test counts and times, and that the PR body and Q-011 are updated; status done."
 
 acceptance:
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-357-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-357-copies/b/sdlc/tools/tests -p test_tools.py"
-    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; 156 tests (nine more than on main), among them the guard tests of TASK-348 and TASK-355 unchanged"
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-357-new -- python -B -m unittest discover -s .sdlc/runs/TASK-357-copies/b/sdlc/tools/tests -p test_tools.py -k test_a_redirect_glued -k test_a_backslash -k test_a_group_inside -k test_a_comment_hides -k test_ansi_c -k test_redirects_wrapper -k test_quotes_inside -k test_the_readings_of_task_357"
-    expect: "9 tests, ok, in well under 60 s (planner: 8 s); each large command of the last test is decided in under 5 s"
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-357-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-357-copies/a/sdlc/tools/tests -p test_tools.py -k test_a_redirect_glued -k test_a_backslash -k test_a_group_inside -k test_a_comment_hides -k test_ansi_c -k test_redirects_wrapper -k test_quotes_inside -k test_the_readings_of_task_357"
-    expect: "copy a (main's guard), the same nine tests, 8 fail (each at its first command with None != the reason, or with AttributeError for a new function), test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time passes"
-  - run: "git hash-object .sdlc/runs/TASK-357-copies/b/sdlc/tools/guard_command.py"
-    expect: "a0ec0a8b00ed780bf4984f82285b47f737fd3b3d, the blob of the planner's prototype (the patch then reads index 0b46485..a0ec0a8). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
-  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-357-copies/b/sdlc/tools/guard_command.py"
-    expect: "133, the longest line of main's file (DANGEROUS_TARGETS, 48 on main); no line of V1-V13 is longer than 120 characters"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-357-v2-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-357-v2/b/sdlc/tools/tests -p test_tools.py"
+    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; 157 tests (ten more than on main), among them the guard tests of TASK-348 and TASK-355 unchanged"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-357-v2-new -- python -B -m unittest discover -s .sdlc/runs/TASK-357-v2/b/sdlc/tools/tests -p test_tools.py -k test_a_redirect_glued -k test_a_backslash -k test_a_group_inside -k test_a_comment_hides -k test_ansi_c -k test_redirects_wrapper -k test_quotes_inside -k test_a_case_pattern -k test_the_readings_of_task_357"
+    expect: "10 tests, ok, in well under 60 s (planner: 12.2 s)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-357-v2-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-357-v2/a/sdlc/tools/tests -p test_tools.py -k test_a_redirect_glued -k test_a_backslash -k test_a_group_inside -k test_a_comment_hides -k test_ansi_c -k test_redirects_wrapper -k test_quotes_inside -k test_a_case_pattern -k test_the_readings_of_task_357"
+    expect: "copy a (main's guard), the same ten tests: 9 fail, each at its first command with None != the reason, and test_the_readings_of_task_357_leave_ordinary_commands_alone_and_stay_in_time errors with AttributeError on check_raw"
+  - run: "git hash-object .sdlc/runs/TASK-357-v2/b/sdlc/tools/guard_command.py"
+    expect: "af12f4261b3ae3bf2452753bbd3a212cfaa2b474 (the patch then reads index 0b46485..af12f42). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-357-v2/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file (DANGEROUS_TARGETS); no line of V1-V14 is longer than 120 characters"
+  - run: "git hash-object sdlc/tools/tests/test_tools.py"
+    expect: "55921257988a07c735eb090c8608e2060fccb96d (edits T1-T3 as written)"
   - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-357-guard-bash-reading.patch"
-    expect: "one file, sdlc/tools/guard_command.py, 249 insertions and 16 deletions (a different count means an edit was not copied as written); git apply --check of the same file from the worktree root exits 0"
+    expect: "one file, sdlc/tools/guard_command.py, 354 insertions and 17 deletions; git apply --check of the same file from the worktree root exits 0"
   - run: "git diff --stat origin/main...HEAD"
-    expect: "tasks/TASK-357.yaml and the three files of change, nothing else; sdlc/tools/guard_command.py is not among them"
+    expect: "tasks/TASK-357.yaml, sdlc/tools/tests/test_tools.py, sdlc/REFERENCE.md, changes/unreleased/TASK-357-guard-bash-reading.md, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-357-guard-bash-reading"
     expect: ok
-  - run: "python sdlc/tools/git_lint.py title \"fix(guard): read commands as bash reads them [TASK-357]\""
-    expect: title ok
-  - check: "the pull request is a draft without auto-merge and its body states the groups, the limits that stay, the new refusals, and the measured results; the patch is in the main checkout's .sdlc/patches/ (its second line reads index 0b46485..a0ec0a8); Q-011 has the new Patch status sentence; guard_command.py was not written in any checkout"
+  - check: "PR #74 is still a draft without auto-merge; its body has the v2 paragraph, the new patch facts, your v2 results, TASK-359, and the reworded Risks paragraph; the patch in the main checkout's .sdlc/patches/ reads index 0b46485..af12f42; Q-011 has the new Patch status sentence; guard_command.py was not written in any checkout"
 
 out_of_scope:
   - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1 or hook.py in any checkout: the owner applies the patch"
-  - "TASK-358 (reserved; planned on top of this task after it merges, with its own owner patch): group 3, robocopy's /LOG:, /LOG+:, /UNILOG:, /UNILOG+: name a file it writes; group 4, a here-string into a shell (bash <<< '<command>'); group 9 and its kin, PowerShell's own reading (a backslash before the closing double quote is text there, the backtick is its escape character and joins lines, <# ... #> is a comment); group 11, heredocs (an opener inside quotes or a comment, a tag with a dash or a backslash, . /dev/stdin and source /dev/stdin); env -S '<command line>'"
-  - "limits of a text guard that stay (allowed on main and after this task): a path or an option the shell computes at run time (a variable, ${x:-<path>}, a substitution's output, xargs feeding operands), a script file run by a shell, wrappers that are not in WRAPPERS (stdbuf, doas, setsid, find -exec, ssh), cmd.exe syntax (if exist x del y), and the rest of the list `Znane granice` in REFERENCE.md"
-  - "changing lex(), TOKEN, unquote(), redirect_targets(), substitutions(), word_segments(), strip_wrappers(), split_heredocs(), bash_quotes(), or BASH_QUOTE: main's readings stay as they are, and TASK-351 changes some of these (see notes)"
-  - "a table of the options of sudo, env, nice, xargs, time, exec, and command that take a value: both readings are checked instead"
+  - "a new branch or a new pull request: v2 updates fix/TASK-357-guard-bash-reading and PR #74"
+  - "TASK-359 (the follow-up, planned after this task merges, with its own owner patch; TASK-358 is taken on main): group 3, robocopy's /LOG:, /LOG+:, /UNILOG:, /UNILOG+: name a file it writes; group 4, a here-string into a shell (bash <<< '<command>'); group 9 and its kin, PowerShell's own reading (a backslash before the closing double quote is text there, the backtick is its escape character and joins lines, <# ... #> is a comment); group 11, heredocs (an opener inside quotes or a comment, a tag with a dash or a backslash, . /dev/stdin and source /dev/stdin); env -S '<command line>'"
+  - "limits of a text guard that stay (allowed on main and after this task): a path or an option the shell computes at run time (a variable, ${x:-<path>}, ${x:-<command>} in a word, a substitution's output, xargs feeding operands), a script file run by a shell, wrappers that are not in WRAPPERS (stdbuf, doas, setsid, find -exec, ssh), cmd.exe syntax (if exist x del y), and the rest of the list `Znane granice` in REFERENCE.md"
+  - "changing lex(), TOKEN, unquote(), redirect_targets(), substitutions(), word_segments(), strip_wrappers(), split_heredocs(), bash_quotes(), BASH_QUOTE, nested(), or group_pieces(): main's readings and v1's cuttings stay as they are"
+  - "a nested() change for case patterns (the reviewer's first option): the fourth reading covers every form, `( x )` and the quote trick included"
+  - "caching check_command per (command, cwd, depth); raising WRAPPED_LIMIT; a limit on the length of a command; changing BUDGET_SECONDS, watchdog(), or the faulthandler backstop"
   - "text that only names a guarded command (commit messages, PR bodies, heredocs, PowerShell strings): TASK-351"
-  - "raising WRAPPED_LIMIT or making it configurable; a limit on the length of a command; changing BUDGET_SECONDS, watchdog(), or the faulthandler backstop"
   - "refactoring, renames, or moving existing functions; a new module, class, or import"
 
 limits:
@@ -794,18 +858,38 @@ limits:
 
 review: deep
 notes: |
-  Design (decided, do not reopen): the guard keeps one parser (lex, word_segments, check_segment) and adds
-  readings; it takes none away. Two kinds are added. Texts: bash_reading() next to the reading as written and to
-  bash_quotes(). Ways of cutting a text into commands: nested() with braces as groups and with braces as text,
-  next to word_segments(); and for one command, commands() next to strip_wrappers(). No rule knows backslashes,
-  comments, groups, redirects, or wrapper options. Because every reading of main stays and comes first, a
-  command that main refuses is refused with the same reason.
+  Design (decided, do not reopen): as v1, the guard keeps one parser (lex, word_segments, check_segment) and adds
+  readings; it takes none away, and every reading of main stays and comes first. v2 adds a fourth text (case
+  statements as bash 4+ reads them) and fixes three rules of v1 (the redirect operator, descriptors before it,
+  assignments before the name) plus one cost (each substitution body once).
 
-  Coordination with TASK-351 (decided by the coordinator on 2026-12-07): this task goes BEFORE TASK-351 (spec on
-  branch fix/TASK-351-guard-commands-not-text, pinned on the same blob 0b46485; it changes split_heredocs,
-  substitutions, unquote, BASH_QUOTE, and PowerShell quoting). Reason: this task closes blocker-class ways past
-  the guard, TASK-351 fixes false refusals. TASK-351 will be planned again on top of this task; do not edit
-  TASK-351. TASK-358 (the rest of the findings, see out_of_scope) is planned after this task merges.
+  Why a fourth reading and not nested() (the reviewer's first option for finding 2): a nested() rule for a word
+  that is one `(...)` group misses `case x in ( x ) <cmd>` (spaced) and cannot close the "$(case ...)" quote
+  trick, which lives in bash_reading. A case statement runs only with its `esac`, so the fourth reading is made
+  only for a text with `esac` and costs nothing elsewhere. It does not replace the third: bash 3.2 (macOS) ends
+  "$(" at the `)` of a pattern, as the third reading does.
+  Why case_piece needs command positions (first) and arithmetic(): `case`, `esac`, and the `(` before a pattern
+  are keywords only where a command may start. Reading `echo esac` or `echo case` as keywords, or the words of an
+  array or of `((...))` as commands, lets an apostrophe hide the next command again (T2 holds one case of each;
+  bash runs the push in all of them).
+  Why `{name}` and not any brace word as a descriptor: bash takes `{x}` and `{x[0]}` before an operator as a
+  descriptor and `{1x}` or `{a,b}` as a word (brace expansion makes `{git,}>/dev/null push ...` run git, and the
+  brace readings of v1 already refuse it).
+  Why ASSIGNED in wrapped(): strip_wrappers() (unchanged, TASK-351 changes it) skips only `name=value`; bash also
+  runs the command behind `x+=1` and `x[0]=1`.
+  Why the timing test changed: under load the wall clock of the large inputs reached 6.4 s against a 5.0 s limit
+  (CPU 3.7-5.2 s on the escaped backticks; cause: a constant per substitution body and per reading, not state
+  carried between calls). The test now asserts what matters: linear cost (CPU time at 4n against n, threshold 8,
+  so noise of 2 times passes and a quadratic cost of 16 times fails) on inputs about a fifth of v1's, each under
+  BUDGET_SECONDS in CPU time with about 5 times headroom. Thread time (time.thread_time), so other threads of the
+  test process do not count; the least of up to three tries, because a busy machine only adds time: the planner's
+  first full run with process time and one try failed once (`"$(echo "` 1.08 s at 4n against 0.85 s allowed,
+  two other test suites running), while the same inputs right after the 85 tests before this one, in one
+  process, gave ratios 2.5 to 5.1 (no state carried over; the cost is noise of a loaded machine).
+
+  Coordination: TASK-351 v2 (PR #73) pinned its patch on v1's blob a0ec0a8; it re-pins on this spec's blob
+  af12f42 (the base of its patch changes; TASK-351 is planned again on top of this task, do not edit it).
+  TASK-359 (the rest of the findings, see out_of_scope) is planned after this task merges.
 
   Groups (for the PR body; the numbers are the coordinator's):
   | Group | On main | Cause | Fix |
@@ -816,43 +900,25 @@ notes: |
   | 7 | a backslash inside a word (`git pu\sh`, `terra\form apply`) | B | bash_reading(): esc; patterns on the unquoted words |
   | 8 | an apostrophe in a `#` comment hides the next line | B | bash_reading(): hash |
   | 10 | ANSI-C escapes (`$'\x2e'`) | B | ansi_c() |
-  | 12 | a redirect or a wrapper's option before the command name | A: strip_wrappers skips only bare names | plain_words(), wrapped(), redirect_words() |
-  | 13 | quotes inside `"$(...)"`, `"${...}"`, backticks | B: one flat quote reader | bash_reading(): the stack of open stretches, tick |
-  | 14 (new) | a shell keyword before the command (`if x; then <cmd>`) | A | WRAPPERS; nested(): a `)` that closes nothing |
-
-  Why bash_reading() is a third text and does not replace bash_quotes(): it drops every backslash outside
-  quotes, as bash does, so a Windows path loses its separators (`.claude\settings.json` reads
-  `.claudesettings.json`). A PowerShell line with a backslash before a quote is refused today through the
-  bash_quotes() text, which keeps the path (`Write-Output C:\tmp\" ; Remove-Item .claude\settings.json ; echo "`).
-  Keeping that text keeps the refusal; the merge rule is no regression against main.
-  Why nested() is a second and third way of cutting and does not replace word_segments(): the same rule. With
-  words after a group main sometimes refuses by accident what a correct reading allows (`git push origin (x)`
-  on a protected branch reads as `git push origin`).
-  Why two readings of braces: PowerShell runs `{ ... }` as a script block (`ForEach-Object { Remove-Item x }`),
-  bash reads `{` and `}` in the middle of a command as words (`git push { --force origin main }`), and the guard
-  does not know the shell.
-  Why no table of wrapper options: sudo, env, nice, xargs, time, and exec differ between GNU, BSD, and busybox,
-  long options take their value as the next word too (`sudo --user root`), and a table that misses one is this
-  bug again. Reading both ways costs at most 32 readings of one command.
-  Why check_raw() is cached: the same command comes back in each text and each way of cutting it (up to nine
-  times), and a script of 3000 lines took 3.4 to 5.5 s without the cache against 0.7 s on main; with it 1.5 s.
-  Why the patterns also read the unquoted words: `terraform 'apply'` and `terra\form apply` are the group 7 bug
-  for the rules that read text. TASK-351 moves the patterns into check_segment; until then this line keeps them
-  from being the easy way around.
+  | 12 | a redirect, a named descriptor, an assignment, or a wrapper's option before the command name | A: strip_wrappers skips only bare names | plain_words() (v2: `>-`, `{fd}>`, `>&-`), wrapped() (v2: ASSIGNED), redirect_words() |
+  | 13 | quotes inside `"$(...)"`, `"${...}"`, backticks (v2: also around a case pattern) | B: one flat quote reader | bash_reading(): the stack of open stretches, tick; v2: the fourth reading |
+  | 14 (new) | a shell keyword or a case pattern before the command (`if x; then <cmd>`, `case x in (x) <cmd>`) | A | WRAPPERS; nested(): a `)` that closes nothing; v2: case_piece() |
 
   Refused although harmless, new (for the PR body, Risks): a command with more than 32 readings behind wrapper
-  options (measured: `env` with 16 times `-u A` before `ls` is refused, with 15 it is checked); the items of a
-  bash array (`files=(rm -rf .git)`), read as a command list of their own; a PowerShell line that bash would read
-  as a refused command, because the guard does not know the shell; quoted words that together match a
-  whole-command pattern (`echo "terraform" "apply"`, as `echo terraform apply` is on main); a command whose
-  readings take more than 5 s, which the watchdog refuses as before (measured: `"$(echo "` nested about 12,000
-  deep, 110 KB; main needs 1 MB of `$(a)` words for that).
-  What this guard allows that main refuses (for the PR body, Risks): nothing. Every text and every way of
-  cutting it that main checks is still checked first, the only change to an existing table is nine more words
-  in WRAPPERS, which no rule names, and the differential (Facts) found no decision that main refuses and this
-  guard allows.
+  options (`env` with 16 times `-u A` before `ls`); the items of a bash array (`files=(rm -rf .git)`); a
+  PowerShell line that bash would read as a refused command; quoted words that together match a whole-command
+  pattern (`echo "terraform" "apply"`); a command whose readings take more than 5 s, which the watchdog refuses as
+  before (`"$(echo "` nested about 12,000 deep; with v2's fourth reading `"$(case x in x) ` about 5,000 deep, 80
+  KB; main needs 1 MB of `$(a)` words for that); in the fourth reading, a word `case` in a command position that
+  bash would not read as one (an over-reading only adds refusals; none found in this repository's commands).
+  What this guard allows that main refuses (for the PR body, Risks, and the changelog): nothing that runs a
+  refused command. The one kind of decision that changes the other way is harmless and was found by the deep
+  review: the keywords in WRAPPERS change the text main's pipe rule reads, so `! git push "--f\orce origin main" |
+  bash` (main: pushing to 'main') is allowed; bash runs `git push` with one invalid argument there. Never write
+  "allows nothing that main refuses".
 
-  Complexity budget: no new module, class, or import; every new function at most 30 lines with its docstring
-  except bash_reading (39: one branch per kind of piece) and nested (34); the code blocks of the
-  contract are copied, not rewritten. The nine tests are tables with one helper (assert_refused); add no other.
+  Complexity budget: no new module, class, or import; the code blocks of the contract are copied, not rewritten.
+  Function sizes with docstrings: bash_reading 52 (v1 39: the cases hook is 9 lines), case_piece 39 (one branch
+  per row of its table), arithmetic 21, plain_words 17, wrapped 22, nested 34; every other new function at most
+  30. Tests: tables with the helper assert_refused and the local cpu() of the last test; add no other helper.
   Tier deep and deep review: security change of the factory guard.
