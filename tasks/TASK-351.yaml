@@ -1,292 +1,408 @@
-# Second gap of the deep review of PR #59: a developer's call was refused as if it created a GitHub release although
-# its text only named `gh release create --verify-tag`. The planner found the refused call in the session transcript
-# (TASK-342, 2026-12-05): a Bash `python -c "...(`gh release create --verify-tag`)..."` chained with
-# `gh pr edit 57 --body-file ...`. Rule: check_gh (release create), reached through substitutions(), because the
-# backticks sat inside a double-quoted argument. Bash runs backticks there (measured in Git Bash), so that refusal was
-# right but did not say why. The real false positives are elsewhere and measured: the whole-text PATTERNS match
-# commit messages, PR bodies and data heredocs, and the PowerShell tool's commands are parsed with bash quoting
-# (a backtick is PowerShell's escape character). The fix is in sdlc/tools/guard_command.py, which only a person
-# changes, so this spec delivers a draft pull request plus an owner patch and a Q entry, as TASK-348 and TASK-355 do.
-# Re-planned on 2026-12-07 on the guard of TASK-355: TASK-348 v4 replaced the tokenizer by lex() and gave unquote()
-# bash's $'..' and $".." quotes, and TASK-355 added check_patterns(), check_words() and check_segments(). Re-planned
-# again the same day on v6 of TASK-355, which adds bash_quotes(), check_text(), and shell_line() and whose
-# check_words() loops over brace_readings(), and on v7 and v8 (blob 0b46485; the patches of v5, v6, and v7,
-# 73c19da, c6040d5, and f0f8727, were never applied), which change BASH_QUOTE, copy_config(), and one line of
-# check_writes(), and cache shell_line(). The edits H1-H9
-# below are written against that guard; this task starts only after TASK-355 is merged.
+# Second gap of the deep review of PR #59: a commit or pull request line was refused although its text only named a
+# guarded command (`terraform apply` in a commit message, `gh release create` in backticks inside a PowerShell
+# string). The fix is in sdlc/tools/guard_command.py, which only a person changes, so this spec delivers a draft pull
+# request (tests, REFERENCE, changelog) plus an owner patch and a Q entry, as TASK-348, TASK-355, and TASK-357 do.
+#
+# Version 2 of the contract (2026-12-08). Version 1 (patch `index 0b46485..c0b0eef`, pull request #73 at e1c0d8f,
+# written as specified) was refused by the deep review: it moved the command patterns from the whole text to each
+# parsed command and re-read PowerShell commands, so every place where the guard reads a line differently from the
+# shell became a pass (B-1 here-strings, B-2 comments and backticks, B-3 heredocs and message values that bash
+# runs), it was quadratic on long lines (M-1), took `--edi` for no editor flag (m-1), and its changelog claimed
+# more than it did (m-2). Version 2 changes no reader of the guard: one new function takes message text out of the
+# command line before the unchanged checks run, and only out of a line it can read without doubt. The v1 patch was
+# never applied; this version replaces it in place (same branch, same pull request, same patch file, same Q-010).
+# The two guard edits apply unchanged to main's guard before TASK-357 (blob 0b46485) and after it (blob a0ec0a8).
 
 id: TASK-351
 title: Guard reads commands, not text that only names them
 covers: []
 role: developer
 tier: deep
-depends_on: [TASK-355]
+depends_on: [TASK-355, TASK-357]
 branch: fix/TASK-351-guard-commands-not-text
 base: main
-goal: "The guard refuses only commands a shell runs, not text that merely names one in a message, a data heredoc, or a PowerShell string."
+goal: "A commit or pull request line whose message only names a guarded command is no longer refused, while every other line the guard refuses today stays refused."
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout (edits go to copy b only). With TASK-355 merged (blob 0b46485): BASH_QUOTE (160-161), split_heredocs (218-232), unquote (343-345), substitutions (374-403), guard_config (673-675), reads_stdin (900-904), check_config (907-924), check_segment (927-963), check_patterns (966-968), check_command (989-1004), check_text (1007-1014), check_words (1017-1032), SHELL_TOOLS (1159), evaluate (1174-1196); find each with grep -n"
-    lines: 140-156
+    why: "READ ONLY in every checkout (edits go to copy b only). evaluate() is at 1174-1196 on blob 0b46485 and at 1407-1429 with TASK-357 merged (blob a0ec0a8); find it with grep -n 'def evaluate'. Nothing else of the file is edited or needs reading"
+    lines: 1174-1196
   - path: sdlc/tools/tests/test_tools.py
-    why: "GuardTests: guard() helper (313-315); T3 and T4 go directly after test_allows_normal_work (431-451), before test_tool_owned_files_and_scoped_writers (453)"
-    lines: 431-453
+    why: "GuardTests: guard() helper (313-315); the two tests of version 1 that T1 replaces start at `def test_text_that_only_names_a_command_passes` (453 before the merge of main) and end before `def test_tool_owned_files_and_scoped_writers`"
+    lines: 440-502
   - path: sdlc/REFERENCE.md
-    why: "guard rules table (Polish); the new paragraph goes directly after the paragraph that starts `Dozwolone są m.in.` (251); line 249 is one table row of 7000 characters, do not print it"
-    lines: 250-253
+    why: "the paragraph of version 1 that starts `Guard sprawdza komendy, nie tekst` (253) is replaced; the line above the paragraph `Dozwolone` is one table row of 7000 characters, do not print it"
+    lines: 251-254
+  - path: changes/unreleased/TASK-351-guard-commands-not-text.md
+    why: "the fragment of version 1; its one bullet is replaced"
 
 change:
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "tests T3 and T4 of the contract, verbatim, after test_allows_normal_work"
+    what: "T1 of the contract, verbatim: a helper and three tests replace the two tests of version 1"
   - path: sdlc/REFERENCE.md
     action: modify
-    what: "edit R: one new paragraph (Polish) after the paragraph `Dozwolone są m.in. ...`"
+    what: "edit R: the paragraph `Guard sprawdza komendy, nie tekst ...` is replaced (Polish)"
   - path: changes/unreleased/TASK-351-guard-commands-not-text.md
     action: create
-    what: "changelog fragment, type Fixed"
+    what: "exists on the branch since version 1 (not on main, hence create): its bullet is replaced; type Fixed and ids stay"
 
 contract: |
-  Facts (verified by the planner on 2026-12-05 against origin/main 4fee042 plus the TASK-348 prototype, and again on
-  2026-12-07 on the TASK-355 prototype, guard blob 0b46485; do not derive them again)
-  - Refused call (transcript of the TASK-342 developer): Bash tool, `python -c "import sys,pathlib;...l.insert(8,'...
-    `release-tag` needs gh 2.21 or later (`gh release create --verify-tag`); ...')..." <file> && gh pr edit 57
-    --body-file <file>`. Git Bash: `bash -c 'echo "x `echo RAN` y"'` prints `x RAN y`, so bash would have run
-    `gh release create --verify-tag` first. The refusal stays; it gains the hint SUBSTITUTED.
-  - Already allowed on main: `gh pr edit 57 --body "Use gh release create --verify-tag"`, the same in single quotes, with
-    escaped backticks, in a `<<'EOF'` heredoc, and `--body-file`.
-  - False positives on main (exit 2): `git commit -m "docs(infra): terraform apply runs only from CI"`;
-    `git commit -F - <<'EOF'` whose text names npm publish; `cat > notes.md <<'EOF'` whose text names terraform apply
-    (it also refused this planner's scratch commands); `gh pr create --body '... kubectl delete ... SDLC_SPEC_GATE
-    ...'`. PowerShell tool: `gh pr edit 57 --body "Needs gh 2.21 (`gh release create --verify-tag`) on the runner."`
-    and a here-string `@'` / `Don't run `gh release create` here.` / `'@` (PowerShell runs nothing there).
-  - Bypasses on main (exit 0): `bash -c "echo \$(gh release create v1)"`; `git commit -F - <<EOF` with
-    `$(gh release create v1)` in the body (unquoted tag: bash runs it); `cat <<'EOF' | bash` with `gh release create v1`
-    in the body; PowerShell tool: `$x = @(gh release create v1)`, `gh ` + backtick + newline + `release create v1`,
-    `echo 'a<U+2019> ; gh release create v1 ; <U+2018>b'` (typographic quotes are quotes in PowerShell).
-  - The guard of TASK-355 (v6) that this contract edits: check_command() is the pattern check
-    (check_patterns(command)), the heredoc loop (a body is shell code when shell_line(opener) finds a shell among
-    the commands of the opener line), and a loop over the command as written and as bash reads its quotes
-    (bash_quotes()); for each text check_text() runs the substitution loop and `return check_words(lex(command),
-    cwd, depth)`. check_words() reads the words as written and with every bash brace list written out (as bash 5.3
-    and as bash up to 5.2 do), each time through check_segments(), which calls check_segment() per command; on the
-    written-out words it also calls check_patterns() on their text. unquote() takes bash's $'..' and $".." as
-    quotes, and listed() reads a PowerShell list, also `@(a,b)`, as its items. This contract keeps all of that and
-    moves the pattern check into check_segment(), so every reading gets it per command.
-  - Prototype of this contract on the TASK-355 prototype (planner, Windows 11, Python 3.14): patched blob
-    c0b0eefe3c32434723829430030f1aa328a3f2fa, 128 insertions and 25 deletions in guard_command.py only; whole
-    test_tools.py 149 passed (two more than with TASK-355); T3 and T4 fail on the TASK-355 guard alone; the
-    three tests of TASK-355 and the five of TASK-348 pass unchanged. Of 250 ordinary bash and PowerShell commands
-    (1000 decisions with both tool names, with and without a cwd) all are decided as by the TASK-355 guard, none
-    refused; 524160 generated write commands (the grid of TASK-355 with quoted, listed, and substituted paths, as
-    the Bash and as the PowerShell tool) get the same decision from both guards.
-  - The guard is a hint, not a boundary (module docstring). Bar for this change: no single command that the TASK-355
-    guard refuses becomes allowed, except text the shell never runs. Multi-step sequences (write a script and run it,
-    `git config gpg.program` then a signed commit) pass today and stay out of scope.
+  Facts (measured by the planner on 2026-12-08 in Git Bash 5.3, pwsh 7.6, and Windows PowerShell 5.1 with stub
+  programs that log their arguments; do not derive them again)
+  - Today check_command() matches the command patterns (PATTERNS: terraform apply, npm publish, kubectl delete,
+    SDLC_SPEC_GATE, ...) on the whole command text, and reads every tool's command with bash quoting, where a
+    backtick is a command substitution. So main refuses `git commit -m "docs(infra): terraform apply runs only
+    from CI"`, `git commit -F - <<'EOF'` with such a text, `cat > notes.md <<'EOF'` with such a text, and for the
+    PowerShell tool `gh pr edit 57 --body "Needs gh 2.21 (`gh release create --verify-tag`) on the runner."`.
+    Of 40 ordinary commit and pull request lines that name a guarded command main refuses all 40.
+  - A refusal that stays right: bash runs $(...) and backticks inside double quotes (`echo "x `echo RAN` y"`
+    prints `x RAN y`), so `gh pr edit 57 --body "uses `gh release create v1`"` as the Bash tool is refused and
+    now says why (SUBSTITUTED).
+  - What decides whether text is only text (each of these was a pass in version 1 or in a draft of version 2):
+    bash: a heredoc tag in quotes inside a word or after a `#` opens no heredoc; `$(cat <<'EOF' ...)`, backticks,
+    `eval`, `| bash`, `>(bash)`, and `<(...)` run text; a backslash before a line break joins two lines; Git Bash
+    drops every carriage return, so a body line `EO<CR>F` ends a heredoc `<<'EOF'`.
+    PowerShell: a backtick is the escape character and `u{76}` after it is a code point in pwsh 7; `"..."` runs
+    $(...); the typographic quotes U+2018 U+2019 U+201A U+201B close a '...' string and U+201C U+201D U+201E a
+    "..." string, also at the end of a here-string; a quote ends a bare word (`'a'"b"` are two arguments); a line
+    that ends in a comma goes on; a lone carriage return is a line break; `@'` at the end of a quoted string
+    opens no here-string; a `#` comment is not code; after `--%` the rest of the line goes to the program as
+    typed (quotes are no quotes, `;` ends nothing). Windows PowerShell 5.1 hands a value to a native program
+    without escaping: `-m 'a" b" --no-verify "c'` reaches git as `-m`, `a`, `b --no-verify c`, and `-m 'a b\'
+    -m 'c --no-verify'` as `-m`, `a b" -m c`, `--no-verify` (pwsh 7 hands both on as one value each). The same
+    happens to a value that the line does not spell out: `$a\` after `$a = 'a b'`, `"on $PWD"` at a drive root
+    (`on C:\`), an environment variable, and $Error, which keeps its own value after `$error = 'x'` and holds the
+    text of a failed assignment in double quotes (of 57 variables only $Error keeps a value with a double quote
+    or a backslash at its end). A here-string in double quotes whose last line ends in a backtick does not end
+    there: the backtick takes the line break, and PowerShell reads on to the next line that starts with `"@`.
+    git and gh are taken to be programs (git.exe, gh.exe); a .cmd wrapper would hand its arguments to cmd.exe.
+    git and gh: `-e`, `--edit`, `--editor`, and git's unique prefixes of them (`--edi`) start an editor; `git -c`,
+    VAR=value, an alias, `git rebase -x`, `git bisect run`, `git submodule foreach`, `--receive-pack=`, a hook
+    written on the same line, and `git log --output=<file>` or `> <file>` let git run or store the message it was
+    given on the same line (`git commit -m 'x; terraform apply' && git rebase -x 'git log -1 --format=%B | sh'
+    HEAD~1` runs terraform).
+  - Merge rule of this change: the patched guard allows nothing that main's guard refuses, except text that only
+    names a command and that bash or PowerShell does not run.
+  - Prototype of this contract (planner, Windows 11, Python 3.14), on both bases:
+    main before TASK-357, guard blob 0b46485: patched blob b2beb41a5a66f682a1d889f9b0151434346d4eef; with TASK-357, guard blob
+    a0ec0a8: patched blob 80fdb3c0e1ac910a33b44502205f2d5840df4e26; 223 insertions and 1 deletion in guard_command.py only,
+    the same two edits and the same patch file on both (git apply finds the hunks at their new lines).
+    Whole test_tools.py: 150 passed on 0b46485, 159 on a0ec0a8 (with the tests of TASK-357). The three
+    tests of T1 fail on main's guard, on TASK-357's guard, and on the guard of version 1.
+    Of the 157 assertions of T1 (35, 110, 12) all pass with this contract on both bases. On main's guard and on
+    TASK-357's guard 25 of the first 29, 1 of the 110 (only the hint, so main refuses every row that must stay
+    refused), and 4 of the 12 fail; on the guard of version 1, 58 of the 110 fail.
+    Differential against the base guard, with every newly allowed command run in the real shell with stub
+    programs. bash, 120000 generated (106389 distinct): the base refuses 62560 (62875 on a0ec0a8), version 1
+    24885, this contract 49572 (49873); it allows 12988 (13002) that the base refuses, where version 1 allowed
+    37769; each of them had text taken out, and none is refused that the base allows. 13004 runs in Git Bash from
+    a script file: no refused command ran; in 4 the line failed before git got the message (a redirect from a
+    missing file, `;;`). PowerShell, 28000 generated (26495 distinct): the base refuses 14366 (14505), version 1
+    7902, this contract 12235 (12367); 2131 (2138) newly allowed, version 1 6568; 4276 runs in pwsh 7.6 and
+    Windows PowerShell 5.1: no refused command ran, and every value taken out reached git or gh as one argument.
+    Tool Execute, 20000 generated (19206 distinct): 714 (713) newly allowed, version 1 5168; 2142 runs, none bad.
+    Values built from quotes, backslashes, blanks, variables, and flag-like words in every quoting of the shell:
+    2094 bash commands and 1190 PowerShell commands (2380 runs in both versions) with text taken out; each value
+    taken out is exactly one argument and no --no-verify arrives as an argument of its own; in 4 bash commands an
+    unquoted empty $name vanished (known, see notes).
+    False refusals: 250 ordinary agent commands as the tools Bash and PowerShell, with and without a cwd (1000
+    decisions) decide the same on main's guard, TASK-357's guard, and this contract on both: none refused. Of the
+    40 message lines above main allows 0, version 1 35, this contract 32 on both bases; the 8 still refused are a
+    pipe to tail or Select-Object, `git log && git commit`, `&& npm test`, `echo ... >>`, a message of one word,
+    Set-Content, and a heredoc under the tool Execute.
+    Time: message_free() is linear (twice the input, twice the time; under 1.3 s of CPU for a command of 190 to
+    460 KB). Through hook.sh the guard answers in 0.6 to 1.2 s on main and with this contract on both bases, also
+    for the slow inputs of the review. Version 1 needed 7 to 19 s of CPU for those, and main has the watchdog of
+    TASK-348 (BUDGET_SECONDS = 5.0), so version 1 refused them after 4.3 to 5.6 s (`the guard cannot check this
+    command in time`): a false refusal after a wait, not a pass and not a hang.
+  - The guard is a hint, not a boundary (module docstring). A script written to a file and run by a later
+    command, and a message read back from git by a later command, pass today and stay out of scope.
+
+  Design (decided, do not reopen)
+  - message_free(command, powershell) returns the command without the text that only names a command. evaluate()
+    passes that text to the unchanged check_command(), so PATTERNS, heredocs, substitutions, wrappers, braces, and
+    every rule of check_segment() read all that is left. A command line that is not certified comes back
+    unchanged and is checked exactly as today.
+  - Certified means both: (1) plain - every piece of the line matches PLAIN for the dialect (blanks, line breaks,
+    `;` `|` `&&` `||`, a comment, redirects, a heredoc with a quoted tag, words of bare characters, '...', and
+    "..." in which nothing runs, in bash also $NAME; in PowerShell no `%`, no string with a double quote in it or
+    a backslash at its end, and every value spelled out on the line: no `$` in double quotes or in a here-string
+    in double quotes, no such here-string that ends in a backtick, and a variable only as a word of its own (or
+    after `--body=`) that an assignment earlier on the line filled, never $Error), no control character, every
+    heredoc ends; (2) quiet - every command of the
+    line is a message command (git commit|tag|notes|merge, gh pr|issue, optionally `git -C <folder>`, no editor
+    flag), `cd <folder>`, `git add|status|push|switch|checkout|fetch|pull|restore|stash` in bare words, in
+    PowerShell `$name = 'string'`, or in bash a last `cat` or `tee` with a heredoc. A message command or an
+    assignment that is piped on or redirected to a file (other than /dev/null or $null) is not quiet.
+  - Taken out of a certified line: the value of -m, -am, --message, -b, --body, -t, --title (the next word, or the
+    part after `=`) of a message command when it has white space in it, replaced by `''`; the heredoc bodies of
+    message commands and of the last cat or tee (removed, the tag lines stay); in PowerShell the string of
+    `$name = 'string'` with white space in it (`''`) and a backtick that joins two lines (a blank).
+  - A value of one word stays: it may be a flag or a name that a rule reads (`git tag -F -m v1.0.0`,
+    `gh pr merge 5 -m --admin`); no rule reads a value of several words.
+  - check_tool(command, tool, cwd): the bash dialect for the tools Bash and bash, the PowerShell dialect for
+    PowerShell and powershell; for any other tool (Execute, shell) text is taken out only when both dialects give
+    the same result. It also appends the hint SUBSTITUTED to a refusal of a command that holds `$(` or a backtick.
+  - Not changed: check_command(), check_text(), check_words(), check_segments(), check_segment(), lex(),
+    unquote(), substitutions(), split_heredocs(), PATTERNS. Nothing of version 1 is kept: no powershell_text(),
+    HERE_STRING, SMART_QUOTES, data_heredoc(), pattern_words(), check_heredoc(), no change to unquote() or
+    substitutions().
 
   Rule placement
-  - Which text is only a message: message_command() (the command), pattern_words() (its flag values), data_heredoc()
-    (where a heredoc's text goes). PATTERNS are matched only through check_patterns() (it exists since TASK-355):
-    per command in check_segment(), which both readings of check_words() reach, and on code heredoc bodies in
-    check_heredoc(); never on the whole command text any more, as written or written out.
-  - What the shell runs first: substitutions() (unchanged) in check_text() and, for heredocs without quoted tag, in
-    check_heredoc; unquote() drops the backslash of \$ \` \" \\ inside double quotes so nested shells see $(...).
-  - PowerShell quoting: powershell_text() only, applied in evaluate() for the PowerShell tools and in check_segment()
-    for `pwsh/powershell -Command` code. It does not touch @(...): substitutions() runs the content of @(...) outside
-    quotes (PowerShell runs it; inside double quotes it is text there), and the word stays as written, so listed()
-    of TASK-348 keeps reading `@('a.txt','.claude\settings.json')` as a list.
-  - The hint: SUBSTITUTED, appended once by substituted() wherever a reason comes from a substitution.
+  - Which words are a message: message_values() (flags and values), message_command() (the command),
+    several_words() (the size of a value).
+  - Which line is read without doubt: plain_commands() with PLAIN, CONTROL, and sealed_end().
+  - Which commands may stand on that line, and which variables a PowerShell line may use: text_places() with
+    quiet_command(), VARIABLE, and ASSIGNED.
+  - Which shell reads the tool's command, and the hint: check_tool().
 
-  Guard edits H1-H9: apply them to copy b's guard_command.py only (part 2), with the Edit tool. Each anchor occurs
-  once in the file (blob 0b46485). Code is shown with 6 extra spaces; a line that starts a block at 6 spaces starts
-  at column 0 in the file.
+  Guard edits H1 and H2: apply them to copy b's guard_command.py only (part 2), with the Edit tool. Each anchor
+  occurs once in the file, on blob a0ec0a8 and on blob 0b46485. Code is shown with 6 extra spaces; a line that
+  starts a block at 6 spaces starts at column 0 in the file. The \u and \x escapes stay escapes (the file stays
+  ASCII).
 
-  Edit H1 - directly after the second line of BASH_QUOTE, which starts `r"""|'[^']*'?` and ends with `re.S)`
-  (161, the last line of the constants block, before the blank line and `# Whole-command patterns ...`), insert
-  these ten lines (SMART_QUOTES is written with the \u escapes as shown, so the file stays ASCII):
-        # Text that only names a command: the messages of git and gh, and heredoc text they or cat/tee take, never run.
+  Edit H1 - directly before the line `def evaluate(payload: dict, only_write: list[str] | None) -> str | None:`
+  (after the two blank lines that follow file_paths()), insert the block below, with two blank lines between the
+  functions as shown and two blank lines after check_tool():
+        # Text that only names a command (message_free): messages of git and gh, and heredoc text they or cat/tee take.
         GIT_MESSAGE_COMMANDS = {"commit", "tag", "notes", "merge"}
-        MESSAGE_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title"}
-        EDITOR_FLAGS = {"-e", "--edit", "--editor"}
-        SUBSTITUTED = ("(in $(...) or backticks, which the shell runs first, also inside double quotes; text that only names "
-                       "a command goes in single quotes, a quoted heredoc <<'EOF', a here-string @'...'@, or a file)")
-        # The PowerShell tool's commands are read in the shell syntax of the parser here (powershell_text).
+        QUIET_GIT_COMMANDS = {"add", "status", "push", "switch", "checkout", "fetch", "pull", "restore", "stash"}
+        MESSAGE_FLAGS = {"-m", "-am", "--message", "-b", "--body", "-t", "--title"}
+        EDITOR_FLAG = re.compile(r"--ed.*|-[A-Za-z]*e[A-Za-z]*", re.S)  # -e, -ae, --edit, --editor, git's short --edi
         POWERSHELL_TOOLS = {"PowerShell", "powershell"}
-        SMART_QUOTES = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", "''''\"\"\"")
-        HERE_STRING = re.compile(r"@(['\"])[ \t]*\r?\n(?P<body>.*?)\r?\n\1@", re.S)
+        # The pieces a command line may hold to be read without doubt, for bash (False) and for PowerShell (True): blanks,
+        # line breaks, ; | && ||, a comment, a redirect (stream: one that writes no file, 2>&1, > /dev/null, > $null), a
+        # heredoc with a quoted tag (bash), and words of bare characters, '...', and "..." in which nothing runs: in bash
+        # no $( and no backtick, with $NAME as it is; in PowerShell, where a backtick is the escape character and
+        # typographic quotes close a quoted stretch, no $ in double quotes, and $name only as a word of its own or after
+        # name= (text_places asks that the line filled it). In bash the parts of a word may follow each other in any
+        # order; in PowerShell a word is bare, one quoted stretch, or name='quoted' (a quote ends a word there: 'a'"b" are
+        # two). "sealed" opens a word that sealed_end() reads: "$(cat <<'EOF' in bash, a here-string in PowerShell. No
+        # backslash outside quotes or before a line break in bash; in PowerShell no comma outside quotes (a line that ends
+        # in one goes on), no % (after --% the line is not parsed), and no string with a double quote in it or a backslash
+        # at its end (Windows PowerShell 5.1 hands 'a" b" -x "c' to git as several arguments, and 'a b\' takes the next
+        # value apart; a value that the line does not spell out could hold either). No ( ) { } [ ] * ? ! & < > beyond the
+        # pieces named here.
+        PLAIN = {
+            False: re.compile(r"""(?P<blank>[ \t]+)|(?P<line>\n)|(?P<op>&&|\|\||[;|])|(?P<note>\#[^\n]*)"""
+                              r"""|(?P<doc><<[ \t]*'(?P<tag>[A-Za-z_][A-Za-z0-9_]*)'(?![^\s;|]))"""
+                              r"""|(?P<stream>(?:[0-9]*[<>]&[0-9]|[0-9]*>>?[ \t]*/dev/null)(?![^\s;|]))"""
+                              r"""|(?P<redirect>[0-9]*(?:>>?|<)(?![<>&|(]))"""
+                              r"""|(?P<sealed>"\$\(cat <<'(?P<end>[A-Za-z_][A-Za-z0-9_]*)'\n)"""
+                              r"""|(?P<word>(?:'[^']*'|"(?:[^"\\$`]|\\[^\n]|\$(?![({]))*"|\$(?=[A-Za-z_])|[\w@%+=:,./~^-])+)""",
+                              re.S),
+            True: re.compile(r"""(?P<blank>[ \t]+|(?<=[ \t])`\r?\n)|(?P<line>\r?\n)|(?P<op>&&|\|\||[;|])|(?P<note>\#[^\n]*)"""
+                             r"""|(?P<stream>(?:[0-9*]?>&[12]|[0-9*]?>>?[ \t]*(?i:\$null))(?![^\s;|]))"""
+                             r"""|(?P<redirect>[0-9*]?>>?(?![>&|(]))"""
+                             r"""|(?P<sealed>@(?P<end>['"])\r?\n)"""
+                             r"""|(?P<word>(?:[\w+=:./\\~^-]+(?<==)|(?<![^\s;|]))"""
+                             r"""(?:'(?:[^'"\u2018\u2019\u201a\u201b]|'')*(?<!\\)'"""
+                             r"""|"(?:[^"`$\u201c\u201d\u201e]|`[^u"])*(?<!\\)"|\$[A-Za-z_][A-Za-z0-9_]*)"""
+                             r"""|[\w+=:./\\~^-]+)""", re.S),
+        }
+        SEALED_END = {"'": re.compile("\n['\u2018\u2019\u201a\u201b]@"), '"': re.compile("\n[\"\u201c\u201d\u201e]@"),
+                      "": re.compile(r"[ \t]*\)\"")}
+        CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]")  # all but a tab and a line break
+        BARE_WORD = re.compile(r"[\w@%+=:,./\\~^-]+")
+        SIMPLE_WORD = re.compile(r"""[\w@%+=:,./\\~^-]+|'[^']*'|"[^"\\`$]*\"""")  # bare, or one quoted stretch as it is
+        VARIABLE = re.compile(r"(?:[\w+=:./\\~^-]+=)?(\$[A-Za-z_][A-Za-z0-9_]*)")  # PowerShell: $name, --body=$name
+        ASSIGNED = re.compile(r"\$(?!(?i:error)\Z)[A-Za-z_][A-Za-z0-9_]*")  # not $Error: PowerShell fills that one itself
+        SUBSTITUTED = ("(the shell runs $(...) and backticks first, also inside double quotes: text that only names a "
+                       "command goes in single quotes, a quoted heredoc <<'EOF', a here-string @'...'@, or a file)")
 
-  Edit H2 - split_heredocs (218-232), two changes:
-    a) the def line and the docstring line become:
-        def split_heredocs(command: str) -> tuple[str, list[tuple[str, str, bool]]]:
-            """The command without heredoc bodies, plus (line that opened it, body, tag quoted) for each heredoc."""
-    b) the line `bodies.append((line, "\n".join(body)))` (231) becomes:
-                    bodies.append((line, "\n".join(body), bool(m[1])))
 
-  Edit H3 - unquote (343-345): its docstring line and its return line become these four lines (the $? before each
-  quote, bash's $'..' and $"..", stays):
-            """Shell word without its quotes: 'a'"b"c -> abc; bash's $'a' and $"a" are quotes too. Inside double quotes
-            \\$ \\` \\" \\\\ lose the backslash, so bash -c "echo \\$(x)" hands the inner shell $(x)."""
-            return re.sub(r"\$?\"((?:\\.|[^\"\\])*)\"|\$?'([^']*)'",
-                          lambda m: re.sub(r"\\([$`\"\\])", r"\1", m[1]) if m[1] is not None else m[2], raw)
+        def git_words(words: list[str]) -> list[str]:
+            """The words after git and its -C <folder> options; none for another command (also git -c, VAR=value git)."""
+            first = 1
+            while words[first:first + 1] == ["-C"]:
+                first += 2
+            return words[first:] if words[:1] and words[0].lower() in ("git", "git.exe") else []
 
-  Edit H3b - substitutions (374-403), two changes, so that PowerShell's @(...) is run here and stays in the text:
-    a) its docstring line becomes these two:
-            """Bodies of $(...) and `...` outside single quotes (the shell runs them, also inside double quotes), and of
-            PowerShell's @(...) outside quotes; in bash @(a|b) is a pattern, and reading it as commands only adds checks."""
-    b) the line `elif command.startswith("$(", i):` (388) becomes:
-                elif command.startswith("$(", i) or (not quote and command.startswith("@(", i)):
 
-  Edit H4 - new function directly after guard_config() (673-675), before the line `@functools.lru_cache(
-  maxsize=None)` above `def missing_folder(` (two blank lines before and after it):
-        def powershell_text(command: str) -> str:
-            """A PowerShell command in the POSIX shell syntax the parser here reads. Outside single quotes a backtick is
-            PowerShell's escape character, never a command substitution: `x becomes \\x (an escaped quote outside quotes
-            becomes _), a backtick at a line end joins the lines, and a backslash, a path separator there, becomes /.
-            Typographic quotes are quotes, and a here-string is one quoted word: @'...'@ in single quotes, @"..."@ in double
-            quotes, where $(...) still runs. @(...) stays as written: substitutions() runs it, listed() reads its items."""
-            text = HERE_STRING.sub(lambda m: "'" + m["body"].replace("'", "''") + "'" if m[1] == "'"
-                                   else '"' + m["body"].replace('"', " ") + ' "', command.translate(SMART_QUOTES))
-            out, quote, i = [], "", 0
-            while i < len(text):
-                ch, nxt = text[i], text[i + 1:i + 2]
-                if quote != "'" and ch == "`":
-                    out.append(" " if nxt in ("\n", "\r") else "_" if not quote and nxt in ("'", '"') else "\\" + nxt)
-                    i += 3 if text[i + 1:i + 3] == "\r\n" else 2
-                    continue
-                if ch in "'\"" and quote in ("", ch):
-                    quote = "" if quote else ch
-                out.append("/" if ch == "\\" and quote != "'" else ch)
-                i += 1
-            return "".join(out)
-
-  Edit H5 - four new functions directly after reads_stdin() (900-904), before `def check_config(`, in this order
-  (two blank lines between them and after the last; check_heredoc() asks shell_line() of TASK-355, which stands
-  further down in the file, whether a shell reads the heredoc):
         def message_command(words: list[str]) -> bool:
-            """git commit/tag/notes/merge or gh pr/issue as it is (no VAR=value or wrapper before it, no git -c, no -e,
-            --edit, --editor): it sends its message to git or GitHub and never runs it."""
-            exe, rest = (name_of(words[0]), words[1:]) if words else ("", [])
-            while exe in ("git", "git.exe") and rest[:1] == ["-C"]:
-                rest = rest[2:]
-            if not rest or EDITOR_FLAGS & set(rest):
+            """git commit/tag/notes/merge or gh pr/issue as it is (no VAR=value, wrapper, or path before it, no git -c, no
+            -e, --edit, --editor, or a short form of them): it sends its message to git or GitHub and never runs it."""
+            rest = git_words(words)
+            if any(EDITOR_FLAG.fullmatch(w) for w in words):
                 return False
-            if exe in ("git", "git.exe"):
+            if rest:
                 return rest[0] in GIT_MESSAGE_COMMANDS
-            return exe in ("gh", "gh.exe") and rest[0] in ("pr", "issue")
+            return bool(words) and words[0].lower() in ("gh", "gh.exe") and words[1:2] in (["pr"], ["issue"])
 
 
-        def pattern_words(words: list[str]) -> list[str]:
-            """The words of one command that PATTERNS read: all, but a message command's -m/--message/-b/--body/-t/--title
-            values (also --body=text); $(...) and backticks in them are checked on their own."""
-            if not message_command(words):
-                return words
-            out, value = [], False
-            for w in words:
-                if value:
+        def quiet_command(words: list[str]) -> bool:
+            """cd <folder>, or git add, status, push, switch, checkout, fetch, pull, restore, or stash in bare words. None
+            of them runs an argument or hands a message on; git log, show, rebase -x, bisect run, config, an alias, or
+            another program on the same line could (git commit -m '...' && git rebase -x 'git log -1 --format=%B | sh')."""
+            if words[0] == "cd":
+                return len(words) <= 2 and all(map(SIMPLE_WORD.fullmatch, words))
+            rest = git_words(words)
+            return bool(rest) and rest[0] in QUIET_GIT_COMMANDS and all(map(BARE_WORD.fullmatch, words))
+
+
+        def sealed_end(text: str, m: re.Match, powershell: bool) -> int:
+            """Where the word that m opens (PLAIN's sealed) ends, 0 when it does not end as that word. PowerShell: a
+            here-string, up to the first line that starts with its quote and @; not one with a double quote in it or a
+            backslash at its end, and not one in double quotes with $ in it or a backtick at its end (PowerShell fills a
+            value in there, or reads on past that line). bash: "$(cat <<'EOF' ... EOF)", up to the first line that is the
+            tag, with )" next."""
+            if powershell:
+                close = SEALED_END[m["end"]].search(text, m.end() - 1)
+                body = text[m.end():close.start()].rstrip("\r") if close else '"'
+                loose = m["end"] == '"' and ("$" in body or body[-1:] == "`")
+                return 0 if '"' in body or body[-1:] == "\\" or loose else close.end()
+            stop = text.find("\n" + m["end"] + "\n", m.end() - 1)
+            close = SEALED_END[""].match(text, stop + len(m["end"]) + 2) if stop >= 0 else None
+            return close.end() if close else 0
+
+
+        def plain_commands(text: str, powershell: bool) -> tuple[list, list] | None:
+            """The commands of text, a command line with a line break added, when every piece of it is plain (PLAIN): for
+            each one (places of its words, the operator after it, whether a redirect of it writes a file), without redirect
+            targets, plus (number of the command, start, end) for each heredoc body and (-1, start, end) for each backtick
+            that joins two lines in PowerShell.
+            None when a piece is not plain, a word is glued to a comment or to another word, a redirect has no target, or
+            a heredoc does not end."""
+            found, bodies, words, docs, prev, target, writes, pos = [], [], [], [], "", False, False, 0
+            if CONTROL.search(text.replace("\r\n", "\n") if powershell else text):
+                return None  # Git Bash drops a carriage return, which can end a heredoc early; no message needs the others
+            while pos < len(text):
+                m = PLAIN[powershell].match(text, pos)
+                kind, end = (m.lastgroup, m.end()) if m else ("", pos)
+                if kind == "sealed":  # one whole word: a blank or an operator after it
+                    end = sealed_end(text, m, powershell)
+                    kind = "word" if end and text[end] in " \t\r\n;|" else ""
+                if not kind or (kind in ("note", "word") and prev == "word") or (target and kind not in ("blank", "word")):
+                    return None
+                if kind == "word" and docs and "\n" in text[pos:end]:
+                    return None  # bash reads a heredoc after the line break that ends the line; this one is inside a word
+                if kind == "word" and not target:
+                    words.append((pos, end))
+                elif kind == "doc":
+                    docs.append((m["tag"], len(found)))
+                elif kind == "blank" and text[pos] == "`":
+                    bodies.append((-1, pos, end))
+                elif kind in ("op", "line") and words:
+                    found.append((words, m[0], writes))
+                    words, writes = [], False
+                writes = writes or (kind == "redirect" and ">" in m[0])
+                target = kind == "redirect" or (target and kind == "blank")
+                for tag, number in docs if kind == "line" else []:
+                    stop = text.find("\n" + tag + "\n", end - 1)
+                    if stop < 0:
+                        return None
+                    bodies.append((number, end, stop + 1))
+                    end = stop + len(tag) + 2
+                docs = [] if kind == "line" else docs
+                prev, pos = kind, end
+            return found, bodies
+
+
+        def several_words(word: str) -> bool:
+            """White space in a value; for "$(cat <<'EOF' ...)" and a here-string: in their text. A value of one word may
+            be a flag or a name that a rule reads (git tag -F -m v1.0.0, gh pr merge -m --admin), so only a value of
+            several words is taken out: no rule reads one, and no flag, tag, or branch is spelled with white space."""
+            lines = word.split("\n")
+            sealed = word[:3] == '"$(' or word[:1] == "@"
+            return bool(re.search(r"\s", "\n".join(lines[1:-2 if word[:1] == '"' else -1]).strip() if sealed else word))
+
+
+        def message_values(text: str, words: list[tuple[int, int]]) -> list[tuple[int, int]] | None:
+            """The places of the message values of a git or gh message command (message_command): the word after -m, -am,
+            --message, -b, --body, -t, --title, and the part after = in --body=text, when it is several words
+            (several_words). None for any other command, and when a word that is no value is neither bare nor one quoted
+            stretch without \\ ` $: its flags would be in doubt."""
+            places, plain, value = [], [], False
+            for start, end in words:
+                word = text[start:end]
+                flag = word.split("=", 1)[0]
+                if value or ("=" in word and flag in MESSAGE_FLAGS):
+                    if several_words(word):
+                        places.append((start if value else start + len(flag) + 1, end))
+                    plain += [] if value else [flag]
                     value = False
-                elif w in MESSAGE_FLAGS:
-                    value = True
-                elif w.split("=", 1)[0] not in MESSAGE_FLAGS:
-                    out.append(w)
-            return out
+                elif not SIMPLE_WORD.fullmatch(word):
+                    return None
+                else:
+                    plain.append(word[1:-1] if word[0] in "'\"" else word)
+                    value = plain[-1] in MESSAGE_FLAGS
+            return places if message_command(plain) else None
 
 
-        def data_heredoc(opener: str) -> bool:
-            """The heredoc's text goes to a message command, cat, or tee and from there to nothing that runs it: not piped
-            on, and cat inside $(...) only as the value of a message flag (gh pr create --body "$(cat <<'EOF' ...)")."""
-            segs = raw_segments(opener)
-            k = next((n for n, (_, raw) in enumerate(segs) if HEREDOC.search(" ".join(raw))), None)
-            if k is None or opener.rstrip().endswith(("|", "\\")) or (k + 1 < len(segs) and segs[k + 1][0] == "|"):
-                return False
-            words = [w for w in (unquote(t) for t in segs[k][1]) if w]
-            if message_command(words):
-                return True
-            if name_of(words[0]) not in ("cat", "tee"):
-                return False
-            if segs[k][0] or not k:  # cat at the start of the line or after ; && ||: its output is printed
-                return True
-            before = [w for w in (unquote(t) for t in segs[k - 1][1]) if w]
-            return message_command(before) and before[-1] in MESSAGE_FLAGS
+        def text_places(text: str, found: list, bodies: list, powershell: bool) -> list[tuple[int, int, str]] | None:
+            """What message_free takes out of a plain command line, as (start, end, what stands there instead): '' for
+            the message values of its message commands and, in PowerShell, for the string of $name = 'string'; nothing for
+            the heredoc bodies of those message commands and, in bash, of a last cat or tee; a blank for a backtick that
+            joins two lines. None, so nothing is taken out, when a message command or an assignment is piped on or writes a
+            file, another command is not quiet (quiet_command): it could run the text, store it, or rename git; or, in
+            PowerShell, a command uses a variable that no assignment before it on the line filled."""
+            of: dict[int, list] = {}
+            for number, start, end in bodies:
+                of.setdefault(number, []).append((start, end, " " if number < 0 else ""))
+            cuts, filled = of.get(-1, []), set()
+            for n, (words, after, writes) in enumerate(found):
+                raw = [text[s:e] for s, e in words]
+                mine = of.get(n, [])
+                kept = after != "|" and not writes  # the command's text stays with it
+                values = message_values(text, words) if kept else None
+                if powershell and any(v and v[1].lower() not in filled for v in map(VARIABLE.fullmatch, raw[1:])):
+                    return None  # a value that the line does not spell out
+                if values is not None:
+                    cuts += [(s, e, "''") for s, e in values] + mine
+                elif (powershell and kept and len(raw) == 3 and ASSIGNED.fullmatch(raw[0])
+                      and raw[1] == "=" and raw[2][0] + raw[2][-1] in ("@@", "''", '""')):
+                    filled.add(raw[0].lower())
+                    cuts += [(*words[2], "''")] if several_words(raw[2]) else []
+                elif mine and raw[0] in ("cat", "tee") and n == len(found) - 1 and all(map(SIMPLE_WORD.fullmatch, raw)):
+                    cuts += mine
+                elif writes or not quiet_command(raw):
+                    return None
+            return cuts
 
 
-        def check_heredoc(opener: str, body: str, quoted: bool, cwd: str | None, depth: int) -> str | None:
-            """Text fed to an interpreter is code; text a message command, cat, or tee takes is data. Without quotes around
-            the tag the shell runs $(...) and backticks in the body first, data or not (quotes do not quote there)."""
-            if not quoted and depth < 3:
-                for inner in substitutions(re.sub(r"[\"']", " ", body)):
-                    reason = check_command(inner, cwd, depth + 1)
-                    if reason:
-                        return substituted(reason)
-            reason = check_code(body)
-            if reason or data_heredoc(opener):
-                return reason
-            reason = check_patterns(body)
-            if not reason and depth < 3 and shell_line(opener):
-                reason = check_command(body, cwd, depth + 1)
-            return reason
+        def message_free(command: str, powershell: bool = False) -> str:
+            """command without the text that only names a command: what bash, or PowerShell, hands to git or GitHub as a
+            message of several words, to cat or tee as a heredoc, or keeps in a variable for such a message. It is taken
+            out only of a command line that is read without doubt: all of it plain (plain_commands) and made of message
+            commands and quiet ones (text_places). Any other command line comes back as it is, so every check reads all of
+            it."""
+            text = command + "\n"
+            plain = plain_commands(text, powershell)
+            cuts = text_places(text, *plain, powershell) if plain else None
+            out, last = [], 0
+            for start, end, instead in sorted(cuts or []):
+                out += [text[last:start], instead]
+                last = end
+            return "".join(out) + command[last:]
 
-  Edit H6 - new function directly after check_config() (907-924), before `def check_segment(` (two blank lines
-  before and after it):
-        def substituted(reason: str) -> str:
-            return reason if SUBSTITUTED in reason else f"{reason} {SUBSTITUTED}"
 
-  Edit H7 - check_segment (927-963), three changes:
-    a) insert at the start of the body, before its first line `targets = redirect_targets(raw)` (928):
-            words = [w for w in (unquote(t) for t in raw) if w]
-            reason = check_patterns(" ".join(pattern_words(words)))
-            if reason:
-                return reason
-    b) the line `seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])` at 4 spaces (935; the same text
-       with 12 spaces in check_segments stays) becomes `seg = strip_wrappers(words)`; shown with the line before
-       it, which stays:
-                return HUMAN_CONFIG
-            seg = strip_wrappers(words)
-    c) in the `if exe in SHELLS:` block, the line `return check_code(code or "") or check_command(code or "", cwd,
-       depth + 1)` (951) becomes these two lines:
-                    code = powershell_text(code or "") if exe in POWERSHELLS else code or ""
-                    return check_code(code) or check_command(code, cwd, depth + 1)
+        def check_tool(command: str, tool: str, cwd: str | None) -> str | None:
+            """The command of a harness tool, checked without the text that only names a command (message_free) as the
+            shell of the tool reads it: bash for Bash, PowerShell for PowerShell, and for any other tool only what both
+            shells read alike. A refusal of a command with $( or a backtick in it says how to pass text instead."""
+            shells = [True] if tool in POWERSHELL_TOOLS else [False] if tool in ("Bash", "bash") else [False, True]
+            texts = {message_free(command, shell) for shell in shells}
+            reason = check_command(texts.pop() if len(texts) == 1 else command, cwd)
+            return f"{reason} {SUBSTITUTED}" if reason and ("$(" in command or "`" in command) else reason
 
-  Edit H8 - check_command (989-1004), check_text (1007-1014), and check_words (1017-1032), four changes:
-    a) in check_command everything from the first line of the body up to and including the heredoc loop (the
-       three lines of `reason = check_patterns(command)`, split_heredocs, and the loop `for opener, body in
-       bodies:` with its five lines; 990-999) becomes the five lines below. The loop over the two texts and the
-       final `return None` stay:
-            command, bodies = split_heredocs(command)
-            for opener, body, quoted in bodies:
-                reason = check_heredoc(opener, body, quoted, cwd, depth)
-                if reason:
-                    return reason
-    b) in check_text the last three lines, `if reason:` / `return reason` of the substitution loop and `return
-       check_words(lex(command), cwd, depth)` (1012-1014), become (the return in the loop gains the hint):
-                    if reason:
-                        return substituted(reason)
-            return check_words(lex(command), cwd, depth)
-    c) in the docstring of check_words the line that ends with `The patterns read the written-out text too."""`
-       (1020) becomes:
-            {rm,-rf,.claude} is a command. check_segment reads the patterns of every reading."""
-    d) in the loop of check_words the line `reason = check_patterns(" ".join(wide)) or
-       check_segments(word_segments(wide), cwd, depth)` (1029) becomes:
-                reason = check_segments(word_segments(wide), cwd, depth)
-    check_patterns() itself (966-968), shell_line(), bash_quotes(), and check_segments() do not change.
+  Edit H2 - in evaluate(), the line `return check_command(str(command), payload.get("cwd") or os.getcwd()) if
+  command else None` (8 spaces) becomes the line below. The comment above it and everything else stay:
+                return check_tool(str(command), tool, payload.get("cwd") or os.getcwd()) if command else None
 
-  Edit H9 - evaluate (1174-1196): its last five lines (from `command = tool_input.get("command", "")` to the final
-  `return None`; 1192-1196) become the six lines below, and the line `SHELL_TOOLS = {"Bash", "PowerShell",
-  "Execute", "bash", "powershell", "shell"}` (1159) above evaluate is deleted (its only use was the removed `if`;
-  `git grep -n SHELL_TOOLS` then finds nothing in the copy; the comment above it stays for FILE_TOOLS). Behavior is
-  the same as before for every tool: a command is checked, no command passes.
-            command = str(tool_input.get("command") or "")
-            if not command:
-                return None
-            # without a payload cwd, paths are read from the hook's own working folder (as root above)
-            text = powershell_text(command) if tool in POWERSHELL_TOOLS else command
-            return check_command(text, payload.get("cwd") or os.getcwd())
+  T1 - sdlc/tools/tests/test_tools.py, with the Edit tool: the two methods of version 1,
+  test_text_that_only_names_a_command_passes and test_commands_in_messages_wrappers_and_powershell_stay_refused
+  (from the first def line to the line `self.assertIsNotNone(guard_command.evaluate(payload, None), cmd)` above
+  the blank line before `def test_tool_owned_files_and_scoped_writers`), are replaced by the helper and the three
+  tests below. Code is shown with 6 extra spaces (in the file: a def line 4 spaces, statements 8, list lines 20);
+  one blank line between the methods. The \u, \r, and \\ escapes stay as written (the file stays ASCII). No new
+  import at the top of the file.
+            def tool_reason(self, command: str, tool: str = "Bash") -> str | None:
+                """The guard's answer to a harness tool, in process: evaluate() reads the tool's name (TASK-351)."""
+                import guard_command
+                payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.root)}
+                return guard_command.evaluate(payload, None)
 
-  T3 and T4 - sdlc/tools/tests/test_tools.py: insert these two tests directly after test_allows_normal_work
-  (431-451), that is directly before the line `def test_tool_owned_files_and_scoped_writers(self) -> None:` (453),
-  with the Edit tool. Code is shown with 6 extra spaces (in the file: a def line 4 spaces, statements 8, list lines
-  20); one blank line between the methods and after the second. The ‘ and ’ in T4 stay \u escapes in the
-  source (the file stays ASCII). No new import.
             def test_text_that_only_names_a_command_passes(self) -> None:
                 import guard_command
                 pr_body = ("gh pr create --title t --body \"$(cat <<'EOF'\n- `gh release create --verify-tag` needs gh 2.21\n"
@@ -297,166 +413,265 @@ contract: |
                             "gh pr edit 57 --body 'uses gh release create --verify-tag'",
                             'gh pr edit 57 --body "uses \\`gh release create --verify-tag\\`"',
                             "gh issue comment 5 --body='kubectl drain was a mistake'",
-                            "git -C ../wt commit -m 'terraform apply'",
+                            "git -C ../wt commit -m 'terraform apply'", "git commit -am 'docs: npm publish is for people'",
+                            "git add -A && git commit -m 'fix: terraform apply text' && git push -u origin fix/TASK-1-x",
+                            "cd ../wt && gh pr create --draft --title 'kubectl delete' --body 'terraform destroy: people'",
                             "git commit -F - <<'EOF'\ndocs: npm publish is an external commitment\nEOF",
                             "git commit -F - <<'EOF' && git push -u origin fix/TASK-1-x\nfix: terraform apply text\nEOF",
-                            "cat > notes.md <<'EOF'\nterraform apply runs from CI\nEOF", pr_body]:
-                    self.assertIsNone(guard_command.check_command(cmd), cmd)
+                            "cat > notes.md <<'EOF'\nterraform apply runs from CI\nEOF",
+                            "git commit -m \"$(cat <<'EOF'\nfix: terraform apply text\n\nCo-Authored-By: x <x@y.z>\nEOF\n)\"",
+                            "# commit the note\ngit commit -m 'terraform apply is for CI'",
+                            'git commit -m "docs: npm publish is for people" > /dev/null 2>&1 && git push',
+                            'git commit -m "a\\" ; terraform apply ; echo \\"b"', pr_body]:
+                    self.assertIsNone(self.tool_reason(cmd), cmd)
                 for cmd in ['gh pr edit 57 --body "Needs gh 2.21 (`gh release create --verify-tag`) on the runner."',
                             "$body = @'\nDon't run `gh release create` here.\n'@\ngh pr edit 57 --body $body",
-                            "$m = @\"\nuses `gh release create` on $(Get-Date)\n\"@; git commit -m $m",
+                            "$m = @\"\nuses `gh release create` here\n\"@; git commit -m $m",
                             "git commit -m \"fix: line one`nline two about gh release create\"",
-                            'git commit -m "docs: a list @(gh release create v1) inside a string is text"']:
-                    payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
-                    self.assertIsNone(guard_command.evaluate(payload, None), cmd)
+                            'git commit -m "docs: a list @(gh release create v1) inside a string is text"',
+                            "git commit -m 'docs: terraform apply runs only from CI'",
+                            "gh pr create --draft `\n  --title 'kubectl delete' `\n  --body \"terraform destroy: people\"",
+                            "git commit -m 'it''s about terraform apply'\r\ngit push -u origin fix/TASK-1-x\r\n",
+                            "git commit -m 'docs: npm publish is for people' > $null; git push"]:
+                    self.assertIsNone(self.tool_reason(cmd, "PowerShell"), cmd)
+                # a tool that is neither Bash nor PowerShell: only what both shells read alike is text
+                self.assertIsNone(self.tool_reason("git commit -m 'docs: terraform apply runs only from CI'", "Execute"))
                 self.assertEqual(self.guard('gh pr edit 57 --body "Needs (`gh release create`)."', tool="PowerShell"), 0)
+                # what is taken out: a value of several words, a heredoc body; a value of one word stays for the rules
+                free = guard_command.message_free
+                self.assertEqual(free("git tag -a t1 -m 'terraform apply' -m v1.0.0"), "git tag -a t1 -m '' -m v1.0.0")
+                self.assertEqual(free("git commit -F - <<'EOF' --body='a b'\nx\nEOF\ngit push"),
+                                 "git commit -F - <<'EOF' --body=''\nEOF\ngit push")
+                self.assertEqual(free("$m = @'\na b\n'@; git commit `\n -m $m", True), "$m = ''; git commit   -m $m")
+                for cmd in ["git commit -m 'a b' && npm test", "git commit -m 'a b' | cat", "git commit -m 'a b' -e"]:
+                    self.assertEqual(free(cmd), cmd)
 
             def test_commands_in_messages_wrappers_and_powershell_stay_refused(self) -> None:
-                import guard_command
-                release = "gh release create v1.0.0"
+                release, told = "gh release create v1.0.0", "git commit -m 'x; terraform apply'"
                 for cmd in [f"git status && {release}", f"git status; {release}", f"echo x | {release}", f"({release})",
                             f"{{ {release}; }}", f'bash -c "{release}"', f"sh -c '{release}'", f'pwsh -Command "{release}"',
                             f"timeout 60 {release}", f"env A=1 {release}", f'git commit -m "$({release})"',
-                            f'bash -c "echo \\$({release})"', f"git commit -F - <<EOF\nfix: $({release})\nEOF",
-                            f"gh pr create --body \"$(cat <<EOF\n`{release}`\nEOF\n)\"",
-                            "git commit -e -m 'terraform apply'", "GIT_EDITOR=sh git commit -m 'terraform apply'",
+                            "git commit -e -m 'terraform apply'", "git commit --edi -m 'terraform apply'",
+                            "git commit -ae -m 'terraform apply'", "GIT_EDITOR=sh git commit -m 'terraform apply'",
                             "git -c core.editor=sh commit -m 'terraform apply'", 'gh pr create --body "$(terraform apply)"',
                             "bash -c \"$(cat <<'EOF'\nterraform apply\nEOF\n)\"", "cat <<'EOF' | bash\nterraform apply\nEOF",
                             "git commit -F - <<'EOF' | sh\nterraform apply\nEOF", "ssh host <<'EOF'\nterraform apply\nEOF",
                             "python - <<'EOF'\nimport os; os.system('terraform apply')\nEOF",
-                            "git commit -m x && terraform apply", f"cat <<'EOF' | bash\n{release}\nEOF"]:
-                    self.assertIsNotNone(guard_command.check_command(cmd), cmd)
-                reason = guard_command.check_command(f'gh pr edit 57 --body "uses `{release}`"')
-                self.assertIn("GitHub Releases are created by the 'release-tag' workflow (in $(...) or backticks", reason)
+                            "git commit -m x && terraform apply", f"cat <<'EOF' | bash\n{release}\nEOF",
+                            # the review of v1, B-3 (a): bash reads no heredoc here
+                            "cat '<<EOF'\nterraform apply\nEOF", 'git commit -m "<<EOF"\nterraform apply\nEOF',
+                            "cat <<< x\nterraform apply", "cat x # <<EOF\nterraform apply\nEOF",
+                            # B-3 (b): bash runs what cat prints
+                            "$(cat <<'EOF'\nterraform apply\nEOF\n)", "eval `cat <<'EOF'\nterraform apply\nEOF\n`",
+                            "{ cat <<'EOF'\nterraform apply\nEOF\n} | bash", "(cat <<'EOF'\nterraform apply\nEOF\n) | bash",
+                            "cat <<'EOF' > >(bash)\nterraform apply\nEOF", "tee <<'EOF' >(bash)\nterraform apply\nEOF",
+                            # B-3 (c): a message value that bash runs, or that is no value
+                            "git commit -m <(terraform apply)", "gh pr create --body <(terraform apply)",
+                            'git commit -m "$(echo "\'")" ; terraform apply ; echo "\'"',
+                            "git commit -m #'\nterraform apply\n#'",
+                            'echo $(echo $(echo $(git commit -m "$(terraform apply)")))',
+                            # text is taken out of a line of message commands, cd, and git add, status, push ... only,
+                            # never before a pipe, and never when it is one word or the line holds a carriage return
+                            "cat > s.sh <<'EOF' && bash s.sh\nterraform apply\nEOF",
+                            "cat > s.sh <<'EOF'\nterraform apply\nEOF\n./s.sh", "git commit -m 'terraform apply' | sh",
+                            "git commit -m 'x; terraform apply' && git log -1 --format=%B | sh",
+                            "alias git=eval\ngit commit -m 'x; terraform apply'", "git commit -m 'a' 'terraform apply'",
+                            "if git commit -m 'terraform apply'; then echo x; fi", "git commit -m \"a\" terraform apply",
+                            "git commit -m 'terraform apply' \\\n&& echo x", "git tag -F -m v1.0.0",
+                            "gh pr merge 5 -m --admin", "git commit -m SDLC_SPEC_GATE",
+                            "git commit -F - <<'EOF'\nEO\rF\nterraform apply\nEOF",
+                            "git commit -F - <<'EOF'\nbody\nEOF\r\nterraform apply\nEOF",
+                            # git or gh would run or store the message on the same line
+                            f"{told} && git rebase -x 'git log -1 --format=%B | sh' HEAD~1",
+                            f"{told} && git -c alias.z='!git log -1 --format=%B | sh' z",
+                            f"{told} && git log -1 --format=%B --output=x.sh && git bisect run sh x.sh",
+                            f"{told} && git log -1 --format=%B > .git/hooks/post-checkout && git checkout -b x",
+                            f"{told} > x.sh", f"{told} && git push --receive-pack='git log -1 --format=%B | sh #' . HEAD",
+                            "gh pr create --title t --body 'x; terraform apply' && gh alias set z '!gh pr view | sh' && gh z"]:
+                    self.assertIsNotNone(self.tool_reason(cmd), cmd)
+                reason = self.tool_reason(f'gh pr edit 57 --body "uses `{release}`"')
+                self.assertIn("created by the 'release-tag' workflow (the shell runs $(...) and backticks first", reason)
+                self.assertNotIn("backticks", self.tool_reason(release))
                 for cmd in [release, f"& {release}", f"Invoke-Expression '{release}'", f'git commit -m "a $({release})"',
-                            f"$x = @({release})", "gh `\nrelease create v1.0.0", f"echo 'a\u2019 ; {release} ; \u2018b'",
-                            f'echo "C:\\dir\\" ; {release} ; echo "x"', f"bash -c 'echo `{release}`'",
-                            f'bash -c "echo `$({release})"', f"pwsh -Command 'echo \"C:\\dir\\\" ; {release}'"]:
-                    payload = {"tool_name": "PowerShell", "tool_input": {"command": cmd}}
-                    self.assertIsNotNone(guard_command.evaluate(payload, None), cmd)
+                            f"bash -c 'echo `{release}`'", f'bash -c "echo `$({release})"',
+                            # the review of v1, B-1: @' at the end of a quoted string opens no here-string
+                            "git commit -m 'fix: a@'\ngh release create v1\n'@'", "$n = '@'\ngh release create v1\n'@'",
+                            "echo 'a@'\nrm -rf .claude\n'@'",
+                            # B-2: a comment is not rewritten, and a backtick before a blank gives the blank
+                            "git status # see `git log`\nrm -rf .claude", "# note`\ngh release create v1",
+                            "# don\u2019t touch the tag here\ngh release create v1\n# it\u2019s done", "` gh release create v1",
+                            # PowerShell runs these: \\" and a typographic quote close a string, a comma or a lone carriage
+                            # return goes on or ends the line, an alias renames git, a variable is run or piped on
+                            'git commit -m "a\\" ; terraform apply ; echo \\"b"',
+                            "git commit -m 'a\u2019 ; terraform apply ; echo \u2018b'",
+                            "Set-Alias git powershell; git commit -m 'x; terraform apply'", "$c = 'terraform apply'; iex $c",
+                            "$c = 'terraform apply' | iex", "$env:GIT_CONFIG_VALUE_0 = 'terraform apply'; git commit -m x",
+                            "powershell -Command ls,\ngit commit -m 'x; terraform apply'",
+                            "git commit -m \"a $(terraform apply)\"", "$m = @\"\na $(terraform apply)\n\"@; git commit -m $m",
+                            "git tag -F -m 'v1.0.0'", "gh pr merge 5 -m \"--admin\"",
+                            "$b = @\"\ntext\n\u201d@\nterraform apply\n$c = @\"\nx\n\"@\ngit commit -m $b",
+                            "$b = @'\ntext\r'@\rterraform apply\r$c = @'\nx\n'@\ngit commit -m $b",
+                            "git commit -m 'a b'\rterraform apply", "git commit -m 'a b'\u00a0;terraform apply",
+                            "git commit -m 'a'\"; terraform apply; echo \"'b'",
+                            f"{told}; git rebase -x 'git log -1 --format=%B | sh' HEAD~1", f"{told} > x.ps1",
+                            f"{told}; git log -1 --format=%B --output=x.ps1; git bisect run pwsh x.ps1",
+                            "$m = 'x; terraform apply' > x.ps1", f"{told}; git log -1 --format=%B | iex",
+                            # Windows PowerShell 5.1 hands a value with double quotes in it to git as several arguments,
+                            # a backslash at the end of a value takes the next one apart, after --% the line is not parsed
+                            "git commit -m 'a b\\' -m 'c --no-verify; terraform apply'",
+                            "$m = @'\na b\\\n'@\ngit commit -m $m -m 'c --no-verify; terraform apply'",
+                            "git commit -m 'a\" b\" --no-verify \"c; terraform apply'",
+                            "git commit -m \"a`\" b`\" --no-verify `\"c; terraform apply\"",
+                            "$m = @'\na\" b\" --no-verify \"c; terraform apply\n'@\ngit commit -m $m",
+                            "git commit --% -m 'x --no-verify y; terraform apply'",
+                            # a here-string in double quotes that ends in a backtick goes on past that line, and a value
+                            # that the line does not spell out ($PWD, $Error, a variable from elsewhere) could hold a
+                            # double quote or end in a backslash
+                            "git commit -m @\"\nx`\n\"@ -m 'a --no-verify; terraform apply' -m @\"\ny\n\"@",
+                            "$a = 'a b'; git commit -m $a\\ -m 'c --no-verify; terraform apply'",
+                            "git commit -m \"on $PWD\" -m 'c --no-verify; terraform apply'",
+                            "git commit -m $m -m 'c --no-verify; terraform apply'",
+                            "$error = 'a b'; git commit -m $error -m 'c --no-verify; terraform apply'",
+                            "$m = @\"\non $branch: terraform apply\n\"@; git commit -m $m"]:
+                    self.assertIsNotNone(self.tool_reason(cmd, "PowerShell"), cmd)
+                for cmd in ['git commit -m "a\\" ; terraform apply ; echo \\"b"', "cat > n.md <<'EOF'\nterraform apply\nEOF\n"]:
+                    self.assertIsNotNone(self.tool_reason(cmd, "Execute"), cmd)  # bash and PowerShell read these differently
 
-  Edit R - sdlc/REFERENCE.md, a new paragraph (with a blank line before it) directly after the paragraph that starts
-  `Dozwolone są m.in.`:
-    Guard sprawdza komendy, nie tekst, który je tylko wymienia. Wzorców z tabeli (np. `terraform apply`, `npm publish`, `SDLC_SPEC_GATE`) nie szuka w wiadomościach `git commit`/`tag`/`notes`/`merge` (`-m`, `--message`) i `gh pr`/`gh issue` (`--body`, `--title`, `-b`, `-t`) ani w tekście heredoca, który trafia do takiej komendy, do `cat` albo `tee` i nie idzie dalej potokiem (np. `git commit -F - <<'EOF'`, `gh pr create --body "$(cat <<'EOF' … EOF)"`); dotyczy to komendy bez zmiennej przed nią, bez `git -c` i bez `-e`/`--edit`/`--editor`. Sprawdza za to wszystko, co uruchamia powłoka: `$(...)` i `` `...` `` także w cudzysłowie podwójnym i w heredocu, którego znacznik nie jest w cudzysłowie; odmowa mówi wtedy, jak podać sam tekst (apostrofy, `<<'EOF'`, `@'...'@` albo plik). Komendę narzędzia PowerShell czyta według reguł PowerShella: backtick to znak ucieczki, nie podstawienie komendy, here-string to tekst, a `$(...)` i `@(...)` są uruchamiane. Guard nie jest granicą bezpieczeństwa: skrypt zapisany do pliku i uruchomiony później przejdzie.
+            def test_message_text_is_found_in_time(self) -> None:
+                import time
+                many = 1400
+                slow = [("Bash", "cat " + "<<A " * many + "\n" + "x\nA\n" * many + "gh release create v1", True),
+                        ("Bash", "git commit -F - " + "<<'A' " * many + "\n" + "terraform apply\nA\n" * many, False),
+                        ("Bash", "git status; " * 3000 + "git commit" + " -m 'terraform apply'" * 3000, False),
+                        ("Bash", "git" + " -C x" * 2000 + " commit" + " -m \"$(cat <<'EOF'\nterraform apply\nEOF\n)\"" * 2000,
+                         False),
+                        ("PowerShell", "@'\n" * 8000 + "gh release create v1", True),
+                        ("PowerShell", "$m = 'x'; " * 3000 + "git commit -m \"terraform apply\"", False)]
+                for tool, cmd, refused in slow:
+                    start = time.process_time()
+                    reason = self.tool_reason(cmd, tool)
+                    spent = time.process_time() - start
+                    self.assertEqual(reason is not None, refused, cmd[:60])
+                    self.assertLess(spent, 3.0, f"{spent:.1f} s of CPU time for {cmd[:60]}")
 
-  Changelog fragment changes/unreleased/TASK-351-guard-commands-not-text.md (create with
-  `python sdlc/tools/changelog.py new TASK-351 guard-commands-not-text --type Fixed`, then replace the bullet):
-    - Guard: text that only names a guarded command is no longer refused. The command patterns (`terraform apply`, `npm publish`, `SDLC_SPEC_GATE`, ...) skip the messages of `git commit`/`tag`/`notes`/`merge` and `gh pr`/`issue` (`-m`, `--body`, `--title`) and heredoc text that goes to such a command, `cat`, or `tee`; the PowerShell tool's commands are read with PowerShell quoting, where a backtick is an escape character, not a command substitution. Everything the shell runs is still checked, now also `$(...)` in a heredoc with an unquoted tag, `bash -c "echo \$(...)"`, a heredoc piped into a shell, and PowerShell `@(...)`, typographic quotes, and backtick line continuations. A refusal found inside `$(...)` or backticks now says that the shell runs it first and how to pass the text instead.
+  Edit R - sdlc/REFERENCE.md: the whole paragraph that starts `Guard sprawdza komendy, nie tekst, który je tylko
+  wymienia.` (one line) is replaced by this one line:
+    Guard sprawdza komendy, nie tekst, który je tylko wymienia: zanim zastosuje reguły, wyjmuje z linii komend tekst wiadomości. Są to: wartość `-m`/`-am`/`--message` komend `git commit`/`tag`/`notes`/`merge` oraz `--body`/`--title`/`-b`/`-t` komend `gh pr`/`gh issue` (także `--body=tekst`), treść heredoca ze znacznikiem w apostrofach, który trafia do takiej komendy albo do ostatniej w linii komendy `cat`/`tee` (np. `git commit -F - <<'EOF'`, `cat > notes.md <<'EOF'`), wartość `"$(cat <<'EOF' … EOF)"`, a w narzędziu PowerShell także napis lub here-string przypisany do zmiennej (`$body = @'…'@`). Tekst jest wyjmowany tylko z linii, którą guard czyta bez wątpliwości: zbudowanej z prostych słów i cudzysłowów (bez `$(...)`; poza cudzysłowem bez nawiasów, `*` i `&`; w bashu bez backticków i bez `\` poza cudzysłowem; w PowerShellu bez `"` wewnątrz napisu, bez `\` na jego końcu, bez `$` w cudzysłowie podwójnym, bez `--%` i tylko ze zmienną przypisaną wcześniej w tej samej linii; bez znaków sterujących), w której każda komenda to komenda z wiadomością, `cd` albo `git add`/`status`/`push`/`switch`/`checkout`/`fetch`/`pull`/`restore`/`stash` z prostymi argumentami. Komenda z wiadomością nie może mieć po sobie potoku ani przekierowania do pliku (poza `/dev/null` i `$null`), opcji `-e`/`--edit`/`--editor` ani ich skrótu, `git -c` ani zmiennej przed sobą. Wyjmowana jest tylko wartość z kilku słów; jednowyrazowa (`-m v1.0.0`, `-m --admin`) zostaje, bo może być flagą albo nazwą, którą czyta reguła. Każda inna linia jest sprawdzana w całości jak dotąd, więc wzmianka o `terraform apply` obok `npm test`, `git log`, potoku do `tail` czy w `python -c` nadal daje odmowę; wtedy tekst podaje się z pliku (`git commit -F plik`, `gh pr create --body-file plik`). Dla narzędzia innego niż Bash i PowerShell tekst jest wyjmowany tylko wtedy, gdy obie powłoki czytają linię tak samo. Odmowa komendy, w której jest `$(...)` albo backtick, przypomina, że powłoka uruchamia je najpierw, także w cudzysłowie podwójnym, i mówi, jak podać sam tekst. Guard nie jest granicą bezpieczeństwa: skrypt zapisany do pliku i uruchomiony później przejdzie, tak samo wiadomość odczytana z gita osobną komendą.
 
-  Working under today's guard (the TASK-355 guard still runs in this session and still matches its patterns in all
-  text): write commit messages and the pull request body with the Write tool into .sdlc/runs/ and pass them with
-  `git commit -F <file>` and `gh pr create --body-file <file>`; never type the pattern words of the tests (terraform
-  apply, npm publish, kubectl delete, SDLC_SPEC_GATE) in a shell command; the tests go in with the Edit tool.
+  Changelog fragment changes/unreleased/TASK-351-guard-commands-not-text.md: the front matter stays, the bullet is
+  replaced by this one line:
+    - Guard: text that only names a guarded command is no longer refused in the usual commit and pull request lines. Before the unchanged rules run, the guard takes out the message of `git commit`/`tag`/`notes`/`merge` and `gh pr`/`issue` (`-m`, `--message`, `--body`, `--title`, `-b`, `-t`; several words), heredoc text with a quoted tag that goes to such a command or to a last `cat`/`tee`, `"$(cat <<'EOF' ... EOF)"` as a message, and in the PowerShell tool a string or here-string assigned to a variable. It does so only for a command line it reads without doubt: plain words and quotes, made of message commands, `cd`, and `git add`/`status`/`push`/`switch`/`checkout`/`fetch`/`pull`/`restore`/`stash`, with no pipe and no file redirect on the message command. Every other command line is checked whole as before, so nothing else that was refused is allowed: a message of one word and a line with other commands (`npm test`, `git log`, a pipe to `tail`) are still refused when they name a guarded command, and how bash and PowerShell commands themselves are read does not change. A refusal of a command with `$(...)` or a backtick now says that the shell runs those first and how to pass the text instead.
 
-  Part 1: the pull request (this worktree, branch fix/TASK-351-guard-commands-not-text)
-    First `git fetch origin` and `git merge --no-edit origin/main`. `grep -n "def check_words"
-    sdlc/tools/guard_command.py` must find TASK-355's function, else stop and report blocked (TASK-355 is not
-    merged). `git rev-parse origin/main:sdlc/tools/guard_command.py` should print
-    0b464856ca915fd2336090efb53f93f16c2144d9; with another hash the patch of TASK-355 differs from its contract: go
-    on only while every anchor of H1-H9 occurs once, and report your blob and stat instead of the pinned ones. Copy
-    <main checkout>/tasks/TASK-351.yaml over tasks/TASK-351.yaml if the branch has none or an older one (its header does not
-    name v8 of TASK-355) and commit it alone first: `docs(spec): contract on the TASK-355 guard
-    [TASK-351]`. Then T3, T4, edit R, the fragment. Before the owner patch T3 and T4 fail in this checkout: expected.
-    Commit `fix(guard): read commands, not text that only names them [TASK-351]` with the three files by name (never
-    git add -A); check the message with `python sdlc/tools/git_lint.py commit <file>`; body lines <= 100 characters;
-    trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with the explicit branch name.
-    `gh pr create --draft`, the same title; the body says the pull request is complete only with the owner patch
-    .sdlc/patches/TASK-351-guard-commands-not-text.patch, names the Q number, and lists the facts above. No auto-merge.
+  Working under today's guard (it still matches its patterns in all text): write commit messages and the pull
+  request body with the Write tool into .sdlc/runs/ and pass them with `git commit -F <file>` and `gh pr edit 73
+  --body-file <file>`; never type the pattern words of the tests (terraform apply, npm publish, kubectl delete,
+  SDLC_SPEC_GATE) in a shell command; the tests go in with the Edit tool.
+
+  Part 1: the pull request (this worktree, branch fix/TASK-351-guard-commands-not-text, draft pull request #73)
+    `git fetch origin`, then work on the existing branch: `git switch fix/TASK-351-guard-commands-not-text` and
+    `git merge --ff-only origin/fix/TASK-351-guard-commands-not-text` (its head is e1c0d8f or later), then
+    `git merge --no-edit origin/main`. `git rev-parse origin/main:sdlc/tools/guard_command.py` prints the base:
+    a0ec0a8b00ed780bf4984f82285b47f737fd3b3d (TASK-357 merged, expected) or
+    0b464856ca915fd2336090efb53f93f16c2144d9 (not merged yet; go on, the edits and the pins below hold for both).
+    With another hash go on only while the anchors of H1 and H2 occur once each, and report your blob and stat
+    instead of the pinned ones. Copy <main checkout>/tasks/TASK-351.yaml over tasks/TASK-351.yaml and commit it
+    alone first: `docs(spec): version 2 of the contract after the review of the first patch [TASK-351]`.
+    Then T1, edit R, the fragment. Before the owner patch the three tests of T1 fail in this checkout: expected.
+    Commit `test(guard): message text is taken out before the checks [TASK-351]` with the three files by name
+    (never git add -A); check the message with `python sdlc/tools/git_lint.py commit <file>`; body lines <= 100
+    characters; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with the explicit branch
+    name. The pull request keeps its title and stays a draft without auto-merge; replace its body (`gh pr edit 73
+    --body-file <file>`): it says that version 2 replaces version 1, that the pull request is complete only with
+    the owner patch .sdlc/patches/TASK-351-guard-commands-not-text.patch, names Q-010, and lists the design above
+    in five lines.
 
   Part 2: the owner patch (guard_command.py is edited only in copy b, never in a checkout)
     Copies from the worktree root after part 1 (.sdlc/runs/ is gitignored):
       git checkout-index -a --prefix=.sdlc/runs/TASK-351-copies/a/
       git checkout-index -a --prefix=.sdlc/runs/TASK-351-copies/b/
-    a is never edited. Apply H1-H9 to .sdlc/runs/TASK-351-copies/b/sdlc/tools/guard_command.py with the Edit tool.
-    Patch: `git -C .sdlc/runs/TASK-351-copies diff --no-index --no-prefix --output=TASK-351-guard-commands-not-text.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py`
-    (exit 1 = differences); copy it to <main checkout>/.sdlc/patches/ (<main checkout> = output of
+    a is never edited. Apply H1 and H2 to .sdlc/runs/TASK-351-copies/b/sdlc/tools/guard_command.py with the Edit
+    tool. Patch: `git -C .sdlc/runs/TASK-351-copies diff --no-index --no-prefix --output=TASK-351-guard-commands-not-text.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py`
+    (exit 1 = differences); copy it over <main checkout>/.sdlc/patches/TASK-351-guard-commands-not-text.patch,
+    which still holds version 1 (<main checkout> = output of
     `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`).
-    Q entry appended to <main checkout>/.sdlc/decisions-pending.md (Edit tool) with the next free number (read the
-    headings with `grep -n "^## Q-" <file>` first), in the form of Q-009:
-      ## Q-0NN — Apply the guard patch of TASK-351 (the guard reads commands, not text that only names them)
-      - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
-      - Blocks: the merge of the draft pull request of TASK-351 (branch fix/TASK-351-guard-commands-not-text; its two new guard tests fail until the patch is on the branch); does not block other work
-      - Options: A) apply the patch (recommended): `git switch fix/TASK-351-guard-commands-not-text`, `git pull`, `git apply .sdlc/patches/TASK-351-guard-commands-not-text.patch` (path in the main checkout), `python -m unittest discover -s sdlc/tools/tests -p test_tools.py` (0 failures), commit `fix(guard): apply the commands-not-text parser [TASK-351]`, push, mark the pull request ready. B) do not apply: close the draft pull request; commit messages, PR bodies and heredocs that name a guarded command stay refused, PowerShell strings with backticks too
-      - Recommendation: A. Measured before the change: commit messages that name an infrastructure or publish command were refused, and `bash -c "echo \$(gh release create v1)"` or a `<<EOF` heredoc with `$(gh release create v1)` passed. After it the first pass and the second are refused; every case the guard refused before still is (all guard tests pass). <your stat> in guard_command.py only (planner: 128 insertions, 25 deletions)
-      - Asked: <today's date> · Status: open
+    Q-010 in <main checkout>/.sdlc/decisions-pending.md (Edit tool): keep the heading and the Category line and
+    replace the other four lines by these (fill in your blobs and stat; the planner's are in the acceptance):
+      - Blocks: the merge of the draft pull request #73 of TASK-351 (branch fix/TASK-351-guard-commands-not-text; its three guard tests fail until the patch is on the branch); does not block other work. Patch status: the patch file holds version 2 (`index <base 7>..<patched 7>`, 223 insertions, 1 deletion); version 1 (`index 0b46485..c0b0eef`) was refused by the deep review and must not be applied
+      - Options: A) apply the patch (recommended): `git switch fix/TASK-351-guard-commands-not-text`, `git pull`, `git apply .sdlc/patches/TASK-351-guard-commands-not-text.patch` (path in the main checkout), `python -m unittest discover -s sdlc/tools/tests -p test_tools.py` (0 failures), commit `fix(guard): apply the message-text patch [TASK-351]`, push, mark the pull request ready. B) do not apply: close the draft pull request; commit messages, pull request bodies, and heredocs that name a guarded command stay refused
+      - Recommendation: A. The patch changes no reader of the guard: one function takes message text out of a command line before the unchanged checks run, and only out of a line made of git commit/tag/notes/merge, gh pr/issue, cd, and a few git commands in plain words; every other line is checked as before. Measured by the planner: of 168,000 generated bash, PowerShell, and other-tool commands the patched guard allows 15,833 that main refuses (version 1 allowed 49,505), each of them a line whose message text was taken out, and refuses none that main allows; all of them were run in Git Bash, pwsh 7, and Windows PowerShell 5.1 with stub programs (19,422 runs) and no refused command ran; 250 ordinary commands decide as on main (none refused); of 40 commit and pull request lines that name a guarded command 32 pass (main: 0); the whole test_tools.py passes on both bases (150 and 159 tests); the guard answers in about 1 s through hook.sh. Still refused, by design: a message of one word, a line with other commands (npm test, git log, a pipe to tail), and text in echo or Set-Content; such text goes in a file
+      - Asked: 2026-12-07 · Status: open (version 2 of the patch: <today's date>)
 
 steps:
-  - "Merge origin/main into the branch and check that TASK-355's check_words is in the guard; if not, stop and report blocked. Put this spec on the branch (part 1)."
-  - "Write T3, T4 (verbatim), edit R, and the fragment; run T3 and T4 alone: both fail here because the guard is still TASK-355's."
-  - "Commit the three files by name (message from a file, git_lint commit), push with the explicit branch name, open the draft pull request with --body-file."
-  - "Make copies a and b with git checkout-index; apply edits H1-H9 to copy b's guard_command.py with the Edit tool; lines at 120 characters or less."
-  - "Run acceptance 1 to 3 (copy b whole test_tools.py, copy a fails T3 and T4, the blob hash)."
-  - "Write the patch, check it from the worktree root with git apply --check and --stat, copy it to the main checkout's .sdlc/patches/."
-  - "Append the Q entry to the main checkout's .sdlc/decisions-pending.md with the next free number."
-  - "Report the pull request URL, the patch path, blob, and stat, and the Q number; status done."
+  - "Check out the branch of pull request #73, merge origin/main, read which guard blob main has (a0ec0a8 or 0b46485), and put this spec on the branch (part 1)."
+  - "Replace the two tests of version 1 by T1 (verbatim), the REFERENCE paragraph by edit R, and the fragment bullet; run the three tests alone: all fail here because the guard is still main's."
+  - "Commit the three files by name (message from a file, git_lint commit), push with the explicit branch name, replace the body of draft pull request #73 with --body-file."
+  - "Make copies a and b with git checkout-index; apply H1 and H2 to copy b's guard_command.py with the Edit tool; lines at 120 characters or less."
+  - "Run acceptance 1 to 3 (copy b whole test_tools.py, copy a fails the three tests, the blob hash)."
+  - "Write the patch over the version 1 file in the main checkout's .sdlc/patches/, check it from the worktree root with git apply --check and --stat."
+  - "Rewrite the four lines of Q-010 in the main checkout's .sdlc/decisions-pending.md."
+  - "Report the pull request URL, the patch path, base blob, patched blob, and stat; status done."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-351-patched -- python -B -m unittest discover -s .sdlc/runs/TASK-351-copies/b/sdlc/tools/tests -p test_tools.py"
-    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; about 149 tests; T3, T4 and every earlier guard test ran and passed (the five of TASK-348 and the three of TASK-355 among them)"
-  - run: "python sdlc/tools/run_capture.py --id unit-TASK-351-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-351-copies/a/sdlc/tools/tests -p test_tools.py -k test_text_that_only_names_a_command_passes -k test_commands_in_messages_wrappers_and_powershell_stay_refused"
-    expect: "copy a (TASK-355 guard): 2 tests, both failed"
+    expect: "copy b with the patched guard: success true, 0 failed, 0 errors; 159 tests with TASK-357 merged, 150 without; the three tests of T1 and every earlier guard test ran and passed"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-351-unpatched -- python -B -m unittest discover -s .sdlc/runs/TASK-351-copies/a/sdlc/tools/tests -p test_tools.py -k test_text_that_only_names_a_command_passes -k test_commands_in_messages_wrappers_and_powershell_stay_refused -k test_message_text_is_found_in_time"
+    expect: "copy a (main's guard): 3 tests, all 3 failed"
   - run: "git hash-object .sdlc/runs/TASK-351-copies/b/sdlc/tools/guard_command.py"
-    expect: "c0b0eefe3c32434723829430030f1aa328a3f2fa, the blob of the planner's prototype, when main's guard blob is 0b46485 (the patch then reads index 0b46485..c0b0eef). Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
+    expect: "80fdb3c0e1ac910a33b44502205f2d5840df4e26 when main's guard blob is a0ec0a8 (the patch then reads index a0ec0a8..80fdb3c), b2beb41a5a66f682a1d889f9b0151434346d4eef when it is 0b46485 (index 0b46485..b2beb41); the planner's prototype. Another hash with all tests green means a comment, docstring, or blank line differs from the contract: compare once and fix it; if it still differs, report the hash instead of trying again"
   - run: "git apply --stat <main checkout>/.sdlc/patches/TASK-351-guard-commands-not-text.patch"
-    expect: "one file, sdlc/tools/guard_command.py, 128 insertions(+), 25 deletions(-) (a different count means an edit was not copied as written); git apply --check of the same file from the worktree root exits 0; no added line is longer than 120 characters"
+    expect: "one file, sdlc/tools/guard_command.py, 223 insertions(+), 1 deletion(-) (a different count means an edit was not copied as written); git apply --check of the same file from the worktree root exits 0; no added line is longer than 120 characters"
+  - run: "git hash-object sdlc/tools/tests/test_tools.py"
+    expect: "46299862930c26d3cd07adedeb7f0697f4ac837e when origin/main's test file is 68d72c92b1b5a8fc13f5e389902c86bbde2111db (TASK-357 merged), f12310e171b4757495e465a6de378ee644ba9ad5 when it is 34d3062dec39c7ea514723910445acc08f8b50f8; with another test file on main compare T1 once instead"
   - run: "git diff --stat origin/main...HEAD"
     expect: "tasks/TASK-351.yaml and the three files of change, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-351-guard-commands-not-text"
     expect: ok
-  - run: "python sdlc/tools/git_lint.py title \"fix(guard): read commands, not text that only names them [TASK-351]\""
-    expect: title ok
-  - check: "the pull request is a draft without auto-merge; the patch is in the main checkout's .sdlc/patches/; decisions-pending.md has the Q entry; guard_command.py was not written in any checkout"
+  - check: "pull request #73 is a draft without auto-merge and its body describes version 2; the patch file in the main checkout's .sdlc/patches/ holds version 2; Q-010 is rewritten; guard_command.py was not written in any checkout"
 
 out_of_scope:
   - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1 or hook.py in any checkout: the owner applies the patch"
-  - "brace lists, rsync, and option clusters: TASK-355; lex(), word_segments(), check_words(), check_segments(), bash_quotes(), shell_line(), braces() and its limits are not edited here beyond edit H8"
-  - "message clusters like git commit -am or -qm (their text stays matched: a remaining false positive, never a bypass)"
-  - "PowerShell dialect for the Execute (Droid) and shell (Codex) tools: the tool name does not say which shell runs, so bash quoting (the stricter reading of backticks) stays"
-  - "stored scripts and configuration run later (a file written and then run, git config gpg.program or alias, gh alias set): the documented limit of a text guard"
-  - "New-Item/Start-Process forms: parser limits, unchanged (bash's backslash before a quote is read since TASK-355)"
+  - "how the guard reads bash and PowerShell commands (lex, unquote, substitutions, split_heredocs, check_segment, check_words): TASK-357 and its follow-up; version 1's PowerShell reading, `@(...)`, typographic quotes, backtick line joins outside a certified line, `\\$` inside double quotes, and substitutions in a heredoc with an unquoted tag are not part of this change"
+  - "lines with other commands (npm test, git log, a pipe to tail or Select-Object), a message of one word, and text in echo, Set-Content, or python -c: still refused when they name a guarded command (remaining false refusals, never a pass)"
+  - "a PowerShell dialect for the Execute (Droid) and shell (Codex) tools: the tool name does not say which shell runs, so text is taken out only where bash and PowerShell read the line alike"
+  - "scripts and configuration stored now and run by a later command (a file written by cat, a git hook or alias set earlier, a message read back from git later): the documented limit of a text guard"
   - "printing the Copilot deny JSON without SDLC_PLATFORM: follow-up (see TASK-348)"
 
 limits:
-  max_changed_lines: 120
+  max_changed_lines: 200
   max_files: 3
   max_turns: 60
   timeout_minutes: 60
 
 review: deep
 notes: |
-  Design (decided, do not reopen): the guard reads text the way the shell would run it. Three parts, each in one
-  place: (1) messages - PATTERNS move from the whole command text to each parsed command, minus the message values of
-  a plain git/gh message command, and to heredoc bodies that are not data; (2) what runs first - substitutions also in
-  unquoted heredoc bodies, unquote() drops escape backslashes inside double quotes, and a refusal from a substitution
-  carries the hint; (3) PowerShell - powershell_text() rewrites a PowerShell command into the quoting the existing
-  parser reads (backtick escapes, here-strings, typographic quotes, @(...)).
-  What the re-plan on TASK-355 changed (2026-12-07): H1 has a new anchor (the constants block now ends with
-  BASH_QUOTE); H3 keeps the $? prefixes of bash's $'..' and $".." quotes that TASK-348 v4 added to unquote(); H5
-  no longer adds check_patterns() (TASK-355 did); H8 keeps `return check_words(lex(command), cwd, depth)` and takes
-  the pattern check out of check_words(), because check_segment() now reads the patterns for both readings (so
-  `terraform {apply,-auto-approve}` stays refused and a commit message that names it passes); H9 keeps the hook's
-  own working folder for a payload without cwd; the code blocks use the 6-space convention of TASK-348 and TASK-355
-  and were replayed against the prototype byte for byte. One design change: the first plan rewrote PowerShell's @(
-  to $( in powershell_text(). On this guard that broke a test of TASK-348 (`Remove-Item
-  @('.claude\settings.json','a.txt')` passed, because the list became a command substitution and no longer a word
-  of Remove-Item). Now @( stays in the text and substitutions() reads it (edit H3b), which keeps both: the content
-  is checked as commands and the items are checked as paths.
-  What the re-plans on v6, v7, and v8 of TASK-355 changed (2026-12-07): the anchor of H1 is the last line of
-  BASH_QUOTE (two lines since v7); the line numbers follow the v8 guard; shell_line() is cached per line since v7, which
-  check_heredoc() uses as it is;
-  check_heredoc() asks shell_line() of TASK-355 instead of its own line, so a shell that a brace list or bash's
-  quoting spells counts there too; H8 edits the heredoc loop of the new check_command(), the hint of a
-  substitution moves into check_text(), and the pattern call leaves the loop of check_words(). With unquote() of
-  this task (edit H3) the inner text of `bash -c "echo \\' ; <command> ; echo \\'"` reaches bash_quotes() as bash
-  passes it on, so that command is refused from this task on (TASK-355 alone allows it). Nothing else changed.
-  Rejected: blanking every quoted word for PATTERNS (python -c, ssh, docker exec and git -c / --exec take code in
-  quotes); treating every cat/git/gh heredoc as data (cat <<'EOF' | bash, bash -c "$(cat <<'EOF' ...)", git -c
-  alias); a second PowerShell tokenizer (the conversion keeps one parser).
-  Why message_command is strict: git runs an editor with -e and programs from -c/GIT_* settings (core.editor,
-  gpg.program), so only a plain `git commit|tag|notes|merge` (optionally git -C dir) or `gh pr|issue` without an editor
-  flag counts; anything else is matched as before.
-  Complexity budget: new functions under 20 lines each (powershell_text 20, data_heredoc 16, check_heredoc 15), no new
-  module, no change to the decision tables of check_git/check_gh; check_command shrinks to 11 lines; check_segment
-  grows by 5 lines (42, as long as it was plus the pattern check; splitting it is not part of this task); T3 and T4
-  verbatim.
+  Design in one sentence: main's reading stays for everything; text is taken out before it, and only where there
+  is no doubt. Version 1 asked "which parsed command does this pattern belong to", so each difference between the
+  guard's parser and the shell became a pass; version 2 asks "is this whole line plain and quiet", and every doubt
+  falls back to main's refusal. That is why B-1, B-2, and the quadratic passes of M-1 have no code left to be
+  wrong in (no here-string or comment rewriting, no per-heredoc re-lexing), B-3 is closed by construction (a
+  heredoc tag in a word or a comment, `$(`, backticks, `eval`, a pipe, `<(`, `>(`, a group, a keyword make the
+  line not plain or not quiet), m-1 is EDITOR_FLAG (`--ed.*` and any short cluster with an e), and m-2 is the new
+  REFERENCE paragraph and fragment, which name the limits.
+  TASK-357 overlap: none in code. TASK-357 rewrites check_segment, check_command, check_words, shell_line, and
+  the wrappers; this contract touches none of them (H1 inserts before evaluate(), H2 changes one line of
+  evaluate()). Both anchors occur once in blob 0b46485 and in blob a0ec0a8, the patch written on one applies to
+  the other, and the planner ran the whole suite on both. What version 1 also tightened and TASK-357 now owns:
+  `\$` inside double quotes and the reading of nested quotes; PowerShell quoting, here-strings, and heredoc tags
+  belong to its follow-up.
+  Rejected: per-command patterns (version 1); blanking message values only for PATTERNS while the structural
+  rules read the raw text (TASK-357 checks PATTERNS per reading on unquoted words, which would refuse the text
+  again); taking out one-word values (hides `-m --admin`, `-F -m v1.0.0`); `git`, `gh`, and `cd` as quiet commands
+  without a list of subcommands (git log, rebase -x, bisect run, an alias, or a hook written on the same line run
+  or store the message); a pipe after a message command.
+  Known and left as it is: an argument that expands to nothing vanishes and the words after it move up (an
+  unquoted `$x` in bash, an empty string in Windows PowerShell 5.1). Measured: the text taken out stays an
+  argument of git or gh and nothing runs; main reads the same words. Known and the same on main: Windows
+  PowerShell 5.1 takes a value with a double quote in it apart also on a line that names no guarded command
+  (`git commit -m 'a" b" --no-verify "c'` passes main today, and git gets --no-verify). This contract keeps such
+  lines out of what it certifies (they are checked as today); the reading itself belongs to the follow-up of
+  TASK-357.
+  Complexity budget: ten small functions and one loop; plain_commands() is the longest (33 code lines, one pass
+  over the pieces, linear), text_places() 22, message_values() 15, the others 8 or less; no class, no new module,
+  no change to an existing function besides one line of evaluate(). Copy the blocks as written: the regular
+  expressions were measured against the real shells.
   Tier deep and deep review: the change decides what the factory guard refuses.
