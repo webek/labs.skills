@@ -36,7 +36,7 @@ gh repo create <org>/runner-check --private
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>
 ```
 
-One run installs packages and switches systemd on in the distro (restarting the distro once when systemd was off), downloads the current runner release into the runner folder, registers the runner as `<computer name>-wsl` (`-RunnerName`) with the label `ubuntu-latest` (`-Labels`), installs and starts its systemd service, starts the WSL keep-alive, and waits until GitHub shows the runner online. With `-TestRepo` it then pushes `.github/workflows/runner-check.yml` to that repository and fails unless the job succeeds on this runner.
+One run installs packages, among them PowerShell (`pwsh`, which the application CI calls as `pwsh ./run.ps1`; GitHub's `ubuntu-latest` image ships it), and switches systemd on in the distro (restarting the distro once when systemd was off), downloads the current runner release into the runner folder, registers the runner as `<computer name>-wsl` (`-RunnerName`) with the label `ubuntu-latest` (`-Labels`), installs and starts its systemd service, starts the WSL keep-alive, and waits until GitHub shows the runner online. With `-TestRepo` it then pushes `.github/workflows/runner-check.yml` to that repository and fails unless the job succeeds on this runner.
 
 `-TestRepo` names a repository of its own. For a repository runner it must equal `-Repo` (a job reaches only the runners of its own repository), and the test pushes a commit, so never point it at a project repository.
 
@@ -48,7 +48,7 @@ An organization admin registers one runner for all repositories instead: `.\sdlc
 .\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repo>
 ```
 
-Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, `pwsh` runs inside the distro, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
 
 ## Every new factory project
 

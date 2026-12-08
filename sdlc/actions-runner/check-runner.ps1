@@ -81,6 +81,8 @@ if (-not $mine) { $mine = @($units | Where-Object { $_ -like "actions.runner.$Or
 if (-not $mine) { Row FAIL 'runner service in WSL' "no service for $full or ${Org}: setup-runner.ps1 -Org $Org -Repo $Repo" }
 elseif ($mine[0] -match '\sactive\s+running') { Row OK 'runner service in WSL' ($mine[0] -split '\s+')[0] }
 else { Row FAIL 'runner service in WSL' "$($mine[0]): setup-runner.ps1 -Org $Org -Repo $Repo" }
+$pwshWsl = (& wsl.exe -d $Distro --exec bash -c "pwsh -NoLogo -NoProfile -Command '`$PSVersionTable.PSVersion.ToString()' 2>/dev/null" 2>$null | Out-String).Trim()
+if ($pwshWsl) { Row OK 'pwsh inside WSL' $pwshWsl } else { Row FAIL 'pwsh inside WSL' "missing: app CI runs pwsh ./run.ps1 (exit 127); setup-runner.ps1 -Org $Org -Repo $Repo installs it" }
 $dockerWsl = (& wsl.exe -d $Distro --exec bash -c "docker version --format '{{.Server.Version}}' 2>/dev/null" 2>$null | Out-String).Trim()
 if ($dockerWsl) { Row OK 'docker inside WSL' $dockerWsl } else { Row WARN 'docker inside WSL' 'not reachable: app CI with containers or services would fail (Docker Desktop > Settings > Resources > WSL integration)' }
 
