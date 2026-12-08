@@ -1,0 +1,294 @@
+# The person's goal: the end-to-end harness benchmark compares GitHub Copilot CLI (`copilot`) and Factory Droid
+# (`factory`) today. Claude Code becomes the third tool `claude`, so check, probe, run, score, pack, and report work with
+# --tool claude like for the other two. The tool list of every command comes from the keys of tools in e2e.json
+# (argparse choices), so the entry itself adds the tool; the code needs a usage parser, a clean session environment,
+# and a probe that asks Claude Code only for --help.
+# Line numbers below: benchmark/e2e.py, e2e.json, README.md, INSTRUKCJA.md, AGENTS.md at origin/main 5940437; find by
+# name if they moved.
+# Known before this change: on 5940437 the selftest row 'workspace without the benchmark' FAILs (TASK-359 put the word
+# benchmark/ into sdlc/actions-runner/wsl-distro.ps1 line 1 and sdlc/standards/self-hosted-runner.md line 21). It is
+# not part of this task: do not fix it here, name it in the result notes if it is still there.
+
+id: TASK-360
+title: "Benchmark: Claude Code as the third tool of e2e.py"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-360-bench-claude-code
+base: main
+goal: "e2e.py check, probe, run, score, pack, and report accept --tool claude, which runs Claude Code headless in the factory copy with usage read per model from its JSON result."
+
+context:
+  - path: benchmark/e2e.py
+    why: "find_program (99-106: expandvars + glob, no ~), empty_usage (131), add_tokens (137), parse_droid (142-164): the dict shape parse_claude returns"
+    lines: 99-164
+  - path: benchmark/e2e.py
+    why: "run_session: UNSAFE refusal (697), environment (703), parser choice (720-724)"
+    lines: 681-730
+  - path: benchmark/e2e.py
+    why: "PROBE_HELP texts to extend (993-997), probe_help (1042), cmd_probe help files (1079-1082)"
+    lines: 989-1082
+  - path: benchmark/e2e.py
+    why: "selftest: copilot command row with the names list (2835-2840), fake run_session, refused(). Elsewhere: parser rows 2567-2574, stand_in 2078, named_row 2253, refusal_of 2363, 'commands are safe' 2937, parser help texts 2963 and 2972, module docstring line 4, report intro 1853-1854, row 1877, Jak czytac 1954-1955"
+    lines: 2835-2884
+  - path: benchmark/e2e.json
+    why: "$comment (2), budget $comment (15), tools.copilot and tools.factory: the new entry goes after factory (104)"
+    lines: 1-105
+  - path: sdlc/bench/bench.py
+    why: "usage_of (240-256) and parse_result (270-284): reused through the existing `import bench`, not copied"
+    lines: 240-284
+
+change:
+  - path: benchmark/e2e.json
+    action: modify
+    what: "tools.claude after tools.factory; three additions to $comment and one to budget.$comment (contract)"
+  - path: benchmark/e2e.py
+    action: modify
+    what: "parse_claude, run_session (parser choice, session variables removed), help_files used by cmd_probe, two PROBE_HELP texts, docstring line 4, two parser help texts, report texts, selftest functions claude_usage_parts and claude_tool_parts with two rows"
+  - path: benchmark/README.md
+    action: modify
+    what: "third tool in title, intro, constants table, install line, per-machine line, probe sentence, new command paragraph, Pomiar column, three caveat bullets (texts in contract)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "third tool in title, machines, check and probe lines, install row, budget units, machine C run command, pack and report lines (texts in contract)"
+  - path: AGENTS.md
+    action: modify
+    what: "line 156, benchmark/ row: '(GitHub Copilot vs Factory Droid)' becomes '(GitHub Copilot, Factory Droid, Claude Code)'; the row stays one line"
+  - path: changes/unreleased/TASK-360-bench-claude-code.md
+    action: create
+    what: "changelog fragment, type Added, made with changelog.py new (text in contract)"
+
+contract: |
+  A refusal stays SystemExit(<text>), exit code 1. No new command-line option, no new config key.
+
+  e2e.json, tools.claude (after tools.factory; file style: indent 1, one element per line)
+    "program": "claude"
+    "search": ["$USERPROFILE/.local/bin/claude.exe", "$HOME/.local/bin/claude"]
+    "command": 39 elements in this order
+        "claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+        "--permission-mode", "acceptEdits", "--allowedTools",
+        "Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent",
+        "Bash(<n>:*)" for <n> = git, gh, python, python3, backlog, dotnet, npm, npx, docker, bash, pwsh,
+        "PowerShell(<n>:*)" for the same eleven names in the same order
+      --allowedTools takes every following argument, so it is last and {prompt} stays right after -p.
+    "version": ["claude", "--version"]
+    "model": "claude-opus-5-5"
+    "usage": "claude-json"
+    "env": {"SDLC_PLATFORM": "claude-code"}
+    "native_unit": "USD (Claude Code)"
+    "native_usd": 1.0
+    "min_version": "2.1.335"
+  e2e.json texts
+    $comment (line 2), after "droid-json reads the result object of `droid exec -o json`;" add
+      " claude-json reads the result object of `claude -p --output-format json` (tokens per model from modelUsage);"
+    $comment: "(Copilot AI credits, Factory credits)" -> "(Copilot AI credits, Factory credits, Claude Code's own USD figure)"
+    $comment: "(--yolo, --allow-all, --skip-permissions-unsafe)" ->
+      "(--yolo, --allow-all, --skip-permissions-unsafe, --dangerously-skip-permissions, bypassPermissions)"
+    budget.$comment (line 15): "native: AI credits (Copilot) or Factory credits" ->
+      "native: AI credits (Copilot), Factory credits, or Claude Code's own USD figure (total_cost_usd)"
+
+  e2e.py
+    parse_claude(stdout: str, model: str) -> dict            after parse_droid; exactly the keys of empty_usage()
+      data = bench.parse_result(stdout)     the last JSON object line with "result" or type "result", else the whole stdout, else {}
+      data == {}: return {**empty_usage(), "last_message": stdout[-4000:]}
+      per_model = bench.usage_of({**data, "_model": model})   modelUsage per model; without it the top-level usage under <model>
+        AttributeError, TypeError, or ValueError (usage fields of another shape) -> per_model = {}: a session that was
+        paid for never ends in a traceback
+      by_model[name] = {k: t[k] for k in TOKENS} for every model (drops cost_cli); tokens = their sum (add_tokens)
+      native = data.get("total_cost_usd"); turns = data.get("num_turns"); session_id = data.get("session_id")
+      tool_duration_s = round(data["duration_ms"] / 1000, 1) if data.get("duration_ms") else None
+      last_message = str(data.get("result") or "")[-4000:]
+      is_error = bool(data.get("is_error")) or str(data.get("subtype", "")).startswith("error")     (as parse_droid)
+      source = "none" when per_model is empty, else "claude-json:model-usage" when data.get("modelUsage") is truthy,
+               else "claude-json:usage"; premium_requests stays None
+      by_model keys are the modelUsage keys as given (seen on 2.1.3xx: claude-fable-5-2, claude-opus-5-5,
+      claude-sonnet-5-5, the keys of prices in e2e.json): price_key and cost_usd stay as they are.
+    run_session
+      line 703: env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD", *SESSION_ENV)}
+        (a probe started from an agent session must not hand CLAUDECODE, SDLC_RUNNER_TASK, ... to the tool: Claude Code
+        refuses to start inside another Claude Code session; cmd_run already refuses when one of them is set)
+      lines 720-724: "droid-json" -> parse_droid; "claude-json" -> parse_claude(stdout, tool["model"]); else the
+        present copilot branch, unchanged. drop_other_shell is not changed: it matches only Copilot's
+        ("--allow-tool", "shell(...)") pairs, so the claude command passes whole on every system.
+    help_files(tool_name: str) -> list[tuple[str, list[str]]]      after probe_help
+      [("help.txt", ["--help"])]
+        + [("help-exec.txt", ["exec", "--help"])] for "factory"
+        + [("help-exec.txt", ["help", "billing"]), ("help-permissions.txt", ["help", "permissions"])] for "copilot"
+        + nothing for any other tool
+      Docstring: Claude Code has no help subcommand; it reads any other word as a prompt and, with piped output,
+      would start a real session in this folder. cmd_probe: `for name, args in help_files(a.tool):` replaces 1079-1081.
+    PROBE_HELP ("agents_seen", "fail"): "(or .factory/droids)" -> "(or .factory/droids, .claude/agents)"
+    PROBE_HELP ("hooks_ran", "fail"): "(or .factory/hooks.json)" -> "(or .factory/hooks.json, .claude/settings.json)"
+    Module docstring line 4 (the description keeps its column):
+      "  e2e.py check [--tool copilot|factory|claude]       is everything installed, in a supported version, signed in"
+    Parser 2963: "(default: both)" -> "(default: every tool)"
+    Parser 2972: "(AI credits / Factory credits)" -> "(AI credits / Factory credits / Claude Code's USD)"
+    build_report
+      intro, the branch without differences (1853-1854): "ten sam model;" -> "ten sam model sesji głównej;"
+      row label 1877: "Jednostki narzędzia (AI credits / Factory credits / USD wg Claude Code)"
+      Jak czytać, item at 1954: "dla obu narzędzi (e2e.json)" -> "dla każdego narzędzia (e2e.json)"; new item after it:
+        "- W przebiegu Claude Code wiersz 'Model' podaje model sesji głównej; subagenci fabryki pracują na modelach ze swoich plików ról (.claude/agents), a koszt wg cennika liczy każdy model jego ceną. Jednostką narzędzia jest tam koszt w USD policzony przez Claude Code (total_cost_usd): w planie abonamentowym to równowartość cennika API, a nie kwota z faktury."
+
+  Selftest (no model, no real claude). Two functions before cmd_selftest, each returns {part name: bool}:
+    Row A after the "price key" row (2574):
+      checks.append(named_row("claude json: per model, fallback, no result", claude_usage_parts(cfg)))
+    Row B after the row "session keeps the usage file and drops the other system's shell" (ends 2864; tmp_path and names exist):
+      checks.append(named_row("claude tool: entry, session environment, refusals", claude_tool_parts(cfg, tmp_path, names)))
+    claude_usage_parts(cfg: dict) -> dict
+      r = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 90500, "num_turns": 12, "result": "done",
+           "session_id": "c1", "total_cost_usd": 1.2345,
+           "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 1},
+           "modelUsage": {"claude-opus-5-5": {"inputTokens": 1000, "outputTokens": 200, "cacheReadInputTokens": 5000,
+                                              "cacheCreationInputTokens": 300, "costUSD": 1.2},
+                          "claude-haiku-5-5": {"inputTokens": 400, "outputTokens": 100, "cacheReadInputTokens": 0,
+                                               "cacheCreationInputTokens": 0, "costUSD": 0.0345}}}
+      a = parse_claude("warning: noise\n" + json.dumps(r) + "\n", "claude-opus-5-5")
+      b = parse_claude(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": False, "num_turns": 3,
+            "session_id": "c2", "total_cost_usd": 0.5, "usage": {"input_tokens": 10, "output_tokens": 20,
+            "cache_read_input_tokens": 30, "cache_creation_input_tokens": 40}}), "claude-opus-5-5")
+      d = parse_claude(json.dumps({"type": "result", "result": "x", "modelUsage": {"m": 5}, "total_cost_usd": 0.1}), "m")
+      "per model":        a["by_model"] == {"claude-opus-5-5": {"input": 1000, "output": 200, "cache_read": 5000, "cache_write": 300},
+                                            "claude-haiku-5-5": {"input": 400, "output": 100, "cache_read": 0, "cache_write": 0}}
+                          and a["tokens"] == {"input": 1400, "output": 300, "cache_read": 5000, "cache_write": 300}
+      "result fields":    a["native"] == 1.2345, a["turns"] == 12, a["session_id"] == "c1", a["tool_duration_s"] == 90.5,
+                          a["last_message"] == "done", a["is_error"] is False, a["source"] == "claude-json:model-usage"
+      "keys of a usage":  set(a) == set(empty_usage()) == set(b)
+      "cost per model":   cost_usd(cfg, a["by_model"]) == 0.0106     (opus 0.0105 + haiku 0.00009 at the e2e.json prices)
+      "fallback usage":   b["by_model"] == {"claude-opus-5-5": {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}},
+                          b["tokens"] the same four numbers, b["source"] == "claude-json:usage", b["native"] == 0.5,
+                          b["turns"] == 3, b["tool_duration_s"] is None, b["last_message"] == ""
+      "error subtype":    b["is_error"] is True
+      "no result":        parse_claude("Error: not logged in\n", "m") == {**empty_usage(), "last_message": "Error: not logged in\n"}
+                          and parse_claude("", "m") == empty_usage()
+      "odd usage shape":  d["source"] == "none", d["by_model"] == {}, d["tokens"] == dict.fromkeys(TOKENS, 0),
+                          d["native"] == 0.1, d["last_message"] == "x"
+    claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict       c = cfg["tools"]["claude"]; cmd = c["command"]
+      "third tool":       list(cfg["tools"]) == ["copilot", "factory", "claude"]      (the --tool choices of every command)
+      "command":          cmd[:10] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+                                       "--permission-mode", "acceptEdits", "--allowedTools"]
+      "allowed tools":    cmd[10:] == ["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
+                                      + [f"Bash({n}:*)" for n in names] + [f"PowerShell({n}:*)" for n in names]
+      "entry":            c["program"] == "claude", c["version"] == ["claude", "--version"], c["model"] == "claude-opus-5-5",
+                          c["usage"] == "claude-json", c["env"] == {"SDLC_PLATFORM": "claude-code"},
+                          c["native_unit"] == "USD (Claude Code)", c["native_usd"] == 1.0, price_key(c["model"]) in cfg["prices"],
+                          c["search"] == ["$USERPROFILE/.local/bin/claude.exe", "$HOME/.local/bin/claude"]
+      "no rule dropped":  drop_other_shell(cmd, "nt") == cmd == drop_other_shell(cmd, "posix")
+      "session parsed":   with `from unittest import mock` and mock.patch.dict(os.environ, {"CLAUDECODE": "1", "SDLC_RUNNER_TASK": "TASK-1"}):
+                          s = run_session({**cfg, "tools": {"fake": {**stand_in(FAKE), "usage": "claude-json",
+                                           "env": {"SDLC_PLATFORM": "claude-code"}}}}, "fake", tmp_path / "claude-fake", tmp_path, 1, "p", 1)
+                          FAKE = "import json, os; print(json.dumps({'type': 'result', 'result': '|'.join(os.environ.get(k, 'unset') "
+                                 "for k in ('CLAUDECODE', 'SDLC_RUNNER_TASK', 'SDLC_PLATFORM')), 'total_cost_usd': 0.25, "
+                                 "'modelUsage': {'claude-sonnet-5-5': {'inputTokens': 1000000}}}))"
+                          s["exit"] == 0, s["failed"] is False, s["native"] == 0.25, s["cost_usd"] == 2.0,
+                          s["source"] == "claude-json:model-usage",
+                          s["by_model"] == {"claude-sonnet-5-5": {"input": 1000000, "output": 0, "cache_read": 0, "cache_write": 0}}
+      "session environment": s["last_message"] == "unset|unset|claude-code"
+      "refuses checks off":  for extra in (["--permission-mode", "bypassPermissions"], ["--dangerously-skip-permissions"],
+                          ["--allow-dangerously-skip-permissions"]): refusal_of(run_session, {**cfg, "tools": {"fake":
+                          {**stand_in("print(1)"), "command": cmd + extra}}}, "fake", tmp_path / "claude-refused", tmp_path, 1, "p", 1)
+                          == "refused: the tool command switches permission checks off (e2e.json)"
+      "nothing started":  not list((tmp_path / "claude-refused").rglob("001.*")) and not UNSAFE.search(" ".join(cmd))
+      "help files":       help_files("claude") == [("help.txt", ["--help"])]
+                          and help_files("factory") == [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"])]
+                          and help_files("copilot") == [("help.txt", ["--help"]), ("help-exec.txt", ["help", "billing"]),
+                                                        ("help-permissions.txt", ["help", "permissions"])]
+
+  README.md (Polish, verbatim)
+    1: "# Benchmark narzędzi: pełny cykl fabryki (GitHub Copilot, Factory Droid, Claude Code)"
+    4-5: "raz przez GitHub Copilot CLI i raz przez Factory Droid." -> "raz przez GitHub Copilot CLI, raz przez Factory Droid i raz przez Claude Code."
+    12: "| Stałe we wszystkich przebiegach | Różni się |"
+    17: "| model sesji głównej (`tools.<narzędzie>.model` w [e2e.json](e2e.json)); modele subagentów: zob. „Ograniczenia” | |"
+    27: "**Ten sam commit dla obu narzędzi.**" -> "**Ten sam commit dla wszystkich narzędzi.**"
+    40: "(`copilot` albo `droid`)" -> "(`copilot`, `droid` albo `claude`)"
+    56: "Na drugiej maszynie to samo z `--tool factory`." -> "Na pozostałych maszynach to samo z `--tool factory` i `--tool claude`."
+    74-75: "Droid nie zapisuje transkryptu, więc przy Factory otwarcie pliku" -> "Droid i Claude Code (wynik `json`) nie zapisują transkryptu, więc przy nich otwarcie pliku"
+    new paragraph after the one that ends at line 83:
+      Claude Code działa z `--permission-mode acceptEdits` i listą `--allowedTools`: narzędzia plików (`Read`, `Write`, `Edit`, `Glob`, `Grep`), `Skill`, `Agent` (orkiestrator fabryki deleguje pracę do subagentów z `.claude/agents`) oraz te same programy co w Copilocie jako reguły `Bash(git:*)` i `PowerShell(git:*)` (narzędzie PowerShell istnieje tylko w Windows). Reguły `deny` z `.claude/settings.json` kopii fabryki mają pierwszeństwo przed tą listą, a hooki z tego pliku uruchamiają guarda. `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` i `--permission-mode bypassPermissions` są zabronione: skrypt nie uruchomi sesji z takim poleceniem. Program `claude` jest szukany w `PATH`, potem w `~/.local/bin` (instalator natywny); najniższa wersja to `min_version` w `e2e.json`.
+    Pomiar table (131-137): fourth column, header "Claude Code", separator "---", cells top to bottom:
+      "`modelUsage` z `claude -p --output-format json`, per model (gdy go brak: `usage`, bez podziału na modele)"
+      "USD wg Claude Code (`total_cost_usd`)"
+      "`num_turns`, `duration_ms`"
+      "mierzy skrypt"
+      "to samo, każdy model swoją ceną"
+    162-163 becomes:
+      - **Identyfikatory modeli** różnią się zapisem (`claude-opus-5.5` w Copilocie, `claude-opus-5-5` w Factory i w Claude Code); sprawdź je przez `copilot --model`, `droid exec -m` i `claude --model` i popraw `e2e.json`.
+    new bullet directly after it:
+      - **W Claude Code jeden model ma tylko sesja główna.** `tools.claude.model` (`claude-opus-5-5`) dotyczy sesji głównej; subagenci fabryki pracują na modelach ze swoich plików ról (`.claude/agents/*.md`, przydział z `sdlc/models.json`), bo tak fabryka działa w Claude Code. Przebieg Claude Code mierzy więc fabrykę w jej własnym przydziale modeli, a nie jeden model, i tym różni się od przebiegów Copilota i Factory. Wynik sesji podaje tokeny per model (`modelUsage`), a koszt porównawczy liczy każdy model jego ceną z `e2e.json`. Kontrola intencji promptu (hook `UserPromptSubmit`) wywołuje `claude` osobno i jej zużycia nie ma w wyniku sesji.
+    164, appended to the bullet:
+      " W Claude Code jednostką jest `total_cost_usd`, czyli koszt w USD policzony przez samo narzędzie: w planie abonamentowym to równowartość cennika API, a nie kwota z faktury."
+
+  INSTRUKCJA.md (Polish, verbatim)
+    1: "# Instrukcja: benchmark Copilot, Factory i Claude Code krok po kroku"
+    6: "Maszyna A = GitHub Copilot CLI. Maszyna B = Factory Droid. Maszyna C = Claude Code. Na każdej robisz kroki 1-7 ze swoim `--tool` (`copilot`, `factory`, `claude`)."
+    8-11: "Copilot CLI ani do Droida" -> "Copilot CLI, Droida ani Claude Code"; "(`copilot -p …`, `droid exec …`)" -> "(`copilot -p …`, `droid exec …`, `claude -p …`)";
+          "(`.github/agents`, `.factory/droids`)" -> "(`.github/agents`, `.factory/droids`, `.claude/agents`)";
+          "(`.github/hooks`, `.factory/hooks.json`)" -> "(`.github/hooks`, `.factory/hooks.json`, `.claude/settings.json`)";
+          "więc oba narzędzia pracują" -> "więc wszystkie narzędzia pracują"
+    34-35: "Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot` i `teamboard-factory`." ->
+           "Załóż po jednym **pustym** repozytorium na narzędzie (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot`, `teamboard-factory` i `teamboard-claude`."
+    97: "Na maszynie B: `--tool factory`." -> "Na maszynie B: `--tool factory`, na maszynie C: `--tool claude`."
+    new table row after line 108:
+      | `claude` | zainstaluj Claude Code 2.1.335 lub nowszy instalatorem natywnym (program trafia do `~/.local/bin`) i zaloguj się (`claude`, potem `/login`) |
+    172: "(na maszynie B `probe-factory.zip`)" -> "(na maszynie B `probe-factory.zip`, na maszynie C `probe-claude.zip`)"
+    186-187, new sentence after "ostatni tylko Copilot).":
+      Przy Claude Code jest tylko `help.txt`, a surowe wyjście (`001.stdout.txt`) to jeden obiekt JSON z polami `modelUsage`, `total_cost_usd` i `permission_denials` (polecenia odrzucone przez reguły uprawnień narzędzia).
+    195: "(jednostki narzędzia: AI credits w Copilocie, Factory credits w Droidzie)" ->
+         "(jednostki narzędzia: AI credits w Copilocie, Factory credits w Droidzie, USD wg Claude Code w Claude Code)"
+    after the machine B block (209), before line 211:
+      Na maszynie C:
+
+      <fence>powershell
+      python benchmark/e2e.py run --tool claude --name v1 --remote https://github.com/<org>/teamboard-claude.git --budget-usd 150
+      <fence>
+      (<fence> = three backticks)
+    388: "Przenieś zip z obu maszyn w jedno miejsce." -> "Przenieś zipy ze wszystkich maszyn w jedno miejsce."
+    393: the report command gets a third argument: " benchmark/runs/v1-claude-rep-1.zip"
+
+  Changelog fragment (--text):
+    Benchmark: `e2e.py check|probe|run|score|pack|report --tool claude` runs Claude Code as the third tool (`claude -p` with `--permission-mode acceptEdits` and an allow-list of tools, never with the checks switched off); usage comes per model from the JSON result (`modelUsage`) and Claude Code's own `total_cost_usd` is the tool unit; the main session runs on `claude-opus-5-5` while subagents keep the models of their role files; `probe` asks a tool without a help subcommand only for `--help`, and a session no longer inherits the session variables of the harness that started `e2e.py`.
+
+steps:
+  - "e2e.json: add tools.claude after tools.factory and the four comment texts; the file stays valid JSON in its present style."
+  - "e2e.py: parse_claude after parse_droid; in run_session the claude-json branch and SESSION_ENV removed from the session environment."
+  - "e2e.py: help_files after probe_help and its use in cmd_probe; the two PROBE_HELP texts; docstring line 4; the two parser help texts; the report texts."
+  - "Selftest: claude_usage_parts and claude_tool_parts before cmd_selftest, rows A and B at the places named in the contract."
+  - "README.md, INSTRUKCJA.md, AGENTS.md line 156: the texts of the contract, nothing else reworded."
+  - "python sdlc/tools/changelog.py new TASK-360 bench-claude-code --type Added --text <text of the contract>."
+  - "Run the acceptance commands through run_capture.py until they pass; open the PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "rows 'ok   claude json: per model, fallback, no result' and 'ok   claude tool: entry, session environment, refusals'; 'ok   commands are safe'; no FAIL line except 'workspace without the benchmark' when origin/main still has it (then exit 1 and the result notes say so), otherwise exit 0"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: "OK (or only the same known row, as above)"
+  - run: python benchmark/e2e.py check --tool claude
+    expect: "a row 'claude (claude)' with OK and the installed version (2.1.335 or newer); no 'copilot (copilot)' and no 'factory (droid)' row; the exit code may be 1 because of other rows of this machine"
+  - run: python benchmark/e2e.py probe --help
+    expect: "--tool {copilot,factory,claude}"
+  - run: python -c "import json; t = json.load(open('benchmark/e2e.json', encoding='utf-8'))['tools']['claude']; print(len(t['command']), t['min_version'])"
+    expect: "39 2.1.335"
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+  - run: python sdlc/tools/spec.py validate TASK-360
+    expect: "no error (the warning about the missing backlog/ folder is expected in this repository)"
+  - check: "benchmark/README.md has the bullet 'W Claude Code jeden model ma tylko sesja główna.' directly after the 'Identyfikatory modeli' bullet, and the Pomiar table has a Claude Code column"
+  - check: "benchmark/INSTRUKCJA.md has the run command with --tool claude and teamboard-claude, and the report command names v1-claude-rep-1.zip"
+  - check: "git diff of benchmark/e2e.json touches only the two comment lines and the new tools.claude block"
+
+out_of_scope:
+  - "running `probe --tool claude` or `run --tool claude`: they start paid sessions and a person runs them on the Claude Code machine; what the probe bundle shows becomes a new task"
+  - "the selftest row 'workspace without the benchmark' failing on main at 5940437, and the three GuardTests failing there since TASK-357"
+  - "the copilot and factory entries of e2e.json, run-unattended.ps1 and preflight-run.ps1 (they pass -Tool through), sdlc/harnesses.json, sdlc/models.json, .claude/settings.json"
+  - "more Claude Code options (--max-turns, --setting-sources, --strict-mcp-config, stream-json), SDLC_INTENT=off, reading permission_denials of the result"
+  - "price_key changes for dated or suffixed model names, a per-model table in the report, a model for subagents"
+  - "an npm .cmd shim of claude and any change of find_program or drop_other_shell"
+
+limits:
+  max_changed_lines: 320
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: quick
+notes: "Limits raised instead of a split: the entry, its parser, the probe guard, and the texts only make sense together; about 60 of the lines are the one-element-per-line command list in e2e.json and about 50 are Polish texts given verbatim. Simplest design: no parser registry and no classes; parse_claude calls bench.parse_result and bench.usage_of through the existing `import bench` and stays under 25 lines; help_files under 10; each selftest function under 45; one if/elif/else in run_session. Decisions already taken, do not reopen: tool key and program claude; model claude-opus-5-5 for the main session only (subagents keep their role-file models); acceptEdits plus the allow-list, never bypassPermissions, --dangerously-skip-permissions, or --allow-dangerously-skip-permissions (UNSAFE at line 57 already matches all three and stays unchanged; `claude --help` of 2.1.335 lists them). Why the values are what they are: (1) search needs no code change: find_program expands with os.path.expandvars and globs, an undefined variable stays as text and matches nothing, so the first entry hits on Windows and the second on Linux and macOS. (2) SDLC_PLATFORM=claude-code is the name in events.HARNESSES and sdlc/harnesses.json. (3) .claude/settings.json of the factory copy already allows narrower forms of the same commands (Bash(git status:*), Bash(python sdlc/tools/:*), ...) plus Bash(./run.sh:*) and PowerShell(.\\run.ps1:*), so the command does not repeat the run script; its deny rules (git push origin main, git push --force, gh pr review --approve, github_setup.py apply, flow.py set, Read(.env)) win over --allowedTools; copy neither list into e2e.json. (4) native: no code reads native_usd, it documents the USD value of one unit like copilot's 0.01, so 1.0 fits; --budget-native then limits Claude Code's own USD figure and --budget-usd stays tokens x e2e.json prices, with checkpoint and report unchanged. (5) min_version 2.1.335 is the version installed on the machine where this was planned, not a proven lower bound. (6) The result object was read from real sessions of 2.1.3xx: one JSON line with result, is_error, subtype, duration_ms, num_turns, session_id, total_cost_usd, usage, modelUsage, permission_denials. If the spec contradicts the code you find, stop and report blocked instead of widening the scope."

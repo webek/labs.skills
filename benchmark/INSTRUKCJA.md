@@ -1,14 +1,15 @@
-# Instrukcja: benchmark Copilot vs Factory krok po kroku
+# Instrukcja: benchmark Copilot, Factory i Claude Code krok po kroku
 
 Polecenia są dla PowerShell na Windows; na Linux/macOS są takie same. Wszystko uruchamiasz z katalogu repozytorium.
 Metoda i ograniczenia: [README.md](README.md).
 
-Maszyna A = GitHub Copilot CLI. Maszyna B = Factory Droid. Na każdej robisz kroki 1-7 ze swoim `--tool`.
+Maszyna A = GitHub Copilot CLI. Maszyna B = Factory Droid. Maszyna C = Claude Code. Na każdej robisz kroki 1-7 ze
+swoim `--tool` (`copilot`, `factory`, `claude`).
 
-Nie wchodzisz do Copilot CLI ani do Droida, żeby coś „odpalić”: skrypt sam uruchamia narzędzie w trybie bez
-interakcji (`copilot -p …`, `droid exec …`) w kopii fabryki. Ta kopia ma skille (`.claude/skills`, `.factory/skills`),
-role (`.github/agents`, `.factory/droids`), hooki z guardem (`.github/hooks`, `.factory/hooks.json`) i `AGENTS.md`,
-więc oba narzędzia pracują na tej samej fabryce. Narzędzie musi być tylko zainstalowane i zalogowane. Plików fabryki
+Nie wchodzisz do Copilot CLI, Droida ani Claude Code, żeby coś „odpalić”: skrypt sam uruchamia narzędzie w trybie bez
+interakcji (`copilot -p …`, `droid exec …`, `claude -p …`) w kopii fabryki. Ta kopia ma skille (`.claude/skills`, `.factory/skills`),
+role (`.github/agents`, `.factory/droids`, `.claude/agents`), hooki z guardem (`.github/hooks`, `.factory/hooks.json`, `.claude/settings.json`) i `AGENTS.md`,
+więc wszystkie narzędzia pracują na tej samej fabryce. Narzędzie musi być tylko zainstalowane i zalogowane. Plików fabryki
 nie kopiujesz ręcznie do repozytorium aplikacji: robi to `run`.
 
 ## Skrót: maszyna z Copilotem i własnym runnerem, od `git pull` do wyniku
@@ -31,8 +32,8 @@ Po restarcie komputera: `.\sdlc\actions-runner\setup-runner.ps1 -Org $org -KeepA
 Repozytorium, z którego uruchamiasz benchmark (Twój klon fabryki, `<org>/<klon-fabryki>`), nie jest repozytorium
 aplikacji. Aplikacja trafia do osobnego, nowego repozytorium.
 
-Załóż dwa **puste** repozytoria (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot` i
-`teamboard-factory`. Do nich agenci wypychają budowane aplikacje. Warunki, które `run` sprawdza przed startem:
+Załóż po jednym **pustym** repozytorium na narzędzie (bez README, bez licencji, bez gałęzi), np. `teamboard-copilot`,
+`teamboard-factory` i `teamboard-claude`. Do nich agenci wypychają budowane aplikacje. Warunki, które `run` sprawdza przed startem:
 
 - repozytorium ma **rulesety**: publiczne albo na koncie z GitHub Pro, Team lub w organizacji (prywatne repo w
   darmowym planie ich nie ma, a bez nich agenci nie scalają PR-ów i przebieg stanie);
@@ -94,7 +95,7 @@ cd labs.skills
 python benchmark/e2e.py check --tool copilot
 ```
 
-Na maszynie B: `--tool factory`. Wynik to tabela `OK / WARN / FAIL` z wersją znalezioną i wymaganą; ostatnia linia
+Na maszynie B: `--tool factory`, na maszynie C: `--tool claude`. Wynik to tabela `OK / WARN / FAIL` z wersją znalezioną i wymaganą; ostatnia linia
 mówi `READY` albo `NOT READY`. `FAIL` trzeba naprawić, `WARN` przeczytać.
 
 Czego brakuje najczęściej:
@@ -106,6 +107,7 @@ Czego brakuje najczęściej:
 | `docker engine running` | uruchom Docker Desktop |
 | `copilot` | zainstaluj GitHub Copilot CLI 1.0.120 lub nowszy i zaloguj się (`copilot`, potem `/login`) |
 | `factory (droid)` | zainstaluj Factory (aplikacja lub CLI) i zaloguj się (`droid`) |
+| `claude` | zainstaluj Claude Code 2.1.335 lub nowszy instalatorem natywnym (program trafia do `~/.local/bin`) i zaloguj się (`claude`, potem `/login`) |
 | `git identity` | `git config --global user.name "..."` i `git config --global user.email "..."` |
 | `factory checkout` (`FAIL`) | commit `HEAD` nie zawiera plików fabryki (np. skopiowane, ale niezatwierdzone), a `run` i `probe` kopiują `HEAD`, nie katalog roboczy: `git add -A`, potem `git commit -m "chore: factory files"` |
 | `Windows PowerShell policy` | Copilot uruchamia hooki fabryki przez Windows PowerShell 5.1, a polityka `Restricted`, `AllSigned` lub `Undefined` blokuje skrypty: `powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force"` (uruchamiasz sam; jeśli wiersz dalej pokazuje `FAIL`, politykę narzuca administrator przez Group Policy) |
@@ -169,7 +171,7 @@ python benchmark/e2e.py probe --tool copilot
 ```
 
 Wypisuje podsumowanie (tokeny, jednostki narzędzia, czas), stan każdego wiersza i ścieżkę do paczki:
-`benchmark/runs/probe-copilot.zip` (na maszynie B `probe-factory.zip`). Ostatnia linia: `PROBE OK` albo
+`benchmark/runs/probe-copilot.zip` (na maszynie B `probe-factory.zip`, na maszynie C `probe-claude.zip`). Ostatnia linia: `PROBE OK` albo
 `PROBE FAILED` z przyczyną. Skrypt uruchamia Copilota z `--trust-folder` (zaufanie do kopii fabryki na jedną sesję),
 bo bez zaufania Copilot pomija hooki repozytorium, a z nimi guarda. Jeśli `hooks_ran` mimo to pokaże `fail`,
 przyczyna stoi w ostatniej linii; przynieś paczkę.
@@ -184,7 +186,9 @@ przyczyna stoi w ostatniej linii; przynieś paczkę.
 W paczce są: prompt, surowe wyjście narzędzia, plik telemetrii (`001.otel.jsonl`, tylko Copilot), transkrypt,
 `summary.json` (co skrypt odczytał, maszyna, wersje), `001.usage.json` (statystyki z `--usage-output-file`, tylko
 Copilot) oraz `help.txt`, `help-exec.txt` i `help-permissions.txt` (opcje narzędzia i składnia reguł uprawnień w
-Twojej wersji; ostatni tylko Copilot). Na tej podstawie parser zostanie dopasowany do faktycznego formatu, zanim wydasz pieniądze na pełny
+Twojej wersji; ostatni tylko Copilot). Przy Claude Code jest tylko `help.txt`, a surowe wyjście (`001.stdout.txt`)
+to jeden obiekt JSON z polami `modelUsage`, `total_cost_usd` i `permission_denials` (polecenia odrzucone przez
+reguły uprawnień narzędzia). Na tej podstawie parser zostanie dopasowany do faktycznego formatu, zanim wydasz pieniądze na pełny
 przebieg. Zajrzyj do paczki przed przekazaniem: telemetria może zawierać login lub identyfikator konta.
 
 Jeśli `probe` wypisze `PROBE FAILED`, **nie rób kroku 4**.
@@ -192,7 +196,7 @@ Jeśli `probe` wypisze `PROBE FAILED`, **nie rób kroku 4**.
 ## 4. Pełny przebieg
 
 Ustal budżet, czyli ile najwyżej może kosztować jeden przebieg: `--budget-usd` (koszt tokenów wg cennika z
-`e2e.json`) i/lub `--budget-native` (jednostki narzędzia: AI credits w Copilocie, Factory credits w Droidzie).
+`e2e.json`) i/lub `--budget-native` (jednostki narzędzia: AI credits w Copilocie, Factory credits w Droidzie, USD wg Claude Code w Claude Code).
 Skrypt nie zna stanu Twojego planu, więc wpisz kwotę, którą chcesz wydać, albo resztę planu sprawdzoną przed startem.
 Limit porównuje się z tym, co na pewno wydano. Jeśli narzędzie nie podaje jednostki, na którą ustawiłeś limit,
 checkpoint pokaże `NOT MEASURED … STOP` i przebieg stanie (tylko gdy inne dane o zużyciu już przyszły): usuń ten
@@ -206,6 +210,12 @@ Na maszynie B:
 
 ```powershell
 python benchmark/e2e.py run --tool factory --name v1 --remote https://github.com/<org>/teamboard-factory.git --budget-usd 150
+```
+
+Na maszynie C:
+
+```powershell
+python benchmark/e2e.py run --tool claude --name v1 --remote https://github.com/<org>/teamboard-claude.git --budget-usd 150
 ```
 
 Dla hosta firmowego podaj jego adres, np. `--remote https://<firma>.ghe.com/<org>/teamboard-factory.git`.
@@ -385,12 +395,12 @@ python benchmark/e2e.py pack --tool copilot --name v1
 ```
 
 Powstaje `benchmark/runs/v1-copilot-rep-1.zip` (pomiary, logi, pytania i odpowiedzi, repozytorium aplikacji jako git
-bundle). Przenieś zip z obu maszyn w jedno miejsce.
+bundle). Przenieś zipy ze wszystkich maszyn w jedno miejsce.
 
 ## 7. Raport
 
 ```powershell
-python benchmark/e2e.py report benchmark/runs/v1-copilot-rep-1.zip benchmark/runs/v1-factory-rep-1.zip
+python benchmark/e2e.py report benchmark/runs/v1-copilot-rep-1.zip benchmark/runs/v1-factory-rep-1.zip benchmark/runs/v1-claude-rep-1.zip
 ```
 
 Wynik: `benchmark/runs/report.md`, `report.html`, `report.json`.
