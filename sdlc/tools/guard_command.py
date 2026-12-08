@@ -42,7 +42,9 @@ OPERATOR = re.compile(r"&&|\|\||[;|&\n`]")
 WORD_PART = re.compile(r"""(?:[^\s;|&"'`]|'[^']*')+""")
 QUOTED = re.compile(r'"(?:\\.|[^"\\])*')
 SEPARATORS = {"&&", "||", ";", "|", "&", "\n", "`"}
-WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "xargs", "nice", "call", "&", "."}
+# Words before the command that runs: wrappers, and the keywords a shell puts there (if x; then y, while x; do y, ! x).
+WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "xargs", "nice", "call", "&", ".",
+            "if", "then", "elif", "else", "while", "until", "do", "!", "coproc"}
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "pwsh.exe", "powershell.exe", "cmd", "cmd.exe"}
 GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 DANGEROUS_TARGETS = re.compile(r"^(?:/|~|~/|\$HOME|\$env:USERPROFILE|\.|\./|\.\.|\.\./?|\*|\./\*|\.git/?|[A-Za-z]:[\\/]?|/[a-z]/?)$")
@@ -159,6 +161,49 @@ HUMAN_BRACES = (f"the brace lists of this command are too large to check (more t
 # or $"...". A stretch that nothing closes runs to the end.
 BASH_QUOTE = re.compile(r"""\\(['"])|(\\?\$)(?=\\['"])|\\.|\$\$(?!\\['"])|(\$')((?:\\.|[^'\\])*)'?"""
                         r"""|'[^']*'?|"(?:\\.|[^"\\])*"?|[^\\'"$]+|.""", re.S)
+# The whole of bash's reading (bash_reading), piece by piece. Outside "..." (BASH_CODE): a backslash before a line
+# break joins the two lines (gone) and any other backslash makes the next character text (esc); $'...' holds ANSI-C
+# escapes (ansi); a " opens a stretch (text) and so do (, $(, <(, >(, and ${ up to their ) or } (open, close); `...`
+# is code with its own backslashes (tick); a # that starts a word starts a comment (hash; blank is what ends a word);
+# $$ is the shell's PID, so the ' after it opens an ordinary stretch, and a $ before a backslash is a character
+# (dollar). Inside "..." (BASH_TEXT) a backslash counts only before \, ", $, `, and a line break, and $(, ${, and `
+# hold code. A stretch that nothing closes runs to the end. A backslash before a line break inside a run of plain
+# characters stays in the run, so ca\<line break>se is one piece, and is dropped from it.
+BASH_CODE = re.compile(r"""(?P<gone>\\\n)|(?P<esc>\\.?)|(?P<ansi>\$'(?P<body>(?:\\.|[^'\\])*)'?)|(?P<single>'[^']*'?)"""
+                       r"""|(?P<text>\$?")|(?P<tick>`(?P<run>(?:\\.|[^`\\])*)`?)|(?P<open>[$<>]?\(|\$\{)"""
+                       r"""|(?P<close>[)}])|(?P<hash>\#)|(?P<blank>[\s;|&<>]+)|(?P<dollar>\$(?=\\))"""
+                       r"""|(?P<plain>\$\$|(?:[^\\'"$`()}#\s;|&<>]|\\\n)+|.)""", re.S)
+BASH_TEXT = re.compile(r"""(?P<gone>\\\n)|(?P<esc>\\[\\"$`])|(?P<tick>`(?P<run>(?:\\.|[^`\\])*)`?)|(?P<open>\$[({])"""
+                       r"""|(?P<text>")|(?P<plain>\\.?|[^\\"$`]+|.)""", re.S)
+# The escapes of $'...' (ansi_c): \xHH, \NNN, \uHHHH, \UHHHHHHHH, \cX, and one character (\n, \e, \', \\).
+ANSI_C = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c(.)|(.))", re.S)
+ANSI_NAMES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+              "\\": "\\", "'": "'", '"': '"', "?": "?"}
+# Case statements (case_piece): CASE_MARKS is what bash_reading keeps among its open stretches for a statement that
+# nothing ended yet: a case before its word, before its in, in a pattern, and in the commands of a pattern; a [[
+# test; the word function before its name; the name after function or coproc. NO_COMMANDS are the stretches that
+# hold no commands: text, ${...}, a [[ test, and (( for a ( that opens no command list (an array, the () of a
+# function, arithmetic). STARTERS are the keywords after which a command starts (also time -p -- and coproc NAME);
+# REDIRECT_END is a stretch of blanks and operators that ends in a redirect, so the word after it is a target.
+CASE_MARKS = ("case", "word", "in", "body", "[[", "function", "name")
+NO_COMMANDS = ('"', "{", "q{", "((", "[[")
+STARTERS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "coproc"}
+REDIRECT_END = re.compile(r"[<>][&|]?\s*$")
+# Groups (nested): the last group of BRACKET is a bracket outside quotes, escapes, and ${name}; PAREN is the same
+# with { and } as text. GROUP is the word that stands for a group in the command that holds it. Redirects
+# (plain_words): the first group of REDIRECT_PIECE is a stretch of a word without an operator, the second an
+# operator (only << takes a dash: >- writes the file -); NAMED_FD is the {name} or {name[i]} that stands for a
+# file descriptor before an operator. ASSIGNED is an assignment that strip_wrappers keeps (x+=1, x[0]=1); bash runs
+# the words after it (wrapped).
+BRACKET = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|\$\{[^{}]*\}|([(){}])""", re.S)
+PAREN = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|([()])""", re.S)
+GROUP = "()"
+REDIRECT_PIECE = re.compile(r"""((?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^<>'"\\])+)|(<<-|[<>][<>&|]*)""", re.S)
+NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\}")
+ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?=", re.S)
+WRAPPED_LIMIT = 32  # the readings of one command behind its wrappers' options (wrapped)
+HUMAN_WRAPPERS = ("too many options stand between a wrapper (sudo, env, nice, xargs, ...) and the command it runs to "
+                  f"check each reading (more than {WRAPPED_LIMIT}): run the command without the wrapper or split it")
 
 # Whole-command patterns for tools without structured parsing here.
 PATTERNS: list[tuple[str, str]] = [
@@ -448,6 +493,153 @@ def bash_quotes(command: str) -> str:
     return BASH_QUOTE.sub(spell, command) if "\\" in command else command
 
 
+def bash_reading(command: str, cases: bool = False) -> str:
+    """command as bash reads it, spelled for the parser here, which knows '...' and "..." and no backslash outside
+    them. Every escaped character and every piece of text inside "..." or ${...} is written '...' (quoted), so
+    git pu\\sh is git pu's'h; a backslash before a line break is dropped with the break and a comment with its
+    text; $'...' is written as the characters it stands for (ansi_c). $(, `, and ${ inside "..." are read as bash
+    reads them there: code, with quotes of its own, so the quotes of "$(echo "'")" pair as bash pairs them. What `
+    holds is read after bash's first pass over its backslashes. A path loses its backslashes here, so
+    check_command reads the command as written and with bash_quotes too (readings). With cases, the patterns of
+    a case statement are read as bash 4 and later read them (case_piece): their ) closes nothing."""
+    out, opened, word, i = [], [], False, 0  # opened: the " ( $( <( ${ that nothing closed yet; word: inside a word
+    first, known = True, {}  # with cases: a command may start here; what arithmetic() found
+    while i < len(command):
+        top = opened[-1] if opened else ""
+        m = (BASH_TEXT if top == '"' else BASH_CODE).match(command, i)
+        kind, piece, i = m.lastgroup, m[0], m.end()
+        if kind == "hash" and not word and "{" not in top:  # a comment: gone up to the end of its line
+            end = command.find("\n", i)
+            kind, i = "gone", len(command) if end < 0 else end
+        if kind == "gone":
+            continue
+        if kind == "plain":
+            piece = piece.replace("\\\n", "")
+        elif cases and piece == "(" and (word or top in NO_COMMANDS or arithmetic(command, i - 1, known)):
+            kind = "math"  # an array, the () of a function, arithmetic: no command list
+        if cases:
+            whole = kind == "plain" and not word and not command[i:i + 1].strip(" \t\n;|&()<>")
+            empty = kind == "close" and out[-1:] == ["("] and command[i - 3:i - 2] not in ("=", "(")  # f()
+            first, new = case_piece(opened, first, "word" if whole else "header" if empty else kind, piece)
+            kind, piece, top = kind if new == piece else "blank", new, opened[-1] if opened else ""
+        word = kind not in ("blank", "open", "math")
+        if kind == "text":
+            piece = "''"
+            opened.pop() if top == '"' else opened.append('"')
+        elif kind == "math":
+            opened.append("((")
+        elif kind == "open":  # ${ holds text inside "..." (q{) and words elsewhere ({)
+            opened.append(piece[0] if piece != "${" else "q{" if top in ('"', "q{") else "{")
+        elif kind == "close" and top and ("{" in top) == (piece == "}"):
+            word = opened.pop() not in ("(", "((")
+        elif kind == "close":  # a ) or } that closes nothing
+            word, piece = piece == "}", quoted(piece) if top == "q{" else piece
+        elif kind == "ansi":
+            piece = quoted(ansi_c(m["body"]))
+        elif kind == "single" and (len(piece) < 2 or piece[-1] != "'"):
+            piece += "'"  # nothing closes it: it ends where what holds it ends (a `...`)
+        elif kind == "tick":  # inside "..." bash also takes the backslash off a "
+            body = re.sub(r'\\([\\$`"])' if top in ('"', "q{") else r"\\([\\$`])", r"\1", m["run"])
+            piece = "`" + bash_reading(body, cases) + "`"
+        elif kind in ("esc", "dollar") or kind != "single" and top in ('"', "q{"):
+            piece = quoted(piece[1:] if kind == "esc" and len(piece) > 1 else piece)
+        out.append(piece)
+    return "".join(out)
+
+
+def case_piece(opened: list[str], first: bool | str, kind: str, piece: str) -> tuple[bool | str, str]:
+    """One piece for bash_reading when it reads case statements as bash 4 and later read them: the ) that ends a
+    pattern closes nothing and is written ; and the ( before a pattern is not written, so case x in (x) y reads
+    case x in x; y and "$(case x in x) echo "'";; esac)" stays one word. opened gets a mark (CASE_MARKS) for a
+    case and for a [[ test that nothing ended yet; first says that a command may start here (in a pattern: that
+    the pattern starts here; "time" or "coproc" right after that keyword). kind is the kind of the piece, word for
+    a whole word outside quotes. Returns first after the piece, and the piece as it is written."""
+    top = opened[-1] if opened else ""
+    if kind == "close" and piece == ")" and top in CASE_MARKS and top != "in":  # nothing ended the statement
+        while opened and opened[-1] in CASE_MARKS:
+            opened.pop()
+    elif top in NO_COMMANDS:
+        if top == "[[" and kind == "word" and piece == "]]":
+            opened.pop()
+    elif kind == "blank" and (top == "name" or top == "body" and (";;" in piece or ";&" in piece)):
+        opened[-1:] = ["in"] if top == "body" else []  # the next pattern; after function f its body starts
+        return True, piece
+    elif kind == "blank":  # a command may start after ; | & and a line break, not after a redirect
+        starts = first or top != "in" and ("\n" in piece or not piece.isspace())
+        return False if REDIRECT_END.search(piece) else starts, piece
+    elif top in ("case", "function"):
+        opened[-1] = "word" if top == "case" else "name"
+    elif kind == "word" and first and piece in ("case", "[[", "function") and top != "in":
+        opened.append(piece)
+    elif kind == "word" and piece == "in" and top == "word":
+        opened[-1] = "in"
+        return True, piece
+    elif kind == "word" and first and piece == "esac" and top in ("in", "body"):
+        opened.pop()
+    elif top == "in" and (kind == "open" and piece == "(" and first or kind == "close" and piece == ")"):
+        opened[-1] = "in" if piece == "(" else "body"
+        return True, "" if piece == "(" else ";"
+    elif kind == "word" and first and top != "in" and piece in STARTERS:
+        return piece if piece in ("time", "coproc") else True, piece
+    elif kind == "word" and first == "time" and piece in ("-p", "--"):  # time -p -- <command>
+        return first, piece
+    elif first == "coproc" and kind != "blank" and piece != "(":  # coproc NAME <command>, also a quoted NAME
+        opened.append("name")
+    return kind == "header" or kind == "open" and piece != "${", piece
+
+
+def arithmetic(command: str, start: int, known: dict[int, bool]) -> bool:
+    """The (( or $(( of command whose second ( is at start is arithmetic and not two command lists: bash looks
+    for the ) that closes that ( and reads arithmetic when it stands right before another ). The brackets up to
+    that ) are paired as bash pairs them there (quotes count, comments and case patterns do not), once: known
+    keeps the answer for every ( on the way, so the whole command is read once however deep it nests."""
+    if command[start - 1:start] != "(":
+        return False
+    opened, i = [], start  # opened: what nothing closed yet, as (mark, place)
+    while start not in known and i < len(command) and (opened or i == start):
+        top = opened[-1][0] if opened else ""
+        m = (BASH_TEXT if top == '"' else BASH_CODE).match(command, i)
+        kind, piece, i = m.lastgroup, m[0], m.end()
+        if kind == "text":
+            opened.pop() if top == '"' else opened.append(('"', -1))
+        elif kind == "open":
+            opened.append(("{" if piece == "${" else "(", i - 1))
+        elif kind == "close" and top and (top == "{") == (piece == "}"):
+            place = opened.pop()[1]
+            known[place] = command[place - 1:place + 1] == "((" and command[i - 1:i + 1] == "))"
+    known.update((place, False) for _, place in opened)  # nothing closes them
+    return known.get(start, False)
+
+
+def readings(command: str) -> list[str]:
+    """The texts a command is checked as, each once: as written, as bash reads a backslash before a quote
+    (bash_quotes: a path keeps its backslashes), as bash reads it altogether (bash_reading), and, for a command
+    with a case statement, as bash 4 and later read its patterns (bash 3 ends "$(" at the ) of a pattern)."""
+    texts = [command, bash_quotes(command), bash_reading(command)]
+    if "esac" in command.replace("\\\n", ""):
+        texts.append(bash_reading(command, True))
+    return list(dict.fromkeys(texts))
+
+
+def quoted(text: str) -> str:
+    """text as one single-quoted stretch for the parser here; a ' in it is written "'" between two stretches."""
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+def ansi_c(body: str) -> str:
+    """What bash makes of body, the text between $' and its ': the escapes of ANSI_C as their characters, an
+    unknown one as written, and nothing from the first NUL on (bash ends the word there)."""
+    def char(m: re.Match) -> str:
+        if m[5]:
+            return "\x7f" if m[5] == "?" else chr(ord(m[5].upper()) & 31)
+        if m[6]:
+            return ANSI_NAMES.get(m[6], m[0])
+        code = int(m[2], 8) if m[2] else int(m[1] or m[3] or m[4], 16)
+        return chr(code) if code < 0x110000 else m[0]
+
+    return ANSI_C.sub(char, body).split("\0")[0]
+
+
 def gobble(toks: list[str], i: int, want: str) -> tuple[int, str]:
     """bash's brace_gobbler on the pieces of a word (BRACE_PIECE): the place of the first want ({, a comma, or })
     from toks[i] on that is outside inner braces, len(toks) when there is none. { and ${ open inner braces and }
@@ -610,6 +802,125 @@ def word_segments(words: list[str]) -> list[tuple[str, list[str]]]:
     if cur:
         segs.append((sep, cur))
     return segs
+
+
+def group_pieces(word: str, braces: bool) -> list[str]:
+    """word cut at the brackets it does not close itself (BRACKET, or PAREN when braces are text): the text before
+    a ) or }, then ")"; the text before a ( or { with GROUP after it, then "("; the rest. So x).Name is x, ")",
+    .Name and $x=(rm is $x=(), "(", rm, while {a,b}, $(pwd)/x, and f() stay one word."""
+    opened, cuts = [], []  # places of the ( and { that are open, of the ) and } that close nothing in this word
+    if not any(mark in word for mark in ("(){}" if braces else "()")):
+        return [word]
+    for m in (BRACKET if braces else PAREN).finditer(word):
+        if m[1] and m[1] in "({":
+            opened.append(m.start())
+        elif m[1]:
+            opened.pop() if opened else cuts.append(m.start())
+    out, last = [], 0
+    for cut in cuts + opened:
+        out += [word[last:cut], ")"] if word[cut] in ")}" else [word[last:cut] + GROUP, "("]
+        last = cut + 1
+    return out + [word[last:]]
+
+
+def redirect_words(words: list[str]) -> list[str]:
+    """words, the output of lex(), with the & and | of a redirect back in its word: lex() cuts 2>&1, x>|y, and
+    &>x at them, and the & would end the command there."""
+    out: list[str] = []
+    for t in words:
+        if out and (t in ("&", "|") and out[-1][-1:] in ("<", ">") or t[:1] == ">" and out[-1] == "&"):
+            out[-1] += t
+        else:
+            out.append(t)
+    return out
+
+
+def nested(words: list[str], braces: bool) -> list[tuple[str, list[str]]]:
+    """The commands that words, the output of lex() or of braces(), make up when every group is a command list of
+    its own: a ( anywhere in a word ($(, <(), with braces also a {, and a ` open one, their closing mark ends it,
+    and the command that holds it gets one word for it (GROUP) and the words after it. So rm $(echo x) y names y,
+    and in {Remove-Item x}.Invoke() the x is an operand of Remove-Item. A ) that closes nothing starts a command
+    (case x in a) rm y). The commands of the groups come first, each list in its order (a pipe keeps its
+    neighbour); a command of GROUP words alone is left out."""
+    done: list[tuple[str, list[str]]] = []
+    levels: list[list[tuple[str, list[str]]]] = [[("", [])]]  # the command lists that are open, the outermost first
+    ticks, inside = [False], False  # per list: a ` opened it; inside: one of the open lists is such a list
+    for t in redirect_words(words):
+        if t in SEPARATORS and t != "`":
+            levels[-1].append((t, []))
+            continue
+        if t == "`" and inside:  # the second ` closes the first and every group still open after it
+            while inside:
+                done += levels.pop()
+                inside = not ticks.pop()
+            continue
+        for piece in [GROUP, "("] if t == "`" else group_pieces(t, braces):
+            if piece == "(":
+                levels.append([("", [])])
+                ticks.append(t == "`")
+                inside = inside or t == "`"
+            elif piece == ")" and len(levels) > 1 and not ticks[-1]:
+                done += levels.pop()
+                ticks.pop()
+            elif piece == ")":
+                levels[-1].append(("", []))
+            elif piece:
+                levels[-1][-1][1].append(piece)
+    while levels:
+        done += levels.pop()
+    return [(sep, raw) for sep, raw in done if any(word != GROUP for word in raw)]
+
+
+def plain_words(raw: list[str]) -> list[str]:
+    """raw, the raw words of one command, without its redirects: the operator (>, >>, <, <<<, >&, <<-, glued to a
+    word or not), a file descriptor, &, or {name} right before it (2>, &>, {fd}>), and its target, which is the
+    rest of the word or the next word; after >& and <& a dash alone is the target (>&-git runs git). So
+    rm x>/dev/null names x, and 2>/dev/null git push and >- git push are git push."""
+    out, last = [], ""  # last: the operator whose target comes next
+    for word in raw:
+        pieces = REDIRECT_PIECE.findall(word) if "<" in word or ">" in word else [(word, "")]
+        for n, (text, mark) in enumerate(pieces):
+            if last[-1:] == "&" and text[:1] == "-":  # >&- closes a descriptor: the rest of the word is a word
+                text, last = text[1:], ""
+            fd = text.isdigit() or text == "&" or bool(NAMED_FD.fullmatch(text))
+            if mark or last:
+                last = mark
+            elif text and not (fd and n + 1 < len(pieces)):  # a descriptor stands right before its operator
+                out.append(text)
+    return out
+
+
+def wrapped(seg: list[str]) -> list[list[str]]:
+    """seg, the words of one command behind its wrappers (strip_wrappers), read every way when options follow a
+    wrapper (sudo -u root, env -i, nice -n 5, xargs -0): the first word after them is the command or the value of
+    the last option, so the command is read from that word and from the one after it; each of the two may be a
+    wrapper again. No table of options with a value is kept. The command is also read behind an assignment
+    that strip_wrappers keeps (ASSIGNED: x+=1, x[0]=1). OverflowError above WRAPPED_LIMIT readings."""
+    out, todo, seen = [], [seg], set()
+    while todo:
+        seg = todo.pop()
+        if len(seg) in seen:  # every reading is the end of seg from some word on
+            continue
+        seen.add(len(seg))
+        if len(seen) > WRAPPED_LIMIT:
+            raise OverflowError("wrapper options")
+        if seg and seg[0].startswith("-"):
+            n = next((k for k, w in enumerate(seg) if not w.startswith("-")), len(seg))
+            todo += [strip_wrappers(seg[n + 1:]), strip_wrappers(seg[n:])]
+        elif seg:
+            out.append(seg)
+            if ASSIGNED.match(seg[0]):
+                todo.append(strip_wrappers(seg[1:]))
+    return out
+
+
+def commands(raw: list[str]) -> list[list[str]]:
+    """The commands that raw, the raw words of one command, may run, each once: as before (the words without their
+    quotes and wrappers), and the words without redirects (plain_words) behind every wrapper and its options
+    (wrapped). OverflowError: see wrapped."""
+    first, plain = strip_wrappers([w for w in map(unquote, raw) if w]), plain_words(raw)
+    rest = first if plain == raw else strip_wrappers([w for w in map(unquote, plain) if w])
+    return [list(seg) for seg in dict.fromkeys(map(tuple, [first] + wrapped(rest))) if seg]
 
 
 def segments(command: str) -> list[list[str]]:
@@ -925,16 +1236,30 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
 
 
 def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
-    targets = redirect_targets(raw)
+    """The rules for the raw words of one command. The same command comes back in several readings of its line,
+    so the answer is kept per command (check_raw)."""
+    return check_raw(tuple(raw), cwd, depth)
+
+
+@functools.lru_cache(maxsize=None)
+def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
+    """check_segment for raw as a tuple: the targets of its redirects, then every command it may run (commands)."""
+    targets = redirect_targets(list(raw))
     if any(ANSWER_PATH.search(t) for t in targets):
         return HUMAN_FILES
     if any(planted(t) for t in targets if t):
         return HUMAN_PROGRAMS
     if any(guard_config(t, cwd=cwd) for t in targets if t):
         return HUMAN_CONFIG
-    seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])
-    if not seg:
-        return None
+    try:
+        runs = commands(list(raw))
+    except OverflowError:  # too many readings behind the options of a wrapper: refused unchecked (fail closed)
+        return HUMAN_WRAPPERS
+    return next((reason for reason in (check_run(seg, cwd, depth) for seg in runs) if reason), None)
+
+
+def check_run(seg: list[str], cwd: str | None, depth: int) -> str | None:
+    """The rules for one command: seg is its name and its arguments (one of commands())."""
     exe = name_of(seg[0])
     args = seg[1:]
     reason = check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
@@ -975,11 +1300,11 @@ def shell_line(opener: str) -> bool:
     too large to write out count as a shell; check_words refuses that line. Kept per line: a line may open many
     heredocs."""
     try:
-        for text in dict.fromkeys((opener, bash_quotes(opener))):
+        for text in readings(opener):
             plain = lex(text)
             for words in [plain] + brace_readings(plain):
-                segs = (strip_wrappers([w for w in map(unquote, raw) if w]) for _, raw in word_segments(words))
-                if any(seg and name_of(seg[0]) in SHELLS for seg in segs):
+                segs = word_segments(words) + nested(words, True) + nested(words, False)
+                if any(name_of(seg[0]) in SHELLS for _, raw in segs for seg in commands(raw)):
                     return True
     except OverflowError:
         return True
@@ -997,8 +1322,8 @@ def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str |
             reason = check_command(body, cwd, depth + 1)
         if reason:
             return reason
-    for text in dict.fromkeys((command, bash_quotes(command))):  # as written, then as bash reads its quotes
-        reason = check_text(text, cwd, depth)
+    for text in readings(command):
+        reason = check_patterns(" ".join(tokens(text))) or check_text(text, cwd, depth)
         if reason:
             return reason
     return None
@@ -1007,7 +1332,7 @@ def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str |
 def check_text(command: str, cwd: str | None, depth: int) -> str | None:
     """One reading of a command line without its heredoc bodies: what its $(...) and backticks run, then its words."""
     if depth < 3:
-        for inner in substitutions(command):
+        for inner in dict.fromkeys(substitutions(command)):  # each body once
             reason = check_command(inner, cwd, depth + 1)
             if reason:
                 return reason
@@ -1018,7 +1343,7 @@ def check_words(plain: list[str], cwd: str | None, depth: int) -> str | None:
     """The words of a command line (lex) as written, as before, and with every brace list written out
     (brace_readings): bash makes several words of a list, so rm {x,.claude/settings.json} removes both files and
     {rm,-rf,.claude} is a command. The patterns read the written-out text too."""
-    reason = check_segments(word_segments(plain), cwd, depth)
+    reason = check_reading(plain, cwd, depth)
     if reason:
         return reason
     try:
@@ -1026,9 +1351,23 @@ def check_words(plain: list[str], cwd: str | None, depth: int) -> str | None:
     except OverflowError:  # too many words, or too long a word, to write out: refused unchecked (fail closed)
         return HUMAN_BRACES
     for wide in wides:
-        reason = check_patterns(" ".join(wide)) or check_segments(word_segments(wide), cwd, depth)
+        reason = check_patterns(" ".join(wide)) or check_reading(wide, cwd, depth)
         if reason:
             return reason
+    return None
+
+
+def check_reading(words: list[str], cwd: str | None, depth: int) -> str | None:
+    """The commands of one list of words in each way of cutting it that differs: as before (word_segments), with
+    every group as a command list of its own (nested), and the same with { and } as text, which is how bash reads
+    them inside a command (git push { --force origin main })."""
+    done: list[list[tuple[str, list[str]]]] = []
+    for segs in (word_segments(words), nested(words, True), nested(words, False)):
+        if segs not in done:
+            done.append(segs)
+            reason = check_segments(segs, cwd, depth)
+            if reason:
+                return reason
     return None
 
 
@@ -1039,10 +1378,8 @@ def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, depth: in
         reason = check_segment(raw, cwd, depth)
         if reason:
             return reason
-        if sep == "|" and n and depth < 3:  # text piped into an interpreter is code
-            seg = strip_wrappers([w for w in (unquote(t) for t in raw) if w])
-            if seg and reads_stdin(seg):
-                prev = strip_wrappers([w for w in (unquote(t) for t in segs[n - 1][1]) if w])
+        if sep == "|" and n and depth < 3 and any(reads_stdin(seg) for seg in commands(raw)):
+            for prev in commands(segs[n - 1][1]):  # text piped into an interpreter is code
                 text = " ".join(prev[1:])
                 reason = check_code(text) or check_command(text, cwd, depth + 1)
                 if reason:
