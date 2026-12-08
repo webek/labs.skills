@@ -120,6 +120,7 @@
     "acceptEdits",
     "--setting-sources",
     "project",
+    "--strict-mcp-config",
     "--allowedTools",
     "Read",
     "Write",

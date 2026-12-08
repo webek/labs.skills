@@ -97,7 +97,10 @@ sesji sondy w wersji 2.1.335; pojedynczy opis najwyżej 1536 znaków), model dos
 mierzyłby wtedy konfigurację osoby zamiast fabryki, a `probe` pokazuje `skills_seen fail`. Opcja stoi przed
 `--allowedTools`, bo ta lista zabiera wszystkie następne argumenty. Ustawienia użytkownika (`~/.claude/settings.json`:
 `env`, `apiKeyHelper`, hooki, reguły uprawnień) też nie są wczytywane; logowanie przez `/login` działa bez nich, a
-zmienne potrzebne do logowania ustaw w terminalu.
+zmienne potrzebne do logowania ustaw w terminalu. `--strict-mcp-config` robi to samo dla serwerów MCP: bez
+`--mcp-config` sesja nie wczytuje żadnego serwera MCP ani konektora osoby (z `~/.claude.json` i z konta claude.ai),
+więc ich narzędzia i instrukcje nie trafiają do modelu i nie zawyżają zużycia mierzonego w przebiegu; fabryka nie
+używa serwerów MCP, więc niczego nie traci.
 
 Kopia fabryki jest dla Claude Code folderem bez zaufania: sesja bez interakcji nie pyta o zaufanie i żadna opcja
 `claude -p` go nie nadaje. Claude Code pomija wtedy wpisy `permissions.allow` z `.claude/settings.json` kopii i wypisuje
