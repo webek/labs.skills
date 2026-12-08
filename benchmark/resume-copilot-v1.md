@@ -56,17 +56,23 @@ python "$HOME\sdlc-bench\e2e\v1\copilot\rep-1\workspace\sdlc\tools\handoff.py" n
 python benchmark/e2e.py note --tool copilot --name v1 --type hint --reason "exit 3: main red, all PRs fail build-test" --action "handoff note: fix main tests first, rebase conflicting PRs, skip dependabot majors"
 ```
 
-6. Wznowienie, tą samą komendą co zawsze:
+6. Najpierw `run` pod nadzorem, żeby zobaczyć, czy agent podjął podpowiedź. Zostaw otwarty terminal WSL (np. `wsl -d Ubuntu`), bo inaczej maszyna WSL z self-hosted runnerem może się uśpić i checki PR-ów utkną w kolejce:
 
 ```powershell
 python benchmark/e2e.py run --tool copilot --name v1
 ```
 
-Albo bez nadzoru (sam wznawia po limitach i na końcu liczy wynik):
+W drugim terminalu sprawdzaj postęp: `python benchmark/e2e.py status --name v1`. Szukaj zielonego `ci` na `main` w psf.benchmark.copilot.
+
+7. Gdy `main` jest zielony i PR-y znów się scalają, a `run` skończył się kodem 2 albo 4, dalej jedź bez nadzoru. Wrapper sam czeka na reset limitów, utrzymuje WSL przy życiu, a na końcu liczy wynik i pakuje paczkę:
 
 ```powershell
 .\benchmark\run-unattended.ps1 -Remote https://github.com/goosesoft/psf.benchmark.copilot.git -Name v1
 ```
+
+Jeśli `run` skończy się kodem 3 (brak postępu) mimo podpowiedzi, nie przechodź do wrappera. Przeczytaj ostatni `benchmark\runs\v1\copilot\rep-1\sessions\NNN.stdout.txt` i zdecyduj o następnej ingerencji.
+
+Nie używaj teraz `-UnblockFirst` ani `-UnblockOnStall`. `e2e.py unblock` scala `main` do PR-ów i scala te z recenzją; przy czerwonym `main` nic nie przejdzie checków, a każde uruchomienie zapisuje się jako ingerencja typu `fix`.
 
 ## Czego nie robić
 
