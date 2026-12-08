@@ -12,6 +12,21 @@ case "$cmd" in
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq curl tar git jq unzip ca-certificates python3 >/dev/null
+    if ! command -v pwsh >/dev/null; then  # app CI runs pwsh ./run.ps1; GitHub's ubuntu-latest image ships it
+      . /etc/os-release
+      if [ "${ID:-}" = ubuntu ] || [ "${ID:-}" = debian ]; then
+        deb=$(mktemp --suffix=.deb)
+        if curl -fsSL "https://packages.microsoft.com/config/${ID:-}/${VERSION_ID:-}/packages-microsoft-prod.deb" -o "$deb" \
+           && dpkg -i "$deb" >/dev/null && apt-get update -qq && apt-get install -y -qq powershell >/dev/null; then
+          echo "pwsh installed"
+        else
+          echo "WARN: PowerShell install failed for ${ID:-} ${VERSION_ID:-} (app CI calls pwsh ./run.ps1)"
+        fi
+        rm -f "$deb"
+      else
+        echo "WARN: PowerShell not installed: unsupported distro ${ID:-} ${VERSION_ID:-} (app CI calls pwsh ./run.ps1)"
+      fi
+    fi
     if getent group docker >/dev/null; then usermod -aG docker "$user"; fi
     if [ "$(ps -p 1 -o comm= | tr -d ' ')" != "systemd" ]; then
       if ! grep -qs '^systemd=true' /etc/wsl.conf; then
@@ -61,7 +76,7 @@ case "$cmd" in
     ./svc.sh status | head -n 5
     ;;
   check)                # as the runner user: tools the factory's workflows and app CI use
-    for t in git curl tar python3 jq; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
+    for t in git curl tar python3 jq pwsh; do printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"; done
     if docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
       echo "docker   $(docker version --format '{{.Server.Version}}')"
     else

@@ -1,0 +1,81 @@
+# Found on the first real use of the self-hosted runner (goosesoft/psf.benchmark.copilot, runner devlabs-wsl,
+# Ubuntu-24.04): every `ci` / `build-test` job failed in step `setup` with exit 127, because the application CI the
+# factory generates runs `pwsh -NoProfile -File ./run.ps1 setup|lint|test|stop` and GitHub's ubuntu-latest image
+# ships PowerShell while the WSL runner did not. The set-up installs the other tools those workflows need, so it
+# installs PowerShell too, and both the set-up and the read-only check report it.
+
+id: TASK-358
+title: "Install PowerShell in the WSL runner set-up"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-358-runner-pwsh
+base: main
+goal: The WSL runner set-up installs PowerShell (pwsh), which the application CI calls, and check-runner.ps1 reports whether it is there.
+
+context:
+  - path: sdlc/actions-runner/setup-runner-wsl.sh
+    why: "root-prep installs the packages (line 14); check lists the tools (line 64)"
+    lines: 1-76
+  - path: sdlc/actions-runner/check-runner.ps1
+    why: "the docker row (83-84): the pwsh row goes directly above it"
+    lines: 76-86
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "Set-up and Check the runner paragraphs name what is installed and the rows of the check"
+    lines: 17-50
+
+change:
+  - path: sdlc/actions-runner/setup-runner-wsl.sh
+    action: modify
+    what: "root-prep installs the powershell package from packages.microsoft.com when pwsh is missing; check lists pwsh"
+  - path: sdlc/actions-runner/check-runner.ps1
+    action: modify
+    what: "row 'pwsh inside WSL': OK with the version, FAIL with the repair command"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "the set-up installs PowerShell; the check has a pwsh row"
+  - path: changes/unreleased/TASK-358-runner-pwsh.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  setup-runner-wsl.sh root-prep, after the existing apt-get install and before the docker group line:
+    when `command -v pwsh` fails: read ID and VERSION_ID from /etc/os-release; for ID ubuntu or debian download
+    https://packages.microsoft.com/config/<ID>/<VERSION_ID>/packages-microsoft-prod.deb to a temp file, dpkg -i it,
+    apt-get update -qq, apt-get install -y -qq powershell; remove the temp file. Any other ID: print
+    "WARN: PowerShell not installed: unsupported distro <ID> <VERSION_ID> (app CI calls pwsh ./run.ps1)" and go on.
+    A failed install also prints a WARN line and does not stop the set-up (exit code unchanged).
+  setup-runner-wsl.sh check: the tool loop covers git curl tar python3 jq pwsh (MISSING when absent).
+  check-runner.ps1, directly above the docker row:
+    $pwshWsl = version from `wsl.exe -d $Distro --exec bash -c "pwsh -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null"`
+    OK 'pwsh inside WSL' <version>; otherwise FAIL 'pwsh inside WSL'
+    'missing: app CI runs pwsh ./run.ps1 (exit 127); setup-runner.ps1 -Org <org> -Repo <repo> installs it'
+
+steps:
+  - Add the install block and the pwsh tool to setup-runner-wsl.sh; bash -n passes.
+  - Run root-prep's install block in a clean ubuntu:24.04 container; pwsh -v prints a version; a second run skips the install.
+  - Add the check-runner.ps1 row; the script parses in PowerShell 7 and Windows PowerShell 5.1.
+  - Run check-runner.ps1 -SkipRunnerTest against a machine with and without pwsh in WSL; the row is FAIL, then OK.
+  - Update the standard and add the changelog fragment.
+
+acceptance:
+  - run: bash -n sdlc/actions-runner/setup-runner-wsl.sh
+    expect: exit 0
+  - check: in a clean ubuntu:24.04 container the root-prep install block leaves `pwsh -v` working, and a second run installs nothing
+  - check: check-runner.ps1 -SkipRunnerTest prints a pwsh inside WSL row (FAIL without pwsh, OK with it)
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+
+out_of_scope:
+  - "other tools of GitHub's ubuntu-latest image (Playwright browsers, dotnet, node), which the workflows install with setup-* actions"
+  - making runs-on configurable in the factory's own workflows
+
+limits:
+  max_changed_lines: 80
+  max_files: 5
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "reuse the existing apt-get pattern of root-prep; keep each new block under 15 lines"
