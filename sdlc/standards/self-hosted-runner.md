@@ -18,7 +18,7 @@ The folder name joins organization and repository with one hyphen, and so does t
 
 ## Prerequisites
 
-- Windows with WSL2 and a distro (name `Ubuntu`; `-Distro` for another) whose default user is a normal user, not root: `wsl --install -d Ubuntu`, then create the user.
+- Windows with WSL2 and a distro whose default user is a normal user, not root: `wsl --install -d Ubuntu`, then create the user. Without `-Distro` the scripts (`setup-runner.ps1`, `check-runner.ps1`, `benchmark/preflight-run.ps1`, `benchmark/run-unattended.ps1`) take the distro of a running keep-alive, else the WSL default distro (never `docker-desktop`), else `Ubuntu`; `-Distro` overrides it, for example on a machine with several distros.
 - GitHub CLI `gh` on Windows, signed in on the project's GitHub host as an admin of the repository (or of the organization): `gh auth login --hostname <host>`. The gh token needs the scope `repo` for a repository runner (the default login has it), `admin:org` for an organization runner, and `workflow` for the `-TestRepo` test, which pushes a workflow file. Add what is missing with `gh auth refresh --hostname <host> --scopes workflow` (organization runner: `--scopes workflow,admin:org`); `gh auth status` lists the scopes.
 - Repository-level runners must be allowed. An organization or enterprise policy can forbid them; the set-up then stops with `FAIL: no registration token for <org>/<repo>` and names the policy. Ask an organization admin to allow repository-level runners for the repository, or to register an organization runner.
 - Docker Desktop with WSL integration switched on for the distro (Settings > Resources > WSL integration), when the application CI uses containers or services.
@@ -48,7 +48,7 @@ An organization admin registers one runner for all repositories instead: `.\sdlc
 .\sdlc\actions-runner\check-runner.ps1 -Org <org> -Repo <repo>
 ```
 
-Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL keep-alive runs, the runner service is active, `pwsh` runs inside the distro, Docker answers inside the distro (`WARN` when it does not), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
+Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY` (exit 0) or `RUNNER NOT READY` (exit 1); a `FAIL` row names the command that repairs it. Rows: the runner is registered for the repository or its organization, is online, carries `ubuntu-latest`, is reachable through its runner group (organization runner), the WSL distro is installed (the row names it and where the name came from), the WSL keep-alive of exactly that distro runs, the runner service is active, `pwsh` runs inside the distro, Docker answers inside the distro (`WARN` when it does not; both rows say `OK` only when `wsl.exe` succeeded and printed a version), and a job of `runner-check.yml` in `-TestRepo` (default `runner-check`) succeeds on this runner. That job is the only thing the check starts; with `-SkipRunnerTest` it changes nothing at all, and in that form an agent may run it to find out why CI does not start. Run the check after the set-up, after a reboot, and before work that depends on CI for hours.
 
 ## Every new factory project
 
@@ -88,7 +88,7 @@ gh variable delete SDLC_RUNS_ON -R <org>/<repo>                   # back to GitH
 
 ## After a reboot or sign-out
 
-WSL stops an idle distro and the runner services with it. The set-up therefore starts a hidden `wsl.exe -d <distro> --exec sleep infinity`, which keeps the distro running until sign-out or reboot. After either, start it again; the runner services start with the distro:
+WSL stops an idle distro and the runner services with it. The set-up therefore starts a hidden `wsl.exe -d <distro> --exec sleep infinity`, which keeps the distro running until sign-out or reboot. After either, start it again (no keep-alive runs then, so the script takes the WSL default distro; add `-Distro <name>` when the runner lives in another one); the runner services start with the distro:
 
 ```powershell
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -KeepAliveOnly

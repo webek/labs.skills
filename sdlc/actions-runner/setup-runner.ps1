@@ -25,7 +25,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Org,
     [string]$GhHost = $(if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }),
-    [string]$Distro = 'Ubuntu',
+    [string]$Distro = '',             # empty: the distro of the keep-alive, else the WSL default distro (wsl-distro.ps1)
     [string]$Labels = 'ubuntu-latest',
     [string]$RunnerName = "$($env:COMPUTERNAME.ToLower())-wsl",
     [string]$TestRepo = '',
@@ -38,6 +38,9 @@ param(
 $ErrorActionPreference = 'Continue'
 $env:GH_HOST = $GhHost
 $env:SDLC_RUNNER_NAME = $RunnerName  # read by jq as $ENV.SDLC_RUNNER_NAME (no quotes in arguments: 5.1 drops them)
+. (Join-Path $PSScriptRoot 'wsl-distro.ps1')
+$distroInfo = Resolve-RunnerDistro $Distro
+$Distro = $distroInfo.Name
 
 function Step([string]$Text) { Write-Host "`n== $Text" -ForegroundColor Cyan }
 function Fail([string]$Text) { Write-Host "FAIL: $Text" -ForegroundColor Red; exit 1 }
@@ -45,11 +48,10 @@ function Ok([string]$Text) { Write-Host "OK:   $Text" -ForegroundColor Green }
 
 function Start-KeepAlive {
     # WSL stops an idle distro, and the runner service with it; a hidden `sleep infinity` keeps it running until logoff.
-    $running = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" |
-        Where-Object { $_.CommandLine -match [regex]::Escape("-d $Distro") -and $_.CommandLine -match 'sleep infinity' }
+    $running = Test-KeepAlive $Distro
     if ($running) { Ok "WSL keep-alive already running (PID $($running[0].ProcessId))"; return }
     $p = Start-Process wsl.exe -ArgumentList "-d $Distro --exec sleep infinity" -WindowStyle Hidden -PassThru
-    Ok "WSL keep-alive started (PID $($p.Id)); it ends at logoff or reboot: then run this script with -KeepAliveOnly"
+    Ok "WSL keep-alive started (PID $($p.Id)); it ends at logoff or reboot: then run this script with -Distro $Distro -KeepAliveOnly"
 }
 
 function Get-Group([string]$Id) {
@@ -81,7 +83,7 @@ Step "WSL distro '$Distro'"
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { Fail 'wsl.exe not found: install WSL2 (wsl --install) and reboot' }
 $distros = (& wsl.exe -l -q) -replace "`0", '' | Where-Object { $_.Trim() }
 if ($distros -notcontains $Distro) { Fail "distro '$Distro' not installed: wsl --install -d $Distro, create its user, then run this script again" }
-Ok "found $Distro"
+Ok "found $Distro ($($distroInfo.Source))"
 
 if ($KeepAliveOnly) {
     Step 'keep-alive'

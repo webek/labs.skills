@@ -19,11 +19,14 @@ param(
     [Parameter(Mandatory = $true)][string]$Repo,
     [string]$TestRepo = 'runner-check',
     [string]$GhHost = $(if ($env:GH_HOST) { $env:GH_HOST } else { 'github.com' }),
-    [string]$Distro = 'Ubuntu',
+    [string]$Distro = '',             # empty: the distro of the keep-alive, else the WSL default distro (wsl-distro.ps1)
     [string]$RunnerName = "$($env:COMPUTERNAME.ToLower())-wsl",
     [switch]$SkipRunnerTest
 )
 $ErrorActionPreference = 'Continue'
+. (Join-Path $PSScriptRoot 'wsl-distro.ps1')
+$d = Resolve-RunnerDistro $Distro
+$Distro = $d.Name
 $env:GH_HOST = $GhHost
 $env:SDLC_RUNNER_NAME = $RunnerName
 $script:fails = 0; $script:warns = 0
@@ -71,19 +74,28 @@ else {
         if ($vis -eq 'public') { Row FAIL 'runner group and public repo' "$full is public and the group refuses public repositories: a self-hosted runner must not serve a public repository (standard, Security)" }
     }
 }
-$keep = Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -match 'sleep infinity' -and $_.CommandLine -match [regex]::Escape("-d $Distro") }
-if ($keep) { Row OK 'WSL keep-alive' "PID $($keep[0].ProcessId)" } else { Row FAIL 'WSL keep-alive' "setup-runner.ps1 -Org $Org -KeepAliveOnly" }
+$installed = @((& wsl.exe -l -q 2>$null) | ForEach-Object { ("$_" -replace "`0", '').Trim() } | Where-Object { $_ })
+if ($installed -contains $Distro) { Row OK 'WSL distro' "$Distro ($($d.Source))" }
+else { Row FAIL 'WSL distro' "$Distro not installed: pass -Distro <name> (installed: $($installed -join ', '))" }
+$keep = Test-KeepAlive $Distro
+if ($keep) { Row OK 'WSL keep-alive' "PID $($keep[0].ProcessId)" } else { Row FAIL 'WSL keep-alive' "setup-runner.ps1 -Org $Org -Distro $Distro -KeepAliveOnly" }
 # unit names: actions.runner.<org>.<name> or actions.runner.<org>-<repo>.<name> (svc.sh)
 $units = @(& wsl.exe -d $Distro -u root --exec systemctl list-units --type=service --all --no-legend --plain 'actions.runner.*' 2>$null |
     ForEach-Object { ("$_" -replace "`0", '').Trim() } | Where-Object { $_ })
 $mine = @($units | Where-Object { $_ -like "actions.runner.$Org-$Repo.*" -or $_ -like "actions.runner.$Org.*" })
 if (-not $mine) { $mine = @($units | Where-Object { $_ -like "actions.runner.$Org-$($Repo.Substring(0, [Math]::Min(8, $Repo.Length)))*" }) }  # svc.sh shortens long names
-if (-not $mine) { Row FAIL 'runner service in WSL' "no service for $full or ${Org}: setup-runner.ps1 -Org $Org -Repo $Repo" }
+if (-not $mine) { Row FAIL 'runner service in WSL' "no service for $full or ${Org}: setup-runner.ps1 -Org $Org -Repo $Repo -Distro $Distro" }
 elseif ($mine[0] -match '\sactive\s+running') { Row OK 'runner service in WSL' ($mine[0] -split '\s+')[0] }
-else { Row FAIL 'runner service in WSL' "$($mine[0]): setup-runner.ps1 -Org $Org -Repo $Repo" }
-$pwshWsl = (& wsl.exe -d $Distro --exec bash -c "pwsh -NoLogo -NoProfile -Command '`$PSVersionTable.PSVersion.ToString()' 2>/dev/null" 2>$null | Out-String).Trim()
-if ($pwshWsl) { Row OK 'pwsh inside WSL' $pwshWsl } else { Row FAIL 'pwsh inside WSL' "missing: app CI runs pwsh ./run.ps1 (exit 127); setup-runner.ps1 -Org $Org -Repo $Repo installs it" }
-$dockerWsl = (& wsl.exe -d $Distro --exec bash -c "docker version --format '{{.Server.Version}}' 2>/dev/null" 2>$null | Out-String).Trim()
+else { Row FAIL 'runner service in WSL' "$($mine[0]): setup-runner.ps1 -Org $Org -Repo $Repo -Distro $Distro" }
+function Get-WslVersion([string]$Command) {
+    # the version a command prints inside the distro; empty when wsl.exe or the command fails (no error text as version)
+    $out = (& wsl.exe -d $Distro --exec bash -c "$Command 2>/dev/null" 2>$null | Out-String).Replace("`0", '').Trim()
+    if ($LASTEXITCODE -eq 0 -and $out -match '^\d+(\.\d+)+') { return $out }
+    return ''
+}
+$pwshWsl = Get-WslVersion "pwsh -NoLogo -NoProfile -Command '`$PSVersionTable.PSVersion.ToString()'"
+if ($pwshWsl) { Row OK 'pwsh inside WSL' $pwshWsl } else { Row FAIL 'pwsh inside WSL' "missing: app CI runs pwsh ./run.ps1 (exit 127); setup-runner.ps1 -Org $Org -Repo $Repo -Distro $Distro installs it" }
+$dockerWsl = Get-WslVersion "docker version --format '{{.Server.Version}}'"
 if ($dockerWsl) { Row OK 'docker inside WSL' $dockerWsl } else { Row WARN 'docker inside WSL' 'not reachable: app CI with containers or services would fail (Docker Desktop > Settings > Resources > WSL integration)' }
 
 if (-not $SkipRunnerTest -and $ghOk) {
