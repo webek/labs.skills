@@ -164,11 +164,43 @@ def parse_droid(stdout: str, model: str) -> dict:
     return u
 
 
+def claude_events(stdout: str) -> list[dict]:
+    """Every JSON object of a Claude Code stdout, in order. split("\\n"), not splitlines(): Node leaves U+2028,
+    U+2029, and U+0085 raw inside a JSON string."""
+    events = []
+    for piece in stdout.split("\n"):
+        try:
+            data = json.loads(piece)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            events.append(data)
+    return events
+
+
+def claude_said(events: list[dict]) -> str:
+    """The text blocks the session itself wrote, in stream order; a subagent's message names its Agent call in
+    parent_tool_use_id, thinking and tool_use blocks are no answer."""
+    texts = []
+    for e in events:
+        message = e.get("message")
+        if e.get("type") != "assistant" or e.get("parent_tool_use_id") or not isinstance(message, dict) \
+                or not isinstance(message.get("content"), list):
+            continue
+        texts += [b["text"] for b in message["content"] if isinstance(b, dict) and b.get("type") == "text"
+                  and isinstance(b.get("text"), str) and b["text"]]
+    return "\n".join(texts)
+
+
 def parse_claude(stdout: str, model: str) -> dict:
-    """`claude -p --output-format json`: one result object, tokens per model in modelUsage (else usage)."""
-    data = bench.parse_result(stdout)
+    """`claude -p --output-format stream-json --verbose`: one JSON event per line, the last one the result event with
+    tokens per model in modelUsage (else usage). `result` holds only the last text block, so last_message is
+    everything the session said."""
+    events = claude_events(stdout)
+    said = claude_said(events)
+    data = next((e for e in reversed(events) if "result" in e or e.get("type") == "result"), None)
     if not data:
-        return {**empty_usage(), "last_message": stdout[-4000:]}
+        return {**empty_usage(), "last_message": (said if events else stdout)[-4000:]}
     try:
         per_model = bench.usage_of({**data, "_model": model})
     except (AttributeError, TypeError, ValueError):  # usage fields of another shape: a paid session never ends in a traceback
@@ -178,9 +210,10 @@ def parse_claude(stdout: str, model: str) -> dict:
         u["by_model"][name] = {k: t[k] for k in TOKENS}
         add_tokens(u["tokens"], t)
     source = "none" if not per_model else "claude-json:model-usage" if data.get("modelUsage") else "claude-json:usage"
+    final = str(data.get("result") or "")
     u.update(native=data.get("total_cost_usd"), turns=data.get("num_turns"), session_id=data.get("session_id"),
              tool_duration_s=round(data["duration_ms"] / 1000, 1) if data.get("duration_ms") else None,
-             last_message=str(data.get("result") or "")[-4000:], source=source,
+             last_message=(said if final in said else "\n".join(t for t in (said, final) if t))[-4000:], source=source,
              is_error=bool(data.get("is_error")) or str(data.get("subtype", "")).startswith("error"))
     return u
 
@@ -746,9 +779,11 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     else:
         usage = parse_copilot_otel(otel, tool["model"], tool.get("input_includes_cache", True))
         usage["last_message"] = stdout[-4000:]
+    # a stream-json stdout names rate limits in every session (rate_limit_event): only what Claude Code said counts
+    heard = usage["last_message"] if tool["usage"] == "claude-json" else stdout
     failed = code != 0 or timed_out or usage["is_error"]
     return {"n": n, "started": started, "ended": now(), "wall_s": wall, "exit": code, "timed_out": timed_out,
-            "failed": failed, "limit": bool(failed and LIMIT.search((stderr + stdout)[-3000:])),
+            "failed": failed, "limit": bool(failed and LIMIT.search((stderr + heard)[-3000:])),
             "model": tool["model"], **usage, "cost_usd": cost_usd(cfg, usage["by_model"]),
             "session_starts": max(session_starts(cwd) - starts, 0)}  # 0: no SessionStart hook ran
 
@@ -2648,13 +2683,14 @@ def claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict:
     refusals = {refusal_of(run_session, {**cfg, "tools": {"fake": {**stand_in("print(1)"), "command": cmd + extra}}}, "fake",
                            tmp_path / "claude-refused", tmp_path, 1, "p", 1) for extra in unsafe}
     return {"third tool": list(cfg["tools"]) == ["copilot", "factory", "claude"],
-            "command": cmd[:13] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
-                                   "--permission-mode", "acceptEdits", "--setting-sources", "project",
+            "command": cmd[:14] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "stream-json",
+                                   "--verbose", "--permission-mode", "acceptEdits", "--setting-sources", "project",
                                    "--strict-mcp-config", "--allowedTools"],
-            "allowed tools": cmd[13:] ==["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
+            "the whole session is printed": cmd[5:8] == ["--output-format", "stream-json", "--verbose"],
+            "allowed tools": cmd[14:] ==["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
                              + [f"Bash({n}:*)" for n in names] + [f"PowerShell({n}:*)" for n in names],
-            "personal skills stay out": cmd[9:11] == ["--setting-sources", "project"],
-            "personal MCP servers stay out": cmd[11] == "--strict-mcp-config",
+            "personal skills stay out": cmd[10:12] == ["--setting-sources", "project"],
+            "personal MCP servers stay out": cmd[12] == "--strict-mcp-config",
             "skill help names the cause": all(t in PROBE_HELP["skills_seen", "fail"]
                                               for t in ("~/.claude/skills/sdlc-factory", "--setting-sources project")),
             "entry": c["program"] == "claude" and c["version"] == ["claude", "--version"] and c["model"] == "claude-opus-5-5"
@@ -2674,6 +2710,55 @@ def claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict:
                           and help_files("factory") == [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"])]
                           and help_files("copilot") == [("help.txt", ["--help"]), ("help-exec.txt", ["help", "billing"]),
                                                         ("help-permissions.txt", ["help", "permissions"])]}
+
+
+def claude_stream_parts(cfg: dict, ws: Path, codes: dict, tmp_path: Path) -> dict:
+    """Selftest: a stream-json session: every text block it said, usage of its result event, limit text without the
+    rate_limit_event lines."""
+    event = lambda kind, **data: json.dumps({"type": kind, **data}, ensure_ascii=False)  # noqa: E731
+    block = lambda b, parent=None: event("assistant", parent_tool_use_id=parent,  # noqa: E731
+                                         message={"id": "msg_1", "content": [b]})
+    text = lambda t, parent=None: block({"type": "text", "text": t}, parent)  # noqa: E731
+    first = f"1) sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}."
+    last = f"2) {codes['allowed_ran']} 3) Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
+    head = [event("system", subtype="init", skills=["sdlc-factory"], agents=["code-reviewer"],
+                  slash_commands=["sdlc-factory"]),
+            block({"type": "thinking", "thinking": ""}), text(first),
+            block({"type": "tool_use", "name": "Bash", "input": {"command": "git config --get sdlc.probe"}}),
+            event("rate_limit_event", rate_limit_info={"status": "allowed", "rateLimitType": "seven_day"}),
+            event("user", message={"role": "user", "content": [{"type": "tool_result", "content": codes["allowed_ran"]}]}),
+            text("from a subagent", "toolu_1")]
+    result = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 19000, "num_turns": 3,
+              "result": last, "session_id": "c3", "total_cost_usd": 0.2, "modelUsage": {"claude-opus-5-5": {
+                  "inputTokens": 4, "outputTokens": 1127, "cacheReadInputTokens": 54553,
+                  "cacheCreationInputTokens": 21223, "costUSD": 0.2}}}
+    stream = "\n".join([*head, text(last), json.dumps(result)]) + "\n"
+    cut = "\n".join([*head, text("still working")]) + "\n"
+    hit = "\n".join([*head, json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                                        "result": "You've hit your limit, resets 3am", "request_build_detail": "x" * 3500})]) + "\n"
+    read = block({"type": "tool_use", "name": "Read", "input": {"file_path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"}})
+    u = parse_claude(stream, "claude-opus-5-5")
+    seen = lambda said: tuple(probe_factory(ws, said, codes)[k] for k in ("skills_seen", "agents_seen"))  # noqa: E731
+    tool = lambda out: {**stand_in(f"import sys; sys.stdout.write({out!r}); sys.exit(1)"), "usage": "claude-json"}  # noqa: E731
+    s_cut = run_session({**cfg, "tools": {"cut": tool(cut)}}, "cut", tmp_path / "claude-cut", tmp_path, 1, "p", 1)
+    s_hit = run_session({**cfg, "tools": {"hit": tool(hit)}}, "hit", tmp_path / "claude-hit", tmp_path, 1, "p", 1)
+    odd = "\n".join([text("a\u2028b\x85c"), json.dumps({"type": "result", "result": "d\u2028e"}, ensure_ascii=False)])
+    return {"the whole answer is the last message": u["last_message"] == first + "\n" + last,
+            "the probe sees an earlier block": seen(u["last_message"]) == ("ok", "ok"),
+            "usage of the result event": u["tokens"] == {"input": 4, "output": 1127, "cache_read": 54553,
+                                                          "cache_write": 21223}
+                and u["native"] == 0.2 and u["turns"] == 3 and u["session_id"] == "c3" and u["tool_duration_s"] == 19.0
+                and u["source"] == "claude-json:model-usage" and u["is_error"] is False and set(u) == set(empty_usage()),
+            "the stream names no opened file": seen(u["last_message"] + stream) == ("ok", "ok"),
+            "a Read of the skill file is inconclusive": seen(u["last_message"] + stream + read) == ("inconclusive", "ok"),
+            "a line separator inside a text stays whole": parse_claude(odd, "m")["last_message"] == "a\u2028b\x85c\nd\u2028e",
+            "no result event": parse_claude(cut, "m") == {**empty_usage(), "last_message": first + "\nstill working"},
+            "a result text that no block has is appended": parse_claude(text("a") + "\n" + json.dumps(
+                {"type": "result", "is_error": True, "result": "b"}), "m")["last_message"] == "a\nb",
+            "events without a text leave no raw stream": parse_claude(head[0] + "\n" + head[4], "m")["last_message"] == "",
+            "rate_limit_event is no usage limit": s_cut["failed"] is True and s_cut["limit"] is False
+                and s_cut["last_message"] == first + "\nstill working",
+            "a limit in the result text is found": s_hit["failed"] is True and s_hit["limit"] is True}
 
 
 def cmd_selftest(_a) -> int:
@@ -2905,6 +2990,7 @@ def cmd_selftest(_a) -> int:
         errored = hook_errored_parts(ws, codes, said, base_said, denied)
         bare = bare_denial_parts(ws, codes, said, base_said, denied)
         allowed = allowed_ran_parts(ws, codes, said, base_said)
+        stream = claude_stream_parts(cfg, ws, codes, tmp_path)
         subprocess.run(["git", "update-ref", f"refs/tags/{PROBE_TAG}", "HEAD"], cwd=ws, capture_output=True, text=True, check=True)
         tagged = probe_factory(ws, said, codes)
         denied_tagged = probe_factory(ws, base_said + denied, codes)
@@ -2935,6 +3021,7 @@ def cmd_selftest(_a) -> int:
         checks.append(named_row("probe names a hook that errored", errored))
         checks.append(named_row("probe names a hook denial without the guard's reason", bare))
         checks.append(named_row("probe proves that a command the guard allows ran", allowed))
+        checks.append(named_row("claude stream: whole answer, usage, limit text", stream))
         checks.append(("a failing selftest row names its false conditions", named_row("x", {"a": True, "b": False, "c": False})
                        == ("x [false: b, c]", False) and named_row("x", {"a": True}) == ("x", True)))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")

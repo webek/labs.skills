@@ -102,6 +102,14 @@ zmienne potrzebne do logowania ustaw w terminalu. `--strict-mcp-config` robi to 
 więc ich narzędzia i instrukcje nie trafiają do modelu i nie zawyżają zużycia mierzonego w przebiegu; fabryka nie
 używa serwerów MCP, więc niczego nie traci.
 
+`--output-format stream-json --verbose` wypisuje całą sesję Claude Code, po jednym zdarzeniu JSON w linii
+(`NNN.stdout.txt`): każdy blok odpowiedzi modelu, wywołania narzędzi z wynikami, a na końcu zdarzenie `result` ze
+zużyciem (`--verbose` jest przy `-p` wymagane przez ten format). Format `json` oddaje w polu `result` tylko ostatni
+blok tekstu, więc odpowiedź podana przed wywołaniem narzędzia ginęła: `probe` pokazywał `skills_seen fail` i
+`agents_seen fail`, choć model podał oba kody sondy. Skrypt składa `last_message` ze wszystkich bloków tekstu sesji
+(bez wiadomości subagentów), a limitu użycia szuka w tym tekście i w stderr, nie w surowym strumieniu, bo zdarzenia
+`rate_limit_event` są w każdej sesji, także bez limitu.
+
 Kopia fabryki jest dla Claude Code folderem bez zaufania: sesja bez interakcji nie pyta o zaufanie i żadna opcja
 `claude -p` go nie nadaje. Claude Code pomija wtedy wpisy `permissions.allow` z `.claude/settings.json` kopii i wypisuje
 `Ignoring … permissions.allow entries … this workspace has not been trusted` (`001.stderr.txt`). To oczekiwane:
@@ -156,7 +164,7 @@ Przed każdą sesją skrypt sprawdza też, czy `git -C <workspace> rev-parse --s
 
 | Co | Copilot CLI | Factory Droid | Claude Code |
 |---|---|---|---|
-| Tokeny (wejście, wyjście, odczyt i zapis cache) | plik OpenTelemetry (`COPILOT_OTEL_FILE_EXPORTER_PATH`), spany `chat` per model | `usage` z `droid exec -o json` | `modelUsage` z `claude -p --output-format json`, per model (gdy go brak: `usage`, bez podziału na modele) |
+| Tokeny (wejście, wyjście, odczyt i zapis cache) | plik OpenTelemetry (`COPILOT_OTEL_FILE_EXPORTER_PATH`), spany `chat` per model | `usage` z `droid exec -o json` | `modelUsage` ze zdarzenia `result` (ostatnia linia `claude -p --output-format stream-json --verbose`), per model (gdy go brak: `usage`, bez podziału na modele) |
 | Jednostka narzędzia | AI credits (`github.copilot.nano_aiu` / 1e9; 1 credit = 0,01 USD) | `factory_credits` | USD wg Claude Code (`total_cost_usd`) |
 | Tury, czas wg narzędzia | spany `invoke_agent` | `num_turns`, `duration_ms` | `num_turns`, `duration_ms` |
 | Czas ścienny sesji | mierzy skrypt | mierzy skrypt | mierzy skrypt |
