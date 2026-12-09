@@ -1,0 +1,67 @@
+# Three TASK-357 guard tests fail in every CI run on main (sdlc-checks, job factory, step "Factory tool tests"),
+# also before #80 (de23a02, 6826782), and pass on pull requests.
+#
+# Evidence: assert_refused calls guard_command.check_command without cwd, so current_branch reads the branch of the
+# directory the tests run from. CI on push checks out a local branch main; a pull request run is detached. For
+# commands such as "git push 2>&1 --force origin fix/x" one of the guard's readings takes "git push" alone, which
+# pushes the current branch: on main that reading answers "pushing to 'main' is not allowed" before the force rule.
+# Reproduced from a scratch repository on branch main: the three tests fail with exactly CI's AssertionError; from a
+# fix/ branch they pass. Both answers refuse, so the guard is not wrong; the tests depend on where they run.
+# Q-010 records the same observation.
+
+id: TASK-370
+title: "TASK-357 guard tests pass on any branch"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-370-guard-tests-any-branch
+base: main
+goal: "test_tools.py passes when run from a checkout of main, as CI does on push."
+
+context:
+  - path: sdlc/tools/tests/test_tools.py
+    why: "GuardTests.assert_refused and the three TASK-357 tests that use it"
+    lines: 965-1015
+  - path: sdlc/tools/guard_command.py
+    why: "current_branch and the push rules in check_git (read only; the guard is a person's file)"
+    lines: 1022-1105
+
+change:
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "assert_refused patches guard_command.current_branch to return fix/x while it checks"
+  - path: changes/unreleased/TASK-370-guard-tests-any-branch.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  1. assert_refused gives check_command a work branch (fix/x) as the current branch; the expected reasons and the
+     command lists do not change.
+  2. guard_command.py does not change.
+
+steps:
+  - "Reproduce: run the three tests from a scratch repository on branch main; they fail like CI."
+  - "Patch current_branch in assert_refused; the three tests pass from main and from a fix/ branch."
+  - "Whole test_tools.py; changelog fragment; commit; PR."
+
+acceptance:
+  - run: "python -m unittest discover -s sdlc/tools/tests -p test_tools.py"
+    expect: OK
+  - run: "the three TASK-357 tests from a checkout on branch main"
+    expect: OK
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+
+out_of_scope:
+  - "the guard reading that takes git push alone (both readings refuse)"
+  - "other tests that call check_command without cwd"
+
+limits:
+  max_changed_lines: 40
+  max_files: 3
+  max_turns: 20
+  timeout_minutes: 20
+
+review: quick
+notes: "A test fixture change only; the guard is untouched."
