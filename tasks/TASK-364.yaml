@@ -61,11 +61,12 @@ contract: |
        ... >&2, ... 2>&1 >log, git push --force-with-lease=B origin B 2>&1, git push origin +B 2>&1
   4. Still refused, each with its reason of today:
        git push --force-with-lease origin B 2>&1 main          (MAIN)
-       git push --force-with-lease origin B "2>" main          (MAIN)
        git push --force-with-lease origin B >x main            (MAIN)
        git push --force-with-lease origin main 2>&1            (MAIN)
        git push --force origin B 2>&1                          (FORCE)
        git push --force-with-lease origin B 2>&1 other         (force-with-lease ... own work branch)
+       git push --force-with-lease origin B "2>" main          (force-with-lease ... own work branch: a quoted
+                                                               "2>" is a refspec, checked before main)
        git push --force-with-lease origin "B>x:main"           (MAIN)
        git tag v1.0 2>&1                                       (release tags v* ... (sdlc/standards/git.md))
 
@@ -94,4 +95,4 @@ limits:
   timeout_minutes: 30
 
 review: quick
-notes: "reuse plain_words and strip_wrappers; no new readings"
+notes: "reuse plain_words and strip_wrappers; no new readings. guard_command.py is edited only by a person: the edit is the owner patch .sdlc/patches/TASK-364-guard-redirect-args.patch of the main checkout (index af12f42..758c731), made in a copy under .sdlc/runs/TASK-364/b, applied per Q-012"
