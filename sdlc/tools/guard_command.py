@@ -1511,6 +1511,170 @@ def file_paths(tool_input: dict) -> list[str]:
     return paths
 
 
+# Text that only names a command (message_free): messages of git and gh in single quotes, and a quoted heredoc for -F -.
+GIT_MESSAGE_COMMANDS = {"commit", "tag", "notes", "merge"}
+QUIET_GIT_COMMANDS = {"add", "status", "push", "switch", "checkout", "fetch", "pull", "restore", "stash"}
+QUIET_OPTIONS = {"-A", "--all", "-u", "--set-upstream", "-b", "-B", "-c", "-f", "--force-with-lease", "--tags",
+                 "--prune", "--rebase", "--ff-only", "--staged", "--short", "--porcelain", "--track", "--dry-run",
+                 "-q", "--quiet", "-v", "--"}  # all the options a quiet git command may take: none names a program
+MESSAGE_FLAGS = {"-m", "-am", "--message", "-b", "--body", "-t", "--title"}
+# All the options a message command may take, a value as a word of its own. Each is spelled in full, so a rule that
+# compares whole words reads it: no -e or --edit (an editor), no cluster (-qn), no short form (--no-veri), no -n.x.
+MESSAGE_OPTIONS = MESSAGE_FLAGS | {
+    "-", "--", "-C", "-a", "--all", "--amend", "--allow-empty", "--no-edit", "-s", "--signoff", "-q", "--quiet", "-F",
+    "--file", "--body-file", "--annotate", "--no-ff", "--ff-only", "--squash", "--draft", "--fill", "--base", "--head",
+    "--repo", "--label", "--add-label"}
+POWERSHELL_TOOLS = {"PowerShell", "powershell"}
+# All that a command line may hold for text to be taken out of it, for bash (False) and for PowerShell (True):
+# blanks, the ends of a command (; && || and a line break), plain words, words in single quotes on one line, in bash
+# <<'TAG' at the end of a line (plain_commands reads its body), in PowerShell a here-string @'...'@. No shell expands
+# any of these: there is no $, double quote, backtick, parenthesis, brace, wildcard, ~, !, #, pipe, or redirect, and
+# in bash no backslash. A word is plain or quoted, never both, and a blank or an end follows it. PowerShell hands a
+# string with a double quote in it or a backslash at its end to a program as several arguments (Windows PowerShell
+# 5.1; pwsh 7 after $PSNativeCommandArgumentPassing = 'Legacy'), so such a string is not plain there.
+PLAIN = {
+    False: re.compile(r"""(?P<blank> +)|(?P<end>&&|\|\||[;\n])|(?P<doc><<'(?P<tag>[A-Za-z_][A-Za-z0-9_]*)'\n)"""
+                      r"""|(?P<word>(?:[\w@.:/+-][\w@.:/+=-]*|(?:'[^'\n]*')+)(?=[ \n;&|]))""", re.A),
+    True: re.compile(r"""(?P<blank> +)|(?P<end>&&|\|\||[;\n])"""
+                     r"""|(?P<word>(?:[\w.:/\\+-][\w.:/\\+=-]*|(?:'[^'"\n]*(?<!\\)')+"""
+                     r"""|@'\n(?:(?!'@)[^"\n]*\n)*(?<!\\\n)'@)(?=[ \n;&|]))""", re.A),
+}
+# All but printable ASCII and a line break. A typographic quote ends a PowerShell string, a carriage return can end a
+# heredoc in Git Bash, and a shell that reads its commands as keystrokes (bash -i) completes at a tab and takes
+# other bytes for editing keys.
+UNPLAIN = re.compile(r"[^\n -~]")
+QUIET_WORD = re.compile(r"(?!-)[^:']*(?::[^:']+)?")  # no option, no quote; one colon at most (a refspec, a drive)
+HINTED = re.compile(r"""(?:^|\s)(?:-a?m|--message|-b|--body|-t|--title)[ =]@?\"""")  # a message in double quotes
+QUOTE_HINT = ("(text in double quotes is checked like a command, because the shell expands it: text that only names "
+              "a command goes in single quotes (-m '...'), in git commit -F - <<'EOF', in PowerShell in @'...'@, or "
+              "in a file for -F or --body-file)")
+
+
+def git_words(words: list[str]) -> list[str]:
+    """The words after git and its -C <folder> options, a folder being a plain word that is no option; none for
+    another command (also git -c, VAR=value git)."""
+    first = 1
+    while words[first:first + 1] == ["-C"] and QUIET_WORD.fullmatch("".join(words[first + 1:first + 2])):
+        first += 2
+    return words[first:] if words[0].lower() in ("git", "git.exe") else []
+
+
+def message_command(words: list[str]) -> bool:
+    """git commit/tag/notes/merge or gh pr/issue as it is (no VAR=value, wrapper, or path before it, no git -c)
+    with no option beyond MESSAGE_OPTIONS: it sends its message to git or GitHub and never runs it. PowerShell hands
+    the word -n.x on as -n and .x and cannot parse -n: at the end of a command; neither is in the set. gh reads -am
+    as -a and -m (gh pr review -a approves), so for gh it is no option of the set."""
+    rest = git_words(words)
+    if any(w.startswith("-") and w not in MESSAGE_OPTIONS for w in words):
+        return False
+    if rest:
+        return rest[0] in GIT_MESSAGE_COMMANDS
+    return words[0].lower() in ("gh", "gh.exe") and words[1:2] in (["pr"], ["issue"]) and "-am" not in words
+
+
+def quiet_command(words: list[str]) -> bool:
+    """cd <folder>, or git add, status, push, switch, checkout, fetch, pull, restore, or stash, in plain words with
+    no option beyond QUIET_OPTIONS and no word with two colons (a remote helper). So none of them runs an argument
+    or hands a message on: git fetch --upload-pack=sh .git/COMMIT_EDITMSG, also spelled --upl=, would run the
+    message that git commit has just written there, and git log, show, rebase -x, bisect run, config, an alias, or
+    another program on the same line could (git commit -m '...' && git rebase -x 'git log -1 --format=%B | sh')."""
+    rest = git_words(words)
+    if words[0] == "cd":
+        return len(words) == 2 and bool(QUIET_WORD.fullmatch(words[1]))
+    return bool(rest) and rest[0] in QUIET_GIT_COMMANDS and all(
+        w in QUIET_OPTIONS or QUIET_WORD.fullmatch(w) for w in rest[1:])
+
+
+def plain_commands(text: str, powershell: bool) -> list[tuple[list, tuple | None]] | None:
+    """The commands of text, a command line with a line break added, when all of it is plain (PLAIN) and every
+    shell can parse it: for each command the places of its words and the place of the body of its heredoc. None
+    when the text holds more than printable ASCII and line breaks, a piece is not plain, a heredoc does not end
+    (bash reads the body of <<'TAG' as it is, up to the first line that is the tag alone), ; && || or <<'TAG' does
+    not follow a command, or the text ends in && or ||. A shell that reads its commands line by line (bash -i,
+    powershell -Command -) goes on after a line it cannot parse and runs the next lines, also the body of a heredoc
+    or of a here-string, as commands. Windows PowerShell 5.1 cannot parse && and ||, so in PowerShell they are plain
+    only in a command of one line."""
+    found, words, ends, pos = [], [], [], 0
+    if UNPLAIN.search(text):
+        return None
+    while pos < len(text):
+        m = PLAIN[powershell].match(text, pos)
+        kind, pos = (m.lastgroup, m.end()) if m else ("", len(text))
+        stop = text.find("\n" + m["tag"] + "\n", pos - 1) if kind == "doc" else pos
+        if not m or stop < 0 or (kind in ("end", "doc") and not words and m[0] != "\n"):
+            return None
+        if kind == "word":
+            words.append(m.span())
+        elif kind != "blank" and words:
+            found.append((words, (pos, stop + 1) if kind == "doc" else None))
+            ends.append(m[0])
+            words = []
+        pos = stop + len(m["tag"]) + 2 if kind == "doc" else pos
+    chained = {"&&", "||"} & set(ends)
+    return None if chained and (ends[-1] in chained or powershell and "\n" in text[:-1]) else found
+
+
+def message_values(words: list[str], powershell: bool) -> list[int] | None:
+    """Which words of a git or gh message command (message_command) are message text: a word in single quotes, or a
+    here-string, of several words. None for any other command, and when a quoted word does not follow -m, -am,
+    --message, -b, --body, -t, or --title, or starts with - : git and gh give an option that takes a value the next
+    argument whatever it is, so in -m -m '-nm text' the first -m takes the second one and the quoted word is read
+    as the options -n and -m. An argument that does not start with - is never an option. A value of one word stays:
+    it may be a name that a rule reads (git tag -F -m 'v1.0.0'); no rule reads a value of several words, and no tag
+    or branch has white space. In PowerShell a quoted word of one word is not plain: PowerShell drops an empty
+    string, and after the string '--%' it hands the rest of the line to the program as typed, the next message as
+    several arguments."""
+    quoted = {n: word.strip("'@ \n") for n, word in enumerate(words) if "'" in word}
+    several = [n for n, value in quoted.items() if len(value.split()) > 1]
+    if (not message_command(words) or powershell and len(several) < len(quoted)
+            or any(words[n - 1] not in MESSAGE_FLAGS or value.startswith("-") for n, value in quoted.items())):
+        return None
+    return several
+
+
+def text_places(text: str, found: list, powershell: bool) -> list[tuple[int, int, str]] | None:
+    """What message_free takes out of a plain command line, as (start, end, what stands there instead): '' for the
+    message values of its message commands (message_values), nothing for the body of a heredoc that such a command
+    reads with -F - or --body-file -. None, so nothing is taken out, when another command is not quiet
+    (quiet_command): it could run the text, store it, or rename git; or when a heredoc feeds another command."""
+    cuts = []
+    for words, body in found:
+        raw = [text[start:end] for start, end in words]
+        values = message_values(raw, powershell)
+        if values is None and not quiet_command(raw) or body and (values is None or "-" not in raw):
+            return None
+        cuts += [(*words[n], "''") for n in values or []] + ([(*body, "")] if body else [])
+    return cuts
+
+
+def message_free(command: str, powershell: bool = False) -> str:
+    """command without the text that only names a command: what bash, or PowerShell, hands to git or GitHub as a
+    message in single quotes, or as the quoted heredoc of -F -. It is taken out only of a command line in which no
+    shell expands anything: all of it plain (plain_commands) and made of message commands and quiet ones
+    (text_places). Any other command line comes back as it is, so every check reads all of it."""
+    text = command + "\n"
+    found = plain_commands(text, powershell)
+    cuts = text_places(text, found, powershell) if found else None
+    out, last = [], 0
+    for start, end, instead in sorted(cuts or []):
+        out += [text[last:start], instead]
+        last = end
+    return "".join(out) + command[last:]
+
+
+def check_tool(command: str, tool: str, cwd: str | None) -> str | None:
+    """The command of a harness tool, checked without the text that only names a command (message_free) as the
+    shell of the tool reads it: bash for Bash, PowerShell for PowerShell. For any other tool, and under Codex
+    (SDLC_PLATFORM=codex, set by its hook command), which calls its shell tool Bash also where it runs PowerShell,
+    text is taken out only where both shells read the line alike. A refusal of a command with a message in double
+    quotes (HINTED) says how to pass text instead."""
+    named = os.environ.get("SDLC_PLATFORM") != "codex" and tool in POWERSHELL_TOOLS | {"Bash", "bash"}
+    shells = [tool in POWERSHELL_TOOLS] if named else [False, True]
+    texts = {message_free(command, shell) for shell in shells}
+    reason = check_command(texts.pop() if len(texts) == 1 else command, cwd)
+    return f"{reason} {QUOTE_HINT}" if reason and HINTED.search(command) else reason
+
+
 def evaluate(payload: dict, only_write: list[str] | None) -> str | None:
     tool = payload.get("tool_name") or payload.get("toolName") or ""
     tool_input = payload.get("tool_input") or payload.get("toolArgs") or {}
@@ -1532,7 +1696,7 @@ def evaluate(payload: dict, only_write: list[str] | None) -> str | None:
     command = tool_input.get("command", "")
     if tool in SHELL_TOOLS or command:
         # without a payload cwd, paths are read from the hook's own working folder (as root above)
-        return check_command(str(command), payload.get("cwd") or os.getcwd()) if command else None
+        return check_tool(str(command), tool, payload.get("cwd") or os.getcwd()) if command else None
     return None
 
 
