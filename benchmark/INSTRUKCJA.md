@@ -183,6 +183,10 @@ poprawki TASK-362: zaktualizuj ją (`git pull`) i powtórz sondę; jeśli wynik 
 `Ignoring … permissions.allow entries … this workspace has not been trusted` w `001.stderr.txt` jest oczekiwana: reguły
 `deny` i hooki kopii fabryki działają także bez zaufania, więc niczego nie zmieniaj w `~/.claude.json`. Polecenie ma
 też `--strict-mcp-config`: Twoje serwery MCP i konektory nie są wczytywane do sesji benchmarku i nie zawyżają zużycia.
+Od poprawki TASK-365 sonda czyta całą odpowiedź sesji, nie tylko jej ostatnią wiadomość
+(`--output-format stream-json --verbose`): jeśli `skills_seen` i `agents_seen` pokazują `fail` razem, a
+`001.stdout.txt` ma jedną linię JSON, kopia fabryki jest sprzed tej poprawki; zaktualizuj ją (`git pull`) i powtórz
+sondę.
 
 **Tu wróć do Claude'a.** Przynieś:
 
