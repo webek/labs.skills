@@ -305,7 +305,7 @@ Komenda:
 
 Szczegóły:
 
-- **Pomijane PR-y:** z forków i te, których gałąź to `main` albo `release/*`. Drafty pomija, chyba że dodasz `--include-drafts`; wtedy oznacza je jako gotowe i scala jak pozostałe.
+- **Pomijane PR-y:** z forków i te, których gałąź to `main` albo `release/*`. Drafty pomija, chyba że dodasz `--include-drafts`; wtedy oznacza je jako gotowe i scala jak pozostałe. Pomija też PR-y Dependabota (gałąź `dependabot/*` albo autor `app/dependabot`), chyba że dodasz `--include-dependabot`: to nie jest praca agenta, a każdy taki PR uruchamia CI na jedynym self-hosted runnerze i blokuje kolejkę; podbicia wersji głównych nie powinny też dostawać auto-merge bez przeglądu.
 - **Plik zmieniony po jednej stronie i usunięty po drugiej:** cały plik bierze się z wybranej strony.
 - **Review:** przenosi się tylko na commit, który faktycznie scalono, i tylko gdy jest to ten sam commit, co na liście PR-ów z początku.
 - **Czekanie:** `--wait-min` (domyślnie 30) to minuty oczekiwania na scalenie każdego PR-a z review. Podgląd bez zmian daje `--dry-run`.
@@ -353,7 +353,7 @@ Skrypt uruchamia `e2e.py run` w pętli, nie pozwala Windows zasnąć, dopóki dz
 | 4 | od razu startuje ponownie |
 | 5, 6, inny | kończy z wynikiem `STOPPED` i przyczyną |
 
-Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`, `-UnblockFirst` i `-UnblockOnStall` (patrz „Ingerencja człowieka”), `-UnblockPrefer pr|main` (strona konfliktów, domyślnie `pr`), `-UnblockDrafts` (`unblock` obejmuje drafty).
+Łącznie najwyżej `-MaxAttempts` (40) startów. Log, każda linia z czasem: `benchmark/runs/unattended-<narzędzie>-<nazwa>.log`. Stan końcowy w jednej linii (`DONE …` albo `STOPPED …`): `benchmark/runs/unattended-<narzędzie>-<nazwa>.result.txt`. Po `STOPPED`, po restarcie komputera albo po zamknięciu terminala uruchom tę samą komendę: przebieg zostanie wznowiony. Przed startem zamknij programy na portach z kroku 5, bo po kodzie 0 skrypt od razu uruchamia `score`. Pozostałe opcje: `-BudgetUsd`, `-Rep`, `-NoScore` (bez oceny), `-NoKeepAlive` (runner nie działa w WSL na tej maszynie), `-Distro`, `-UnblockFirst` i `-UnblockOnStall` (patrz „Ingerencja człowieka”), `-UnblockPrefer pr|main` (strona konfliktów, domyślnie `pr`), `-UnblockDrafts` (`unblock` obejmuje drafty), `-UnblockDependabot` (`unblock` obejmuje PR-y Dependabota).
 
 ### Ten sam szablon, brief i prompty co inny przebieg (`-Like`, `-TemplateRef`)
 

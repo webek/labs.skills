@@ -10,7 +10,7 @@
   e2e.py status --name N                             rounds, phase, tokens, cost, budget left so far
   e2e.py note --tool T --name N --type hint|fix --reason R --action A
                                                      HUMAN ONLY: record a manual step in the run (shown in the report)
-  e2e.py unblock --tool T --name N [--prefer pr|main] [--include-drafts] [--dry-run]
+  e2e.py unblock --tool T --name N [--prefer pr|main] [--include-drafts] [--include-dependabot] [--dry-run]
                                                      HUMAN ONLY, run stopped: save statistics, merge main into every open
                                                      pull request, merge what passes, record it as an intervention
   e2e.py score --tool T --name N [--no-hidden]       build, tests, code metrics, artifacts, security, hidden tests
@@ -1442,13 +1442,20 @@ def runs_in_progress() -> list[str]:
     return [p for p in text.split() if p.isdigit() and int(p) != os.getpid()]
 
 
-def select_prs(prs: list[dict], include_drafts: bool) -> tuple[list[dict], list[dict]]:
-    """(to update, skipped), oldest first: a pull request from a fork is never touched, a draft only when asked."""
+DEPENDABOT_LOGINS = ("app/dependabot", "dependabot[bot]")
+
+
+def select_prs(prs: list[dict], include_drafts: bool,
+               include_dependabot: bool = False) -> tuple[list[dict], list[dict]]:
+    """(to update, skipped), oldest first: a pull request from a fork is never touched; a draft or a Dependabot
+    pull request only when asked (Dependabot's are not the agent's work, and each one starts CI on the shared runner)."""
     todo, skipped = [], []
     for pr in sorted(prs, key=lambda p: p["number"]):
         head = pr.get("headRefName", "")
+        dependabot = head.startswith("dependabot/") or (pr.get("author") or {}).get("login") in DEPENDABOT_LOGINS
         why = ("pull request from a fork" if pr.get("isCrossRepository")
                else f"head {head} is a protected branch" if head == "main" or head.startswith("release/")
+               else "Dependabot pull request (add --include-dependabot)" if dependabot and not include_dependabot
                else "draft (add --include-drafts)" if pr.get("isDraft") and not include_drafts else None)
         if why:
             skipped.append({**pr, "skipped": why})
@@ -1618,10 +1625,11 @@ def cmd_unblock(a) -> int:
         raise SystemExit(f"e2e.py run is running (process {', '.join(busy)}): stop it first, or let "
                          "run-unattended.ps1 -UnblockOnStall call unblock between two starts")
     prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--base", "main", "--limit", "200", "--json",
-                   "number,title,headRefName,headRefOid,isDraft,isCrossRepository,mergeable,mergeStateStatus"], env)
+                   "number,title,headRefName,headRefOid,isDraft,isCrossRepository,mergeable,mergeStateStatus,author"],
+                  env)
     if prs is None:
         raise SystemExit(f"gh cannot list the pull requests of {repo}")
-    todo, skipped = select_prs(prs, a.include_drafts)
+    todo, skipped = select_prs(prs, a.include_drafts, a.include_dependabot)
     for pr in skipped:
         log(f"#{pr['number']} skipped: {pr['skipped']}")
     for pr in todo:
@@ -2890,14 +2898,18 @@ def cmd_selftest(_a) -> int:
             "list": f"| factory rep 1 | MANUAL-1 | {rounds} |" in md, "escaped pipe": "exit 3 \\| PRs conflict" in md,
             "hint label": "podpowiedź" in md}))
         prs = [{"number": 9, "isDraft": True}, {"number": 3}, {"number": 5, "isCrossRepository": True}, {"number": 4},
-               {"number": 7, "headRefName": "release/1.0"}]
+               {"number": 7, "headRefName": "release/1.0"},
+               {"number": 11, "headRefName": "dependabot/npm_and_yarn/typescript-7.0.0"},
+               {"number": 12, "headRefName": "deps/pg", "author": {"login": "app/dependabot"}}]
         todo, skipped = select_prs(prs, False)
         with_drafts = select_prs(prs, True)[0]
+        with_dependabot = select_prs(prs, False, include_dependabot=True)[0]
         checks.append(named_row("unblock picks pull requests", {
             "oldest first": [p["number"] for p in todo] == [3, 4],
-            "fork, release head and draft skipped": [(p["number"], p["skipped"][:5]) for p in skipped]
-            == [(5, "pull "), (7, "head "), (9, "draft")],
-            "drafts when asked": [p["number"] for p in with_drafts] == [3, 4, 9]}))
+            "fork, release head, draft and dependabot skipped": [(p["number"], p["skipped"][:5]) for p in skipped]
+            == [(5, "pull "), (7, "head "), (9, "draft"), (11, "Depen"), (12, "Depen")],
+            "drafts when asked": [p["number"] for p in with_drafts] == [3, 4, 9],
+            "dependabot when asked": [p["number"] for p in with_dependabot] == [3, 4, 11, 12]}))
         checks.append(named_row("unblock merges main into a branch", unblock_merge_parts(tmp_path)))
         checks.append(("unblock statistics are not read as a run",
                        save_snapshot(cfg, out, []).joinpath("metrics-before.json").exists()
@@ -3184,6 +3196,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--prefer", choices=["pr", "main"], default="pr",
                     help="side a conflicting hunk takes when main is merged into a pull request (default: pr)")
     sp.add_argument("--include-drafts", action="store_true", help="also update, mark ready, and merge draft pull requests")
+    sp.add_argument("--include-dependabot", action="store_true",
+                    help="also update and merge Dependabot pull requests (each one starts CI on the shared runner)")
     sp.add_argument("--wait-min", type=float, default=30, help="minutes to wait for each reviewed pull request to merge")
     sp.add_argument("--dry-run", action="store_true", help="list what would be updated; change nothing")
     sp = add("score", cmd_score)
