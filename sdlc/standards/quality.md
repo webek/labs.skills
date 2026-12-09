@@ -32,6 +32,7 @@
 - `python sdlc/tools/trace_check.py --require "<branch> <title>"` passes for the current phase (during implementation it checks the UCs that are implemented or named in the PR; `--final` at the phase exit checks all).
 - Commit, branch, and PR title lint (`git_lint.py`); a PR to `release/*` names its counterpart on `main`.
 - `./run.sh test` works from a clean checkout (the CI job runs it).
+- CI jobs that start containers are isolated per run: own `COMPOSE_PROJECT_NAME`, `down -v` in an `if: always()` step, free host ports (`sdlc/standards/run-script.md` → "CI isolation").
 
 ## Code review (reviewer subagent checklist)
 
