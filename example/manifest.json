@@ -1,0 +1,31 @@
+{
+ "workspace": "C:\\Users\\gaskal\\sdlc-bench\\e2e\\v2\\copilot\\rep-1\\workspace",
+ "tool": "copilot",
+ "name": "v2",
+ "rep": 1,
+ "created": "2026-12-05T15:23:36+00:00",
+ "factory_commit": "4fee042ff10504b5d81a582fc5a12778e62c10dd",
+ "model": "claude-opus-5.5",
+ "machine": {
+  "os": "Windows-11-10.0.26200-SP0",
+  "cpu": "Intel64 Family 6 Model 151 Stepping 5, GenuineIntel",
+  "cores": 12,
+  "python": "3.15.0",
+  "tool": "GitHub Copilot CLI 1.0.120.",
+  "dotnet": "10.0.404",
+  "node": "v26.14.0",
+  "docker": "Docker version 29.10.1, build c48360f",
+  "git": "git version 2.56.1.windows.1",
+  "gh": "gh version 2.105.0 (2026-11-17)",
+  "backlog": "1.57.4"
+ },
+ "brief_sha": "90039648f671",
+ "answers_sha": "80e1db9ecdaf",
+ "prompt": "Use the sdlc-factory skill: start or continue the factory. Facts for intake, given by the person who started this run: application name \"TeamBoard\", client \"Benchmark client\", documentation language en, collaboration profile solo; the client's brief is in context/client/. Nobody reads this chat: ask the client only through the discovery interview file and Q-### entries in .sdlc/decisions-pending.md, prepare gate packages as the process says, then end your turn; answers and gate decisions arrive in the repository between sessions. Finish the work item in progress, save the next step with handoff.py note, and end the turn.",
+ "budget": {
+  "native": 60000.0
+ },
+ "remote": "https://github.com/goosesoft/psf.benchmark.copilot.git",
+ "repo": "goosesoft/psf.benchmark.copilot",
+ "host": "github.com"
+}
