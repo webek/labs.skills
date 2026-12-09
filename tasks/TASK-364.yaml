@@ -1,0 +1,98 @@
+# Bug: the guard refuses `git push --force-with-lease origin fix/TASK-362-probe-skill-code 2>&1 | tail -n 2` with
+# "force-with-lease is allowed only on your own work branch", and allows the same command without `2>&1`.
+#
+# Diagnosis (origin/main 9c830ea, reproduced with guard_command.check):
+# - Every output redirect after the push is refused the same way: `2>&1`, `>out.txt`, `> out.txt`, `2>/dev/null`,
+#   `&>log`, `>&2`, `2>&1 >log`. A plain push (`git push origin fix/x 2>&1`), git tag/mv/rm, rm, and gh with the
+#   same redirects are allowed: only the lease or a `+` refspec makes every refspec pass WORK_BRANCH.
+# - Root cause: commands() (guard_command.py 917-923) gives check_raw (1245) two kinds of readings of one command:
+#   the raw words without quotes and wrappers ("as before", redirects still in it) and the words without redirects
+#   (plain_words, behind wrapper options). check_run (1261) sends both to check_git (1052). In the first reading the
+#   redirect is a word (`2>` in the word_segments cut, where lex ends the command at `&`; `2>&1` in the nested cut,
+#   where redirect_words keeps it whole; `>out.txt`; `>` and its target `out.txt`), so check_git puts it in
+#   `plain`, then in `refspecs`, and `2>` fails WORK_BRANCH (1102-1103).
+# - Why tests missed it: test_the_readings_of_task_357_... allows `git push origin feature/TASK-1-x 2>&1 | tail -n 5`,
+#   a push without a lease, where an extra refspec matches no rule.
+# - Blast radius: only check_git reads positional words as git's arguments; the redirect targets keep their own
+#   checks (redirect_targets in check_raw) and the other rules keep reading the first reading. bash passes git only
+#   the words of plain_words (TASK-357 made it bash's reading: quoted `">"` stays a word, `>&-x` ends at the dash),
+#   and every reading without redirects still goes to check_git, so the fix refuses everything main refuses where
+#   bash would push (`... 2>&1 main`, `... "2>" main`, `... >x main`).
+# This repository has no Backlog board (backlog CLI: "No Backlog.md project found"); the diagnosis is here.
+
+id: TASK-364
+title: Read git's arguments without shell redirects in the guard
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-364-guard-redirect-args
+base: main
+goal: "The guard allows a force-with-lease push of an own work branch followed by a redirect (2>&1, >log), and still refuses every push it refused before where bash would push it."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "commands (917-923), check_raw (1245-1258), check_run (1261-1288), check_git push part (1080-1104), plain_words (874-890)"
+    lines: 874-1288
+  - path: sdlc/tools/tests/test_tools.py
+    why: "GuardTests: assert_refused (965), FORCE and MAIN (972-973), the TASK-357 tests (975-1172); the new test goes after test_the_readings_of_task_357_... (1130)"
+    lines: 965-1175
+
+change:
+  - path: sdlc/tools/guard_command.py
+    action: modify
+    what: "check_raw does not send the reading that still holds redirect words to check_git; check_run gets a flag for it"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "one new GuardTests test (step 1), fails before the fix"
+  - path: changes/unreleased/TASK-364-guard-redirect-args.md
+    action: create
+    what: "changelog fragment, type Fixed, made with changelog.py new"
+
+contract: |
+  1. check_run(seg, cwd, depth, git: bool = True): the git rules (check_git) run only when git is true; every other
+     rule is unchanged.
+  2. check_raw: when plain_words(raw) differs from raw (the command holds a redirect), the reading of commands() that
+     keeps the redirect words, strip_wrappers of the unquoted raw words, is checked with git=False; every other
+     reading with git=True. Nothing else in check_raw, commands, plain_words, or check_git changes.
+  3. Allowed after the fix (check_command(cmd) is None), B = fix/TASK-362-probe-skill-code:
+       git push --force-with-lease origin B 2>&1 | tail -n 2
+       git push --force-with-lease origin B 2>&1, ... >out.txt, ... > out.txt, ... 2>/dev/null, ... &>log,
+       ... >&2, ... 2>&1 >log, git push --force-with-lease=B origin B 2>&1, git push origin +B 2>&1
+  4. Still refused, each with its reason of today:
+       git push --force-with-lease origin B 2>&1 main          (MAIN)
+       git push --force-with-lease origin B >x main            (MAIN)
+       git push --force-with-lease origin main 2>&1            (MAIN)
+       git push --force origin B 2>&1                          (FORCE)
+       git push --force-with-lease origin B 2>&1 other         (force-with-lease ... own work branch)
+       git push --force-with-lease origin B "2>" main          (force-with-lease ... own work branch: a quoted
+                                                               "2>" is a refspec, checked before main)
+       git push --force-with-lease origin "B>x:main"           (MAIN)
+       git tag v1.0 2>&1                                       (release tags v* ... (sdlc/standards/git.md))
+
+steps:
+  - "Regression first: GuardTests.test_a_redirect_after_git_push_is_not_a_refspec, contract 3 allowed, 4 refused."
+  - "Run it before the fix: it fails on the first command of contract 3; keep the line for the PR."
+  - "Implement contract 1 and 2 in guard_command.py (a few lines, a short comment why)."
+  - "Run GuardTests: the new test passes; the failing set equals origin/main's (three tests since TASK-357)."
+  - "Changelog fragment: python sdlc/tools/changelog.py new TASK-364 guard-redirect-args --type Fixed --text \"...\"."
+
+acceptance:
+  - run: python -m pytest sdlc/tools/tests/test_tools.py -q -k test_a_redirect_after_git_push_is_not_a_refspec
+    expect: 1 passed
+  - run: python -m pytest sdlc/tools/tests/test_tools.py -q -k GuardTests
+    expect: the same failures as on origin/main, none new
+  - check: "check_command('git push --force-with-lease origin fix/TASK-362-probe-skill-code 2>&1 | tail -n 2') is None"
+
+out_of_scope:
+  - the GuardTests failing on main since TASK-357 and the e2e selftest row failing since TASK-359 (another task)
+  - any change to plain_words, commands, or the readings of TASK-357
+
+limits:
+  max_changed_lines: 120
+  max_files: 3
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "reuse plain_words and strip_wrappers; no new readings. guard_command.py is edited only by a person: the edit is the owner patch .sdlc/patches/TASK-364-guard-redirect-args.patch of the main checkout (index af12f42..758c731), made in a copy under .sdlc/runs/TASK-364/b, applied per Q-012"
