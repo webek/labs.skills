@@ -2803,13 +2803,18 @@ def cmd_selftest(_a) -> int:
         checks.append(("no usage", parse_copilot_otel(tmp_path / "missing.jsonl", "m")["source"] == "none"))
         ws = tmp_path / "rep" / "workspace"
         prepare_workspace(cfg, ws, None, out=tmp_path / "rep")
-        checks.append(("workspace without the benchmark", not (ws / "sdlc" / "bench").exists() and (ws / "AGENTS.md").exists()
-                       and not (ws / "benchmark").exists() and "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8")
-                       and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists()
-                       and not [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts
-                                and b"benchmark/" in p.read_bytes()] and sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"]
-                       and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
-                       and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
+        mentions = [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts and b"benchmark/" in p.read_bytes()]
+        checks.append(named_row("workspace without the benchmark", {
+            "no sdlc/bench": not (ws / "sdlc" / "bench").exists(),
+            "AGENTS.md": (ws / "AGENTS.md").exists(),
+            "no benchmark/": not (ws / "benchmark").exists(),
+            "AGENTS.md silent": "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8"),
+            "no bench fragments": not list((ws / "changes").rglob("*bench*")),
+            "no .preparing": not ws.with_name("workspace.preparing").exists(),
+            f"no file mentions benchmark/ {[p.relative_to(ws).as_posix() for p in mentions]}": not mentions,
+            "tasks template only": sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"],
+            "one brief": len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1,
+            "no answers": not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)}))
         nofactory, empty, nf = tmp_path / "nofactory", tmp_path / "empty", tmp_path / "nf" / "workspace"
         _commit_files(nofactory, "note.txt")
         (nofactory / "tasks").mkdir()
