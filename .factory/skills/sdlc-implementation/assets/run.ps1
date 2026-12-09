@@ -19,8 +19,10 @@ function Invoke-Native([scriptblock]$b) { & $b; if ($LASTEXITCODE -ne 0) { Fail 
 
 function Import-Env {
     if (-not (Test-Path .env)) { Copy-Item .env.example .env; Info 'created .env from .env.example' }
+    # A variable already set in the environment wins (as in docker compose): CI sets COMPOSE_PROJECT_NAME and ports.
     foreach ($line in Get-Content .env) {
-        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$' -and
+            $null -eq [Environment]::GetEnvironmentVariable($Matches[1], 'Process')) {
             [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim('"'), 'Process')
         }
     }

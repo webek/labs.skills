@@ -1,0 +1,143 @@
+# Follow-up of TASK-362, decided by the person: Claude Code benchmark sessions also get `--strict-mcp-config`.
+#
+# Evidence (Haiku sessions in a throw-away folder outside the repository, Claude Code 2.1.335, same folder, same
+# four-turn prompt, both with `--setting-sources project`):
+# - without the flag: the person's MCP servers and claude.ai connectors still load. After the first turn the session
+#   received 168 more tools (deferred tool list) and the instructions of 5 MCP servers (a 32611-character transcript
+#   line); 22684 cache-write tokens in the session.
+# - with `--strict-mcp-config` directly before `--allowedTools`: only the 14 built-in deferred tools, no MCP
+#   instructions; 11197 cache-write tokens. The project SessionStart hook ran, the project deny rules applied, and
+#   the skill listing was the same (23 skills, 13118 characters).
+# `--setting-sources` does not cover MCP servers: they come from ~/.claude.json and the account, not from a settings
+# source. The factory uses none: there is no .mcp.json and no agent or skill names an mcp__ tool, so nothing is lost.
+# The tool rules of --allowedTools never allowed an MCP tool, so this changes what is sent to the model and measured,
+# not what a session may do.
+#
+# This spec is written before TASK-362 is merged. Its base is main WITH TASK-362: the command has
+# "--setting-sources", "project" before "--allowedTools", claude_tool_parts has the conditions 'command' (cmd[:12]),
+# 'allowed tools' (cmd[12:]), 'personal skills stay out', 'skill help names the cause', and README.md and
+# INSTRUKCJA.md have the TASK-362 paragraphs (tasks/TASK-362.yaml, contract 1, 2, 4, 5). Line numbers below are
+# estimates for that state; find by name.
+
+id: TASK-363
+title: "Keep personal MCP servers out of Claude benchmark runs"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-362]
+branch: fix/TASK-363-claude-strict-mcp
+base: main
+goal: "Claude Code benchmark sessions load no MCP servers or connectors of the person who runs them, so a run sends the model only what the factory copy defines."
+
+context:
+  - path: tasks/TASK-362.yaml
+    why: "the state this task starts from: command order (contract 1), the selftest conditions (contract 2), the README and INSTRUKCJA paragraphs this task extends (contract 4 and 5)"
+    lines: 78-117
+  - path: benchmark/e2e.json
+    why: "tools.claude.command: the new element goes between \"project\" and \"--allowedTools\"; file style is indent 1, one element per line"
+    lines: 105-127
+  - path: benchmark/e2e.py
+    why: "claude_tool_parts: the conditions 'command' and 'allowed tools' change, one condition is added after 'personal skills stay out'; its row is 'claude tool: entry, session environment, refusals'"
+    lines: 2631-2680
+  - path: benchmark/README.md
+    why: "the TASK-362 paragraph that starts '`--setting-sources project` ogranicza sesję Claude Code'; one sentence is appended to it"
+    lines: 85-110
+  - path: benchmark/INSTRUKCJA.md
+    why: "the TASK-362 paragraph that starts 'Na maszynie C skrypt uruchamia Claude Code z `--setting-sources project`'; one sentence is appended to it"
+    lines: 169-190
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "selftest claude_tool_parts: two conditions changed, one added (step 1, fails before the fix); nothing else in the file"
+  - path: benchmark/e2e.json
+    action: modify
+    what: "tools.claude.command: \"--strict-mcp-config\" inserted between \"project\" and \"--allowedTools\" (one new line, nothing else)"
+  - path: benchmark/README.md
+    action: modify
+    what: "one sentence appended to the TASK-362 paragraph about --setting-sources (text in contract)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "one sentence appended to the TASK-362 paragraph about machine C (text in contract)"
+  - path: changes/unreleased/TASK-363-claude-strict-mcp.md
+    action: create
+    what: "changelog fragment, type Fixed, made with changelog.py new (text in contract)"
+
+contract: |
+  No new function, selftest row, command-line option of e2e.py, or config key. No --mcp-config: with the flag alone
+  Claude Code loads no MCP server at all. PROBE_HELP, PROBE_PROMPT, probe_factory, and the copilot and factory
+  entries stay byte for byte.
+
+  1. e2e.json, tools.claude.command (42 elements, was 41):
+       "claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+       "--permission-mode", "acceptEdits", "--setting-sources", "project", "--strict-mcp-config", "--allowedTools",
+       then the 29 tool rules unchanged ("Read" ... "PowerShell(pwsh:*)").
+     The flag takes no value. --allowedTools takes every following argument, so the flag must stand before it.
+
+  2. e2e.py, selftest claude_tool_parts (the returned dict; keys keep their order):
+       "command": cmd[:13] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+                               "--permission-mode", "acceptEdits", "--setting-sources", "project",
+                               "--strict-mcp-config", "--allowedTools"]
+       "allowed tools": cmd[13:] == <the same right-hand list as today>
+       "personal skills stay out": unchanged (cmd[9:11] == ["--setting-sources", "project"])
+       new, directly after it:
+       "personal MCP servers stay out": cmd[11] == "--strict-mcp-config"
+     Before the fix the row prints exactly:
+       FAIL claude tool: entry, session environment, refusals [false: command, allowed tools, personal MCP servers stay out]
+     After the fix: ok   claude tool: entry, session environment, refusals
+     If main does not have the TASK-362 conditions named above, stop and report blocked: TASK-362 is not merged.
+
+  3. README.md (Polish, verbatim): one sentence appended to the end of the paragraph that starts
+     "`--setting-sources project` ogranicza sesję Claude Code" and ends "a zmienne potrzebne do logowania ustaw w
+     terminalu." (same paragraph, no empty line before it; rewrap only the lines you touch):
+
+       `--strict-mcp-config` robi to samo dla serwerów MCP: bez `--mcp-config` sesja nie wczytuje żadnego serwera MCP ani konektora osoby (z `~/.claude.json` i z konta claude.ai), więc ich narzędzia i instrukcje nie trafiają do modelu i nie zawyżają zużycia mierzonego w przebiegu; fabryka nie używa serwerów MCP, więc niczego nie traci.
+
+  4. INSTRUKCJA.md (Polish, verbatim): one sentence appended to the end of the paragraph that starts
+     "Na maszynie C skrypt uruchamia Claude Code z `--setting-sources project`" and ends "więc niczego nie zmieniaj w
+     `~/.claude.json`." (same paragraph, no empty line before it):
+
+       Polecenie ma też `--strict-mcp-config`: Twoje serwery MCP i konektory nie są wczytywane do sesji benchmarku i nie zawyżają zużycia.
+
+  5. Changelog fragment (--text, one line):
+       Benchmark: `e2e.py probe|run --tool claude` starts Claude Code with `--strict-mcp-config`, so a session loads no MCP servers or claude.ai connectors of the person who runs it. Before, their tools and instructions were sent to the model in every session and raised the measured usage of the Claude Code run; the factory itself uses no MCP server.
+
+steps:
+  - "Regression first: the conditions of contract 2 in claude_tool_parts. Run the selftest: the row prints the FAIL line of contract 2 (three false conditions); keep it for the PR description."
+  - "e2e.json: insert the line \"--strict-mcp-config\", between \"project\", and \"--allowedTools\", (contract 1). Run the selftest again: the row is ok."
+  - "README.md and INSTRUKCJA.md: append the sentences of contract 3 and 4 verbatim; reword nothing else."
+  - "python sdlc/tools/changelog.py new TASK-363 claude-strict-mcp --type Fixed --text <text of contract 5>."
+  - "Run the acceptance commands through run_capture.py until they pass; commit `fix(bench): no personal mcp servers in claude benchmark runs [TASK-363]`; open the PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "the row 'ok   claude tool: entry, session environment, refusals'; no FAIL line except 'workspace without the benchmark' when origin/main still has it (then exit 1 and the result notes say so), otherwise exit 0"
+  - run: python -c "import json; c = json.load(open('benchmark/e2e.json', encoding='utf-8'))['tools']['claude']['command']; print(len(c), c[9:13], c[2])"
+    expect: "42 ['--setting-sources', 'project', '--strict-mcp-config', '--allowedTools'] {prompt}"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: "OK (or only the known row 'workspace without the benchmark', as above)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: python sdlc/tools/spec.py validate TASK-363
+    expect: "no error (the warning about the missing backlog/ folder is expected in this repository)"
+  - check: "the PR description quotes the FAIL line the selftest printed after step 1, before the fix"
+  - check: "git diff origin/main -- benchmark/e2e.json shows one added line and nothing else"
+  - check: "git diff origin/main -- benchmark/e2e.py touches only the dict returned by claude_tool_parts"
+  - check: "README.md and INSTRUKCJA.md each gained exactly one sentence, inside the TASK-362 paragraph named in the contract"
+
+out_of_scope:
+  - "new --allowedTools rules such as Bash(./run.sh:*) or PowerShell(.\\run.ps1:*): not decided"
+  - "an --mcp-config file or an MCP server for the factory; the copilot and factory entries of e2e.json"
+  - "PROBE_HELP, the probe prompt, a probe check for MCP servers, or reading the tool list of a session"
+  - "running `probe --tool claude` or `run --tool claude`: paid sessions that a person starts from a terminal"
+  - "the person's ~/.claude.json and account connectors: never read or changed by e2e.py"
+  - "the selftest row 'workspace without the benchmark' when it still fails on main"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Simplest design: one more supported CLI flag in the tool command, one selftest condition in the existing function, two documentation sentences; about 20 changed lines, no new abstraction. The flag was checked in a real session at exactly this position (after --setting-sources project, before --allowedTools): hooks ran, deny rules applied, skills listed as before. Cut the branch from origin/main only after TASK-362 is merged; both tasks edit the same lines."

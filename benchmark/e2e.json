@@ -1,5 +1,5 @@
 {
- "$comment": "End-to-end harness benchmark (benchmark/README.md): the whole factory lifecycle for one brief, once per tool, each on its own machine. Edit tools, models, prices, and limits here. `command` is an argument list (no shell); placeholders {prompt}, {model}, {otel} (per-session OpenTelemetry file), {share} (per-session transcript), {usage} (per-session usage statistics file of the tool, kept as sessions/NNN.usage.json, not parsed yet). `usage` names the parser: droid-json reads the result object of `droid exec -o json`; copilot-otel reads the OpenTelemetry JSONL file the Copilot CLI writes. Prices are USD per million tokens at the list price each vendor publishes for the same model; they turn token counts into a comparable cost next to the tool's own unit (Copilot AI credits, Factory credits). `phase_groups` maps factory phases to the report's cost groups. Commands that switch permission checks off (--yolo, --allow-all, --skip-permissions-unsafe) are refused. out_dir (measurements) is relative to benchmark/ and ignored by git; workspace_dir (the application repositories) must be outside this repository. requirements: programs `check` verifies (min inclusive, below exclusive, tested = the version the factory was tested with; os limits a row to nt or posix).",
+ "$comment": "End-to-end harness benchmark (benchmark/README.md): the whole factory lifecycle for one brief, once per tool, each on its own machine. Edit tools, models, prices, and limits here. `command` is an argument list (no shell); placeholders {prompt}, {model}, {otel} (per-session OpenTelemetry file), {share} (per-session transcript), {usage} (per-session usage statistics file of the tool, kept as sessions/NNN.usage.json, not parsed yet). `usage` names the parser: droid-json reads the result object of `droid exec -o json`; claude-json reads the result object of `claude -p --output-format json` (tokens per model from modelUsage); copilot-otel reads the OpenTelemetry JSONL file the Copilot CLI writes. Prices are USD per million tokens at the list price each vendor publishes for the same model; they turn token counts into a comparable cost next to the tool's own unit (Copilot AI credits, Factory credits, Claude Code's own USD figure). `phase_groups` maps factory phases to the report's cost groups. Commands that switch permission checks off (--yolo, --allow-all, --skip-permissions-unsafe, --dangerously-skip-permissions, bypassPermissions) are refused. out_dir (measurements) is relative to benchmark/ and ignored by git; workspace_dir (the application repositories) must be outside this repository. requirements: programs `check` verifies (min inclusive, below exclusive, tested = the version the factory was tested with; os limits a row to nt or posix).",
  "out_dir": "runs",
  "workspace_dir": "~/sdlc-bench/e2e",
  "app": "TeamBoard",
@@ -12,7 +12,7 @@
   "score_timeout_min": 30
  },
  "budget": {
-  "$comment": "Spending limits of one run, checked after every round (exit code 5 when reached). usd: tokens x the prices below; native: AI credits (Copilot) or Factory credits. null = no limit; run --budget-usd / --budget-native override.",
+  "$comment": "Spending limits of one run, checked after every round (exit code 5 when reached). usd: tokens x the prices below; native: AI credits (Copilot), Factory credits, or Claude Code's own USD figure (total_cost_usd). null = no limit; run --budget-usd / --budget-native override.",
   "usd": null,
   "native": null,
   "warn_at": 0.8
@@ -101,6 +101,70 @@
    "native_unit": "Factory credits",
    "native_usd": null,
    "min_version": "0.244.0"
+  },
+  "claude": {
+   "program": "claude",
+   "search": [
+    "$USERPROFILE/.local/bin/claude.exe",
+    "$HOME/.local/bin/claude"
+   ],
+   "command": [
+    "claude",
+    "-p",
+    "{prompt}",
+    "--model",
+    "{model}",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    "acceptEdits",
+    "--setting-sources",
+    "project",
+    "--strict-mcp-config",
+    "--allowedTools",
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Skill",
+    "Agent",
+    "Bash(git:*)",
+    "Bash(gh:*)",
+    "Bash(python:*)",
+    "Bash(python3:*)",
+    "Bash(backlog:*)",
+    "Bash(dotnet:*)",
+    "Bash(npm:*)",
+    "Bash(npx:*)",
+    "Bash(docker:*)",
+    "Bash(bash:*)",
+    "Bash(pwsh:*)",
+    "PowerShell(git:*)",
+    "PowerShell(gh:*)",
+    "PowerShell(python:*)",
+    "PowerShell(python3:*)",
+    "PowerShell(backlog:*)",
+    "PowerShell(dotnet:*)",
+    "PowerShell(npm:*)",
+    "PowerShell(npx:*)",
+    "PowerShell(docker:*)",
+    "PowerShell(bash:*)",
+    "PowerShell(pwsh:*)"
+   ],
+   "version": [
+    "claude",
+    "--version"
+   ],
+   "model": "claude-opus-5-5",
+   "usage": "claude-json",
+   "env": {
+    "SDLC_PLATFORM": "claude-code"
+   },
+   "native_unit": "USD (Claude Code)",
+   "native_usd": 1.0,
+   "min_version": "2.1.335"
   }
  },
  "prices": {

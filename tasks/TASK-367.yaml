@@ -1,0 +1,79 @@
+# e2e.py unblock takes Dependabot pull requests as if they were the agent's work.
+#
+# Evidence: the Copilot benchmark repository has 13 open Dependabot PRs (dependabot/* branches, author
+# app/dependabot), among them major bumps (aspnet 11, postgres 19, typescript 7). select_prs skips only forks,
+# main/release/* heads and drafts, so unblock merges main into each of them, pushes, and turns on auto-merge. The
+# benchmark app repositories use one self-hosted Actions runner: 13 extra CI runs queue in front of the agent's PRs,
+# and major bumps the agent never reviewed get merged. Dependabot PRs are not the work being measured.
+
+id: TASK-367
+title: "Skip Dependabot pull requests in e2e.py unblock"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-367-unblock-skip-dependabot
+base: main
+goal: "e2e.py unblock leaves Dependabot pull requests alone unless the person asks with --include-dependabot."
+
+context:
+  - path: benchmark/e2e.py
+    why: "select_prs (the skip rules), cmd_unblock (the gh pr list fields), the unblock argument parser, selftest row 'unblock picks pull requests'"
+    lines: 1445-1460
+  - path: benchmark/run-unattended.ps1
+    why: "-UnblockDrafts is mapped to --include-drafts in Invoke-Unblock; the new switch goes the same way"
+    lines: 20-32
+  - path: benchmark/INSTRUKCJA.md
+    why: "'Ingerencja człowieka' → 'Pomijane PR-y' and the run-unattended option list"
+    lines: 300-360
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "select_prs skips Dependabot PRs unless include_dependabot; cmd_unblock fetches author; --include-dependabot option; usage line; selftest conditions"
+  - path: benchmark/run-unattended.ps1
+    action: modify
+    what: "switch -UnblockDependabot mapped to --include-dependabot"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "Pomijane PR-y names Dependabot PRs and the flag; the run-unattended option list names -UnblockDependabot"
+  - path: changes/unreleased/TASK-367-unblock-skip-dependabot.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  1. select_prs(prs, include_drafts, include_dependabot=False). A PR is Dependabot's when its headRefName starts with
+     "dependabot/" or its author.login is "app/dependabot" or "dependabot[bot]". Check order: fork, protected head,
+     Dependabot (reason "Dependabot pull request (add --include-dependabot)"), draft.
+  2. cmd_unblock asks gh pr list for the field "author" as well and passes a.include_dependabot.
+  3. Parser: --include-dependabot, store_true, help "also update and merge Dependabot pull requests (they start CI
+     on the shared runner)". The usage line at the top of e2e.py names it.
+  4. run-unattended.ps1: [switch]$UnblockDependabot; Invoke-Unblock adds '--include-dependabot' when set.
+  5. Selftest row 'unblock picks pull requests': input gains a dependabot/* branch PR and an app/dependabot author PR;
+     conditions: default skips both with the Dependabot reason; with include_dependabot both are picked.
+
+steps:
+  - "Selftest conditions first (contract 5); run the selftest, the row fails."
+  - "select_prs, cmd_unblock, parser, usage line (contract 1-3); the row passes."
+  - "run-unattended.ps1 and INSTRUKCJA.md; changelog fragment; commit; PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "the row 'ok   unblock picks pull requests'; no new FAIL line"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: python sdlc/tools/spec.py validate TASK-367
+    expect: "no error (the warning about the missing backlog/ folder is expected in this repository)"
+
+out_of_scope:
+  - "closing or labeling Dependabot PRs, Dependabot configuration of the app template"
+  - "running unblock against a real benchmark repository"
+
+limits:
+  max_changed_lines: 120
+  max_files: 5
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "One more skip rule next to the draft rule, mirrored by one flag; no new function."

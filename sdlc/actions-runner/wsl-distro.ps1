@@ -1,4 +1,4 @@
-# Dot-sourced by check-runner.ps1, setup-runner.ps1, benchmark/preflight-run.ps1 and run-unattended.ps1: which WSL distro holds the
+# Dot-sourced by check-runner.ps1, setup-runner.ps1 and other scripts that drive the runner: which WSL distro holds the
 # runner when -Distro is not given, and which wsl.exe process keeps exactly that distro alive.
 $env:WSL_UTF8 = '1'  # wsl.exe prints its own messages (errors, -l) in UTF-8 instead of UTF-16
 

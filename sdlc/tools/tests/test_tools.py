@@ -1476,6 +1476,25 @@ class GuardTests(ToolTestCase):
             self.assertLess(large, 8 * small + 0.1, make(1)[:20])  # linear: about 4 times; quadratic: 16 times
             self.assertLess(large, guard_command.BUDGET_SECONDS, make(1)[:20])  # planner: under 1 s each
 
+    def test_a_redirect_after_git_push_is_not_a_refspec(self) -> None:
+        """TASK-364: bash does not pass a redirect to git, so 2>&1 or >log after a force-with-lease push of an own
+        work branch is not a refspec; the guard refused them as one. A push bash makes is still refused."""
+        import guard_command
+        branch = "fix/TASK-362-probe-skill-code"
+        lease = f"git push --force-with-lease origin {branch}"
+        for cmd in [f"{lease} 2>&1 | tail -n 2", f"{lease} 2>&1", f"{lease} >out.txt", f"{lease} > out.txt",
+                    f"{lease} 2>/dev/null", f"{lease} &>log", f"{lease} >&2", f"{lease} 2>&1 >log",
+                    f"git push --force-with-lease={branch} origin {branch} 2>&1", f"git push origin +{branch} 2>&1"]:
+            self.assertIsNone(guard_command.check_command(cmd, str(self.root)), cmd)
+        own = "force-with-lease is allowed only on your own work branch (feature/, fix/, hotfix/, backport/)"
+        tag = "release tags v* are created only by the 'release-tag' workflow (sdlc/standards/git.md)"
+        for reason, cmds in [(self.MAIN, [f"{lease} 2>&1 main", f"{lease} >x main",
+                                          "git push --force-with-lease origin main 2>&1",
+                                          f"git push --force-with-lease origin \"{branch}>x:main\""]),
+                             (self.FORCE, [f"git push --force origin {branch} 2>&1"]),
+                             (own, [f"{lease} 2>&1 other", f"{lease} \"2>\" main"]), (tag, ["git tag v1.0 2>&1"])]:
+            self.assert_refused(reason, cmds)
+
     def test_long_write_commands_are_decided_in_time(self) -> None:
         """A check that outlasts the hook timeout lets the call through (TASK-348, reviews of v2 and v3): every word
         is looked up once, too many copy pairs are refused unchecked, the tokenizer and the git rm paths are linear,

@@ -1255,11 +1255,14 @@ def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
         runs = commands(list(raw))
     except OverflowError:  # too many readings behind the options of a wrapper: refused unchecked (fail closed)
         return HUMAN_WRAPPERS
-    return next((reason for reason in (check_run(seg, cwd, depth) for seg in runs) if reason), None)
+    # The first reading of a command with a redirect keeps it as words (2>&1, >log); bash does not pass them to git,
+    # so git's rules read only the readings without redirects, which commands() always holds too (TASK-364).
+    kept = strip_wrappers([w for w in map(unquote, raw) if w]) if plain_words(list(raw)) != list(raw) else None
+    return next((reason for reason in (check_run(seg, cwd, depth, git=seg != kept) for seg in runs) if reason), None)
 
 
-def check_run(seg: list[str], cwd: str | None, depth: int) -> str | None:
-    """The rules for one command: seg is its name and its arguments (one of commands())."""
+def check_run(seg: list[str], cwd: str | None, depth: int, git: bool = True) -> str | None:
+    """The rules for one command: seg is its name and its arguments (one of commands()); git: also git's rules."""
     exe = name_of(seg[0])
     args = seg[1:]
     reason = check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
@@ -1278,7 +1281,7 @@ def check_run(seg: list[str], cwd: str | None, depth: int) -> str | None:
     if exe in ("eval", "invoke-expression", "iex") and depth < 3:
         return check_command(" ".join(args), cwd, depth + 1)
     if exe in ("git", "git.exe"):
-        return check_git(args, cwd)
+        return check_git(args, cwd) if git else None
     if exe in ("gh", "gh.exe"):
         return check_gh(args)
     if exe in ("rm", "rmdir"):

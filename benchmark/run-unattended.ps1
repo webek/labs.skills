@@ -27,6 +27,7 @@ param(
     [switch]$UnblockOnStall,          # after every exit 3: e2e.py unblock, then the next start
     [ValidateSet('pr', 'main')][string]$UnblockPrefer = 'pr',   # side a conflicting hunk takes
     [switch]$UnblockDrafts,           # unblock also draft pull requests
+    [switch]$UnblockDependabot,       # unblock also Dependabot pull requests (each starts CI on the shared runner)
     [switch]$NoScore,
     [switch]$NoKeepAlive              # do not keep the WSL runner VM alive (runner not in WSL)
 )
@@ -100,6 +101,7 @@ function Invoke-Unblock([string]$why) {
     Write-Log "unblock ($why): statistics, open pull requests up to date with main, merge; recorded as an intervention"
     $unblockArgs = @('unblock', '--tool', $Tool, '--name', $Name, '--rep', "$Rep", '--prefer', $UnblockPrefer)
     if ($UnblockDrafts) { $unblockArgs += '--include-drafts' }
+    if ($UnblockDependabot) { $unblockArgs += '--include-dependabot' }
     $code = Invoke-Bench $unblockArgs
     if ($code -eq 1) { Write-Log 'unblock exit 1: some pull requests are not merged yet (see above); the run goes on' }
     elseif ($code -ne 0) { Write-Log "unblock exit ${code}: unblock did not run through (see the lines above); the run goes on" }

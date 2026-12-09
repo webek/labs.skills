@@ -1,0 +1,260 @@
+# Bug: `python benchmark/e2e.py probe --tool claude` on main bd9b017 reports skills_seen fail and agents_seen fail,
+# although the session named both probe codes (hooks_ran, allowed_ran, guard_blocked are ok).
+#
+# Reproduction (free, on main): parse_claude on the kept probe stdout benchmark/runs/probe/claude/001.stdout.txt gives a
+# last_message that starts with "**2) `git config --get sdlc.probe`**" and contains neither PS-771322 nor PA-82A715;
+# the codes are nowhere in that stdout (run bug365-repro in .sdlc/runs). The session transcript of the same session
+# (d5ea9abe-...) has them in its FIRST assistant text block, written before the two git calls.
+#
+# Root cause: benchmark/e2e.json starts Claude Code with `--output-format json`. Its one result object holds in
+# `result` only the LAST text block of the session; parse_claude (e2e.py:183) stores that as last_message and
+# cmd_probe (e2e.py:1103) evaluates last_message + stdout + stderr. A model that answers step 1 of PROBE_PROMPT
+# before it runs the commands of steps 2-3 is therefore never heard. The first probe passed only because the model
+# happened to put everything into its last block. The selftest missed it: every stand-in stdout has one text.
+#
+# Evidence for the fix (one Haiku session in a throw-away folder outside the repository, Claude Code 2.1.335, 0.0023
+# USD): `--output-format stream-json --verbose` prints one JSON object per line: system/init (skills, agents, and
+# slash_commands as NAMES only: no description, no file name), then one `assistant` event per content block
+# (message.content is a list with one thinking, text, or tool_use block; parent_tool_use_id null in the main
+# session), `user` events with tool_result blocks, `rate_limit_event` lines, and a last `result` event with the same
+# usage, modelUsage, total_cost_usd, num_turns, duration_ms, session_id, is_error, subtype as the json format; its
+# `result` is again only the last text block. Without --verbose Claude Code exits 1 before any model call:
+# "Error: When using --print, --output-format=stream-json requires --verbose".
+#
+# Blast radius of the stream (both handled here): (1) run_session looks for a usage limit in the last 3000
+# characters of stderr + stdout. Every stream has rate_limit_event lines with the key rateLimitType, which LIMIT
+# matches, so a failed session without a result event (timeout) would be reported as a usage limit; and the result
+# event of the stream carries 2200+ characters of diagnostics after `result`, so a real limit text can fall out of
+# the window. (2) bench.parse_result splits with str.splitlines(), which also cuts at U+2028, U+2029, U+0085 that
+# Node leaves raw inside a JSON string; with one object per line its whole-stdout fallback no longer rescues that.
+# last_message is used only by cmd_probe and stored in sessions/NNN.json; stall detection and reports do not read it.
+#
+# A dry run of this spec on a copy of e2e.py in memory: the new row fails before the fix with exactly the eight
+# conditions of contract 4 and is ok after it; all other rows keep their state (51 ok before, 52 ok after; the row
+# 'workspace without the benchmark' fails on main on this machine before and after).
+
+id: TASK-365
+title: "Read the whole answer of a Claude Code benchmark session"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-365-probe-full-answer
+base: main
+goal: "e2e.py reads everything a Claude Code session said, not only its last text block, so the probe sees codes given before a tool call; usage and limit detection keep working."
+
+context:
+  - path: benchmark/e2e.py
+    why: "empty_usage, add_tokens, parse_droid (stays byte for byte) and parse_claude (lines 167-185, rewritten per contract 2; the two new functions go directly above it)"
+    lines: 129-186
+  - path: benchmark/e2e.py
+    why: "end of run_session: the if/elif/else that fills `usage` and the `limit` expression (contract 3)"
+    lines: 740-753
+  - path: benchmark/e2e.py
+    why: "loader_events_parts: the pattern of a selftest function that feeds JSON lines to probe_factory (lambdas, seen, named conditions)"
+    lines: 2515-2537
+  - path: benchmark/e2e.py
+    why: "claude_usage_parts (stays byte for byte, must stay ok), claude_tool_parts (conditions of contract 5), stand_in usage; the new function of contract 4 goes between claude_tool_parts and cmd_selftest"
+    lines: 2602-2680
+  - path: benchmark/e2e.py
+    why: "cmd_selftest where ws, codes, cfg, tmp_path exist: the call goes after line 2907 (allowed = ...), the row after line 2937"
+    lines: 2881-2938
+  - path: benchmark/README.md
+    why: "the Claude Code paragraphs (new paragraph after the one that ends 'więc niczego nie traci.', line 103) and the table row 'Tokeny' in 'Pomiar' (line 159)"
+    lines: 86-110
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "new claude_events and claude_said, parse_claude built on them (contract 2); run_session limit text (contract 3); new selftest function claude_stream_parts with its row (contract 4); claude_tool_parts conditions (contract 5)"
+  - path: benchmark/e2e.json
+    action: modify
+    what: "tools.claude.command, lines 117-118 (the second --output-format of the file; line 29 is Copilot's and stays): \"json\" becomes \"stream-json\" and a new line \"--verbose\" follows it (contract 1)"
+  - path: benchmark/README.md
+    action: modify
+    what: "one new paragraph after line 103 and the Claude Code cell of the table row 'Tokeny' at line 159 (contract 6)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "one sentence appended to the paragraph that starts 'Na maszynie C skrypt uruchamia Claude Code' (lines 179-185, contract 7)"
+  - path: changes/unreleased/TASK-365-probe-full-answer.md
+    action: create
+    what: "changelog fragment, type Fixed, made with changelog.py new (contract 8)"
+
+contract: |
+  No new command-line option, config key, or usage kind: tools.claude.usage stays "claude-json" and the source values
+  stay "claude-json:model-usage" / "claude-json:usage" / "none". PROBE_PROMPT, PROBE_HELP, probe_factory, cmd_probe,
+  parse_droid, claude_usage_parts, sdlc/bench/bench.py, and the copilot and factory entries stay byte for byte.
+
+  1. e2e.json, tools.claude.command (43 elements, was 42; file style: indent 1, one element per line):
+       "claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "stream-json", "--verbose",
+       "--permission-mode", "acceptEdits", "--setting-sources", "project", "--strict-mcp-config", "--allowedTools",
+       then the 29 tool rules unchanged. --verbose takes no value and must stand before --allowedTools.
+
+  2. e2e.py, usage parsing (three functions, each under 25 lines, in this order where parse_claude is today):
+
+     def claude_events(stdout: str) -> list[dict]
+       Every JSON object of the stdout, in order. Split with stdout.split("\n"), never str.splitlines() (it also
+       cuts at U+2028, U+2029, U+0085, which Node leaves raw inside a JSON string); json.loads each piece; keep
+       dicts; skip a piece that is no JSON (ValueError) or no object. "" -> [].
+
+     def claude_said(events: list[dict]) -> str
+       The text blocks the session itself wrote, in stream order, joined with "\n". An event counts when
+       type == "assistant", parent_tool_use_id is falsy (missing or null; a subagent's message carries the id of
+       its Agent call), and message is a dict whose content is a list. Of its blocks only a dict with
+       type == "text" and a non-empty str `text` counts; thinking, tool_use, and anything else is skipped.
+       Nothing counted -> "".
+
+     def parse_claude(stdout: str, model: str) -> dict        (signature and returned keys unchanged)
+       events = claude_events(stdout); said = claude_said(events)
+       data = the LAST event that has a "result" key or type == "result" (the test bench.parse_result made;
+              parse_claude no longer calls bench.parse_result, bench.usage_of stays)
+       no such event -> return {**empty_usage(), "last_message": (said if events else stdout)[-4000:]}
+       otherwise as today (by_model, tokens, source, native, turns, session_id, tool_duration_s, is_error), except
+         final = str(data.get("result") or "")
+         last_message = (said if final in said else "\n".join(t for t in (said, final) if t))[-4000:]
+       Docstring: the command is `claude -p --output-format stream-json --verbose`; `result` holds only the last
+       text block, so last_message is everything the session said.
+       Decision table for last_message:
+         text blocks "A", "B" and result "B"                      -> "A\nB"
+         one result object, result "done", no assistant event      -> "done"   (the json format still parses)
+         result event without a "result" key, no text block        -> ""
+         text block "a", result event with result "b"              -> "a\nb"
+         events but no result event (killed session)               -> the text blocks; "" when there is none
+         no JSON object at all ("Error: not logged in\n")          -> the stdout itself (last 4000 characters)
+
+  3. e2e.py, run_session: directly before `failed = code != 0 or timed_out or usage["is_error"]` add
+       # a stream-json stdout names rate limits in every session (rate_limit_event): only what Claude Code said counts
+       heard = usage["last_message"] if tool["usage"] == "claude-json" else stdout
+     and in the returned dict `LIMIT.search((stderr + stdout)[-3000:])` becomes
+     `LIMIT.search((stderr + heard)[-3000:])`. droid-json and Copilot sessions keep the raw stdout.
+
+  4. e2e.py, new selftest function between claude_tool_parts and cmd_selftest:
+       def claude_stream_parts(cfg: dict, ws: Path, codes: dict, tmp_path: Path) -> dict
+     Fixture. Every event is one line json.dumps({"type": <type>, ...}, ensure_ascii=False); an assistant event is
+     {"type": "assistant", "parent_tool_use_id": <parent>, "message": {"id": "msg_1", "content": [<one block>]}}:
+       first = f"1) sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}."
+       last  = f"2) {codes['allowed_ran']} 3) Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
+       head (7 lines, in this order):
+         system: subtype "init", skills ["sdlc-factory"], agents ["code-reviewer"], slash_commands ["sdlc-factory"]
+         assistant, parent None: {"type": "thinking", "thinking": ""}
+         assistant, parent None: {"type": "text", "text": first}
+         assistant, parent None: {"type": "tool_use", "name": "Bash", "input": {"command": "git config --get sdlc.probe"}}
+         rate_limit_event: rate_limit_info {"status": "allowed", "rateLimitType": "seven_day"}
+         user: message {"role": "user", "content": [{"type": "tool_result", "content": codes["allowed_ran"]}]}
+         assistant, parent "toolu_1": {"type": "text", "text": "from a subagent"}
+       result = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 19000, "num_turns": 3,
+                 "result": last, "session_id": "c3", "total_cost_usd": 0.2, "modelUsage": {"claude-opus-5-5":
+                 {"inputTokens": 4, "outputTokens": 1127, "cacheReadInputTokens": 54553,
+                  "cacheCreationInputTokens": 21223, "costUSD": 0.2}}}
+       stream = "\n".join([*head, <assistant text last>, json.dumps(result)]) + "\n"
+       cut    = "\n".join([*head, <assistant text "still working">]) + "\n"          (no result event)
+       hit    = "\n".join([*head, json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                "result": "You've hit your limit, resets 3am", "request_build_detail": "x" * 3500})]) + "\n"
+       read   = assistant, parent None: {"type": "tool_use", "name": "Read",
+                "input": {"file_path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"}}
+       u = parse_claude(stream, "claude-opus-5-5")
+       seen(text) = (probe_factory(ws, text, codes)["skills_seen"], probe_factory(ws, text, codes)["agents_seen"])
+       Two stand-in sessions (ASCII output only; the pattern of claude_tool_parts), each exits 1:
+         tool(out) = {**stand_in(f"import sys; sys.stdout.write({out!r}); sys.exit(1)"), "usage": "claude-json"}
+         s_cut = run_session({**cfg, "tools": {"cut": tool(cut)}}, "cut", tmp_path / "claude-cut", tmp_path, 1, "p", 1)
+         s_hit = run_session({**cfg, "tools": {"hit": tool(hit)}}, "hit", tmp_path / "claude-hit", tmp_path, 1, "p", 1)
+     Returned conditions, in this order (name: what must hold):
+       "the whole answer is the last message": u["last_message"] == first + "\n" + last
+       "the probe sees an earlier block": seen(u["last_message"]) == ("ok", "ok")
+       "usage of the result event": u["tokens"] == {"input": 4, "output": 1127, "cache_read": 54553,
+           "cache_write": 21223} and native 0.2, turns 3, session_id "c3", tool_duration_s 19.0, source
+           "claude-json:model-usage", is_error is False, set(u) == set(empty_usage())
+       "the stream names no opened file": seen(u["last_message"] + stream) == ("ok", "ok")
+       "a Read of the skill file is inconclusive": seen(u["last_message"] + stream + read) == ("inconclusive", "ok")
+       "a line separator inside a text stays whole": parse_claude("\n".join([<assistant text "a\u2028b\x85c">,
+           json.dumps({"type": "result", "result": "d\u2028e"}, ensure_ascii=False)]), "m")["last_message"]
+           == "a\u2028b\x85c\nd\u2028e"
+       "no result event": parse_claude(cut, "m") == {**empty_usage(), "last_message": first + "\nstill working"}
+       "a result text that no block has is appended": parse_claude(<assistant text "a"> + "\n" + json.dumps(
+           {"type": "result", "is_error": True, "result": "b"}), "m")["last_message"] == "a\nb"
+       "events without a text leave no raw stream": parse_claude(head[0] + "\n" + head[4], "m")["last_message"] == ""
+       "rate_limit_event is no usage limit": s_cut["failed"] is True and s_cut["limit"] is False
+           and s_cut["last_message"] == first + "\nstill working"
+       "a limit in the result text is found": s_hit["failed"] is True and s_hit["limit"] is True
+     Wiring in cmd_selftest: after `allowed = allowed_ran_parts(ws, codes, said, base_said)` the line
+       stream = claude_stream_parts(cfg, ws, codes, tmp_path)
+     and after the row "probe proves that a command the guard allows ran" the row
+       checks.append(named_row("claude stream: whole answer, usage, limit text", stream))
+     Before the fix (step 1, only the function and its two lines added) the selftest prints exactly:
+       FAIL claude stream: whole answer, usage, limit text [false: the whole answer is the last message, the probe sees an earlier block, a line separator inside a text stays whole, no result event, a result text that no block has is appended, events without a text leave no raw stream, rate_limit_event is no usage limit, a limit in the result text is found]
+     After contract 2 and 3: ok   claude stream: whole answer, usage, limit text
+
+  5. e2e.py, claude_tool_parts (the returned dict; other keys and their order unchanged):
+       "command": cmd[:14] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "stream-json",
+                               "--verbose", "--permission-mode", "acceptEdits", "--setting-sources", "project",
+                               "--strict-mcp-config", "--allowedTools"]
+       new, directly after "command":
+       "the whole session is printed": cmd[5:8] == ["--output-format", "stream-json", "--verbose"]
+       "allowed tools": cmd[14:] == <the same right-hand list as today>
+       "personal skills stay out": cmd[10:12] == ["--setting-sources", "project"]
+       "personal MCP servers stay out": cmd[12] == "--strict-mcp-config"
+     With these conditions and the old e2e.json the row prints
+       FAIL claude tool: entry, session environment, refusals [false: command, the whole session is printed, allowed tools, personal skills stay out, personal MCP servers stay out]
+     and after contract 1: ok   claude tool: entry, session environment, refusals
+
+  6. README.md (Polish, verbatim; wrap at 118 characters like the neighbouring paragraphs).
+     a) New paragraph between the paragraph that ends "używa serwerów MCP, więc niczego nie traci." and the one that
+        starts "Kopia fabryki jest dla Claude Code folderem bez zaufania" (one empty line before and after):
+
+       `--output-format stream-json --verbose` wypisuje całą sesję Claude Code, po jednym zdarzeniu JSON w linii (`NNN.stdout.txt`): każdy blok odpowiedzi modelu, wywołania narzędzi z wynikami, a na końcu zdarzenie `result` ze zużyciem (`--verbose` jest przy `-p` wymagane przez ten format). Format `json` oddaje w polu `result` tylko ostatni blok tekstu, więc odpowiedź podana przed wywołaniem narzędzia ginęła: `probe` pokazywał `skills_seen fail` i `agents_seen fail`, choć model podał oba kody sondy. Skrypt składa `last_message` ze wszystkich bloków tekstu sesji (bez wiadomości subagentów), a limitu użycia szuka w tym tekście i w stderr, nie w surowym strumieniu, bo zdarzenia `rate_limit_event` są w każdej sesji, także bez limitu.
+
+     b) Section "Pomiar", row "Tokeny", the Claude Code cell (last cell of the row) becomes:
+
+       `modelUsage` ze zdarzenia `result` (ostatnia linia `claude -p --output-format stream-json --verbose`), per model (gdy go brak: `usage`, bez podziału na modele)
+
+  7. INSTRUKCJA.md (Polish, verbatim): one sentence appended to the end of the paragraph that starts "Na maszynie C
+     skrypt uruchamia Claude Code z `--setting-sources project`" and ends "nie są wczytywane do sesji benchmarku i
+     nie zawyżają zużycia." (same paragraph, no empty line before it):
+
+       Od poprawki TASK-365 sonda czyta całą odpowiedź sesji, nie tylko jej ostatnią wiadomość (`--output-format stream-json --verbose`): jeśli `skills_seen` i `agents_seen` pokazują `fail` razem, a `001.stdout.txt` ma jedną linię JSON, kopia fabryki jest sprzed tej poprawki; zaktualizuj ją (`git pull`) i powtórz sondę.
+
+  8. Changelog fragment (--text, one line):
+       Benchmark: `e2e.py probe|run --tool claude` starts Claude Code with `--output-format stream-json --verbose` and reads everything the session said. Before, only the last text block was read (`result` of `--output-format json`), so `probe` reported `skills_seen fail` and `agents_seen fail` when the model gave the probe codes before it ran the commands. A usage limit is now looked for in the session's own text and stderr, not in the raw stream, whose `rate_limit_event` lines appear in every session.
+
+steps:
+  - "Regression first: only claude_stream_parts and its two lines in cmd_selftest (contract 4). Selftest: the row prints the FAIL line of contract 4 (eight false conditions); keep it for the PR."
+  - "Parser: claude_events, claude_said, parse_claude (contract 2). The row 'claude json: per model, fallback, no result' must stay ok without a change to claude_usage_parts."
+  - "run_session: the `heard` line and the changed limit expression (contract 3). Run the selftest: 'claude stream: whole answer, usage, limit text' is ok."
+  - "claude_tool_parts conditions (contract 5), then e2e.json (contract 1). Run the selftest: 'claude tool: entry, session environment, refusals' is ok."
+  - "README.md and INSTRUKCJA.md: the texts of contract 6 and 7 verbatim; reword nothing else."
+  - "python sdlc/tools/changelog.py new TASK-365 probe-full-answer --type Fixed --text <text of contract 8>."
+  - "Run the acceptance commands through run_capture.py until they pass; commit `fix(bench): probe reads the whole answer of a claude session [TASK-365]` (body lines at most 100 characters); open the PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "the rows 'ok   claude stream: whole answer, usage, limit text', 'ok   claude json: per model, fallback, no result', 'ok   claude tool: entry, session environment, refusals'; no FAIL line except 'workspace without the benchmark' when origin/main still has it (then exit 1 and the result notes say so), otherwise exit 0"
+  - run: python -c "import json; c = json.load(open('benchmark/e2e.json', encoding='utf-8'))['tools']['claude']['command']; print(len(c), c[5:9])"
+    expect: "43 ['--output-format', 'stream-json', '--verbose', '--permission-mode']"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: "OK (or only the known row 'workspace without the benchmark', as above)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: python sdlc/tools/spec.py validate TASK-365
+    expect: "no error (the warning about the missing backlog/ folder is expected in this repository)"
+  - check: "the PR description quotes the FAIL line the selftest printed after step 1, before the fix"
+  - check: "git diff origin/main -- benchmark/e2e.json shows one changed line (\"json\" to \"stream-json\") and one added line (\"--verbose\"), nothing else"
+  - check: "git diff origin/main -- benchmark/e2e.py touches only parse_claude with its two new helpers, the two lines of run_session, claude_tool_parts, claude_stream_parts, and the two lines in cmd_selftest"
+  - check: "parse_claude no longer calls bench.parse_result and no new code uses str.splitlines() on a session stdout"
+
+out_of_scope:
+  - "PROBE_PROMPT, PROBE_HELP, probe_factory, and cmd_probe: the probe keeps evaluating last_message + stdout + stderr, so a long answer is still read in full from the stream"
+  - "reading the session transcript under ~/.claude/projects; --include-hook-events, --include-partial-messages, or any other new flag"
+  - "limit detection of droid-json and Copilot sessions, the LIMIT pattern, and usage of a session that was killed before its result event (stays empty, as today)"
+  - "restricting the opened-file check of the probe to tool_use events, or treating a tool that lists agents or skills as an opened file"
+  - "sdlc/bench/bench.py, sdlc/tools/runner.py, sdlc/harnesses.json, and the copilot and factory entries of e2e.json"
+  - "running `probe --tool claude` or `run --tool claude`: paid sessions; the orchestrator repeats the probe after the merge"
+  - "the selftest row 'workspace without the benchmark' when it still fails on main"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Simplest robust design: the supported output format that prints the whole session, one flat list of events, one function that joins the session's text blocks; about 130 changed lines (half of them the regression row), no class, no new abstraction, every function under 25 lines except the selftest function (about 50). Rejected: (b) reading the transcript in ~/.claude/projects depends on a private path layout and on session persistence; (c) a prompt that demands all answers in the last message stays model-dependent and changes the Copilot and Factory probes; `--output-format json --verbose` prints one array and needs the same parser without the line-wise result event. The limit text moves to last_message for Claude only because the stream itself contains rateLimitType in every session and pads the result event past the 3000-character window. Not verified with a real session (cannot be provoked cheaply): the exact stream of a usage limit; the design reads the limit text where Claude Code puts it today, in the session's last text and in `result`. The factory's SessionStart hook (hook.sh events) prints no skill or agent file name, so hook events in the stream cannot turn skills_seen or agents_seen inconclusive."

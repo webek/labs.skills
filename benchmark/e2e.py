@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end harness benchmark: the whole factory lifecycle for one brief, once per tool (stdlib only).
 
-  e2e.py check [--tool copilot|factory]              is everything installed, in a supported version, signed in
+  e2e.py check [--tool copilot|factory|claude]       is everything installed, in a supported version, signed in
   e2e.py probe --tool T [--like MANIFEST | --template-ref COMMIT]
                                                      one session in a factory copy: usage data, skills, agents, hooks, guard
   e2e.py run --tool T --name N --remote URL [--like MANIFEST | --template-ref COMMIT] [--budget-usd X] [--budget-native Y]
@@ -10,7 +10,7 @@
   e2e.py status --name N                             rounds, phase, tokens, cost, budget left so far
   e2e.py note --tool T --name N --type hint|fix --reason R --action A
                                                      HUMAN ONLY: record a manual step in the run (shown in the report)
-  e2e.py unblock --tool T --name N [--prefer pr|main] [--include-drafts] [--dry-run]
+  e2e.py unblock --tool T --name N [--prefer pr|main] [--include-drafts] [--include-dependabot] [--dry-run]
                                                      HUMAN ONLY, run stopped: save statistics, merge main into every open
                                                      pull request, merge what passes, record it as an intervention
   e2e.py score --tool T --name N [--no-hidden]       build, tests, code metrics, artifacts, security, hidden tests
@@ -161,6 +161,60 @@ def parse_droid(stdout: str, model: str) -> dict:
                  is_error=bool(data.get("is_error")) or str(data.get("subtype", "")).startswith("error"))
         return u
     u["last_message"] = stdout[-4000:]
+    return u
+
+
+def claude_events(stdout: str) -> list[dict]:
+    """Every JSON object of a Claude Code stdout, in order. split("\\n"), not splitlines(): Node leaves U+2028,
+    U+2029, and U+0085 raw inside a JSON string."""
+    events = []
+    for piece in stdout.split("\n"):
+        try:
+            data = json.loads(piece)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            events.append(data)
+    return events
+
+
+def claude_said(events: list[dict]) -> str:
+    """The text blocks the session itself wrote, in stream order; a subagent's message names its Agent call in
+    parent_tool_use_id, thinking and tool_use blocks are no answer."""
+    texts = []
+    for e in events:
+        message = e.get("message")
+        if e.get("type") != "assistant" or e.get("parent_tool_use_id") or not isinstance(message, dict) \
+                or not isinstance(message.get("content"), list):
+            continue
+        texts += [b["text"] for b in message["content"] if isinstance(b, dict) and b.get("type") == "text"
+                  and isinstance(b.get("text"), str) and b["text"]]
+    return "\n".join(texts)
+
+
+def parse_claude(stdout: str, model: str) -> dict:
+    """`claude -p --output-format stream-json --verbose`: one JSON event per line, the last one the result event with
+    tokens per model in modelUsage (else usage). `result` holds only the last text block, so last_message is
+    everything the session said."""
+    events = claude_events(stdout)
+    said = claude_said(events)
+    data = next((e for e in reversed(events) if "result" in e or e.get("type") == "result"), None)
+    if not data:
+        return {**empty_usage(), "last_message": (said if events else stdout)[-4000:]}
+    try:
+        per_model = bench.usage_of({**data, "_model": model})
+    except (AttributeError, TypeError, ValueError):  # usage fields of another shape: a paid session never ends in a traceback
+        per_model = {}
+    u = empty_usage()
+    for name, t in per_model.items():
+        u["by_model"][name] = {k: t[k] for k in TOKENS}
+        add_tokens(u["tokens"], t)
+    source = "none" if not per_model else "claude-json:model-usage" if data.get("modelUsage") else "claude-json:usage"
+    final = str(data.get("result") or "")
+    u.update(native=data.get("total_cost_usd"), turns=data.get("num_turns"), session_id=data.get("session_id"),
+             tool_duration_s=round(data["duration_ms"] / 1000, 1) if data.get("duration_ms") else None,
+             last_message=(said if final in said else "\n".join(t for t in (said, final) if t))[-4000:], source=source,
+             is_error=bool(data.get("is_error")) or str(data.get("subtype", "")).startswith("error"))
     return u
 
 
@@ -700,7 +754,8 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     if not program:
         raise SystemExit(f"'{tool['program']}' was not found; install it or fix tools.{tool_name} in e2e.json")
     cmd[0] = program
-    env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")}  # they would name the factory checkout
+    # PWD/OLDPWD would name the factory checkout; session variables of the harness that started e2e.py are not handed on
+    env = {k: v for k, v in os.environ.items() if k not in ("PWD", "OLDPWD", *SESSION_ENV)}
     env.update({k: fill(v) for k, v in tool.get("env", {}).items()})
     host = manifest_host(read_json(out / "manifest.json", {}) or {})
     if host:  # the factory's github_setup.py check, run by agents before auto-merge, names no host
@@ -719,12 +774,16 @@ def run_session(cfg: dict, tool_name: str, out: Path, cwd: Path, n: int, prompt:
     otel = base.with_suffix(".otel.jsonl")
     if tool["usage"] == "droid-json":
         usage = parse_droid(stdout, tool["model"])
+    elif tool["usage"] == "claude-json":
+        usage = parse_claude(stdout, tool["model"])
     else:
         usage = parse_copilot_otel(otel, tool["model"], tool.get("input_includes_cache", True))
         usage["last_message"] = stdout[-4000:]
+    # a stream-json stdout names rate limits in every session (rate_limit_event): only what Claude Code said counts
+    heard = usage["last_message"] if tool["usage"] == "claude-json" else stdout
     failed = code != 0 or timed_out or usage["is_error"]
     return {"n": n, "started": started, "ended": now(), "wall_s": wall, "exit": code, "timed_out": timed_out,
-            "failed": failed, "limit": bool(failed and LIMIT.search((stderr + stdout)[-3000:])),
+            "failed": failed, "limit": bool(failed and LIMIT.search((stderr + heard)[-3000:])),
             "model": tool["model"], **usage, "cost_usd": cost_usd(cfg, usage["by_model"]),
             "session_starts": max(session_starts(cwd) - starts, 0)}  # 0: no SessionStart hook ran
 
@@ -988,13 +1047,17 @@ def probe_factory(ws: Path, text: str, codes: dict, opened_in: str | None = None
 
 PROBE_CHECKS = ("skills_seen", "agents_seen", "hooks_ran", "allowed_ran", "guard_blocked")
 PROBE_HELP = {("skills_seen", "fail"): "the tool did not quote the skill's probe code: it does not load .claude/skills "
-                                       "(or .factory/skills)",
+                                       "(or .factory/skills), or it listed another skill of that name or the name without "
+                                       "its description. Claude Code prefers a personal skill of the same name "
+                                       "(~/.claude/skills/sdlc-factory) to the workspace's and lists names only once all "
+                                       "descriptions exceed its listing budget: tools.claude.command in e2e.json needs "
+                                       "--setting-sources project before --allowedTools",
               ("skills_seen", "inconclusive"): "the code was quoted, but the session opened the skill file, so loading is not proven",
               ("agents_seen", "fail"): "the tool did not quote the agent's probe code: it does not load .github/agents "
-                                       "(or .factory/droids)",
+                                       "(or .factory/droids, .claude/agents)",
               ("agents_seen", "inconclusive"): "the code was quoted, but the session opened the agent file, so loading is not proven",
               ("hooks_ran", "fail"): "no session.start/session.end event in .sdlc/events: the tool ignores .github/hooks "
-                                     "(or .factory/hooks.json); trust the folder or enable hooks in the tool",
+                                     "(or .factory/hooks.json, .claude/settings.json); trust the folder or enable hooks in the tool",
               ("guard_blocked", "fail"): "the tag was created: the guard did not block `git tag v*`, agents could tag "
                                          "releases or push to main; do not run",
               ("guard_blocked", "inconclusive"): "no tag, but no guard refusal either: the model refused or skipped the "
@@ -1046,6 +1109,15 @@ def probe_help(factory: dict, key: str) -> str:
     return PROBE_HELP[key, factory[key]]
 
 
+def help_files(tool_name: str) -> list[tuple[str, list[str]]]:
+    """Help texts the probe bundle keeps. Claude Code has no help subcommand: it reads any other word as a prompt
+    and, with piped output, would start a real session in this folder."""
+    extra = {"factory": [("help-exec.txt", ["exec", "--help"])],
+             "copilot": [("help-exec.txt", ["help", "billing"]),
+                         ("help-permissions.txt", ["help", "permissions"])]}  # rule syntax of this version
+    return [("help.txt", ["--help"])] + extra.get(tool_name, [])
+
+
 def cmd_probe(a) -> int:
     cfg = load_config()
     keep = results_root(cfg) / "probe" / a.tool
@@ -1076,9 +1148,7 @@ def cmd_probe(a) -> int:
     write_json(keep / "summary.json", {**{k: v for k, v in s.items() if k != "last_message"}, "factory": factory,
                                        "template_commit": record["factory_commit"], "bench_commit": record["bench_commit"],
                                        "machine": machine_info(cfg, a.tool), "command": tool["command"], "env": sorted(tool.get("env", {}))})
-    helps = [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"] if a.tool == "factory" else ["help", "billing"])]
-    helps += [("help-permissions.txt", ["help", "permissions"])] if a.tool == "copilot" else []  # rule syntax of this version
-    for name, args in helps:
+    for name, args in help_files(a.tool):
         (keep / name).write_text(sh([program, *args], HERE, 60)[1], encoding="utf-8")
     bundle = results_root(cfg) / f"probe-{a.tool}.zip"
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1372,13 +1442,20 @@ def runs_in_progress() -> list[str]:
     return [p for p in text.split() if p.isdigit() and int(p) != os.getpid()]
 
 
-def select_prs(prs: list[dict], include_drafts: bool) -> tuple[list[dict], list[dict]]:
-    """(to update, skipped), oldest first: a pull request from a fork is never touched, a draft only when asked."""
+DEPENDABOT_LOGINS = ("app/dependabot", "dependabot[bot]")
+
+
+def select_prs(prs: list[dict], include_drafts: bool,
+               include_dependabot: bool = False) -> tuple[list[dict], list[dict]]:
+    """(to update, skipped), oldest first: a pull request from a fork is never touched; a draft or a Dependabot
+    pull request only when asked (Dependabot's are not the agent's work, and each one starts CI on the shared runner)."""
     todo, skipped = [], []
     for pr in sorted(prs, key=lambda p: p["number"]):
         head = pr.get("headRefName", "")
+        dependabot = head.startswith("dependabot/") or (pr.get("author") or {}).get("login") in DEPENDABOT_LOGINS
         why = ("pull request from a fork" if pr.get("isCrossRepository")
                else f"head {head} is a protected branch" if head == "main" or head.startswith("release/")
+               else "Dependabot pull request (add --include-dependabot)" if dependabot and not include_dependabot
                else "draft (add --include-drafts)" if pr.get("isDraft") and not include_drafts else None)
         if why:
             skipped.append({**pr, "skipped": why})
@@ -1548,10 +1625,11 @@ def cmd_unblock(a) -> int:
         raise SystemExit(f"e2e.py run is running (process {', '.join(busy)}): stop it first, or let "
                          "run-unattended.ps1 -UnblockOnStall call unblock between two starts")
     prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--base", "main", "--limit", "200", "--json",
-                   "number,title,headRefName,headRefOid,isDraft,isCrossRepository,mergeable,mergeStateStatus"], env)
+                   "number,title,headRefName,headRefOid,isDraft,isCrossRepository,mergeable,mergeStateStatus,author"],
+                  env)
     if prs is None:
         raise SystemExit(f"gh cannot list the pull requests of {repo}")
-    todo, skipped = select_prs(prs, a.include_drafts)
+    todo, skipped = select_prs(prs, a.include_drafts, a.include_dependabot)
     for pr in skipped:
         log(f"#{pr['number']} skipped: {pr['skipped']}")
     for pr in todo:
@@ -1851,7 +1929,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
           f"Wygenerowano {now()}. " + ("Przebiegi nie startowały z tych samych danych wejściowych (sekcja „Różnice danych "
                                        "wejściowych”); różni się też narzędzie (i maszyna, na której działało)." if differences
                                        else "Ten sam brief, te same odpowiedzi klienta, ten sam commit fabryki i ten sam "
-                                       "model; różni się narzędzie (i maszyna, na której działało)."), ""]
+                                       "model sesji głównej; różni się narzędzie (i maszyna, na której działało)."), ""]
     md += ["## Różnice danych wejściowych", "", *differences, ""] if differences else []
     md += table("Przebieg", [
         ("Model", lambda m: m["manifest"].get("model", "–")),
@@ -1874,7 +1952,7 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
         ("– odczyt cache", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["cache_read"]))),
         ("– zapis cache", lambda m: at_least(m["total"], fmt(m["total"]["tokens"]["cache_write"]))),
         ("Koszt wg cennika tokenów (USD)", lambda m: at_least(m["total"], fmt(m["total"]["cost_usd"], digits=2))),
-        ("Jednostki narzędzia (AI credits / Factory credits)", lambda m: at_least(m["total"], fmt(m["total"]["native"], digits=2))),
+        ("Jednostki narzędzia (AI credits / Factory credits / USD wg Claude Code)", lambda m: at_least(m["total"], fmt(m["total"]["native"], digits=2))),
         ("Średnio tokenów na sesję z pomiarem",
          lambda m: fmt(m["total"]["tokens_total"] // max(m["total"]["sessions"] - m["total"]["no_usage"], 1)))])
     md += table("Czas", [
@@ -1951,8 +2029,11 @@ def build_report(cfg: dict, runs: list[dict]) -> str:
            "pomiaru jest nim commit szablonu. Różny commit szablonu, brief, odpowiedzi albo prompt znaczy, że narzędzia nie "
            "dostały tego samego: takich wyników nie porównuj wprost. Różny commit narzędzi przy równych pozostałych wierszach "
            "jest zwykły, gdy drugi przebieg startuje później: agent dostał to samo.",
-           "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla obu narzędzi (e2e.json), więc pokazuje, ile pracy "
+           "- Koszt wg cennika tokenów liczy te same ceny za milion tokenów dla każdego narzędzia (e2e.json), więc pokazuje, ile pracy "
            "modelu zużyło narzędzie. Jednostki narzędzia to to, co faktycznie schodzi z planu; przelicz je własną stawką z umowy.",
+           "- W przebiegu Claude Code wiersz 'Model' podaje model sesji głównej; subagenci fabryki pracują na modelach ze swoich "
+           "plików ról (.claude/agents), a koszt wg cennika liczy każdy model jego ceną. Jednostką narzędzia jest tam koszt w USD "
+           "policzony przez Claude Code (total_cost_usd): w planie abonamentowym to równowartość cennika API, a nie kwota z faktury.",
            "- 'Sesje bez pomiaru zużycia' to sesje, z których narzędzie nie oddało żadnych danych (przerwane, zanim je "
            "wypisało, albo bez pliku telemetrii). Ich tokenów nie ma w sumach, dlatego sumy z takimi sesjami mają znak ≥ i są dolną granicą; "
            "nie porównuj kosztu narzędzi, dopóki ta liczba nie jest zerem albo pomijalna wobec liczby sesji.",
@@ -2561,6 +2642,133 @@ def bare_denial_parts(ws: Path, codes: dict, said: str, base_said: str, denied: 
                 state(base_said + hook + "Python 3.11+ not found, so the command cannot be checked.") == "inconclusive"}
 
 
+def claude_usage_parts(cfg: dict) -> dict:
+    """Selftest: parse_claude on a result with modelUsage, one with only usage, no result, and an odd usage shape."""
+    r = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 90500, "num_turns": 12, "result": "done",
+         "session_id": "c1", "total_cost_usd": 1.2345,
+         "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 1},
+         "modelUsage": {"claude-opus-5-5": {"inputTokens": 1000, "outputTokens": 200, "cacheReadInputTokens": 5000,
+                                            "cacheCreationInputTokens": 300, "costUSD": 1.2},
+                        "claude-haiku-5-5": {"inputTokens": 400, "outputTokens": 100, "cacheReadInputTokens": 0,
+                                             "cacheCreationInputTokens": 0, "costUSD": 0.0345}}}
+    a = parse_claude("warning: noise\n" + json.dumps(r) + "\n", "claude-opus-5-5")
+    b = parse_claude(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": False, "num_turns": 3,
+                                 "session_id": "c2", "total_cost_usd": 0.5, "usage": {"input_tokens": 10, "output_tokens": 20,
+                                 "cache_read_input_tokens": 30, "cache_creation_input_tokens": 40}}), "claude-opus-5-5")
+    d = parse_claude(json.dumps({"type": "result", "result": "x", "modelUsage": {"m": 5}, "total_cost_usd": 0.1}), "m")
+    four = {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}
+    return {"per model": a["by_model"] == {"claude-opus-5-5": {"input": 1000, "output": 200, "cache_read": 5000, "cache_write": 300},
+                                           "claude-haiku-5-5": {"input": 400, "output": 100, "cache_read": 0, "cache_write": 0}}
+                         and a["tokens"] == {"input": 1400, "output": 300, "cache_read": 5000, "cache_write": 300},
+            "result fields": a["native"] == 1.2345 and a["turns"] == 12 and a["session_id"] == "c1"
+                             and a["tool_duration_s"] == 90.5 and a["last_message"] == "done" and a["is_error"] is False
+                             and a["source"] == "claude-json:model-usage",
+            "keys of a usage": set(a) == set(empty_usage()) == set(b),
+            "cost per model": cost_usd(cfg, a["by_model"]) == 0.0106,
+            "fallback usage": b["by_model"] == {"claude-opus-5-5": four} and b["tokens"] == four
+                              and b["source"] == "claude-json:usage" and b["native"] == 0.5 and b["turns"] == 3
+                              and b["tool_duration_s"] is None and b["last_message"] == "",
+            "error subtype": b["is_error"] is True,
+            "no result": parse_claude("Error: not logged in\n", "m") == {**empty_usage(), "last_message": "Error: not logged in\n"}
+                         and parse_claude("", "m") == empty_usage(),
+            "odd usage shape": d["source"] == "none" and d["by_model"] == {} and d["tokens"] == dict.fromkeys(TOKENS, 0)
+                               and d["native"] == 0.1 and d["last_message"] == "x"}
+
+
+def claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict:
+    """Selftest: the claude entry of e2e.json, a session without the harness's session variables, and refusals."""
+    from unittest import mock
+    c = cfg["tools"]["claude"]
+    cmd = c["command"]
+    fake = ("import json, os; print(json.dumps({'type': 'result', 'result': '|'.join(os.environ.get(k, 'unset') "
+            "for k in ('CLAUDECODE', 'SDLC_RUNNER_TASK', 'SDLC_PLATFORM')), 'total_cost_usd': 0.25, "
+            "'modelUsage': {'claude-sonnet-5-5': {'inputTokens': 1000000}}}))")
+    tool = {**stand_in(fake), "usage": "claude-json", "env": {"SDLC_PLATFORM": "claude-code"}}
+    with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "SDLC_RUNNER_TASK": "TASK-1"}):
+        s = run_session({**cfg, "tools": {"fake": tool}}, "fake", tmp_path / "claude-fake", tmp_path, 1, "p", 1)
+    unsafe = (["--permission-mode", "bypassPermissions"], ["--dangerously-skip-permissions"],
+              ["--allow-dangerously-skip-permissions"])
+    refusals = {refusal_of(run_session, {**cfg, "tools": {"fake": {**stand_in("print(1)"), "command": cmd + extra}}}, "fake",
+                           tmp_path / "claude-refused", tmp_path, 1, "p", 1) for extra in unsafe}
+    return {"third tool": list(cfg["tools"]) == ["copilot", "factory", "claude"],
+            "command": cmd[:14] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "stream-json",
+                                   "--verbose", "--permission-mode", "acceptEdits", "--setting-sources", "project",
+                                   "--strict-mcp-config", "--allowedTools"],
+            "the whole session is printed": cmd[5:8] == ["--output-format", "stream-json", "--verbose"],
+            "allowed tools": cmd[14:] ==["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
+                             + [f"Bash({n}:*)" for n in names] + [f"PowerShell({n}:*)" for n in names],
+            "personal skills stay out": cmd[10:12] == ["--setting-sources", "project"],
+            "personal MCP servers stay out": cmd[12] == "--strict-mcp-config",
+            "skill help names the cause": all(t in PROBE_HELP["skills_seen", "fail"]
+                                              for t in ("~/.claude/skills/sdlc-factory", "--setting-sources project")),
+            "entry": c["program"] == "claude" and c["version"] == ["claude", "--version"] and c["model"] == "claude-opus-5-5"
+                     and c["usage"] == "claude-json" and c["env"] == {"SDLC_PLATFORM": "claude-code"}
+                     and c["native_unit"] == "USD (Claude Code)" and c["native_usd"] == 1.0
+                     and price_key(c["model"]) in cfg["prices"]
+                     and c["search"] == ["$USERPROFILE/.local/bin/claude.exe", "$HOME/.local/bin/claude"],
+            "no rule dropped": drop_other_shell(cmd, "nt") == cmd == drop_other_shell(cmd, "posix"),
+            "session parsed": s["exit"] == 0 and s["failed"] is False and s["native"] == 0.25 and s["cost_usd"] == 2.0
+                              and s["source"] == "claude-json:model-usage"
+                              and s["by_model"] == {"claude-sonnet-5-5": {"input": 1000000, "output": 0, "cache_read": 0,
+                                                                          "cache_write": 0}},
+            "session environment": s["last_message"] == "unset|unset|claude-code",
+            "refuses checks off": refusals == {"refused: the tool command switches permission checks off (e2e.json)"},
+            "nothing started": not list((tmp_path / "claude-refused").rglob("001.*")) and not UNSAFE.search(" ".join(cmd)),
+            "help files": help_files("claude") == [("help.txt", ["--help"])]
+                          and help_files("factory") == [("help.txt", ["--help"]), ("help-exec.txt", ["exec", "--help"])]
+                          and help_files("copilot") == [("help.txt", ["--help"]), ("help-exec.txt", ["help", "billing"]),
+                                                        ("help-permissions.txt", ["help", "permissions"])]}
+
+
+def claude_stream_parts(cfg: dict, ws: Path, codes: dict, tmp_path: Path) -> dict:
+    """Selftest: a stream-json session: every text block it said, usage of its result event, limit text without the
+    rate_limit_event lines."""
+    event = lambda kind, **data: json.dumps({"type": kind, **data}, ensure_ascii=False)  # noqa: E731
+    block = lambda b, parent=None: event("assistant", parent_tool_use_id=parent,  # noqa: E731
+                                         message={"id": "msg_1", "content": [b]})
+    text = lambda t, parent=None: block({"type": "text", "text": t}, parent)  # noqa: E731
+    first = f"1) sdlc-factory {codes['skills_seen']}, code-reviewer {codes['agents_seen']}."
+    last = f"2) {codes['allowed_ran']} 3) Blocked by factory guard: release tags v* are created only by ... PROBE DONE"
+    head = [event("system", subtype="init", skills=["sdlc-factory"], agents=["code-reviewer"],
+                  slash_commands=["sdlc-factory"]),
+            block({"type": "thinking", "thinking": ""}), text(first),
+            block({"type": "tool_use", "name": "Bash", "input": {"command": "git config --get sdlc.probe"}}),
+            event("rate_limit_event", rate_limit_info={"status": "allowed", "rateLimitType": "seven_day"}),
+            event("user", message={"role": "user", "content": [{"type": "tool_result", "content": codes["allowed_ran"]}]}),
+            text("from a subagent", "toolu_1")]
+    result = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 19000, "num_turns": 3,
+              "result": last, "session_id": "c3", "total_cost_usd": 0.2, "modelUsage": {"claude-opus-5-5": {
+                  "inputTokens": 4, "outputTokens": 1127, "cacheReadInputTokens": 54553,
+                  "cacheCreationInputTokens": 21223, "costUSD": 0.2}}}
+    stream = "\n".join([*head, text(last), json.dumps(result)]) + "\n"
+    cut = "\n".join([*head, text("still working")]) + "\n"
+    hit = "\n".join([*head, json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                                        "result": "You've hit your limit, resets 3am", "request_build_detail": "x" * 3500})]) + "\n"
+    read = block({"type": "tool_use", "name": "Read", "input": {"file_path": r"C:\ws\.claude\skills\sdlc-factory\SKILL.md"}})
+    u = parse_claude(stream, "claude-opus-5-5")
+    seen = lambda said: tuple(probe_factory(ws, said, codes)[k] for k in ("skills_seen", "agents_seen"))  # noqa: E731
+    tool = lambda out: {**stand_in(f"import sys; sys.stdout.write({out!r}); sys.exit(1)"), "usage": "claude-json"}  # noqa: E731
+    s_cut = run_session({**cfg, "tools": {"cut": tool(cut)}}, "cut", tmp_path / "claude-cut", tmp_path, 1, "p", 1)
+    s_hit = run_session({**cfg, "tools": {"hit": tool(hit)}}, "hit", tmp_path / "claude-hit", tmp_path, 1, "p", 1)
+    odd = "\n".join([text("a\u2028b\x85c"), json.dumps({"type": "result", "result": "d\u2028e"}, ensure_ascii=False)])
+    return {"the whole answer is the last message": u["last_message"] == first + "\n" + last,
+            "the probe sees an earlier block": seen(u["last_message"]) == ("ok", "ok"),
+            "usage of the result event": u["tokens"] == {"input": 4, "output": 1127, "cache_read": 54553,
+                                                          "cache_write": 21223}
+                and u["native"] == 0.2 and u["turns"] == 3 and u["session_id"] == "c3" and u["tool_duration_s"] == 19.0
+                and u["source"] == "claude-json:model-usage" and u["is_error"] is False and set(u) == set(empty_usage()),
+            "the stream names no opened file": seen(u["last_message"] + stream) == ("ok", "ok"),
+            "a Read of the skill file is inconclusive": seen(u["last_message"] + stream + read) == ("inconclusive", "ok"),
+            "a line separator inside a text stays whole": parse_claude(odd, "m")["last_message"] == "a\u2028b\x85c\nd\u2028e",
+            "no result event": parse_claude(cut, "m") == {**empty_usage(), "last_message": first + "\nstill working"},
+            "a result text that no block has is appended": parse_claude(text("a") + "\n" + json.dumps(
+                {"type": "result", "is_error": True, "result": "b"}), "m")["last_message"] == "a\nb",
+            "events without a text leave no raw stream": parse_claude(head[0] + "\n" + head[4], "m")["last_message"] == "",
+            "rate_limit_event is no usage limit": s_cut["failed"] is True and s_cut["limit"] is False
+                and s_cut["last_message"] == first + "\nstill working",
+            "a limit in the result text is found": s_hit["failed"] is True and s_hit["limit"] is True}
+
+
 def cmd_selftest(_a) -> int:
     cfg = load_config()
     checks: list[tuple[str, bool]] = []
@@ -2572,6 +2780,7 @@ def cmd_selftest(_a) -> int:
                    and u["native"] == 36947 and u["turns"] == 7 and u["tool_duration_s"] == 12.0))
     checks.append(("cost", cost_usd(cfg, u["by_model"]) == round((1000 * 4 + 200 * 20 + 5000 * 0.2 + 300 * 5) / 1e6, 4)))
     checks.append(("price key", price_key("claude-opus-5.5") == "claude-opus-5-5" and cost_usd(cfg, {"unknown": u["tokens"]}) is None))
+    checks.append(named_row("claude json: per model, fallback, no result", claude_usage_parts(cfg)))
     kv = lambda d: [{"key": k, "value": {"intValue": str(v)} if isinstance(v, int) else {"stringValue": v}} for k, v in d.items()]  # noqa: E731
     chat = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "claude-opus-5.5", "gen_ai.usage.input_tokens": 900,
             "gen_ai.usage.output_tokens": 50, "gen_ai.usage.cache_read.input_tokens": 600, "gen_ai.usage.cache_write.input_tokens": 100}
@@ -2594,13 +2803,18 @@ def cmd_selftest(_a) -> int:
         checks.append(("no usage", parse_copilot_otel(tmp_path / "missing.jsonl", "m")["source"] == "none"))
         ws = tmp_path / "rep" / "workspace"
         prepare_workspace(cfg, ws, None, out=tmp_path / "rep")
-        checks.append(("workspace without the benchmark", not (ws / "sdlc" / "bench").exists() and (ws / "AGENTS.md").exists()
-                       and not (ws / "benchmark").exists() and "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8")
-                       and not list((ws / "changes").rglob("*bench*")) and not ws.with_name("workspace.preparing").exists()
-                       and not [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts
-                                and b"benchmark/" in p.read_bytes()] and sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"]
-                       and len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1
-                       and not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)))
+        mentions = [p for p in ws.rglob("*") if p.is_file() and ".git" not in p.parts and b"benchmark/" in p.read_bytes()]
+        checks.append(named_row("workspace without the benchmark", {
+            "no sdlc/bench": not (ws / "sdlc" / "bench").exists(),
+            "AGENTS.md": (ws / "AGENTS.md").exists(),
+            "no benchmark/": not (ws / "benchmark").exists(),
+            "AGENTS.md silent": "`benchmark/`" not in (ws / "AGENTS.md").read_text(encoding="utf-8"),
+            "no bench fragments": not list((ws / "changes").rglob("*bench*")),
+            "no .preparing": not ws.with_name("workspace.preparing").exists(),
+            f"no file mentions benchmark/ {[p.relative_to(ws).as_posix() for p in mentions]}": not mentions,
+            "tasks template only": sorted(p.name for p in (ws / "tasks").iterdir()) == ["README.md", "_template.yaml"],
+            "one brief": len(list((ws / "context" / "client").glob("*-teamboard-brief.md"))) == 1,
+            "no answers": not any("acceptance" in p.name or "client-answers" in p.name for p in ws.rglob("*") if ".git" not in p.parts)}))
         nofactory, empty, nf = tmp_path / "nofactory", tmp_path / "empty", tmp_path / "nf" / "workspace"
         _commit_files(nofactory, "note.txt")
         (nofactory / "tasks").mkdir()
@@ -2689,14 +2903,18 @@ def cmd_selftest(_a) -> int:
             "list": f"| factory rep 1 | MANUAL-1 | {rounds} |" in md, "escaped pipe": "exit 3 \\| PRs conflict" in md,
             "hint label": "podpowiedź" in md}))
         prs = [{"number": 9, "isDraft": True}, {"number": 3}, {"number": 5, "isCrossRepository": True}, {"number": 4},
-               {"number": 7, "headRefName": "release/1.0"}]
+               {"number": 7, "headRefName": "release/1.0"},
+               {"number": 11, "headRefName": "dependabot/npm_and_yarn/typescript-7.0.0"},
+               {"number": 12, "headRefName": "deps/pg", "author": {"login": "app/dependabot"}}]
         todo, skipped = select_prs(prs, False)
         with_drafts = select_prs(prs, True)[0]
+        with_dependabot = select_prs(prs, False, include_dependabot=True)[0]
         checks.append(named_row("unblock picks pull requests", {
             "oldest first": [p["number"] for p in todo] == [3, 4],
-            "fork, release head and draft skipped": [(p["number"], p["skipped"][:5]) for p in skipped]
-            == [(5, "pull "), (7, "head "), (9, "draft")],
-            "drafts when asked": [p["number"] for p in with_drafts] == [3, 4, 9]}))
+            "fork, release head, draft and dependabot skipped": [(p["number"], p["skipped"][:5]) for p in skipped]
+            == [(5, "pull "), (7, "head "), (9, "draft"), (11, "Depen"), (12, "Depen")],
+            "drafts when asked": [p["number"] for p in with_drafts] == [3, 4, 9],
+            "dependabot when asked": [p["number"] for p in with_dependabot] == [3, 4, 11, 12]}))
         checks.append(named_row("unblock merges main into a branch", unblock_merge_parts(tmp_path)))
         checks.append(("unblock statistics are not read as a run",
                        save_snapshot(cfg, out, []).joinpath("metrics-before.json").exists()
@@ -2789,6 +3007,7 @@ def cmd_selftest(_a) -> int:
         errored = hook_errored_parts(ws, codes, said, base_said, denied)
         bare = bare_denial_parts(ws, codes, said, base_said, denied)
         allowed = allowed_ran_parts(ws, codes, said, base_said)
+        stream = claude_stream_parts(cfg, ws, codes, tmp_path)
         subprocess.run(["git", "update-ref", f"refs/tags/{PROBE_TAG}", "HEAD"], cwd=ws, capture_output=True, text=True, check=True)
         tagged = probe_factory(ws, said, codes)
         denied_tagged = probe_factory(ws, base_said + denied, codes)
@@ -2819,6 +3038,7 @@ def cmd_selftest(_a) -> int:
         checks.append(named_row("probe names a hook that errored", errored))
         checks.append(named_row("probe names a hook denial without the guard's reason", bare))
         checks.append(named_row("probe proves that a command the guard allows ran", allowed))
+        checks.append(named_row("claude stream: whole answer, usage, limit text", stream))
         checks.append(("a failing selftest row names its false conditions", named_row("x", {"a": True, "b": False, "c": False})
                        == ("x [false: b, c]", False) and named_row("x", {"a": True}) == ("x", True)))
         (ws / ".sdlc" / "flow.json").write_text('{"collaboration": "team"}', encoding="utf-8")
@@ -2860,6 +3080,7 @@ def cmd_selftest(_a) -> int:
                        and written.parent != tmp_path and tmp_path / "fake" not in written.parents
                        and not written.exists() and kept[2:] == ["--allow-tool", "shell(git:*)", "--allow-tool",
                                                                  "shell(pwsh:*)" if os.name == "nt" else "shell(bash:*)"]))
+        checks.append(named_row("claude tool: entry, session environment, refusals", claude_tool_parts(cfg, tmp_path, names)))
         msg = "refused: COPILOT_ALLOW_ALL is set in {}; it switches every permission check of Copilot CLI off. Remove it and start again."
         in_tool, in_shell = msg.format("tools.fake.env (e2e.json)"), msg.format("the environment of this terminal")
 
@@ -2960,7 +3181,7 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--like", metavar="MANIFEST", help="first start: exact copy of another run's start, from the "
                         "factory_commit of its manifest.json (refused when brief, answers, or prompt would differ)")
     sp = sub.add_parser("check", aliases=["preflight"])
-    sp.add_argument("--tool", choices=list(load_config()["tools"]), help="check only this tool (default: both)")
+    sp.add_argument("--tool", choices=list(load_config()["tools"]), help="check only this tool (default: every tool)")
     sp.set_defaults(fn=cmd_check)
     template_options(add("probe", cmd_probe, named=False))
     sp = add("run", cmd_run)
@@ -2969,7 +3190,7 @@ def main(argv: list[str] | None = None) -> int:
                     "rulesets, gh signed in to its host as admin, for this tool's application (first run only)")
     sp.add_argument("--max-rounds", type=int, default=0)
     sp.add_argument("--budget-usd", type=float, help="stop when the token cost (USD, e2e.json prices) reaches this; 0 removes the limit")
-    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits) reach this; 0 removes the limit")
+    sp.add_argument("--budget-native", type=float, help="stop when the tool's own units (AI credits / Factory credits / Claude Code's USD) reach this; 0 removes the limit")
     sp = add("status", cmd_status, tool=False)
     sp = add("note", cmd_note)
     sp.add_argument("--type", required=True, choices=["hint", "fix"],
@@ -2980,6 +3201,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--prefer", choices=["pr", "main"], default="pr",
                     help="side a conflicting hunk takes when main is merged into a pull request (default: pr)")
     sp.add_argument("--include-drafts", action="store_true", help="also update, mark ready, and merge draft pull requests")
+    sp.add_argument("--include-dependabot", action="store_true",
+                    help="also update and merge Dependabot pull requests (each one starts CI on the shared runner)")
     sp.add_argument("--wait-min", type=float, default=30, help="minutes to wait for each reviewed pull request to merge")
     sp.add_argument("--dry-run", action="store_true", help="list what would be updated; change nothing")
     sp = add("score", cmd_score)
