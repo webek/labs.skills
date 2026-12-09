@@ -1,0 +1,95 @@
+# Bug: application CI on a self-hosted runner shares one docker compose project between all runs of all branches.
+#
+# Seen in the benchmark app goosesoft/psf.benchmark.copilot: `.github/workflows/ci.yml` job build-test runs
+# `./run.ps1 setup`, `lint`, `test`, then `./run.ps1 stop` (`docker compose stop`, not `down -v`), and
+# `infra/docker-compose.yml` has a fixed top-level `name: teamboard`. On the self-hosted runner (one Docker in WSL)
+# the postgres volume survived every run, so migrations applied by PR branches left tables behind; main then failed
+# with `relation "work_logs" already exists`, the API never became healthy, and build-test was red on every PR and
+# on main from 2026-12-08 ~16:40 UTC.
+#
+# Root cause in the factory: run-script.md, self-hosted-runner.md, quality.md, the devops-engineer agent, and the
+# walking-skeleton step of sdlc-implementation say nothing about isolating compose state per CI run, and the run
+# script templates let `.env` override a COMPOSE_PROJECT_NAME or port set by CI (load_env/Import-Env export every
+# key unconditionally). On GitHub-hosted runners every job gets a fresh VM, so the gap only shows on self-hosted ones.
+
+id: TASK-366
+title: "Isolate docker compose state per CI run"
+covers: []
+role: devops-engineer
+tier: standard
+depends_on: []
+branch: fix/TASK-366-ci-compose-isolation
+base: main
+goal: "Factory standards and run-script templates require per-run compose isolation in CI: a unique project name, a `down -v` teardown in an always() step, free host ports."
+
+context:
+  - path: sdlc/standards/run-script.md
+    why: "Rules section, line 30 (CI runs setup and test on a clean runner)"
+    lines: 19-31
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "Security bullet on _work, images and volumes staying between jobs (line 112)"
+    lines: 104-114
+  - path: .claude/skills/sdlc-implementation/assets/run.sh
+    why: "load_env exports every .env key, also over the environment"
+    lines: 14-26
+
+change:
+  - path: sdlc/standards/run-script.md
+    action: modify
+    what: "new section 'CI isolation (compose state and ports)' with the rules and a ci.yml example; the CI rule links it"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "new section 'Containers in CI' pointing to run-script.md; the Security bullet names the consequence"
+  - path: sdlc/standards/quality.md
+    action: modify
+    what: "CI quality bar bullet: compose isolation per run"
+  - path: .claude/agents/devops-engineer.md
+    action: modify
+    what: "one bullet: per-run compose project, down -v in an always() step, no fixed host ports or container names"
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "walking-skeleton CI workflow follows run-script.md -> CI isolation"
+  - path: .claude/skills/sdlc-implementation/assets/
+    action: modify
+    what: "run.sh load_env and run.ps1 Import-Env keep variables already set in the environment (CI wins over .env, as in docker compose)"
+
+contract: |
+  CI rules (run-script.md, section "CI isolation (compose state and ports)"):
+  1. Every CI job that starts containers sets a unique, lowercase COMPOSE_PROJECT_NAME at job level:
+     ci-${{ github.run_id }}-${{ github.run_attempt }}-<job>.
+  2. Its last step is `docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans` with `if: always()`;
+     `./run.sh stop` (compose stop) is never the CI teardown.
+  3. Every published host port comes from a .env variable (`"${DB_PORT:-5432}:5432"`); CI sets each one to a free port
+     before setup. Compose files have no fixed `container_name:`, and no top-level `name:` that CI relies on.
+  4. run.sh/run.ps1 never set COMPOSE_PROJECT_NAME, and a variable already set in the environment wins over .env.
+
+steps:
+  - "Write the run-script.md section with the rules and the ci.yml example; link it from the Rules list."
+  - "Templates: load_env (run.sh) and Import-Env (run.ps1) skip keys already set in the environment."
+  - "self-hosted-runner.md, quality.md, devops-engineer.md, sdlc-implementation SKILL.md: short pointers to the section."
+  - "python sdlc/tools/changelog.py new TASK-366 ci-compose-isolation --type Fixed --text <one line>."
+  - "python sdlc/tools/sync_adapters.py; commit; open the PR."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: "exit 0 after sync (generated copies match)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: "bash -n .claude/skills/sdlc-implementation/assets/run.sh"
+    expect: exit 0
+  - check: "COMPOSE_PROJECT_NAME=x in the environment and COMPOSE_PROJECT_NAME=y in .env: load_env and Import-Env leave x"
+  - check: "run-script.md shows a ci.yml with job-level COMPOSE_PROJECT_NAME, free host ports, and an if: always() down -v step"
+
+out_of_scope:
+  - "fixing the benchmark app repository goosesoft/psf.benchmark.copilot (its CI is written by the agent under test)"
+  - "a running benchmark: the factory is copied once at run start"
+  - "the factory's own workflows (sdlc-checks.yml, backport.yml, release-tag.yml): they start no containers"
+
+limits:
+  max_changed_lines: 200
+  max_files: 8
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Project name precedence in docker compose: -p, then COMPOSE_PROJECT_NAME, then top-level name:, then the folder name, so the job-level variable overrides a fixed name: as long as the run script does not overwrite it from .env. `down -p <name>` works without the compose file, so the teardown does not depend on where the file lives."

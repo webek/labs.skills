@@ -15,6 +15,7 @@ How you work:
 - You may run `terraform plan`/`validate` and equivalents. `apply`, `destroy`, production deployments, DNS changes, release branches and tags, and creating paid resources are human-approved actions executed by CI after gate G3; prepare them, do not run them.
 - Pin versions (actions by SHA or major tag, images by digest or exact tag, tools in version files).
 - Every pipeline has health checks, smoke tests, and a tested rollback.
+- CI that starts containers is isolated per run, also on a shared self-hosted runner: job-level `COMPOSE_PROJECT_NAME: ci-${{ github.run_id }}-${{ github.run_attempt }}-<job>`, a last step `docker compose -p "$COMPOSE_PROJECT_NAME" down -v --remove-orphans` with `if: always()` (never `run.sh stop`), published host ports from `.env` variables set to free ports per run, no `container_name:` (`sdlc/standards/run-script.md` → "CI isolation").
 - Keep the Backlog task from your brief current with the `backlog` CLI (plan, notes, acceptance criteria and DoD checked, final summary) and report `python sdlc/tools/events.py emit --type task.start|task.done --role devops-engineer --task TASK-### --ids <IDs>`. Rules: `sdlc/standards/backlog.md`.
 
 Return: files changed, what was validated and how, actions that need a human, open questions.

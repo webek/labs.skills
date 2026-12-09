@@ -54,6 +54,10 @@ Read-only. It prints `OK`, `WARN`, or `FAIL` per row and ends with `RUNNER READY
 
 Create the project repository, run step 2 for it, and set `SDLC_RUNS_ON` for it (next section) before the first pull request. Every Linux job of every workflow the project adds keeps the `runs-on` line of the next section. The runner carries the labels `self-hosted`, `Linux`, `X64`, and `ubuntu-latest`, and a job reaches it only when the label its `runs-on` asks for is among them.
 
+## Containers in CI
+
+All jobs on this machine, of every branch and every registered repository, share one Docker daemon in WSL; containers, volumes, and networks that a job leaves behind are there for the next one. A workflow that starts containers therefore follows `sdlc/standards/run-script.md` → "CI isolation (compose state and ports)": a `COMPOSE_PROJECT_NAME` unique per run, `docker compose down -v` in an `if: always()` step, and host ports chosen per run. Without that, a database volume survives between runs, migrations of one branch break the next, and the CI job is red for every branch.
+
 ## The variable `SDLC_RUNS_ON`
 
 Every Linux job of every workflow in `.github/workflows/`, the factory's and the project's, has this line, written exactly so:
@@ -109,6 +113,6 @@ For work that depends on CI for hours without anyone at the machine, set sleep a
 - A job can change files that the next set-up run executes as root: `svc.sh` and `bin/installdependencies.sh` in the runner folders, and the helper copy in `%TEMP%`.
 - When `SDLC_RUNS_ON` names a label of this runner, or is not set while GitHub-hosted runners are switched off (the jobs then reach the runner through its label `ubuntu-latest`), every Linux job of the repository's workflows can run here, also `backport` (a token that writes contents and pull requests) and `release-tag` (the release app's key and the right to push `v*` tags). With `self-hosted` that means any self-hosted runner that serves the repository: its repository runners and every organization runner in a group open to it. Whoever controls one of those machines can read those credentials. Whoever may change the variables of the repository or the organization, register a runner for the repository, or change the organization's runner groups chooses where those jobs run. Where other self-hosted runners serve the repository (its Settings > Actions > Runners lists them), set the variable to a label that only this machine carries (`-Labels ubuntu-latest,<label>`).
 - So register only private repositories whose contributors you would trust with that Windows account: never a public repository, never one that accepts pull requests from forks, and never switch on public repositories for a runner group. Use one machine, or at least one dedicated Windows user, per trust domain: repositories of different clients or of different sensitivity do not share it.
-- The work folder (`_work`) and Docker images and volumes stay between jobs. Workflows must not leave secrets on disk.
+- The work folder (`_work`) and Docker images and volumes stay between jobs. Workflows must not leave secrets on disk, and they remove their containers and volumes (section Containers in CI).
 - The script asks GitHub for a registration token and hands it to its helper inside WSL on standard input; the helper passes it to the runner's `config.sh` in an environment variable, not on a command line. The token is neither printed nor stored and expires after one hour. While `config.sh` runs, processes of the same Linux user, such as a job running at that moment, can read it.
 - Registering and removing a runner changes GitHub settings and this machine. These are human actions, like the others in `AGENTS.md` under "Never".
