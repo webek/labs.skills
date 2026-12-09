@@ -1,0 +1,74 @@
+# The selftest row 'workspace without the benchmark' fails on main, so the CI job factory (sdlc-checks) is red on
+# every PR and on main.
+#
+# Evidence: split into named conditions, the row reports the false one: "no file mentions benchmark/" for
+# sdlc/actions-runner/wsl-distro.ps1 (line 1, the list of scripts that dot-source it) and
+# sdlc/standards/self-hosted-runner.md (line 21, the scripts that pick the distro). TASK-359 (#76) named
+# benchmark/preflight-run.ps1 and benchmark/run-unattended.ps1 there. prepare_workspace copies both factory files into
+# the client workspace unchanged, so the agent under test learns that a benchmark exists. The check is right; the
+# factory files are wrong: a client project has no benchmark/ folder.
+
+id: TASK-369
+title: "Factory runner files must not name the benchmark scripts"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-369-bench-runner-docs-v2
+base: main
+goal: "python benchmark/e2e.py selftest exits 0 again: no factory file copied into the workspace mentions benchmark/."
+
+context:
+  - path: benchmark/e2e.py
+    why: "prepare_workspace (what the workspace gets) and the selftest row 'workspace without the benchmark'"
+    lines: 497-560
+  - path: sdlc/actions-runner/wsl-distro.ps1
+    why: "line 1 comment names benchmark/preflight-run.ps1 and run-unattended.ps1"
+    lines: 1-2
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "line 21 names benchmark/preflight-run.ps1 and benchmark/run-unattended.ps1"
+    lines: 21
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "the row 'workspace without the benchmark' becomes a named_row with one name per condition; the file condition names the files"
+  - path: sdlc/actions-runner/wsl-distro.ps1
+    action: modify
+    what: "header comment names the factory's callers and 'other scripts that dot-source it', no benchmark/ path"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "the distro rule names setup-runner.ps1, check-runner.ps1 and any script that dot-sources wsl-distro.ps1"
+  - path: changes/unreleased/TASK-369-bench-workspace-runner-docs.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  1. No tracked file outside benchmark/ and sdlc/bench/ (and the files prepare_workspace filters) contains "benchmark/".
+  2. The selftest row keeps every former condition; a failure prints which condition and which files.
+
+steps:
+  - "Split the row with named_row; run the selftest, it names the two files."
+  - "Reword both factory files; commit (prepare_workspace copies HEAD); the row passes."
+  - "Changelog fragment; PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "exit 0, the row 'ok   workspace without the benchmark'"
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_bench_e2e.py
+    expect: OK
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+
+out_of_scope:
+  - "rewriting arbitrary factory files in prepare_workspace"
+  - "other failing CI jobs"
+
+limits:
+  max_changed_lines: 60
+  max_files: 5
+  max_turns: 20
+  timeout_minutes: 20
+
+review: quick
+notes: "The check is right; the fix is wording in two factory files."
