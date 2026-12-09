@@ -963,11 +963,14 @@ class GuardTests(ToolTestCase):
         self.assertEqual(guard_command.shell_line.cache_info().misses, 1)  # the line of three heredocs is read once
 
     def assert_refused(self, reason: str, commands: list[str]) -> None:
-        """check_command refuses each command with reason, also as the body of a heredoc for bash (TASK-357)."""
+        """check_command refuses each command with reason, also as the body of a heredoc for bash (TASK-357).
+        The checkout is on a work branch: a reading that takes `git push` alone pushes the current branch, so on a
+        checkout of main (CI on push) the guard would give the main rule's reason first (TASK-370)."""
         import guard_command
-        for cmd in commands:
-            self.assertEqual(guard_command.check_command(cmd), reason, cmd)
-            self.assertEqual(guard_command.check_command(f"bash <<'EOF'\n{cmd}\nEOF"), reason, cmd)
+        with mock.patch.object(guard_command, "current_branch", return_value="fix/x"):
+            for cmd in commands:
+                self.assertEqual(guard_command.check_command(cmd), reason, cmd)
+                self.assertEqual(guard_command.check_command(f"bash <<'EOF'\n{cmd}\nEOF"), reason, cmd)
 
     FORCE = "plain force-push is not allowed; use --force-with-lease on your own work branch"
     MAIN = "pushing to 'main' is not allowed; every change reaches main and release/* through a PR"
