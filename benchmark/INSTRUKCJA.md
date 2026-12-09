@@ -181,7 +181,8 @@ fabryki, a nie Twoje z `~/.claude` (osobisty skill o tej samej nazwie zastąpił
 osobistych skilli model widziałby same nazwy bez opisów). Jeśli `skills_seen` pokaże `fail`, kopia fabryki jest sprzed
 poprawki TASK-362: zaktualizuj ją (`git pull`) i powtórz sondę; jeśli wynik wraca, przynieś paczkę. Linia
 `Ignoring … permissions.allow entries … this workspace has not been trusted` w `001.stderr.txt` jest oczekiwana: reguły
-`deny` i hooki kopii fabryki działają także bez zaufania, więc niczego nie zmieniaj w `~/.claude.json`.
+`deny` i hooki kopii fabryki działają także bez zaufania, więc niczego nie zmieniaj w `~/.claude.json`. Polecenie ma
+też `--strict-mcp-config`: Twoje serwery MCP i konektory nie są wczytywane do sesji benchmarku i nie zawyżają zużycia.
 
 **Tu wróć do Claude'a.** Przynieś:
 

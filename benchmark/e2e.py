@@ -2648,11 +2648,13 @@ def claude_tool_parts(cfg: dict, tmp_path: Path, names: list[str]) -> dict:
     refusals = {refusal_of(run_session, {**cfg, "tools": {"fake": {**stand_in("print(1)"), "command": cmd + extra}}}, "fake",
                            tmp_path / "claude-refused", tmp_path, 1, "p", 1) for extra in unsafe}
     return {"third tool": list(cfg["tools"]) == ["copilot", "factory", "claude"],
-            "command": cmd[:12] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
-                                   "--permission-mode", "acceptEdits", "--setting-sources", "project", "--allowedTools"],
-            "allowed tools": cmd[12:] == ["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
+            "command": cmd[:13] == ["claude", "-p", "{prompt}", "--model", "{model}", "--output-format", "json",
+                                   "--permission-mode", "acceptEdits", "--setting-sources", "project",
+                                   "--strict-mcp-config", "--allowedTools"],
+            "allowed tools": cmd[13:] ==["Read", "Write", "Edit", "Glob", "Grep", "Skill", "Agent"]
                              + [f"Bash({n}:*)" for n in names] + [f"PowerShell({n}:*)" for n in names],
             "personal skills stay out": cmd[9:11] == ["--setting-sources", "project"],
+            "personal MCP servers stay out": cmd[11] == "--strict-mcp-config",
             "skill help names the cause": all(t in PROBE_HELP["skills_seen", "fail"]
                                               for t in ("~/.claude/skills/sdlc-factory", "--setting-sources project")),
             "entry": c["program"] == "claude" and c["version"] == ["claude", "--version"] and c["model"] == "claude-opus-5-5"
