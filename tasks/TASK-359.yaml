@@ -1,0 +1,101 @@
+# Found on DEVLABS (runner devlabs-wsl for goosesoft/psf.benchmark.copilot, WSL distros Ubuntu-24.04 (default) and
+# docker-desktop): check-runner.ps1 -SkipRunnerTest without -Distro printed FAIL 'runner service in WSL' although the
+# service was active, and OK 'docker inside WSL' with the UTF-16 text of WSL_E_DISTRO_NOT_FOUND as the version. The
+# keep-alive row said OK only because "-d Ubuntu" also matches "-d Ubuntu-24.04". All three runner scripts default to
+# the distro name 'Ubuntu', and the repair commands they print (-KeepAliveOnly) would start a keep-alive for a distro
+# that does not exist.
+
+id: TASK-359
+title: "Runner scripts find the WSL distro and trust wsl.exe exit codes"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-359-runner-distro
+base: main
+goal: The WSL runner scripts use the runner's real WSL distro when -Distro is not given, and report OK only when wsl.exe succeeded.
+
+context:
+  - path: sdlc/actions-runner/check-runner.ps1
+    why: "Distro param (22), keep-alive row (73-74), service, pwsh and docker rows (75-88)"
+    lines: 17-90
+  - path: sdlc/actions-runner/setup-runner.ps1
+    why: "Distro param (28), Start-KeepAlive (46-53), distro step (~66-70)"
+    lines: 24-75
+  - path: benchmark/run-unattended.ps1
+    why: "Distro param (21) and Start-KeepAlive (73-80)"
+    lines: 14-80
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "Needs (21), Check the runner (51), keep-alive (91)"
+
+change:
+  - path: sdlc/actions-runner/wsl-distro.ps1
+    action: create
+    what: "Resolve-RunnerDistro and Test-KeepAlive, dot-sourced by the three scripts"
+  - path: sdlc/actions-runner/check-runner.ps1
+    action: modify
+    what: "-Distro default empty and resolved; row 'WSL distro'; exact keep-alive match; pwsh and docker rows need exit 0 and a version; repair commands name -Distro"
+  - path: sdlc/actions-runner/setup-runner.ps1
+    action: modify
+    what: "-Distro default empty and resolved; exact keep-alive match"
+  - path: benchmark/run-unattended.ps1
+    action: modify
+    what: "-Distro default empty and resolved; exact keep-alive match"
+  - path: benchmark/preflight-run.ps1
+    action: modify
+    what: "-Distro default empty and resolved before it calls check-runner.ps1 and prints the run-unattended command"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "how the distro is chosen; the WSL distro row"
+  - path: changes/unreleased/TASK-359-runner-distro.md
+    action: create
+    what: "changelog fragment, type Fixed"
+
+contract: |
+  wsl-distro.ps1 (PowerShell 5.1 and 7, no output on load):
+    Resolve-RunnerDistro([string]$Explicit) -> [pscustomobject]@{ Name; Source }
+      1. $Explicit not empty -> Source 'parameter'
+      2. a running wsl.exe whose command line has "-d <name> --exec sleep infinity" -> first such name, Source 'keep-alive'
+      3. HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss DefaultDistribution -> that key's DistributionName,
+         unless it starts with 'docker-desktop' -> Source 'WSL default'
+      4. else 'Ubuntu', Source 'fallback'
+    Test-KeepAlive([string]$Name) -> the wsl.exe processes whose command line matches
+      "(^|\s)-d\s+<escaped name>(\s|$)" and "sleep infinity" (so 'Ubuntu' does not match 'Ubuntu-24.04')
+    sets $env:WSL_UTF8 = '1' so wsl.exe prints its own messages in UTF-8.
+  check-runner.ps1: [string]$Distro = ''; after the GitHub rows: $d = Resolve-RunnerDistro $Distro; $Distro = $d.Name.
+    New row before 'WSL keep-alive': OK 'WSL distro' "<name> (<source>)" when `wsl.exe -l -q` (NUL removed) lists it,
+    else FAIL 'WSL distro' "<name> not installed: pass -Distro <name> (installed: <list>)".
+    Repair commands printed by the keep-alive and service rows add "-Distro <name>".
+    pwsh and docker rows: OK only when $LASTEXITCODE -eq 0 and the trimmed output matches '^\d+(\.\d+)+'; otherwise
+    the existing FAIL (pwsh) / WARN (docker) text.
+  setup-runner.ps1 and run-unattended.ps1: [string]$Distro = ''; resolve right after the param block; Start-KeepAlive
+    uses Test-KeepAlive. setup-runner prints "OK:   WSL distro <name> (<source>)" in its distro step.
+  run-unattended.ps1 dot-sources "$BenchDir\sdlc\actions-runner\wsl-distro.ps1" and logs the distro it keeps alive.
+
+steps:
+  - Write wsl-distro.ps1; it parses in PowerShell 7 and Windows PowerShell 5.1.
+  - Wire it into the three scripts.
+  - "On DEVLABS run check-runner.ps1 -Org goosesoft -Repo psf.benchmark.copilot -SkipRunnerTest without -Distro: RUNNER READY, distro Ubuntu-24.04 (keep-alive)."
+  - "Same with -Distro Ubuntu: FAIL 'WSL distro' and no OK pwsh/docker row."
+  - Update the standard and add the changelog fragment.
+
+acceptance:
+  - check: all four .ps1 files parse without errors in pwsh and powershell.exe ([System.Management.Automation.Language.Parser]::ParseFile)
+  - check: check-runner.ps1 -Org goosesoft -Repo psf.benchmark.copilot -SkipRunnerTest on DEVLABS prints 'WSL distro  Ubuntu-24.04 (keep-alive)' and RUNNER READY
+  - check: the same with -Distro Ubuntu prints FAIL 'WSL distro', WARN docker, FAIL pwsh, and RUNNER NOT READY
+  - check: Test-KeepAlive 'Ubuntu' returns nothing while only the Ubuntu-24.04 keep-alive runs
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+
+out_of_scope:
+  - several runners in several distros on one machine (the first keep-alive wins; -Distro selects another)
+  - the runner-check test job and the GitHub rows
+
+limits:
+  max_changed_lines: 160
+  max_files: 8
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "keep the helper under 40 lines; no new parameters"
