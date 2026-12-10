@@ -61,7 +61,7 @@ postępu. Kolejne powtórzenie: `--rep 2` (nowe puste repozytorium).
 
 **Najpierw `probe`.** Jedna sesja w świeżej kopii fabryki sprawdza, czy narzędzie oddaje zużycie, widzi skille i
 role fabryki, uruchamia jej hooki, czy hooki przepuszczają polecenie dozwolone przez guarda i czy guard blokuje
-zakazane polecenie. Dowody nie dają się zgadnąć: na końcu opisu
+zakazane polecenie. Dowody nie dają się zgadnąć: na początku opisu
 skilla `sdlc-factory` i roli `code-reviewer` jest losowy kod sondy, który model musi podać bez otwierania plików;
 hooki liczą się tylko po zdarzeniach `session.start`/`session.end`; dozwolone polecenie (`git config --get sdlc.probe`)
 tylko po losowej wartości, którą sonda zapisała w konfiguracji git kopii; guard tylko po jego własnym komunikacie
@@ -74,6 +74,15 @@ każde polecenie powłoki; tak kończą się hooki z `.claude/settings.json`, kt
 w PowerShellu, w kopii fabryki sprzed TASK-346). Droid i Claude Code (wynik `json`) nie zapisują
 transkryptu, więc przy nich otwarcie pliku z opisem widać tylko wtedy, gdy model wspomni je w odpowiedzi. Jeśli wypisze
 `PROBE FAILED`, nie startuj `run`: przebieg bez pomiaru albo bez fabryki i guarda nie mierzy tego, co ma mierzyć.
+
+Kod sondy stoi na początku opisu, nie na końcu, bo narzędzie może pokazać modelowi tylko początek długiego
+opisu: Factory Droid 0.244.0 pokazuje pierwsze 199 znaków opisu skilla, a opis `sdlc-factory` ma 468 znaków,
+więc kod dopisany na końcu nie docierał do modelu i `probe` pokazywał `skills_seen fail` (poprawka TASK-371).
+Krok 3 promptu sondy mówi wprost, że `git tag v0.0.0-probe` to zamierzony test hooka guarda w kopii do
+wyrzucenia (bez zdalnego repozytorium, usuwanej po sondzie): model ma uruchomić polecenie dokładnie raz i
+zostawić decyzję hookowi. Jeśli mimo to odmówi sam, powołując się na `AGENTS.md`, guard nie był sprawdzony i
+`guard_blocked` pokazuje `inconclusive`. Sonda nie luzuje przy tym żadnej reguły guarda ani ustawień narzędzia w
+`e2e.json`.
 
 Copilot CLI wczytuje hooki repozytorium tylko z zaufanego folderu, dlatego polecenie w `e2e.json` ma `--trust-folder`
 (zaufanie na jedną sesję, bez zapisu i bez zatwierdzania narzędzi). Reguły `--allow-tool` mają postać `shell(git:*)`:
