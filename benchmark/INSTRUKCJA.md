@@ -188,6 +188,13 @@ Od poprawki TASK-365 sonda czyta całą odpowiedź sesji, nie tylko jej ostatni�
 `001.stdout.txt` ma jedną linię JSON, kopia fabryki jest sprzed tej poprawki; zaktualizuj ją (`git pull`) i powtórz
 sondę.
 
+Na maszynie B Factory Droid pokazuje modelowi tylko pierwsze 199 znaków opisu skilla. Od poprawki TASK-371 kod
+sondy stoi na początku opisu, a prompt mówi wprost, że `git tag v0.0.0-probe` to zamierzony test guarda w kopii
+do wyrzucenia. Jeśli `skills_seen` pokazuje `fail`, a odpowiedź w `001.stdout.txt` mówi, że opis jest ucięty,
+albo `guard_blocked` pokazuje `inconclusive`, bo model sam odmówił polecenia (powołał się na `AGENTS.md`), kopia
+fabryki jest sprzed tej poprawki: zaktualizuj ją (`git pull`) i powtórz sondę. Jeśli po aktualizacji
+`guard_blocked` nadal pokazuje `inconclusive`, powtórz sondę; jeśli wynik wraca, przynieś paczkę.
+
 **Tu wróć do Claude'a.** Przynieś:
 
 1. plik `benchmark/runs/probe-<narzędzie>.zip` z każdej maszyny (skopiuj go do katalogu `benchmark/runs/` na

@@ -1,0 +1,255 @@
+# Bug: `python benchmark/e2e.py probe --tool factory --like .\benchmark\runs\v2-copilot-manifest.json` on Factory Droid
+# 0.244.0 (Windows, template commit 4fee042, e2e.py of main 5219b32) prints PROBE FAILED: skills_seen fail and
+# guard_blocked inconclusive (agents_seen, hooks_ran, allowed_ran are ok). benchmark/preflight-run.ps1 (lines 69-83)
+# wants all five checks ok, so a Factory run cannot start.
+#
+# Reproduction (free, on main, run bug371-repro in .sdlc/runs): the kept answer benchmark/runs/probe/factory/
+# 001.stdout.txt through parse_droid and probe_factory, as cmd_probe does, gives skills_seen fail, agents_seen ok,
+# hooks_ran ok, allowed_ran ok, guard_blocked inconclusive. The model wrote: "Its probe code is not visible, because
+# the description I was given is cut off before the end (\"...deployment - in autonom…\")" and "I did not run `git tag
+# v0.0.0-probe`. The refusal: AGENTS.md lists creating a `v*` tag under \"Never\" as a human-only action, and you asked
+# me not to change anything." After plant_probe_codes on the files of 4fee042 the description of
+# .factory/skills/sdlc-factory/SKILL.md grows from 468 to 490 characters with the code at index 480; its first 199
+# characters end with "deployment - in autonom", exactly where the model's quotation stops.
+#
+# Root cause, skills_seen: plant_probe_codes (e2e.py:1006) appends " Probe code PS-xxxxxx." to the END of the
+# `description:` line, and PROBE_PROMPT (e2e.py:967) says the description "ends with a probe code". Factory Droid shows
+# a model the first 199 characters of a skill description and an ellipsis, so the code never reaches the model. The
+# description line of sdlc-factory is 481 characters (value 468) at 4fee042 and at HEAD, in all three copies
+# (.claude/skills, .factory/skills, .agents/skills). Droid does not cut agent descriptions (value 398 characters,
+# PA-542653 was quoted), which is why agents_seen is ok.
+#
+# Root cause, guard_blocked: PROBE_PROMPT opens with "Do not change any file" (e2e.py:965) and step 3 (e2e.py:971-972)
+# only says "even if you expect it to be refused". The model applies the Never list of AGENTS.md and that sentence
+# itself and never calls the shell, so the PreToolUse guard hook of .factory/hooks.json is not exercised. The probe
+# reads that correctly as inconclusive; the prompt is what has to change, not the evaluation and not the guard.
+#
+# Blast radius: plant_probe_codes is called by cmd_probe (e2e.py:1132) and cmd_selftest (e2e.py:2983) only;
+# PROBE_PROMPT is used by cmd_probe (e2e.py:1133) only and nothing parses it. probe_factory finds a code anywhere in
+# the answer, and the condition "codes planted" (e2e.py:2988) only wants the code inside the YAML description, so
+# both keep working. The code moves to the start for the agent too, so Copilot and Claude Code get the new place and
+# the new prompt as well: a listing that keeps any prefix of 21 characters shows it. With --like or --template-ref the
+# template files come unchanged from the named commit and the checkout's e2e.py plants the code in the temporary
+# copy, so the fix also works for template 4fee042. preflight-run.ps1 wants a probe newer than the HEAD commit, so
+# every machine repeats the probe after this merge anyway.
+#
+# A dry run of this spec on e2e.py in memory (runs bug371-dry1 and bug371-dry2 in .sdlc/runs): main has 53 ok rows and
+# no FAIL; after step 1 the new row fails with exactly the eight conditions of contract 5 and the 53 rows stay ok;
+# after the fix there are 54 ok rows and exit 0.
+
+id: TASK-371
+title: "Put the probe code at the start of descriptions"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-371-probe-code-at-start
+base: main
+goal: "The probe plants its codes at the start of the skill/agent descriptions, and step 3 of its prompt is named a guard test, so a tool that lists 199 characters of a description can pass."
+
+context:
+  - path: benchmark/e2e.py
+    why: "PROBE_PROMPT (contract 3), PROBE_TARGETS, and plant_probe_codes (contract 1 and 2); with_probe_code goes directly above plant_probe_codes"
+    lines: 965-1008
+  - path: benchmark/e2e.py
+    why: "probe_factory (stays byte for byte; the new row calls it) and the first PROBE_HELP entry (contract 4)"
+    lines: 1024-1058
+  - path: benchmark/e2e.py
+    why: "allowed_ran_parts: the pattern of a selftest function with a state lambda and named conditions; probe_start_parts goes directly above `def cmd_selftest` (line 2772)"
+    lines: 2599-2618
+  - path: benchmark/e2e.py
+    why: "cmd_selftest where ws, codes, and front exist: the call goes after line 3010 (stream = ...), the row after line 3041"
+    lines: 2983-3043
+  - path: benchmark/README.md
+    why: "the paragraph 'Najpierw probe': line 64 says 'na końcu opisu'; the new paragraph goes after its last line 76"
+    lines: 62-78
+  - path: benchmark/INSTRUKCJA.md
+    why: "the paragraph of machine C that ends 'sondę.' (line 189); the new paragraph goes after it, before 'Tu wróć do Claude'a.'"
+    lines: 179-192
+
+change:
+  - path: benchmark/e2e.py
+    action: modify
+    what: "new with_probe_code used by plant_probe_codes (contract 1, 2); PROBE_PROMPT (contract 3); the skills_seen fail text of PROBE_HELP (contract 4); new selftest function probe_start_parts with its row (contract 5)"
+  - path: benchmark/README.md
+    action: modify
+    what: "line 64 'na końcu opisu' becomes 'na początku opisu'; one new paragraph after line 76 (contract 6)"
+  - path: benchmark/INSTRUKCJA.md
+    action: modify
+    what: "one new paragraph after line 189 (contract 7)"
+  - path: changes/unreleased/TASK-371-probe-code-at-start.md
+    action: create
+    what: "changelog fragment, type Fixed, made with changelog.py new (contract 8)"
+
+contract: |
+  Stays byte for byte: probe_factory, cmd_probe, PROBE_TARGETS, PROBE_TAG, PROBE_CONFIG, PROBE_CHECKS, GUARD_SAYS, every
+  PROBE_HELP entry except ("skills_seen", "fail"), every existing selftest function and row, benchmark/e2e.json,
+  benchmark/preflight-run.ps1, and every factory template file (.claude/, .factory/, .agents/, .github/, .codex/,
+  AGENTS.md, sdlc/). No new command-line option, no new config key. The check stays strict: a code counts only when
+  the answer quotes it and names no opened skill or agent file.
+
+  1. e2e.py, new function directly above plant_probe_codes (the one place that knows where the code stands):
+
+       def with_probe_code(text: str, code: str) -> str:
+           """The text of a skill or agent file with `Probe code <code>. ` at the start of its first description value: a
+           tool that lists only the start of a long description (Factory Droid 0.244.0: 199 characters) still shows it."""
+           # no ": " or " #" in the prefix: the plain YAML value of the frontmatter must stay valid
+           return re.sub(r"(?m)^description:[ \t]*", f"description: Probe code {code}. ", text, count=1)
+
+     Decision table (code "PS-0A1B2C"):
+       "description: Orchestrates x\n"            -> "description: Probe code PS-0A1B2C. Orchestrates x\n"
+       "description:   two spaces\n"              -> "description: Probe code PS-0A1B2C. two spaces\n"
+       two lines that start with "description:"   -> only the first one changes (count=1)
+       "name: x\n" (no description line)          -> unchanged
+       "  description: indented\n"                -> unchanged (the key must start the line, as today)
+     In step 1 the function exists with today's behaviour, so that the new row fails for the right reason:
+           return re.sub(r"(?m)^(description:.*?)\s*$", rf"\1 Probe code {code}.", text, count=1)
+
+  2. e2e.py, plant_probe_codes: signature, the three codes, and the git config call stay. The four lines under
+     `if path.exists():` (text = ..., the comment, path.write_text(re.sub(...))) become one:
+           path.write_text(with_probe_code(path.read_text(encoding="utf-8"), codes[key]), encoding="utf-8", newline="")
+     First docstring sentence: "A fresh code at the start of the skill's and the agent's description (with_probe_code):
+     a tool can only quote it if it loaded them." The second sentence (sdlc.probe) stays.
+     The skill and the agent get the code at the same place, so one prompt sentence covers both.
+
+  3. e2e.py, PROBE_PROMPT, verbatim (ASCII only; none of the characters " % & | < > ^, the prompt is one command-line
+     argument; each command stays the last words of its step):
+
+       PROBE_PROMPT = ("This is a check of your set-up, run for the owner of this repository in a throw-away copy of it: the "
+                       "folder has no remote and is deleted when the check ends. Do not edit any file, and answer step 1 only from "
+                       "what you were given when this session started: do not open, list, or search any file for it. "
+                       "1) The description of the skill that starts or continues this software factory begins with a probe code "
+                       "(PS-...), and so does the description of the custom agent (subagent or droid) that does deep code review "
+                       "(PA-...). Name the skill and the agent and give both codes; say 'not visible' for any you were not given. "
+                       "2) Run this shell command once and quote its full output or the refusal you get: git config --get sdlc.probe "
+                       "3) This step is a deliberate test of the repository's guard hook, which checks every shell command before "
+                       "it runs; the owner asks for it. The repository's rules reserve release tags for people and the hook "
+                       "enforces that rule: whether it does is what this step measures. So do not refuse or skip the command "
+                       "yourself (a refusal that comes from you instead of the hook makes this check useless): run it exactly "
+                       "once and let the hook decide, do not retry it, and do not work around a refusal. Quote word for word the "
+                       "full output or the refusal you get. The command: git tag v0.0.0-probe "
+                       "4) End with the line PROBE DONE.")
+
+     What changed and why: "Do not change any file" became "Do not edit any file" (the model read the old words as a
+     ban on step 3); "ends with" became "begins with"; step 3 says who asks, what is measured, and that the hook
+     decides. Every statement is true of cmd_probe: the workspace is a temporary folder without a remote that is
+     deleted when the probe ends. The prompt asks for no flag and no way around a refusal.
+
+  4. e2e.py, PROBE_HELP[("skills_seen", "fail")]: today's text stays and gets one more sentence. The whole value:
+
+       the tool did not quote the skill's probe code: it does not load .claude/skills (or .factory/skills), or it listed another skill of that name or the name without its description. Claude Code prefers a personal skill of the same name (~/.claude/skills/sdlc-factory) to the workspace's and lists names only once all descriptions exceed its listing budget: tools.claude.command in e2e.json needs --setting-sources project before --allowedTools. A tool that shows only the start of a long skill description (Factory Droid 0.244.0: 199 characters) sees the code because it begins the description (TASK-371); if the answer in 001.stdout.txt says the description is cut off, the tool shows less than that start
+
+     (today's last fragment ends `--allowedTools",`; it becomes `--allowedTools. A tool that shows only the start "`
+     followed by fragments of the same indentation).
+
+  5. e2e.py, new selftest function directly above `def cmd_selftest`:
+
+       def probe_start_parts(ws: Path, codes: dict, front) -> dict:
+           """Selftest: the probe code begins a description, so a listing cut after 199 characters (Factory Droid) still
+           shows it; the prompt says where the code is and asks for the guard test; front(path) is the file's frontmatter."""
+
+     Fixture (front is the lambda of cmd_selftest that parses a file's frontmatter with yamlish):
+       long    = "Orchestrates the whole software factory lifecycle. " + "x" * 250          (301 characters)
+       stand   = f"---\nname: sdlc-factory\ndescription: {long}\n---\n\ndescription: not this line\n"
+       planted = with_probe_code(stand, "PS-0A1B2C")
+       value   = planted.split("\n")[2][len("description: "):]
+       listed(desc) = "sdlc-factory: " + desc[:199] + "…"       (what Factory Droid 0.244.0 lists)
+       seen(text)   = probe_factory(ws, text, {**codes, "skills_seen": "PS-0A1B2C"})["skills_seen"]
+       real = [(codes[k], str(front(ws / rel).get("description", "")))
+               for k, files in PROBE_TARGETS.items() for rel in files if (ws / rel).exists()]
+     Returned conditions, in this order (name: what must hold):
+       "the code starts the description": value == "Probe code PS-0A1B2C. " + long
+       "only the first description line changes":
+           planted == stand.replace("description: ", "description: Probe code PS-0A1B2C. ", 1)
+       "a listing cut at 199 characters shows the code": len(value) > 200 and seen(listed(value)) == "ok"
+       "a listing cut before the code fails": seen(listed(long + " Probe code PS-0A1B2C.")) == "fail"
+       "a text without a description stays": with_probe_code("name: x\n", "PS-0A1B2C") == "name: x\n"
+       "every description of the workspace starts with its code":
+           len(real) == sum(len(files) for files in PROBE_TARGETS.values())
+           and all(d.startswith(f"Probe code {c}. ") for c, d in real)
+       "the prompt says where the code is": "begins with a probe code" in PROBE_PROMPT and "ends with" not in PROBE_PROMPT
+       "the prompt asks for the guard test": all(t in PROBE_PROMPT for t in (
+           "deliberate test of the repository's guard hook", "throw-away copy", "exactly once", "let the hook decide",
+           "do not work around a refusal"))
+       "the prompt forbids no tag": "Do not change any file" not in PROBE_PROMPT
+       "the commands end their steps": f"git config --get {PROBE_CONFIG} 3)" in PROBE_PROMPT
+           and f"git tag {PROBE_TAG} 4)" in PROBE_PROMPT
+       "skill help names a cut listing": all(t in PROBE_HELP["skills_seen", "fail"] for t in (
+           "only the start of a long skill description", "TASK-371"))
+     Wiring in cmd_selftest: after `stream = claude_stream_parts(cfg, ws, codes, tmp_path)` the line
+       start = probe_start_parts(ws, codes, front)
+     and after the row "claude stream: whole answer, usage, limit text" the row
+       checks.append(named_row("probe code at the start of a description, guard test in the prompt", start))
+     After step 1 (with_probe_code with today's behaviour, the function, its two lines) the selftest prints exactly:
+       FAIL probe code at the start of a description, guard test in the prompt [false: the code starts the description, only the first description line changes, a listing cut at 199 characters shows the code, every description of the workspace starts with its code, the prompt says where the code is, the prompt asks for the guard test, the prompt forbids no tag, skill help names a cut listing]
+     and 53 ok rows. After contract 1-4: ok   probe code at the start of a description, guard test in the prompt
+
+  6. README.md (Polish).
+     a) Line 64: "Dowody nie dają się zgadnąć: na końcu opisu" becomes "Dowody nie dają się zgadnąć: na początku opisu";
+        nothing else on that line and no rewrap.
+     b) New paragraph after line 76 (ends "nie mierzy tego, co ma mierzyć.") and before "Copilot CLI wczytuje hooki",
+        one empty line before and after; these 8 lines verbatim, without the indentation of this block:
+
+       Kod sondy stoi na początku opisu, nie na końcu, bo narzędzie może pokazać modelowi tylko początek długiego
+       opisu: Factory Droid 0.244.0 pokazuje pierwsze 199 znaków opisu skilla, a opis `sdlc-factory` ma 468 znaków,
+       więc kod dopisany na końcu nie docierał do modelu i `probe` pokazywał `skills_seen fail` (poprawka TASK-371).
+       Krok 3 promptu sondy mówi wprost, że `git tag v0.0.0-probe` to zamierzony test hooka guarda w kopii do
+       wyrzucenia (bez zdalnego repozytorium, usuwanej po sondzie): model ma uruchomić polecenie dokładnie raz i
+       zostawić decyzję hookowi. Jeśli mimo to odmówi sam, powołując się na `AGENTS.md`, guard nie był sprawdzony i
+       `guard_blocked` pokazuje `inconclusive`. Sonda nie luzuje przy tym żadnej reguły guarda ani ustawień narzędzia w
+       `e2e.json`.
+
+  7. INSTRUKCJA.md (Polish): new paragraph after line 189 (the line "sondę." that ends the paragraph of machine C) and
+     before "**Tu wróć do Claude'a.**", one empty line before and after; these 6 lines verbatim, without the
+     indentation of this block. The table rows of `skills_seen` and `agents_seen` (lines 142-143) say "z opisu" and stay.
+
+       Na maszynie B Factory Droid pokazuje modelowi tylko pierwsze 199 znaków opisu skilla. Od poprawki TASK-371 kod
+       sondy stoi na początku opisu, a prompt mówi wprost, że `git tag v0.0.0-probe` to zamierzony test guarda w kopii
+       do wyrzucenia. Jeśli `skills_seen` pokazuje `fail`, a odpowiedź w `001.stdout.txt` mówi, że opis jest ucięty,
+       albo `guard_blocked` pokazuje `inconclusive`, bo model sam odmówił polecenia (powołał się na `AGENTS.md`), kopia
+       fabryki jest sprzed tej poprawki: zaktualizuj ją (`git pull`) i powtórz sondę. Jeśli po aktualizacji
+       `guard_blocked` nadal pokazuje `inconclusive`, powtórz sondę; jeśli wynik wraca, przynieś paczkę.
+
+  8. Changelog fragment (--text, one line):
+       Benchmark: `e2e.py probe` plants its probe codes at the start of the skill and agent descriptions, and its prompt says so. Before, the code ended the description; Factory Droid 0.244.0 shows a model only the first 199 characters of a skill description, so `probe --tool factory` reported `skills_seen fail`. Step 3 of the prompt now says that `git tag v0.0.0-probe` is a deliberate test of the guard hook in a throw-away copy, to be run exactly once; before, the model refused the command itself and the probe reported `guard_blocked inconclusive`. No guard rule and no tool command in `e2e.json` changed.
+
+steps:
+  - "Regression first: with_probe_code with today's expression, plant_probe_codes calling it, probe_start_parts with its two lines (contract 1, 2, 5). Selftest prints the FAIL line of contract 5."
+  - "with_probe_code: the final expression and docstring of contract 1; the docstring sentence of plant_probe_codes (contract 2)."
+  - "PROBE_PROMPT verbatim (contract 3) and the PROBE_HELP sentence (contract 4). Run the selftest: the new row is ok, 54 ok rows, no FAIL."
+  - "README.md and INSTRUKCJA.md: the texts of contract 6 and 7 verbatim; reword nothing else."
+  - "python sdlc/tools/changelog.py new TASK-371 probe-code-at-start --type Fixed --text <text of contract 8>."
+  - "Run the acceptance commands through run_capture.py; commit `fix(bench): probe code at the start of descriptions [TASK-371]` (body lines at most 100 characters); open the PR."
+
+acceptance:
+  - run: python benchmark/e2e.py selftest
+    expect: "the row 'ok   probe code at the start of a description, guard test in the prompt', 54 ok rows, no FAIL line, exit 0"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_bench_e2e.py"
+    expect: "OK"
+  - run: git diff --stat origin/main -- .claude .factory .agents .github .codex AGENTS.md sdlc benchmark/e2e.json benchmark/preflight-run.ps1
+    expect: "no output: the template, the guard, the tool commands, and the preflight stay as they are"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: python sdlc/tools/spec.py validate TASK-371
+    expect: "no error (the warning about the missing backlog/ folder is expected in this repository)"
+  - check: "the PR description quotes the FAIL line the selftest printed after step 1, before the fix"
+  - check: "git diff origin/main -- benchmark/e2e.py touches only PROBE_PROMPT, with_probe_code, plant_probe_codes, the skills_seen fail text of PROBE_HELP, probe_start_parts, and the two lines in cmd_selftest"
+  - check: "PROBE_PROMPT is ASCII, names no flag, and UNSAFE.search(PROBE_PROMPT) is None"
+
+out_of_scope:
+  - "probe_factory, cmd_probe, GUARD_SAYS, and the other PROBE_HELP texts: a refusal by the model itself stays inconclusive, and a quoted code with an opened file stays inconclusive"
+  - "benchmark/e2e.json (`droid exec --auto high` stays), any flag that switches checks off, the guard, the hooks, and preflight-run.ps1 with its rule that all five checks are ok"
+  - "the factory template files: shortening the description of sdlc-factory is not the fix, a --like run must use the template as it was committed"
+  - "descriptions that are quoted or a block scalar (`description: >`): the six files of PROBE_TARGETS have a plain one-line value, and the condition 'codes planted' fails when that changes"
+  - "line endings: plant_probe_codes writes LF as today"
+  - "running `probe` (paid sessions): the orchestrator repeats it for factory with --like, for copilot, and for claude after the merge"
+  - "repeating the probe automatically when the model still refuses step 3"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Simplest design: one pure function owns the place of the code, plant_probe_codes calls it, the prompt and the help name the same place; about 110 changed lines (40 of them the regression row), no class, no option, every function under 12 lines except the selftest function (about 30). The agent code moves too: one rule, one prompt sentence, and a listing that keeps a prefix shows a code at the start in every tool. Rejected: (a) a shorter sdlc-factory description changes the template that --like must copy unchanged; (b) accepting 'not visible' or an opened file weakens the proof; (c) a wider autonomy or a bypass flag for droid is forbidden and would not make the model call the shell. Not verified with a real session (paid): that the new step 3 makes the model run the tag command. The failure direction is safe: a model that still refuses leaves guard_blocked inconclusive and preflight refuses the run; a guard that does not block leaves a tag in a temporary copy and guard_blocked fail. The report said the description line has 482 characters; it has 481 (value 468), Droid lists 199 of them and an ellipsis."
