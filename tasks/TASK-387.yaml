@@ -1,0 +1,190 @@
+# Part 6 of the factory self-test (requirement of 2026-12-14, see TASK-382): the self-hosted Actions runner.
+# Only the GitHub side is checked (gh api), so it works on Windows, macOS, and Linux and from any machine; the checks
+# inside the runner host (WSL distro, keep-alive, service) stay in sdlc/actions-runner/check-runner.ps1.
+# Verified on 2026-12-14 with gh 2.92.0 on a user-owned repository without the variable:
+#   gh api repos/<o>/<r>/actions/variables/SDLC_RUNS_ON     -> exit 1, 'gh: Not Found (HTTP 404)'
+#   gh api repos/<o>/<r>/actions/organization-variables     -> exit 1, 'gh: Validation Failed (HTTP 422)'
+#   gh api repos/<o>/<r>/actions/runners?per_page=100       -> {"total_count": 0, "runners": []}
+#   gh api orgs/<user>/actions/runners                      -> exit 1, 'gh: Not Found (HTTP 404)'
+
+id: TASK-387
+title: "Self-test group runner: SDLC_RUNS_ON and an online self-hosted runner"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-386]
+branch: feature/TASK-387-selftest-runner
+base: main
+goal: When the repository variable SDLC_RUNS_ON names a self-hosted label, selftest.py reports whether a runner with that label is online for the repository.
+
+context:
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "the variable SDLC_RUNS_ON (61-90): values, repository wins over organization, jobs wait while no runner is online; runner labels (55)"
+    lines: 53-92
+  - path: sdlc/actions-runner/check-runner.ps1
+    why: "lines 44-56: how the runner is looked up for the repository and then for the organization, and what online means"
+    lines: 40-58
+  - path: sdlc/REFERENCE.md
+    why: "section 20 at the end of the file: groups table (rows are appended); 'Własny runner' subsection (333) for wording"
+    lines: 333-345
+
+change:
+  - path: sdlc/tools/selftest_runner.py
+    action: create
+    what: "group runner: runs_on, runner_list, check (contract 1)"
+  - path: sdlc/tools/tests/test_selftest_runner.py
+    action: create
+    what: "unit tests with a fake selftest.run that plays gh (contract 2)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 20: row runner in the groups table (contract 3, Polish)"
+  - path: changes/unreleased/TASK-387-selftest-runner.md
+    action: create
+    what: "changelog fragment, type Added (contract 4)"
+
+contract: |
+  0. Already on main when this task starts (do not change):
+     sdlc/tools/selftest.py (TASK-382):
+       import selftest as core
+       core.Row(id, status, found, fix="", owner="")   frozen dataclass; status "ok" | "warn" | "fail"; owner "" | "agent" | "person"
+       core.clip(text, limit=100) -> first non-blank line, stripped, cut to limit characters
+     sdlc/tools/selftest_github.py (TASK-386):
+       selftest_github.github_repo(root=None) -> (host, owner, repository) | None     # None: origin is not on GitHub
+       selftest_github.gh_api(host, path) -> (0, <parsed JSON>) | (exit code, <error text>)   # runs core.run(["gh", "api", "--hostname", host, path]);
+            127 = gh not installed, 124 = timeout; a failed request has 'HTTP <status>' in the text
+       selftest_github.offline(code, out) -> bool
+     A group module is sdlc/tools/selftest_<group>.py with TTL and check() -> list[core.Row].
+
+  1. sdlc/tools/selftest_runner.py (stdlib only; imports: re, pathlib.Path, `import selftest as core`, `import selftest_github as github`)
+     Docstring: """Self-test group `runner`: the variable SDLC_RUNS_ON and an online self-hosted runner (selftest.py). Read-only."""
+     TTL = 3600
+     VARIABLE = "SDLC_RUNS_ON"
+     HOSTED = re.compile(r"^(ubuntu|macos|windows)-")        # labels of GitHub-hosted runners
+
+     def runs_on(host: str, slug: str) -> tuple[str | None, str]
+       (label, "") when the variable can be read ("" = not set); (None, <error text>) when it cannot. In order:
+         code, data = github.gh_api(host, f"repos/{slug}/actions/variables/{VARIABLE}")
+         code == 0                         -> (str(data.get("value", "")).strip(), "")
+         code != 0 and "HTTP 404" not in data -> (None, data)                        # gh missing, offline, 401, 403
+         "HTTP 404": the repository has none; ask for an organization variable shared with it:
+           code, data = github.gh_api(host, f"repos/{slug}/actions/organization-variables?per_page=100")
+           code == 0 -> (value of the entry of data.get("variables", []) whose "name" is VARIABLE, stripped; "" when none, "")
+           else      -> ("", "")                                # user-owned repository (HTTP 422) or no access: not set
+     def runner_list(host: str, scope: str) -> tuple[list[dict] | None, str]
+       code, data = github.gh_api(host, f"{scope}/actions/runners?per_page=100")
+       code == 0 -> (data.get("runners", []), ""); else (None, data)
+
+     def check(root: Path | None = None) -> list[core.Row]
+       repo = github.github_repo(root); None -> []. host, owner, name = repo; slug = f"{owner}/{name}".
+       label, error = runs_on(host, slug)
+       a. label is None:
+            error == "" (gh not installed, exit 127, or a timeout, exit 124) -> []     # the group github reports both
+            else -> [Row("runner.variable", "warn", f"cannot read the variable SDLC_RUNS_ON: {core.clip(error, 60)}",
+                         f"gh variable list -R {slug}", "person")]
+       b. label == "" -> [Row("runner.variable", "ok", "SDLC_RUNS_ON is not set: GitHub-hosted runners")]     # no runner call
+       c. otherwise rows = [Row("runner.variable", "ok", f"SDLC_RUNS_ON={label}")] plus one row runner.online:
+            repo_runners, _ = runner_list(host, f"repos/{slug}"); org_runners, org_error = runner_list(host, f"orgs/{owner}")
+            seen = (repo_runners or []) + (org_runners or [])
+            match = [r for r in seen if label in [l.get("name") for l in r.get("labels", [])]]
+            online = [r.get("name", "?") for r in match if r.get("status") == "online"]
+          First rule that applies:
+            1. online                      -> Row("runner.online", "ok", f"online: {', '.join(online)}")
+            2. HOSTED.match(label)         -> Row("runner.online", "ok", f"{label} is a GitHub-hosted label")
+            3. match (none online)         -> Row("runner.online", "fail",
+                                              f"offline: {', '.join(<names of match>)}; jobs wait in the queue", OFFLINE_FIX, "person")
+            4. repo_runners is None and org_runners is None
+                                           -> Row("runner.online", "warn", f"the runners of {slug} cannot be listed (repository admin needed)",
+                                              f"a repository admin runs: gh api repos/{slug}/actions/runners", "person")
+            5. org_runners is None and "HTTP 403" in org_error
+                                           -> Row("runner.online", "warn",
+                                              f"no repository runner has the label {label}; the organization runners cannot be listed (organization admin needed)",
+                                              f"an organization admin runs: gh api orgs/{owner}/actions/runners", "person")
+            6. otherwise                   -> Row("runner.online", "fail",
+                                              f"no runner with the label {label} serves {slug}; jobs wait in the queue", REGISTER_FIX, "person")
+          OFFLINE_FIX  = f"on the runner machine: .\\sdlc\\actions-runner\\setup-runner.ps1 -Org {owner} -KeepAliveOnly, then "
+                         f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest (sdlc/standards/self-hosted-runner.md)"
+          REGISTER_FIX = f".\\sdlc\\actions-runner\\setup-runner.ps1 -Org {owner} -Repo {name} (sdlc/standards/self-hosted-runner.md), "
+                         f"or back to GitHub-hosted runners: gh variable delete SDLC_RUNS_ON -R {slug}"
+          (each path has single backslashes in the printed text)
+     Every fix is a person's: registering a runner, starting its keep-alive, and changing the variable are human-only
+     (AGENTS.md "Never", sdlc/standards/self-hosted-runner.md). The module never runs a .ps1 script.
+
+  2. sdlc/tools/tests/test_selftest_runner.py (unittest; header as in test_selftest.py; `import selftest`, `import selftest_runner as runner`)
+     Helper: a recording fake, so tests can count calls:
+       def fake_run(table, calls):
+           def run(cmd, timeout=10.0, cwd=None):
+               calls.append(tuple(cmd)); return table.get(tuple(cmd), (127, ""))
+           return run
+     ORIGIN = ("git", "remote", "get-url", "origin") -> (0, "https://github.com/acme/app.git") in every table unless said otherwise
+     def api(path): return ("gh", "api", "--hostname", "github.com", path)
+     VAR = api("repos/acme/app/actions/variables/SDLC_RUNS_ON"); ORGVAR = api("repos/acme/app/actions/organization-variables?per_page=100")
+     REPO_R = api("repos/acme/app/actions/runners?per_page=100"); ORG_R = api("orgs/acme/actions/runners?per_page=100")
+     def runners(*items): return json.dumps({"total_count": len(items), "runners": [
+         {"name": n, "status": s, "labels": [{"name": l} for l in labels]} for n, s, labels in items]})
+     WSL = ("devlabs-wsl", "online", ["self-hosted", "Linux", "X64", "ubuntu-latest"])
+     NOT_FOUND = (1, "gh: Not Found (HTTP 404)"); FORBIDDEN = (1, "gh: Must have admin rights to Repository. (HTTP 403)")
+     class RunnerGroupTests(unittest.TestCase):
+       test_no_github_origin        origin "https://gitlab.com/acme/app.git" -> []
+       test_gh_missing              table with ORIGIN only -> []
+       test_variable_not_set        {VAR: NOT_FOUND, ORGVAR: (1, "gh: Validation Failed (HTTP 422)")} ->
+         [Row("runner.variable", "ok", "SDLC_RUNS_ON is not set: GitHub-hosted runners")]; REPO_R and ORG_R are not in calls
+       test_variable_unreadable     {VAR: FORBIDDEN} -> one row runner.variable "warn", found starts with
+         "cannot read the variable SDLC_RUNS_ON: ", fix "gh variable list -R acme/app", owner "person"; ORGVAR not in calls
+       test_organization_variable   {VAR: NOT_FOUND, ORGVAR: (0, '{"total_count":1,"variables":[{"name":"SDLC_RUNS_ON","value":"self-hosted"}]}'),
+         REPO_R: (0, runners(WSL)), ORG_R: NOT_FOUND} -> founds ["SDLC_RUNS_ON=self-hosted", "online: devlabs-wsl"]
+       test_runner_online           {VAR: (0, '{"name":"SDLC_RUNS_ON","value":"self-hosted"}'), REPO_R: (0, runners(WSL)), ORG_R: NOT_FOUND}
+         -> ids ["runner.variable", "runner.online"], both "ok"
+       test_organization_runner_online   REPO_R (0, runners()), ORG_R (0, runners(WSL)) -> runner.online "ok", found "online: devlabs-wsl"
+       test_runner_offline          WSL with status "offline" -> Row id runner.online, "fail", found
+         "offline: devlabs-wsl; jobs wait in the queue", owner "person", fix contains "setup-runner.ps1 -Org acme -KeepAliveOnly"
+         and "check-runner.ps1 -Org acme -Repo app -SkipRunnerTest"
+       test_no_runner_with_the_label   value "factory-wsl", REPO_R (0, runners(WSL)), ORG_R NOT_FOUND -> "fail", found
+         "no runner with the label factory-wsl serves acme/app; jobs wait in the queue", fix contains
+         "setup-runner.ps1 -Org acme -Repo app" and "gh variable delete SDLC_RUNS_ON -R acme/app"
+       test_organization_runners_hidden   value "factory-wsl", REPO_R (0, runners()), ORG_R FORBIDDEN -> "warn", found starts with
+         "no repository runner has the label factory-wsl"
+       test_runners_cannot_be_listed   value "self-hosted", REPO_R FORBIDDEN, ORG_R FORBIDDEN -> "warn", found
+         "the runners of acme/app cannot be listed (repository admin needed)"
+       test_hosted_label            value "ubuntu-24.04", REPO_R (0, runners()), ORG_R NOT_FOUND -> "ok", found
+         "ubuntu-24.04 is a GitHub-hosted label"; value "ubuntu-latest" with WSL offline -> "ok" (rule 2 before rule 3);
+         value "ubuntu-latest" with WSL online -> found "online: devlabs-wsl" (rule 1 first)
+       test_group_is_registered     "runner" in selftest.available() and selftest.ttl("runner") == 3600
+
+  3. sdlc/REFERENCE.md, section 20, new last row of the groups table (Polish, exact text):
+       | `runner` (ważność 1 h; tylko gdy `origin` jest na GitHubie) | `runner.variable`, `runner.online` | zmienna `SDLC_RUNS_ON` wskazuje etykietę własnego runnera, a żaden runner z tą etykietą nie jest online dla repozytorium (joby czekają w kolejce). `warn`: nie da się odczytać zmiennej albo listy runnerów (potrzebny admin). Bez zmiennej jeden wiersz `ok` (runnery GitHuba). Sprawdza tylko stronę GitHuba; wnętrze maszyny runnera sprawdza `check-runner.ps1`. | person |
+
+  4. Changelog fragment: python sdlc/tools/changelog.py new TASK-387 selftest-runner --type Added --text '<text>'
+     with <text> exactly:
+       Factory self-test, part 6: the group `runner` reads the variable `SDLC_RUNS_ON` (repository, then organization) and, when it names a self-hosted label, reports whether a runner with that label is online for the repository. It asks only the GitHub API, so it works on every operating system; the fix commands point to `sdlc/actions-runner/` and are a person's.
+
+steps:
+  - "Write test_selftest_runner.py (contract 2); it fails on the missing module."
+  - "Write selftest_runner.py: runs_on, runner_list, check with the six rules in the given order."
+  - "Run the tests of acceptance 1 until they pass."
+  - "Run python sdlc/tools/selftest.py --group runner in this clone: one ok row (variable not set) or the runner rows."
+  - "Add the REFERENCE.md row (contract 3) and the changelog fragment (contract 4)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"'
+    expect: OK (the earlier tests and the 13 new ones); no test reaches the network
+  - run: python sdlc/tools/selftest.py --group runner
+    expect: "runner.variable (and runner.online when SDLC_RUNS_ON is set) for this clone; no traceback when offline"
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+  - check: "the module sends only GET requests through gh api and never starts a .ps1 script"
+
+out_of_scope:
+  - "the checks inside the runner host (WSL distro, keep-alive, service, pwsh, docker): check-runner.ps1 -SkipRunnerTest"
+  - "registering, starting, or removing a runner; setting or deleting the variable"
+  - "GitHub-hosted runners switched off for the organization while the variable is not set (cannot be read without admin rights)"
+  - "more than 100 runners (no pagination), runner groups and their repository access"
+  - "environment-level variables (the standard forbids them for SDLC_RUNS_ON)"
+
+limits:
+  max_changed_lines: 200
+  max_files: 4
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "sdlc/tools/selftest.py and selftest_github.py exist after TASK-382 and TASK-386 (API in contract 0). About 65 lines of module, 110 of tests. Three functions, the six rules as one if-chain in that order; no class. The fix texts name the human-only scripts but the module never runs them."
