@@ -1,0 +1,127 @@
+# FI-8 / A1, A4, A7, A8 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 3: code review checks the
+# engineering baseline.
+#
+# The review checklist in sdlc/standards/quality.md is one line of topics ("Correctness against the UC ... security
+# ... errors handled ..."). Every pull request with the user upsert or with the lock before the access check passed
+# it, in both benchmark applications. Topics depend on the model; questions with a yes or no answer do not. And
+# quick-reviewer escalates "concurrency" but not a lock, a transaction boundary, or raw SQL, which is where both
+# applications had their defects.
+#
+# Text only: nine yes/no questions derived from sdlc/standards/engineering-baseline.md (TASK-377), the escalation rule
+# in quick-reviewer, the checklist use in code-reviewer. Line numbers are those of main at 8849319.
+
+id: TASK-379
+title: "Add the engineering-baseline questions to code review"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-377]
+branch: feature/TASK-379-baseline-in-review
+base: main
+goal: "The code review checklist asks the engineering-baseline questions as yes or no, and a diff with a lock, a transaction boundary, or raw SQL goes to the deep reviewer."
+
+context:
+  - path: sdlc/standards/quality.md
+    why: "section 'Code review (reviewer subagent checklist)': the levels sentence (39), the topic line (42), the result line (44)"
+    lines: 37-51
+  - path: .claude/agents/quick-reviewer.md
+    why: "the 'Check:' bullet (14) and the 'Escalate instead of deciding' bullet (16)"
+    lines: 10-19
+  - path: .claude/agents/code-reviewer.md
+    why: "front matter description (3) and the bullet 'Apply the checklist' (21)"
+    lines: 1-22
+
+change:
+  - path: sdlc/standards/quality.md
+    action: modify
+    what: "the levels sentence names locks, transactions, raw SQL; new subsection 'Engineering baseline (yes or no)' (contract 1)"
+  - path: .claude/agents/quick-reviewer.md
+    action: modify
+    what: "the check and the escalation bullet (contract 2)"
+  - path: .claude/agents/code-reviewer.md
+    action: modify
+    what: "description and the checklist bullet (contract 3)"
+  - path: changes/unreleased/TASK-379-baseline-in-review.md
+    action: create
+    what: "changelog fragment, type Changed (contract 4)"
+
+contract: |
+  1. sdlc/standards/quality.md, section "Code review (reviewer subagent checklist)"
+     a. In the first paragraph, "(deep; `review: deep` specs, auth, permissions, crypto, personal data, data
+        migrations, concurrency, or an escalation)" becomes
+          (deep; `review: deep` specs, auth, permissions, crypto, personal data, data migrations, concurrency, a new or changed lock, transaction boundary, isolation level, or raw SQL, or an escalation)
+     b. New subsection between the topic line ("Correctness against the UC and its business rules · ...") and the
+        line "Review result is one of: ...":
+
+          ### Engineering baseline (yes or no)
+
+          The reviewer answers each question that applies to the diff with yes or no. A "no" is a blocker unless the project's ADR for that decision allows it (`sdlc/standards/engineering-baseline.md`).
+
+          Backend:
+          1. Does the access check run before the body is used and before any lock or transaction, as one query?
+          2. Is every condition the write depends on re-checked inside the transaction, under the lock?
+          3. Is the read path free of writes (no user upsert, no "last seen" update, no audit insert in a GET)?
+          4. Do errors use catalog codes through the one error mechanism, with no HTTP mapping in a `try`/`catch` outside the mapping component?
+          5. Is there one transaction per command, with no call to another system inside it?
+          6. Does the code touch only the tables of its own module (ORM, raw SQL, joins, views)?
+          7. Does every new invariant have a database constraint and a concurrency test?
+
+          Frontend:
+          8. Do all API calls go through the generated client and the query cache (no hand-written `fetch`, no copied API types)?
+          9. Does every mutation invalidate or update the queries it affects?
+
+          A diff that adds or changes a lock, a transaction boundary, an isolation level, or raw SQL is reviewed by `code-reviewer`: `quick-reviewer` returns `escalate`.
+
+  2. .claude/agents/quick-reviewer.md
+     a. Bullet "Check:": append before its final period
+          ; the questions of `sdlc/standards/quality.md` → "Engineering baseline (yes or no)" that apply to the diff, each a blocker when the answer is no
+     b. Bullet "Escalate instead of deciding": "auth, permissions, crypto, migrations of existing data, concurrency,
+        or a diff much larger than the spec limits" becomes
+          auth, permissions, crypto, migrations of existing data, concurrency, a new or changed lock, transaction boundary, isolation level, or raw SQL, or a diff much larger than the spec limits
+     The front matter stays.
+
+  3. .claude/agents/code-reviewer.md
+     a. Front matter `description`: "auth, permissions, crypto, personal data, migrations of existing data,
+        concurrency, or anything quick-reviewer escalated." becomes
+          auth, permissions, crypto, personal data, migrations of existing data, concurrency, locks, transaction boundaries, raw SQL, or anything quick-reviewer escalated.
+        Nothing else in the front matter changes (the hooks block stays byte for byte).
+     b. Bullet "Apply the checklist in `sdlc/standards/quality.md` → "Code review", ...": insert after
+        `→ "Code review"`
+          (answer every question of its "Engineering baseline (yes or no)" list that applies with yes or no in the PR comment; a no is a blocker unless the project's ADR allows it)
+
+  4. Changelog fragment changes/unreleased/TASK-379-baseline-in-review.md: create it with
+       python sdlc/tools/changelog.py new TASK-379 baseline-in-review --type Changed --text '<text>'
+     where <text> is exactly:
+       Code review answers nine engineering-baseline questions with yes or no, and a diff with a new or changed lock, transaction boundary, isolation level, or raw SQL is reviewed by `code-reviewer`.
+
+steps:
+  - "quality.md: contract 1a and 1b, text as given."
+  - "quick-reviewer.md: contract 2; code-reviewer.md: contract 3."
+  - "python sdlc/tools/sync_adapters.py (rewrites the generated copies of the two roles)."
+  - "Run the acceptance commands through run_capture.py."
+  - "Create the changelog fragment (contract 4)."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k CodexAdapterTests
+    expect: OK
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "quality.md has the subsection 'Engineering baseline (yes or no)' with questions 1 to 9 between the topic line and 'Review result is one of'"
+  - check: "quick-reviewer.md escalates a new or changed lock, transaction boundary, isolation level, or raw SQL; the hooks block of code-reviewer.md is unchanged"
+
+out_of_scope:
+  - "query budgets, pagination, index and N+1 questions (FI-6, FI-11, A5: P2)"
+  - "a holistic review of main at checkpoints (I2) and the learning loop for repeated findings (I3)"
+  - "a `spec.py` warning that asks for review deep when a spec mentions a lock or a transaction"
+  - "conformity with the reference slice (TASK-381 adds that line to the same files)"
+
+limits:
+  max_changed_lines: 40
+  max_files: 4
+  max_turns: 25
+  timeout_minutes: 20
+
+review: quick
+notes: "sdlc/standards/engineering-baseline.md exists after TASK-377; the nine questions are its defaults turned into questions, so there is nothing to derive. Text only; write the passages as given. The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand. code-reviewer.md has a hook command in its front matter that sync_adapters.py validates: do not reformat it."

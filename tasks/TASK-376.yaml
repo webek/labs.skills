@@ -1,0 +1,216 @@
+# A3 of benchmark/runs/factory-quality-analysis-2026-12-14.md: ADRs are not enforced by anything.
+#
+# An ADR today is prose with `Status:` and `Covers:`. Nothing says what makes the decision hold in the code, so a
+# decision such as "no cross-module SQL" depends on every later session remembering it. The better benchmark
+# application kept its boundaries because its architect also wrote architecture tests; the template did not ask.
+#
+# Decisions of this spec:
+#   - Every live ADR (Status proposed or accepted) carries `- Enforced by:` with one or more entries separated by ";":
+#     a path relative to the repository root (a test, a lint configuration, a CI workflow; optionally `#<name>` of
+#     the test or job; a directory is allowed), or `manual-review: <reason>`.
+#   - A missing or malformed line is an ERROR in every run from phase `architecture` on. The author controls it, the
+#     fix is one line, and the architecture phase must see it before G1 (an accepted ADR is otherwise frozen).
+#   - A named path that does not exist is checked only for ACCEPTED ADRs from phase `implementation` on: a WARNING
+#     during the phase (the test is written by the walking skeleton or by the slice that introduces the pattern, after
+#     the ADR is accepted), an ERROR with --final and in every later phase.
+#   - Superseded and deprecated ADRs are exempt.
+# trace_check.py has no warnings today: check() gains model["warnings"], main() prints them, the exit code ignores them.
+# Line numbers are those of main at 8849319.
+
+id: TASK-376
+title: "Require an 'Enforced by:' line in every ADR"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-376-adr-enforced-by
+base: main
+goal: "trace_check.py reports a proposed or accepted ADR without a well-formed `Enforced by:` line, plus an accepted ADR whose named path is missing (warning, error with --final)."
+
+context:
+  - path: sdlc/tools/trace_check.py
+    why: "ATTR (29), Item and parse_attrs (44-70), parse_files (93-104), check(): the ADR rule (181-184) and the implementation block (188-194), model (210-212), write_matrix (215-236), main (239-257)"
+    lines: 25-258
+  - path: sdlc/tools/tests/test_stop_limits.py
+    why: "pattern of a test file of its own that imports ToolTestCase from test_tools.py (9-10)"
+    lines: 1-31
+  - path: sdlc/tools/tests/test_tools.py
+    why: "ToolTestCase.write/run_tool (25-58) and TraceCheckTests: how a temporary project with requirements, one UC and its test is written (150-166)"
+    lines: 25-166
+  - path: .claude/skills/sdlc-architecture/assets/adr.md
+    why: "the ADR template; the new line goes after `- Covers:` (6)"
+  - path: sdlc/standards/traceability.md
+    why: "machine-read labels (28), required links (30-35), the checks table (49-56)"
+    lines: 26-58
+  - path: sdlc/REFERENCE.md
+    why: "Polish reference of trace_check.py: options (95-101) and the rules table (105-112)"
+    lines: 93-114
+
+change:
+  - path: sdlc/tools/trace_check.py
+    action: modify
+    what: "ATTR knows `Enforced by`; enforcement(); the two rules in check(); model['warnings']; main() prints warnings; the matrix lists ADR enforcement (contract 1)"
+  - path: sdlc/tools/tests/test_trace_adr.py
+    action: create
+    what: "class AdrEnforcementTests with three tests (contract 2)"
+  - path: .claude/skills/sdlc-architecture/assets/adr.md
+    action: modify
+    what: "the `- Enforced by:` line after `- Covers:` (contract 3)"
+  - path: sdlc/standards/traceability.md
+    action: modify
+    what: "label, link line, two table rows, new section 'ADR enforcement' (contract 4)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "Polish: the --final row and two rule rows (contract 5)"
+  - path: changes/unreleased/TASK-376-adr-enforced-by.md
+    action: create
+    what: "changelog fragment, type Added (contract 6)"
+
+contract: |
+  1. sdlc/tools/trace_check.py
+     ATTR: the key group becomes (?P<k>Covers|Status|Acceptance|Mitigation|Enforced by).
+     MANUAL = "manual-review:"
+
+     def enforcement(adr: Item) -> tuple[list[str], list[str]]:
+         """(format problems, named paths that do not exist) of an ADR's `Enforced by:` line."""
+       value = adr.attrs.get("Enforced by", "").strip()
+       a. value empty or starting with "<" (the template placeholder) -> one problem, no paths:
+            ADR-0001 has no 'Enforced by:' line: name the test, lint rule, or CI workflow that fails when the decision is broken, or 'manual-review: <reason>' (docs/03-architecture/adr/ADR-0001-x.md)
+       b. entries = the parts of value split at ";", stripped, empty parts dropped. Per entry:
+          - starts with MANUAL (compare in lower case): the rest, stripped, is the reason. Empty reason -> problem
+              ADR-0001: 'Enforced by: manual-review:' needs a reason (<source>)
+          - otherwise a path entry: the text between the first pair of backticks when the entry starts with a
+            backtick, else the entry up to the first whitespace; then cut at the first "#"; then "\" -> "/".
+            Empty, starting with "/", matching ^[A-Za-z]: or containing a ".." segment -> problem
+              ADR-0001: 'Enforced by:' entry '<entry>' is not a path relative to the repository root (<source>)
+            Else, when (ROOT / path) does not exist (file or directory), the path goes to the second list.
+       The id is adr.id and <source> is adr.source in every message.
+
+     check(), inside `if reached("architecture"):`, after the existing `Status:` loop:
+         live = an ADR whose Status, stripped and in lower case, starts with "proposed" or "accepted"
+         for every live ADR: problems, missing = enforcement(a); errors += problems
+     check(), inside `if reached("implementation"):` (reuse the existing flag `everything`):
+         for every ADR whose Status starts with "accepted" (lower case): each path of enforcement(a)[1] gives
+             ADR-0001: 'Enforced by:' names tests/arch/BoundaryTests.cs, which does not exist (<source>)
+           appended to errors when `everything` is true, else to a new list `warnings`.
+       Before `implementation`, and for proposed ADRs in any phase, paths are not checked.
+     model gains "warnings": warnings (an empty list when the rule did not run).
+     main(): before the existing error and ok output, when model["warnings"] is not empty:
+         traceability: 2 warning(s) (errors with --final):
+           - <warning>
+       The exit code depends on errors only, as today.
+     write_matrix(): when model["adrs"] is not empty, a section directly before "## Open issues":
+         ## Architecture decisions → enforcement
+         (blank line)
+         | ADR | Title | Status | Enforced by |
+         |---|---|---|---|
+         | ADR-0001 | <title> | <Status value> | <Enforced by value, or — when empty> |
+       "Open issues" keeps listing errors only.
+     Module docstring: one more sentence: "From `architecture` on every proposed or accepted ADR needs an
+     `Enforced by:` line; the paths it names must exist for accepted ADRs (a warning during `implementation`,
+     an error with --final and later)."
+
+  2. sdlc/tools/tests/test_trace_adr.py: class AdrEnforcementTests(ToolTestCase), ToolTestCase imported as in
+     test_stop_limits.py. Helpers of the class:
+       base(): writes docs/01-requirements/requirements.md = "# SRS\n\n### REQ-001 — Login\n- Acceptance: login under 2 s\n- Status: draft\n",
+               docs/02-use-cases/UC-001-login.md = "# UC-001 — Log in\n\n- Covers: REQ-001\n- Status: draft\n",
+               tests/login.spec.ts = "describe('UC-001 login', () => {});"
+       adr(n, status, enforced=None): writes docs/03-architecture/adr/ADR-000<n>-x.md =
+               "# ADR-000<n> — Decision <n>\n\n- Status: <status>\n" + ("- Enforced by: <enforced>\n" when given)
+       check(*args): self.run_tool("trace_check.py", *args) -> (code, output)
+     test_live_adr_needs_a_well_formed_line (every call: --phase architecture)
+       base(); adr(1, "proposed") -> code 1, output has "ADR-0001 has no 'Enforced by:' line"
+       adr(1, "accepted", "<path; or manual-review: reason>") -> code 1, same message
+       adr(1, "accepted", "manual-review:") -> code 1, "needs a reason"
+       adr(1, "accepted", "/etc/tests.cs") -> code 1, "is not a path relative to the repository root"
+       adr(1, "accepted", "../other/tests.cs") -> code 1, same message
+       adr(1, "accepted", "manual-review: the hosting region is an infrastructure setting, checked at G3") -> code 0
+       adr(2, "superseded by ADR-0003"); adr(4, "deprecated") (both without the line) -> code 0, output names
+         neither ADR-0002 nor ADR-0004
+       adr(5, "proposed", "tests/arch/BoundaryTests.cs") (the file does not exist) -> code 0 and no "warning"
+     test_missing_path_warns_then_fails_at_the_phase_exit
+       base(); adr(1, "accepted", "`tests/arch/BoundaryTests.cs`#Modules_do_not_share_tables; .github/workflows/ci.yml#client-diff")
+       --phase implementation -> code 0; output has "2 warning(s)",
+         "ADR-0001: 'Enforced by:' names tests/arch/BoundaryTests.cs, which does not exist" and
+         "ADR-0001: 'Enforced by:' names .github/workflows/ci.yml, which does not exist"
+       --phase implementation --final -> code 1, both messages, no "warning(s)"
+       --phase verification -> code 1
+       write tests/arch/BoundaryTests.cs and .github/workflows/ci.yml (any text)
+         -> --phase implementation --final: code 0, no "does not exist"
+       adr(1, "accepted", "tests/arch") (a directory that exists) -> --final: code 0
+     test_matrix_lists_the_enforcement
+       base(); adr(1, "accepted", "manual-review: checked at G3"); --phase implementation --write -> code 0;
+       docs/traceability.md contains "## Architecture decisions → enforcement" and a line that starts with
+       "| ADR-0001 |" and contains "manual-review: checked at G3"; the section stands before "## Open issues"
+
+  3. .claude/skills/sdlc-architecture/assets/adr.md: new line after `- Covers: NFR-001, REQ-004`:
+       - Enforced by: <path of the test, lint configuration, or CI workflow that fails when this decision is broken; or manual-review: reason>
+
+  4. sdlc/standards/traceability.md
+     a. "Required links", first sentence: the label list becomes `Covers:`, `Status:`, `Acceptance:`, `Mitigation:`, `Enforced by:`.
+     b. The code block gains the line
+          ADR  →  Enforced by: <test, lint, or CI path>  |  manual-review: <reason>
+     c. Checks table, row `architecture` becomes
+          every `ADR` has `Status:`; every proposed or accepted `ADR` has a well-formed `Enforced by:` line; every `RISK` has `Mitigation:`
+        and the `implementation` row gains at its end
+          ; every path in the `Enforced by:` line of an accepted `ADR` exists (a warning during the phase, an error with `--final` and in later phases)
+     d. New section between "Required links" and "Checks":
+
+          ## ADR enforcement
+
+          A decision holds only while something fails when it is broken. Every ADR names it in one line below `Covers:`:
+
+          ```
+          - Enforced by: tests/Architecture/ModuleBoundaryTests.cs#Modules_do_not_share_tables; .github/workflows/ci.yml#api-client-diff
+          - Enforced by: manual-review: the hosting region is an infrastructure setting, checked in the G3 package
+          ```
+
+          Entries are separated by `;`. An entry is a path relative to the repository root (a test file or folder, a lint configuration, a CI workflow), optionally in backticks and with `#<test or job name>`, or `manual-review: <reason>` where no tool can check the decision. Prefer a test or a lint rule; a reviewer cannot hold a rule across fifty pull requests. The test may be written later than the ADR: its path must exist when the implementation phase ends. Adding or correcting this line in an accepted ADR is allowed; it is metadata, like `Status:`. Superseded and deprecated ADRs need no line.
+
+  5. sdlc/REFERENCE.md (Polish), section "5. Śledzalność"
+     Row `--final`: append " Wymaga też, żeby istniały ścieżki z `Enforced by:` zaakceptowanych ADR."
+     Rules table, row `architecture` becomes
+       każdy ADR ma `Status:`; każdy ADR `proposed` lub `accepted` ma poprawną linię `Enforced by:` (ścieżka testu, konfiguracji lintera lub workflow CI względem katalogu repozytorium, kilka rozdzielonych `;`, albo `manual-review: <powód>`); każde RISK ma `Mitigation:`
+     Row `implementation`: append
+       ; ścieżki z `Enforced by:` zaakceptowanych ADR istnieją (w trakcie fazy ostrzeżenie, z `--final` i od `verification` błąd)
+
+  6. Changelog fragment changes/unreleased/TASK-376-adr-enforced-by.md: create it with
+       python sdlc/tools/changelog.py new TASK-376 adr-enforced-by --type Added --text '<text>'
+     where <text> is exactly:
+       ADRs carry an `Enforced by:` line (a test, lint configuration, or CI workflow path, or `manual-review: <reason>`), and `trace_check.py` reports a proposed or accepted ADR without it and an accepted ADR whose path is missing (warning during implementation, error with `--final`). Projects that already have ADRs add the line to each proposed or accepted one; this edit is allowed for accepted ADRs.
+
+steps:
+  - "Write test_trace_adr.py with the three tests; they fail."
+  - "trace_check.py: ATTR, MANUAL, enforcement(); the first test passes."
+  - "check(): the path rule with warnings, model['warnings'], main() output; the second test passes."
+  - "write_matrix(): the enforcement section; the third test passes."
+  - "adr.md, traceability.md, REFERENCE.md: the texts of contract 3 to 5; then python sdlc/tools/sync_adapters.py (the template is copied to .factory/skills and .agents/skills)."
+  - "Run the acceptance commands through run_capture.py."
+  - "Create the changelog fragment (contract 6)."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_*.py" -k AdrEnforcementTests -k TraceCheckTests
+    expect: "OK; 3 AdrEnforcementTests and the existing TraceCheckTests"
+  - run: python -m unittest discover -s sdlc/tools/tests
+    expect: "OK (the whole suite: about 9 minutes and 280 tests before this change; run it once, at the end, with run_capture.py --timeout 1200)"
+  - run: python sdlc/tools/trace_check.py
+    expect: "traceability ok for phase 'intake' in this repository (it has no state and no docs)"
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+
+out_of_scope:
+  - "checking that the named test really tests the decision, or that it runs in CI"
+  - "the list of mandatory ADRs and the engineering baseline (TASK-377, TASK-378); the ADR format text in sdlc/standards/decisions.md (TASK-378)"
+  - "ADR `Covers:` validation and any change to the UC, REQ, RISK, MTS rules"
+  - "dashboard views of warnings"
+
+limits:
+  max_changed_lines: 190
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: "Complexity budget: enforcement() under 25 lines, no class, no new module; check() grows by at most 12 lines; reuse Item, parse_files and the flag `everything`. Existing callers read check() as (errors, model): keep that signature. trace_check.py runs in the `factory` check of every project on every pull request, hence review deep: a wrong error blocks every PR. The limits count the files under `change`; the copies that sync_adapters.py writes are generated and extra."

@@ -1,0 +1,192 @@
+# FI-3 (benchmark/runs/factory-improvements-backlog-2026-12-13.md): main must not lose CI runs.
+#
+# In one benchmark repository 67 of 100 `ci` runs were cancelled. Cause: one self-hosted runner and a concurrency group
+# per branch. GitHub keeps at most one waiting run per concurrency group and cancels the older waiting one, also with
+# cancel-in-progress false, so every merge to main that arrived while a run was in progress replaced the run that
+# waited. main was practically never verified. The factory has no ci.yml template: the walking skeleton writes ci.yml
+# from sdlc/standards/run-script.md, which says nothing about triggers or concurrency, and the factory's own
+# sdlc-checks.yml has the same group per ref for pushes (line 14).
+#
+# Design: the rule is checked by a tool. sdlc/tools/tests/test_workflows.py already runs in every project (the
+# `factory` check) and reads every workflow of the project; it gets a second rule next to the runs-on rule. The
+# standards explain it, and self-hosted-runner.md gains capacity and the fallback to GitHub-hosted runners.
+# Line numbers are those of main at 8849319.
+
+id: TASK-374
+title: "Never cancel CI runs on main"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-372]
+branch: feature/TASK-374-ci-concurrency-main
+base: main
+goal: "No workflow run on main is cancelled: a factory test requires a per-commit concurrency group on pushes, with the rule, runner capacity, plus the hosted fallback written in the standards."
+
+context:
+  - path: sdlc/tools/tests/test_workflows.py
+    why: "the whole file: runs_on_errors and RunsOnTests are the pattern for the new rule and its two tests"
+  - path: .github/workflows/sdlc-checks.yml
+    why: "concurrency block (13-15): line 14 keys the group by github.ref"
+    lines: 1-20
+  - path: sdlc/standards/run-script.md
+    why: "Rules, last bullet (30); section 'CI isolation (compose state and ports)' (32-63): the new section goes after line 63, before 'Captured runs for agents'"
+    lines: 20-66
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "section 'The variable SDLC_RUNS_ON' ends with the bullet list (86-91); the new section goes after line 91, before 'After a reboot or sign-out'"
+    lines: 53-96
+  - path: .claude/agents/devops-engineer.md
+    why: "bullet on GitHub controls (15) and the CI isolation bullet (20)"
+    lines: 12-23
+
+change:
+  - path: sdlc/tools/tests/test_workflows.py
+    action: modify
+    what: "concurrency_errors() and class ConcurrencyTests with two tests; module docstring (contract 1)"
+  - path: .github/workflows/sdlc-checks.yml
+    action: modify
+    what: "line 14: the group ends with github.sha instead of github.ref (contract 2)"
+  - path: sdlc/standards/run-script.md
+    action: modify
+    what: "new section 'CI triggers and concurrency'; the last Rules bullet points to it (contract 3)"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "new section 'Capacity and fallback' (contract 4)"
+  - path: .claude/agents/devops-engineer.md
+    action: modify
+    what: "the required-checks sentence of line 15 and one new bullet after line 20 (contract 5)"
+  - path: changes/unreleased/TASK-374-ci-concurrency-main.md
+    action: create
+    what: "changelog fragment, type Fixed (contract 6)"
+
+contract: |
+  1. sdlc/tools/tests/test_workflows.py
+     PR_ONLY = "${{ github.event_name == 'pull_request' }}"
+
+     def concurrency_errors(name: str, text: str) -> list[str]:
+         """One message per concurrency setting that can cancel or drop a run on main or release/*."""
+     Per line, numbered from 1. Skip blank lines and lines whose first non-space character is `#`. Before a line
+     is matched, cut it at the first " #" (space, hash) and strip trailing spaces. indent = leading spaces.
+       R1  A line `cancel-in-progress: <value>` at any indent: the value must be `false` or PR_ONLY. Otherwise:
+             <name>:<n>: write `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` (or `false`) instead of `<the stripped line>`: a run on main is never cancelled (sdlc/standards/run-script.md)
+       R2  A concurrency group value is (a) the non-empty rest of a line `concurrency: <value>`, or (b) the value
+           of a `group:` line inside a concurrency block. A block opens at a line `concurrency:` with nothing
+           after the colon and holds the following lines that are indented deeper; the first line indented the
+           same or less closes it. The value must not match the regular expression github\.ref(_name)?\b.
+           Otherwise:
+             <name>:<n>: concurrency group keyed by github.ref: pushes to one branch share the group and GitHub cancels the waiting run; write `${{ github.event.pull_request.number || github.sha }}` (sdlc/standards/run-script.md)
+       A `group:` line outside a concurrency block (for example under `runs-on:`) is not checked.
+
+     class ConcurrencyTests(unittest.TestCase)
+       test_rule: for each text, concurrency_errors("ci.yml", text)
+         accepted (result []):
+           "concurrency:\n  group: ci-${{ github.event.pull_request.number || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
+           "concurrency:\n  cancel-in-progress: false  # never\n  group: deploy-production\n"
+           "concurrency: release-${{ github.sha }}\n"
+           "concurrency:\n  group: pr-${{ github.head_ref || github.run_id }}\n  cancel-in-progress: false\n"
+           "jobs:\n  build:\n    runs-on:\n      group: ${{ github.ref }}-runners\n"
+           "# cancel-in-progress: true\njobs:\n  build:\n    steps:\n      - run: echo \"cancel-in-progress: true\"\n"
+         refused (exactly one message, starting with "ci.yml:<line>:"):
+           "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: false\n"                      -> line 2
+           "concurrency:\n  group: ${{ github.workflow }}-${{ github.ref_name }}\n"                           -> line 2
+           "concurrency: ci-${{ github.ref }}\n"                                                             -> line 1
+           "concurrency:\n  group: ci-${{ github.sha }}\n  cancel-in-progress: true\n"                        -> line 3
+           "jobs:\n  build:\n    concurrency:\n      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n      group: x\n"  -> line 4
+           "concurrency:\n  group: sdlc-checks-${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"  -> line 2
+         two messages (lines 2 and 3):
+           "concurrency:\n  group: ${{ github.ref }}\n  cancel-in-progress: true\n"
+       test_workflows_of_this_repository: every *.yml and *.yaml in .github/workflows gives no message (same
+         loop and failure text style as RunsOnTests.test_workflows_of_this_repository).
+     Module docstring: its first line becomes "Rules for the workflows in .github/workflows: the runner label
+     (sdlc/standards/self-hosted-runner.md) and the concurrency group (sdlc/standards/run-script.md, "CI triggers
+     and concurrency")."; the paragraph below stays and gains one sentence: "No concurrency group is keyed by
+     the branch, and only pull-request runs are cancelled, so a run on main is never dropped."
+
+  2. .github/workflows/sdlc-checks.yml line 14 becomes
+       group: sdlc-checks-${{ github.event.pull_request.number || github.sha }}
+     Line 15 stays.
+
+  3. sdlc/standards/run-script.md
+     Last bullet of "Rules" becomes:
+       - CI runs `./run.sh setup` and `./run.sh test` on a clean runner to prove the contract, isolated per run and never cancelled on `main` (next two sections).
+     New section after the paragraph that ends "keeps the same `env`, port step, and teardown." and before
+     "## Captured runs for agents":
+
+       ## CI triggers and concurrency
+
+       - **Triggers.** `ci.yml` runs on `pull_request` and on `push`, both for `main` and `release/**`, without `paths:` or `paths-ignore:` filters. The pull-request run gates the merge: every job of `ci.yml` is a required check (`sdlc/standards/git.md` → "Pull requests"), and a required check that never starts blocks the pull request for good. The push run is the proof that `main` is green; the orchestrator reads it at every orientation.
+       - **Fixed job names.** A job that gates merges has a literal `name:` (or none: its id is the check name) and no matrix. A matrix goes behind one job with a fixed name that `needs:` it. Jobs that must not gate merges (nightly end-to-end runs, scheduled scans) live in another workflow file.
+       - **Never cancel a run on `main`.** GitHub keeps at most one waiting run per concurrency group and cancels the older waiting one, also with `cancel-in-progress: false`. A group per branch therefore drops runs on `main` whenever merges arrive faster than the runner finishes them: with one self-hosted runner, 67 of 100 `ci` runs of one project were cancelled and `main` was never verified. So the group is the pull request number for pull requests and the commit SHA for pushes, and only pull-request runs are cancelled by a newer push:
+
+       ```yaml
+       on:
+         pull_request:
+           branches: [main, "release/**"]
+         push:
+           branches: [main, "release/**"]
+
+       concurrency:
+         group: ci-${{ github.event.pull_request.number || github.sha }}
+         cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+       ```
+
+       `sdlc/tools/tests/test_workflows.py` (part of the `factory` check) fails on a concurrency group that names `github.ref` or `github.ref_name` and on a `cancel-in-progress` that is neither `false` nor the expression above, in every workflow of the repository. Runner capacity and the fallback to GitHub-hosted runners: `sdlc/standards/self-hosted-runner.md` → "Capacity and fallback".
+
+  4. sdlc/standards/self-hosted-runner.md, new section after the bullet list of "The variable `SDLC_RUNS_ON`"
+     (after the bullet that starts "Check where a job ran") and before "## After a reboot or sign-out":
+
+       ## Capacity and fallback
+
+       A runner takes one job at a time. One pull request starts the three jobs of `sdlc-checks` and every job of the project's `ci.yml`, and its merge to `main` starts them again, so with one runner two open pull requests already wait for each other.
+
+       - **Plan the load.** Jobs per push × pushes per hour × minutes per job must stay below 60 runner-minutes per hour for each runner. Two parallel developer sessions (`runner.py run --parallel 2`) with a 10-minute `ci.yml` keep one runner busy; a third session needs a second runner or GitHub-hosted runners.
+       - **More runners.** A machine holds one runner per repository. A second machine, set up the same way, adds a second runner for the same repository, and GitHub gives a job to whichever is idle.
+       - **See the queue** (read-only; agents run it once per orientation, never in a loop): `gh run list -R <org>/<repo> --status queued --limit 50 --json databaseId,workflowName,headBranch,createdAt` and `gh api repos/<org>/<repo>/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
+       - **Fallback to GitHub-hosted runners** (a person; the guard refuses it to agents). When the runner is offline, or the oldest queued run has waited longer than 30 minutes, `gh variable delete SDLC_RUNS_ON -R <org>/<repo>` sends every run that starts afterwards to `ubuntu-latest`. A run that was queued before keeps the label it asked for: cancel it (`gh run cancel <id>`) and trigger it again ("Update branch" on the pull request, or a re-run), then check where it ran with the `runner_name` query above. Set the variable again when the runner is back. GitHub bills hosted minutes of private repositories beyond the plan's allowance.
+       - **Agents do not wait for a queue.** A queue that does not move is a blocker for a person: record it (`python sdlc/tools/state.py blocker add "<text>"`) and start no spec that needs a merge (`sdlc-implementation` → 3).
+       - **Runs are not dropped to shorten the queue.** Only superseded runs of a pull request are cancelled, never a run on `main` (`sdlc/standards/run-script.md` → "CI triggers and concurrency").
+
+  5. .claude/agents/devops-engineer.md
+     In the bullet that starts "GitHub controls come from", the part "add your CI job names to the required checks
+     through the profile and verify with `github_setup.py check`. Applying is a human action." becomes:
+       every job of `ci.yml` must be a required check: list them with `python sdlc/tools/flow.py ci-checks` and report the names, because a person adds them (`flow.py set --add-check`, then `github_setup.py apply`); `github_setup.py check` fails until then.
+     New bullet after the bullet that starts "CI that starts containers is isolated per run":
+       - `ci.yml` runs on `pull_request` and `push` for `main` and `release/**` without path filters; its jobs have fixed names and no matrix, because each one is a required check; its `concurrency` group is `ci-${{ github.event.pull_request.number || github.sha }}` with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`, so a run on `main` is never cancelled (`sdlc/standards/run-script.md` → "CI triggers and concurrency").
+
+  6. Changelog fragment changes/unreleased/TASK-374-ci-concurrency-main.md: create it with
+       python sdlc/tools/changelog.py new TASK-374 ci-concurrency-main --type Fixed --text '<text>'
+     where <text> is exactly:
+       CI runs on `main` are no longer dropped: `sdlc-checks.yml` and the CI standard key the concurrency group by commit on pushes and cancel only superseded pull-request runs, and `test_workflows.py` (the `factory` check) fails on a group keyed by `github.ref` and on a `cancel-in-progress` other than `false` or the pull-request expression, in every workflow of a project. `self-hosted-runner.md` gains runner capacity and the fallback to GitHub-hosted runners.
+
+steps:
+  - "test_workflows.py: write ConcurrencyTests; test_rule fails (no function) and, once the function exists, test_workflows_of_this_repository fails on sdlc-checks.yml line 14."
+  - "Write concurrency_errors until test_rule passes."
+  - "sdlc-checks.yml line 14: github.sha; both ConcurrencyTests pass."
+  - "run-script.md and self-hosted-runner.md: the sections of contract 3 and 4, text as given."
+  - "devops-engineer.md: contract 5; then python sdlc/tools/sync_adapters.py (it rewrites the generated copies of the role)."
+  - "Run the acceptance commands through run_capture.py."
+  - "Create the changelog fragment (contract 6)."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_workflows.py -v
+    expect: "OK, 4 tests (2 RunsOnTests, 2 ConcurrencyTests)"
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "no line of .github/workflows/*.yml has github.ref inside a concurrency group"
+  - check: "run-script.md has the section 'CI triggers and concurrency' with the yaml example; self-hosted-runner.md has 'Capacity and fallback'"
+
+out_of_scope:
+  - "a ci.yml template or stack profile for projects (P1: sdlc/stacks); the walking skeleton still writes ci.yml from the standard"
+  - "requiring a concurrency block in every workflow: the test only refuses the harmful forms"
+  - "the walking-skeleton and orientation texts of the skills (TASK-375)"
+  - "changes to setup-runner.ps1 or check-runner.ps1, and a second runner per machine"
+
+limits:
+  max_changed_lines: 160
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "concurrency_errors under 30 lines, same style as runs_on_errors (two module-level regular expressions at most, no YAML library). The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand, the guard blocks that. Pushing a commit that changes .github/workflows needs the `workflow` scope on the git credential: when the push is refused for that reason, report blocked with the refusal text instead of dropping the workflow change (the new test fails without it)."

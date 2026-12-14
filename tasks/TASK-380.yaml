@@ -1,0 +1,214 @@
+# A2 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 1 of 2: specs must point at the reference slice.
+#
+# Developer sessions see only their spec and its `context` files. Without an example in `context` every session
+# invents the endpoint, the test and the screen again: one benchmark application had the same 401 block copied into
+# 30 endpoints and about 40 hand-written registrations, the other mixed styles between slices. A model, the weaker
+# the more, copies existing code better than it follows prose, so the walking skeleton will deliver one reference
+# slice (TASK-381) and every later spec of that kind must name its files in `context`.
+#
+# How spec.py recognises "a spec of that kind" (decided here): not by role and not by a new spec field, which both
+# depend on the planner declaring it, but by the changed paths. The project's docs/05-implementation/reference-slice.md
+# lists patterns; each has an `Applies to:` line with globs and a table of reference files. A spec whose `change`
+# creates or modifies a path matching a glob must have at least one existing file of that pattern in `context` (or
+# change one itself). It is a warning, so `--strict` makes it an error; without the document nothing is checked, so
+# this repository and projects before their walking skeleton are unaffected.
+# Line numbers are those of main at 8849319.
+
+id: TASK-380
+title: "Validate that specs name the reference slice in context"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-380-spec-reference-slice
+base: main
+goal: "`spec.py validate` warns (error with --strict) when a spec changes a path of a pattern in docs/05-implementation/reference-slice.md without a reference file of it in `context`."
+
+context:
+  - path: sdlc/tools/spec.py
+    why: "constants (30-49), _rel_path (172-176), check(): change loop (229-255), context loop (256-277), the end where warnings are appended (324-330)"
+    lines: 24-50
+  - path: sdlc/tools/spec.py
+    why: "check() itself: the call goes directly before `return errors, warnings` (330)"
+    lines: 172-331
+  - path: sdlc/tools/tests/test_spec.py
+    why: "GOOD_SPEC (26-58), ProjectCase helpers write/backlog/spec/tool (61-106), SpecValidateTests (246-313): the new test goes after test_too_big_warnings_and_strict"
+    lines: 18-110
+  - path: sdlc/tools/tests/test_spec.py
+    why: "how existing validate tests assert on output and on --strict"
+    lines: 246-314
+  - path: sdlc/standards/task-spec.md
+    why: "Fields table, row `context` (38); Plan quality bar item 5 (65-67); the new section goes between 'Plan quality bar' and 'YAML subset' (72)"
+    lines: 25-73
+
+change:
+  - path: sdlc/tools/spec.py
+    action: modify
+    what: "REFERENCE and three patterns; reference_patterns(); reference_gaps(); one call in check() (contract 1)"
+  - path: sdlc/tools/tests/test_spec.py
+    action: modify
+    what: "SpecValidateTests.test_reference_slice_must_be_in_context (contract 2)"
+  - path: .claude/skills/sdlc-implementation/assets/reference-slice.md
+    action: create
+    what: "template of the project's docs/05-implementation/reference-slice.md (contract 3)"
+  - path: sdlc/standards/task-spec.md
+    action: modify
+    what: "`context` row, quality bar item 5, new section 'Reference slice' (contract 4)"
+  - path: changes/unreleased/TASK-380-spec-reference-slice.md
+    action: create
+    what: "changelog fragment, type Added (contract 5)"
+
+contract: |
+  1. sdlc/tools/spec.py
+     `import fnmatch` with the other imports. Constants after DEFAULT_ROLE_LIMIT:
+       REFERENCE = "docs/05-implementation/reference-slice.md"
+       REF_HEADING = re.compile(r"^##\s+Pattern:\s*(.+?)\s*$")
+       REF_APPLIES = re.compile(r"^\s*(?:[-*]\s+)?Applies to:\s*(.*)$")
+       REF_ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|")
+       TICKED = re.compile(r"`([^`]+)`")
+
+     def reference_patterns() -> list[dict]:
+         """[{"name", "globs", "files"}] per `## Pattern:` section of the reference slice document; [] without it."""
+       Reads ROOT / REFERENCE as UTF-8; OSError -> []. Line by line:
+         - a REF_HEADING line opens a pattern named by group 1;
+         - any other line that starts with "## " closes the open pattern (lines outside a pattern are ignored);
+         - inside a pattern, a REF_APPLIES line adds every backticked text of its rest to "globs";
+         - inside a pattern, a REF_ROW line adds _rel_path(group 1) to "files" when it is not None.
+       Returns the patterns that have at least one glob, in document order.
+
+     def reference_gaps(spec: dict, patterns: list[dict]) -> list[str]:
+         """Warnings: the spec changes a path of a reference pattern and names none of the pattern's files."""
+       changed = _rel_path of every `change` item (dicts only) whose action is create or modify, None dropped,
+                 in spec order
+       named   = the _rel_path of every `context` item (dicts only), plus changed
+       Per pattern: hit = the first path in changed for which fnmatch.fnmatchcase(path, glob) is true for one of
+       its globs. No hit: nothing. existing = the pattern's files that exist under ROOT.
+         existing is empty ->
+           reference pattern 'endpoint' matches src/app.py but lists no existing file: update docs/05-implementation/reference-slice.md
+         no file of existing is in named ->
+           src/app.py follows the reference pattern 'endpoint': add one of its files to context (src/api/tasks/endpoints/create_task.py, tests/api/test_create_task.py; docs/05-implementation/reference-slice.md)
+           (at most the first three existing files, joined with ", ")
+       fnmatch rules apply: `*` matches any characters, `/` included; `?` one character; matching is case-sensitive.
+
+     check(): directly before `return errors, warnings`:
+         warnings += reference_gaps(spec, reference_patterns())
+     Nothing else changes: FIELDS, the brief, list and ready stay as they are. The module docstring line of
+     `validate` becomes "schema, limits, paths, dependencies, reference slice; exit 1 on errors".
+
+  2. sdlc/tools/tests/test_spec.py: SpecValidateTests.test_reference_slice_must_be_in_context
+     DOC = "# Reference slice\n\n## Pattern: endpoint\nApplies to: `src/api/*/endpoints/*.py`, `src/app.py`\n\n"
+           "| File | Shows |\n|---|---|\n| `src/api/tasks/endpoints/create_task.py` | pipeline order |\n"
+           "| `tests/api/test_create_task.py` | integration test |\n\n## Pattern: screen\nApplies to: `src/web/pages/*`\n\n"
+           "| File | Shows |\n|---|---|\n| `src/web/pages/Tasks.tsx` | client and cache |\n\n"
+           "## Not shown yet\n- `src/jobs/*` background jobs\n"
+     Setup: self.backlog("TA-7"); self.spec() (GOOD_SPEC changes src/app.py and creates tests/test_health.py, its
+     context is src/app.py); write DOC to docs/05-implementation/reference-slice.md and the three reference files
+     (any text). `validate` below is self.tool("spec.py", "validate", "TA-7").
+       a. validate -> exit 0; output contains
+            "warning: src/app.py follows the reference pattern 'endpoint': add one of its files to context (src/api/tasks/endpoints/create_task.py, tests/api/test_create_task.py; docs/05-implementation/reference-slice.md)"
+          and does not contain "'screen'"
+       b. validate --strict -> exit 1; output contains "(strict) src/app.py follows the reference pattern 'endpoint'"
+       c. the spec with a second context item (path src/api/tasks/endpoints/create_task.py, why "reference endpoint")
+          -> output does not contain "reference pattern"
+       d. GOOD_SPEC with its second change item replaced by {path: src/api/tasks/endpoints/create_task.py,
+          action: modify, what: "adjust the reference"} and the original context -> no "reference pattern"
+          (a spec that changes a reference file follows it)
+       e. GOOD_SPEC with the change path src/app.py replaced by src/api/orders/v2/endpoints/ship.py and action
+          create (context unchanged) -> the warning names src/api/orders/v2/endpoints/ship.py and 'endpoint'
+          (`*` crosses `/`)
+       f. the same path with action delete (write the file first so the path exists) -> no "reference pattern"
+       g. GOOD_SPEC with the change path src/jobs/nightly.py, action create -> no "reference pattern" (a section
+          that is not `## Pattern:` defines nothing)
+       h. the original spec again after deleting src/api/tasks/endpoints/create_task.py and
+          tests/api/test_create_task.py -> output contains
+            "reference pattern 'endpoint' matches src/app.py but lists no existing file: update docs/05-implementation/reference-slice.md"
+       i. delete the document -> validate prints what it prints in test_good_spec_validates (no "reference")
+     Assert on the texts, not on the exit code, where the backlog CLI warning may be present (see
+     test_good_spec_validates).
+
+  3. .claude/skills/sdlc-implementation/assets/reference-slice.md: the text between the marker lines, with the four
+     leading spaces of every line removed (the markers are not part of the file):
+    ----- BEGIN -----
+    # Reference slice
+
+    The patterns every later slice copies. Written with the walking skeleton (`CP-001`) for <UC-### title>, at deep tier, reviewed deep.
+
+    `python sdlc/tools/spec.py validate` reads this file. A task spec that creates or modifies a path matching an `Applies to:` glob must name at least one file of that pattern in its `context`; `--strict` makes the gap an error. Machine-read parts: the `## Pattern: <name>` headings, the backticked globs on the `Applies to:` line, and the backticked path in the first column of each table row. Paths are relative to the repository root. In a glob `*` matches any characters, `/` included, and `?` matches one character.
+
+    Update this file in the same PR when a reference file moves or a pattern changes. A pattern the reference use case does not contain is listed under "Not shown yet" instead of pointing at weaker code.
+
+    ## Pattern: endpoint
+    Applies to: `src/<backend>/*/Endpoints/*`
+
+    | File | Shows |
+    |---|---|
+    | `src/<backend>/<Module>/Endpoints/<Command>.<ext>` | the request pipeline in order (ADR-####): access check in one query, body validation, transaction, lock, re-check under the lock, write, audit |
+    | `src/<backend>/<Module>/<Command>Validator.<ext>` | validation rules and their error codes from the catalog (ADR-####) |
+    | `tests/<unit tests>/<Module>/<Command>Tests.<ext>` | unit tests of the business rule, every boundary |
+    | `tests/<integration tests>/<Module>/<Command>Tests.<ext>` | integration tests: a caller without access takes no lock, an invalid body is refused, the concurrency test of the invariant |
+    | `tests/<acceptance tests>/<UC-###>.<ext>` | one acceptance test per Gherkin scenario, tagged with the UC ID |
+
+    ## Pattern: screen
+    Applies to: `src/<frontend>/src/pages/*`
+
+    | File | Shows |
+    |---|---|
+    | `src/<frontend>/src/pages/<Screen>.<ext>` | the generated API client and the query cache (ADR-####), the prototype's styles and tokens, the empty, loading, and error states, i18n keys |
+    | `src/<frontend>/src/pages/<Screen>.test.<ext>` | component test with the API mocked at the client boundary |
+    | `tests/<e2e tests>/<UC-###>.spec.<ext>` | the user journey of the use case in a browser |
+
+    ## Not shown yet
+
+    - <a pattern the reference use case does not contain, for example a background job or a file upload; the first slice that needs it is planned at deep tier and added here as a new `## Pattern:` section>
+    ----- END -----
+
+  4. sdlc/standards/task-spec.md
+     a. Fields table, row `context`: its rules cell gains at the end
+          ; when the project has `docs/05-implementation/reference-slice.md`, a spec that changes a path of one of its patterns names a reference file of that pattern (warning, error with `--strict`)
+     b. Plan quality bar, item 5 gains the sentence (same paragraph):
+          When the project has a reference slice, `context` names the reference files of the pattern the slice follows, and the spec states only what differs from them.
+     c. New section between "Plan quality bar" and "YAML subset":
+
+          ## Reference slice
+
+          The walking skeleton delivers one complete slice written at deep tier, and `docs/05-implementation/reference-slice.md` lists its files per pattern (template: `.claude/skills/sdlc-implementation/assets/reference-slice.md`). Developer sessions copy existing code better than they follow prose, so every later spec of the same kind puts those files in `context`.
+
+          `spec.py validate` checks it from the changed paths, not from the role: each `## Pattern: <name>` section of the document has an `Applies to:` line with backticked globs (`*` matches any characters, `/` included) and a table whose first column holds the reference files. A spec that creates or modifies a path matching a glob must name at least one existing file of that pattern in `context`, or change one itself. Otherwise `validate` warns, and `--strict` fails. Without the document nothing is checked.
+
+  5. Changelog fragment changes/unreleased/TASK-380-spec-reference-slice.md: create it with
+       python sdlc/tools/changelog.py new TASK-380 spec-reference-slice --type Added --text '<text>'
+     where <text> is exactly:
+       `spec.py validate` warns (error with `--strict`) when a spec changes a path of a pattern in `docs/05-implementation/reference-slice.md` of the project without a reference file of that pattern in `context`; a template of the document is in the assets of the implementation skill.
+
+steps:
+  - "Write the test of contract 2; cases a, b, e and h fail."
+  - "spec.py: the constants, reference_patterns, reference_gaps, the call in check(); the test passes."
+  - "Create the asset from contract 3 (remove the four leading spaces, leave the markers out)."
+  - "task-spec.md: contract 4; then python sdlc/tools/sync_adapters.py (the asset is copied to .factory/skills and .agents/skills)."
+  - "Run the acceptance commands through run_capture.py."
+  - "Create the changelog fragment (contract 5)."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_spec.py
+    expect: "OK; test_reference_slice_must_be_in_context ran; the brief size tests still pass"
+  - run: python sdlc/tools/spec.py validate
+    expect: "the same result as before the change for every spec of this repository (it has no docs/05-implementation/reference-slice.md)"
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+
+out_of_scope:
+  - "a new spec field, or recognising the kind of a spec from its role"
+  - "checking that the code of a pull request resembles the reference (reviewers do that: TASK-381)"
+  - "validating the reference document itself beyond 'lists no existing file'"
+  - "the walking-skeleton and task-planner texts that create and use the document (TASK-381)"
+
+limits:
+  max_changed_lines: 180
+  max_files: 5
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Complexity budget: reference_patterns under 20 lines, reference_gaps under 20 lines, no class, no cache; reuse _rel_path and ROOT. The placeholders in the template (`<backend>`) are deliberate: as globs they match nothing, so an unfilled template never produces a warning. The limits count the files under `change`; the copies that sync_adapters.py writes are generated and extra."

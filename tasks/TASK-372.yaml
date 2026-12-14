@@ -1,0 +1,211 @@
+# FI-2 (benchmark/runs/factory-improvements-backlog-2026-12-13.md), part 1 of 3: detection.
+#
+# In both benchmark applications the required checks on main were only factory, secrets and sdlc/review. The jobs of
+# the project's ci.yml (build, tests, scans) were never required, so pull requests merged on red CI (13 of 30 ci runs
+# failed in one repository). The walking-skeleton step leaves adding the checks to a person
+# (flow.py set --add-check, github_setup.py apply), nobody did it, and nothing detects it: cmd_check compares the
+# ruleset only with .sdlc/flow.json, never with the workflow file.
+#
+# This spec adds the detection (a pure function in flow.py, used by github_setup.py check and a new read-only command).
+# The existing rule "enable auto-merge only when github_setup.py check passes" (git.md, the developer roles, the brief
+# rules in spec.py) then stops auto-merge until a person makes the jobs required. TASK-373 shows the gap in the status
+# and the Stop hook; TASK-375 writes the steps into the skills.
+#
+# Line numbers are those of main at 8849319.
+
+id: TASK-372
+title: "Report ci.yml jobs that are not required checks"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: feature/TASK-372-ci-jobs-required-checks
+base: main
+goal: "`github_setup.py check` and a new `flow.py ci-checks` report every job of .github/workflows/ci.yml that is missing from the profile's required checks."
+
+context:
+  - path: sdlc/tools/flow.py
+    why: "imports (32-33), BASE_CHECKS (39), load() builds required_checks (68-83), commands and main() (130-173)"
+    lines: 24-173
+  - path: sdlc/tools/github_setup.py
+    why: "cmd_check: the new problem goes directly before `envs = ...` (261); problems are printed at 280-285"
+    lines: 234-287
+  - path: sdlc/tools/tests/test_tools.py
+    why: "ToolTestCase helpers run_tool/write (25-58) and FlowTests (121-147): the two new flow tests go at the end of FlowTests"
+    lines: 25-147
+  - path: sdlc/tools/tests/test_tools.py
+    why: "GithubSetupTests: how gh and flow are mocked in-process (2233-2276); the new check test goes at the end of the class"
+    lines: 2209-2277
+  - path: sdlc/standards/git.md
+    why: "section Pull requests: 'Before merge' (75) and 'Merge' (76)"
+    lines: 71-78
+  - path: sdlc/REFERENCE.md
+    why: "Polish tool reference: flow.py rows (58-60), github_setup.py check row (78)"
+    lines: 52-80
+
+change:
+  - path: sdlc/tools/flow.py
+    action: modify
+    what: "CI_WORKFLOW, ci_job_checks(), ci_check_gap(), command ci-checks (contract 1)"
+  - path: sdlc/tools/github_setup.py
+    action: modify
+    what: "cmd_check reports the gap as a problem and underivable jobs as a warning (contract 2)"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "three tests (contract 3)"
+  - path: sdlc/standards/git.md
+    action: modify
+    what: "new bullet 'Required checks' and the reason in the 'Merge' bullet (contract 4)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "new row flow.py ci-checks, one sentence in the github_setup.py check row (contract 5, Polish)"
+  - path: changes/unreleased/TASK-372-ci-jobs-required-checks.md
+    action: create
+    what: "changelog fragment, type Added (contract 6)"
+
+contract: |
+  1. flow.py
+     Import: `from paths import SDLC_DIR, TREE`. New constant after FLOW:
+       CI_WORKFLOW = TREE / ".github" / "workflows" / "ci.yml"
+
+     def ci_job_checks(text: str) -> tuple[list[str], list[str]]:
+         """(check names, ids of jobs whose check names cannot be read) of a workflow file, in file order."""
+     A line scanner, no YAML library (workflow files use YAML that yamlish.py refuses, and PyYAML is optional):
+       a. Use text.splitlines(). Ignore blank lines and lines whose first non-space character is `#`.
+          indent = number of leading spaces of a line.
+       b. The jobs section starts after the first line that matches ^jobs:\s*(#.*)?$ and ends before the next
+          non-ignored line with indent 0. No such line: return ([], []).
+       c. job indent = indent of the first non-ignored line of the section. A line with exactly that indent that
+          matches ^\s+([A-Za-z_][A-Za-z0-9_-]*):\s*(#.*)?$ starts a job; group 1 is its id. Other lines with that
+          indent are skipped.
+       d. key indent of a job = indent of the first non-ignored line after its job line (it is deeper than the job
+          indent; a job without such a line has no keys). Only lines with exactly the key indent are read, and only
+          three keys: `name: <value>`, `strategy:` (anything after the colon), `uses: <value>`. Deeper lines
+          (steps, `- name:`, `uses:` of a step) are never read.
+       e. Name value: when it starts with " or ', the text up to the next same quote character; otherwise the text
+          before the first " #" (space, hash), stripped.
+       f. A job with a `strategy:` key, a job-level `uses:` key, or the text "${{" in its name value is underivable:
+          its id goes to the second list. Every other job adds one entry to the first list: its name value, else
+          its id.
+
+     def ci_check_gap(cfg: dict | None = None, workflow: Path | None = None) -> dict:
+         """Jobs of the project's ci.yml against the profile: {"found", "checks", "underivable", "missing"}."""
+       workflow defaults to CI_WORKFLOW and is read as UTF-8. A file that is absent or unreadable (OSError) gives
+       {"found": False, "checks": [], "underivable": [], "missing": []}. Otherwise found is True, checks and
+       underivable come from ci_job_checks, and missing is every entry of checks that is not in
+       (cfg or load())["required_checks"], in file order, each name once.
+
+     def cmd_ci_checks(_: argparse.Namespace) -> None:
+       prints json.dumps({"workflow": ".github/workflows/ci.yml", **ci_check_gap()}, indent=2, ensure_ascii=False)
+       and ends with sys.exit(1) when "missing" is not empty (exit 0 otherwise).
+     main(): sub.add_parser("ci-checks").set_defaults(fn=cmd_ci_checks), registered next to "show".
+     Module docstring, after the `flow.py show` line:
+       "  flow.py ci-checks                              jobs of .github/workflows/ci.yml that are not required checks (exit 1 when any)"
+
+  2. github_setup.py, cmd_check, directly before the line `envs = {e["name"]: e for e in gh(...)}`:
+       gap = flow.ci_check_gap(cfg)
+     gap["missing"] not empty -> problems.append of exactly (jobs joined with ", "; one --add-check per job, the
+     name in double quotes, joined with one space):
+       ci.yml jobs are not required checks: build-test, Security scan (a person adds them: python sdlc/tools/flow.py set --add-check "build-test" --add-check "Security scan")
+     gap["underivable"] not empty -> one line on stderr (ids joined with ", "); it is not a problem and does not
+     change the exit code:
+       warning: ci.yml jobs matrix-build use a matrix, a reusable workflow, or an expression in the name: their check names cannot be read from the file; a person adds them (flow.py set --add-check "<name>") or the workflow gates them behind one job with a fixed name
+     Nothing else in cmd_check changes: the closing lines ("fix: a repository admin runs ... apply", exit 1) stay.
+     cmd_plan and cmd_apply are untouched. The module docstring line of `check` gains "and the jobs of ci.yml".
+
+  3. Tests in sdlc/tools/tests/test_tools.py
+     FlowTests.test_ci_job_checks_reads_names_and_ids (in-process: `import flow`)
+       A = "name: ci\non:\n  pull_request:\n    branches: [main]\njobs:\n  # build and test\n  build-test:\n"
+           "    runs-on: x\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n\n  scan:\n"
+           "    name: Security scan   # trivy\n    runs-on: x\n  lint:\n    name: \"Lint: api #1\"\n  e2e:\n"
+           "    name: 'e2e (chromium)'\nenv:\n  A: b\n"
+       flow.ci_job_checks(A) == (["build-test", "Security scan", "Lint: api #1", "e2e (chromium)"], [])
+       flow.ci_job_checks(A.replace("\n", "\r\n")) gives the same result
+       B = "jobs:\n  matrix-build:\n    strategy:\n      matrix:\n        os: [a, b]\n    runs-on: ${{ matrix.os }}\n"
+           "  named:\n    name: test (${{ matrix.node }})\n  reuse:\n    uses: ./.github/workflows/build.yml\n"
+           "  ok:\n    runs-on: x\n"
+       flow.ci_job_checks(B) == (["ok"], ["matrix-build", "named", "reuse"])
+       flow.ci_job_checks("on: push\n") == ([], [])
+       flow.ci_check_gap({"required_checks": ["factory", "ok"]}, workflow=<a temp file with B>) ==
+         {"found": True, "checks": ["ok"], "underivable": ["matrix-build", "named", "reuse"], "missing": []}
+       flow.ci_check_gap({"required_checks": []}, workflow=<a path that does not exist>)["found"] is False
+     FlowTests.test_ci_checks_command (subprocess through self.run_tool, in the temporary root)
+       no workflow file: `flow.py ci-checks` -> exit 0; JSON has "found": false and "missing": []
+       self.write(".github/workflows/ci.yml", "jobs:\n  build-test:\n    runs-on: x\n  scan:\n    name: Security scan\n")
+         -> exit 1; JSON "missing" == ["build-test", "Security scan"]; "workflow" == ".github/workflows/ci.yml"
+       `flow.py init --collaboration solo`, then `flow.py set --add-check build-test` -> exit 1, "missing" == ["Security scan"]
+       `flow.py set --add-check "Security scan"` -> `flow.py ci-checks` exit 0, "missing" == []
+     GithubSetupTests.test_check_reports_ci_jobs_that_are_not_required (in-process, nothing reads this repository)
+       cfg = {"collaboration": "solo", "approvals": {"main": 0, "release": 0}, "prevent_self_review": False,
+              "release_app_id": "", "required_checks": ["factory", "secrets", "sdlc/review"]}
+       A fake gh(method, path, body=None, ok_status=(), soft=()) that describes a repository matching cfg:
+         "/repos/o/r"                         -> {**github_setup.REPO_SETTINGS, "private": False, "owner": {"type": "User"}}
+         "/repos/o/r/rulesets?per_page=100"   -> the four ruleset names of cmd_check with ids 1..4
+         "/repos/o/r/rulesets/<id>"           -> {"enforcement": "active", "rules": [
+                                                   {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+                                                   {"type": "required_status_checks", "parameters": {"required_status_checks":
+                                                     [{"context": c} for c in cfg["required_checks"]]}}]}
+         "/repos/o/r/environments"            -> test, release-tagging, and production with
+                                                 "protection_rules": [{"type": "required_reviewers"}]
+         any other path raises AssertionError(path)
+       Patch github_setup.gh with it, github_setup.flow.load to return cfg, and github_setup.flow.ci_check_gap to
+       return {"found": True, "checks": ["build-test", "Security scan"], "underivable": ["matrix-build"],
+               "missing": ["build-test", "Security scan"]}.
+       github_setup.cmd_check(argparse.Namespace(repo="o/r")) with stdout and stderr captured:
+         raises SystemExit with code 1;
+         stdout contains the problem line of contract 2 exactly (with both --add-check parts);
+         stdout has exactly one line that starts with "  - ";
+         stderr contains "warning: ci.yml jobs matrix-build use a matrix".
+       With ci_check_gap returning {"found": False, "checks": [], "underivable": [], "missing": []}: no exception,
+         stdout contains "GitHub matches the solo profile (o/r)", stderr is empty.
+
+  4. sdlc/standards/git.md, section "Pull requests"
+     New bullet between "Before merge" and "Merge":
+       - Required checks: `factory`, `secrets`, in the solo profile `sdlc/review`, and every job of the project's `.github/workflows/ci.yml` (the check name is the job's `name:`, else its id). `python sdlc/tools/github_setup.py check` fails while a `ci.yml` job is missing from the profile's required checks; `python sdlc/tools/flow.py ci-checks` lists them without GitHub access. Adding a check is a human action: `flow.py set --add-check "<job>"`, then `github_setup.py apply`.
+     "Merge" bullet: the parenthesis becomes
+       (without branch protection `--auto` merges at once, before review; while a `ci.yml` job is not a required check it merges on red CI)
+
+  5. sdlc/REFERENCE.md (Polish, keep the table style)
+     New row after the `flow.py set [opcje]` row:
+       | `flow.py ci-checks` | C, A, CI | Tylko odczyt, bez sieci. Drukuje JSON: `workflow`, `found`, `checks` (nazwy checków jobów z `.github/workflows/ci.yml`: `name:` joba, a bez niego jego id), `underivable` (joby z macierzą, workflowem wielokrotnego użytku albo wyrażeniem w nazwie) i `missing` (checki, których nie ma w `required_checks` profilu). `1` = `missing` nie jest puste. |
+     Row `github_setup.py check`: append after "`1` = różnice z listą."
+       Zgłasza też joby `ci.yml`, których nie ma w `required_checks` profilu; dodaje je człowiek (`flow.py set --add-check "<job>"`, potem `apply`).
+
+  6. Changelog fragment changes/unreleased/TASK-372-ci-jobs-required-checks.md: create it with
+       python sdlc/tools/changelog.py new TASK-372 ci-jobs-required-checks --type Added --text '<text>'
+     where <text> is exactly (no apostrophe, and no human-only command on purpose: the guard reads command lines):
+       `github_setup.py check` and the new read-only `flow.py ci-checks` report every job of `.github/workflows/ci.yml` that is not among the required checks of the profile, so auto-merge stays off until a person makes them required.
+
+steps:
+  - "Write the three tests of contract 3; they fail (no ci_job_checks, no ci-checks command, no problem line)."
+  - "flow.py: CI_WORKFLOW, ci_job_checks, ci_check_gap, cmd_ci_checks, the parser entry, the docstring line."
+  - "github_setup.py: the gap in cmd_check, exactly the two texts of contract 2."
+  - "git.md and REFERENCE.md: the texts of contract 4 and 5."
+  - "Run the acceptance commands through run_capture.py."
+  - "Create the changelog fragment (contract 6)."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k FlowTests -k GithubSetupTests
+    expect: "OK; the three new tests are among the tests that ran"
+  - run: python sdlc/tools/flow.py ci-checks
+    expect: "exit 0 and \"found\": false in this repository (it has no ci.yml)"
+  - run: python -m unittest discover -s sdlc/tools/tests
+    expect: "OK (the whole suite: about 9 minutes and 280 tests before this change; run it once, at the end, with run_capture.py --timeout 1200)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "git.md has the 'Required checks' bullet and the new reason in 'Merge'; REFERENCE.md has the flow.py ci-checks row"
+
+out_of_scope:
+  - "adding the checks to .sdlc/flow.json or to the ruleset: a human action (flow.py set, github_setup.py apply); the guard blocks both for agents"
+  - "the status line, the checkpoint refusal and the Stop hook (TASK-373); the skill and role texts (TASK-374, TASK-375)"
+  - "workflow files other than ci.yml, expanding a matrix into check names, and the jobs of sdlc-checks.yml"
+  - "reading ci.yml from origin/main or from a pull request branch: the file of the checkout the tool runs in decides"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: "Complexity budget: ci_job_checks under 40 lines plus one small helper for the name value (the planner's dry run of rules a to f against the cases of contract 3 needed 38 and 6 lines); three regular expressions at most; no YAML library and no call to gh for the gap. The tests of this repository run in every client project (the factory check), so the in-process tests must not read the real .sdlc/flow.json or a real ci.yml: pass cfg and workflow explicitly or patch flow.load. Review is deep because a wrong result either stops auto-merge in every project or lets a red CI merge."

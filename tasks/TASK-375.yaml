@@ -1,0 +1,140 @@
+# FI-2 part 3 of 3 and the stop-the-line rule (I6) of benchmark/runs/factory-quality-analysis-2026-12-14.md.
+#
+# TASK-372 makes github_setup.py check fail while a ci.yml job is not a required check, TASK-373 shows the gap in the
+# status and the Stop hook, TASK-374 fixes the concurrency rule. The skills still say the old thing: the walking
+# skeleton ends with "a human adds the job names" and nobody follows up, the orchestrator enables auto-merge on phase
+# pull requests without the check, and a red main is nobody's next task (in both benchmark applications main stayed
+# red or unverified while new specs kept being dispatched).
+#
+# This spec is text only: the walking-skeleton section, the per-spec section, the orchestrator's Orient step, the
+# process DoD, and the developer's auto-merge rule. Making a check required stays a human action (decisions.md,
+# one-way door 9); the agent records a Q-### through the existing mechanism. Line numbers are those of main at 8849319;
+# TASK-373 adds one bullet to process.md "Continuation rules" before this spec runs.
+
+id: TASK-375
+title: "Make CI a gate in the walking skeleton and stop the line on a red main"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-373, TASK-374]
+branch: feature/TASK-375-ci-gate-skills
+base: main
+goal: "The skill texts make required CI jobs a condition of CP-001, with the fix of a red main as the next work item before any new spec."
+
+context:
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    why: "section 2 Walking skeleton (16-18), section 3: the agent paragraph (27) and the CI paragraph (33), 'Done when' (46)"
+    lines: 16-46
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    why: "Orient step 2: the 'Pull requests' bullet (24); the two new bullets go directly after it"
+    lines: 12-29
+  - path: sdlc/process.md
+    why: "Phase protocol step 6 Exit (50), DoD implementation (59), Continuation rules (69-74)"
+    lines: 43-75
+  - path: .claude/agents/developer.md
+    why: "the auto-merge bullet (25)"
+    lines: 24-26
+  - path: sdlc/standards/decisions.md
+    why: "format of a pending decision in .sdlc/decisions-pending.md (33-44); one-way door 9 is 'Controls' (17)"
+    lines: 15-44
+
+change:
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "section 2: the ci.yml clause and the new block 'CI is a gate before CP-001'; section 3: two sentences; 'Done when' (contract 1)"
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "Orient step 2: bullets 'CI gate' and 'main is red' (contract 2)"
+  - path: sdlc/process.md
+    action: modify
+    what: "Exit step, implementation DoD, one continuation rule (contract 3)"
+  - path: .claude/agents/developer.md
+    action: modify
+    what: "auto-merge bullet names the red-CI reason and what to report (contract 4)"
+  - path: changes/unreleased/TASK-375-ci-gate-skills.md
+    action: create
+    what: "changelog fragment, type Changed (contract 5)"
+
+contract: |
+  1. .claude/skills/sdlc-implementation/SKILL.md
+     a. Section 2, in the paragraph that starts "Repository layout from the ADR": the clause
+          CI workflow `ci.yml` (on PRs to `main` and `release/**`: build, lint, tests, security scans; compose state and host ports isolated per run with a `down -v` teardown in an `if: always()` step, `run-script.md` → "CI isolation") whose job names a human adds to the required checks (`flow.py set --add-check <job>`, then `github_setup.py apply`), and `./run.sh setup && ./run.sh test`.
+        becomes
+          CI workflow `ci.yml` (build, lint, tests, security scans; triggers, fixed job names, and the concurrency group from `run-script.md` → "CI triggers and concurrency"; compose state and host ports isolated per run with a `down -v` teardown in an `if: always()` step, `run-script.md` → "CI isolation"), and `./run.sh setup && ./run.sh test`.
+     b. Section 2, new block after that paragraph (blank line before and after):
+
+          **CI is a gate before `CP-001`.** Every job of `ci.yml` is a required check. Making it one is a human action (the guard blocks `flow.py set` and `github_setup.py apply` for agents), so:
+          1. The walking-skeleton PR stays open without auto-merge: in its worktree `python sdlc/tools/github_setup.py check` fails with "ci.yml jobs are not required checks: …" (`python sdlc/tools/flow.py ci-checks` lists the jobs without GitHub access).
+          2. Record it once for a person: `state.py next-id Q`; an entry in `.sdlc/decisions-pending.md` (format: `sdlc/standards/decisions.md`) with the title "Make the CI jobs required checks", category "one-way door #9 (controls: required checks)", blocks "auto-merge of every PR and CP-001; not the writing of specs and code", option A (recommended) the two commands with the job names (`python sdlc/tools/flow.py set --add-check "<job>" …`, then `python sdlc/tools/github_setup.py apply`), option B "move a job that must not gate merges to another workflow file"; then `python sdlc/tools/state.py blocker add 'Q-###: CI jobs are not required checks: <jobs>'`, label the walking-skeleton task `needs-decision`, and `events.py emit --type decision.requested --ids Q-###`.
+          3. Continue with work that needs no merge (plan and specs of the next UCs). Enable auto-merge on no PR and do not add `CP-001` while the check reports the gap: `state.py checkpoint add` refuses, `state.py status` prints a `CI gate:` line, and the `Stop` hook asks for the blocker of step 2 when it is missing.
+          4. After the person ran both commands and `github_setup.py check` passes: `state.py blocker clear <i>`, mark the `Q-###` answered, enable auto-merge on the walking-skeleton PR first, and rebase PRs opened before it on `main` after its merge, so they run the new jobs.
+
+          The same four steps apply whenever a later PR adds or renames a job in `ci.yml`.
+     c. Section 3, paragraph "The agent of the spec, in its own worktree": "enables auto-merge only when
+        `github_setup.py check` passes, and finishes without waiting for CI." becomes
+          enables auto-merge only when `github_setup.py check` passes (it fails while a `ci.yml` job is not a required check, because auto-merge would then merge on red CI) and otherwise leaves the PR open and reports the check's first problem line, and finishes without waiting for CI.
+     d. Section 3, paragraph "Do not watch CI from a session": append the sentence
+          A red `ci` or `sdlc-checks` run on `main` stops the line: its fix is the next work item, before any new spec (`sdlc-factory` → Orient, "`main` is red").
+     e. "Done when": "every UC merged to `main` with tests, CI green on `main`," becomes
+          every UC merged to `main` with tests, every `ci.yml` job a required check, CI green on `main`,
+
+  2. .claude/skills/sdlc-factory/SKILL.md, Orient step 2, two new bullets directly after the "Pull requests:" bullet
+     (same indent and style as the other bullets of step 2):
+
+        - CI gate: when `state.py status` prints a `CI gate:` line, jobs of `ci.yml` are not required checks. Follow `sdlc-implementation` → 2 ("CI is a gate before `CP-001`"): record the `Q-###` and the blocker when none is open, and enable no auto-merge meanwhile. When the line is gone and the blocker is still listed, clear it and mark the `Q-###` answered.
+        - `main` is red → stop the line (from the merge of the walking skeleton on; once per orientation, never in a loop): `gh run list --branch main --event push --workflow ci.yml --limit 5 --json databaseId,status,conclusion,headSha,url`, and the same with `--workflow sdlc-checks.yml`. In each list take the newest run with `status` `completed` whose `conclusion` is neither `cancelled` nor `skipped`. No such run, or `success`: continue. `failure`, `timed_out`, or `startup_failure`: the fix is the next work item, before any new spec or delegation. When no open `BUG-###` task names that workflow's failure, start `sdlc-bugfix` with the run URL and `gh run view <databaseId> --log-failed | tail -n 60` as the report (a failing check is a defect; a flaky test too). Until its PR is merged and the newest completed run is `success`, dispatch no other implementation spec and ask nobody to start the runner for other specs; PRs that are already open may merge on their own green checks. A cause outside the repository (billing, runner offline, GitHub outage) is a blocker for a person instead (`state.py blocker add`), as in `sdlc-implementation` → 3.
+
+  3. sdlc/process.md
+     a. Phase protocol, step 6 "Exit": "open the phase PR to `main` and enable auto-merge (`gh pr merge --squash --auto`)."
+        becomes
+          open the phase PR to `main` and enable auto-merge (`gh pr merge --squash --auto`) only when `python sdlc/tools/github_setup.py check` passes.
+     b. Definition of Done, implementation: "marked by a checkpoint; CI green on `main`;" becomes
+          marked by a checkpoint; every job of `ci.yml` is a required check (`github_setup.py check` passes) and CI is green on `main`;
+     c. "Continuation rules (for the orchestrator)", new bullet at the end of the list:
+          - A red `ci` or `sdlc-checks` run on `main` stops the line: its fix, through `sdlc-bugfix`, is the next work item before any new spec (`sdlc-factory` → Orient).
+
+  4. .claude/agents/developer.md, the bullet that starts "Open the PR": the two sentences from "Enable auto-merge"
+     to "leave the PR open and report it." become
+       Enable auto-merge (`gh pr merge <n> --squash --auto --delete-branch`) only when `python sdlc/tools/github_setup.py check` passes: without branch protection GitHub merges at once, before any review, and while a `ci.yml` job is not a required check it merges on red CI. When the check fails, or the orchestrator's brief says not to merge, leave the PR open and report the first problem line of the check.
+     The first sentence of the bullet ("Open the PR (...)") and the last one ("Never approve or merge with `--admin`.") stay.
+
+  5. Changelog fragment changes/unreleased/TASK-375-ci-gate-skills.md: create it with
+       python sdlc/tools/changelog.py new TASK-375 ci-gate-skills --type Changed --text '<text>'
+     where <text> is exactly:
+       The walking skeleton is done only when every job of `ci.yml` is a required check (recorded as a `Q-###` for a person until then), and the orchestrator makes the fix of a red `main` the next work item before any new spec.
+
+steps:
+  - "sdlc-implementation SKILL.md: edits 1a to 1e, text as given."
+  - "sdlc-factory SKILL.md: the two bullets of contract 2."
+  - "process.md: edits 3a to 3c."
+  - "developer.md: contract 4."
+  - "python sdlc/tools/sync_adapters.py (rewrites the generated copies of the two skills and the role), then the acceptance commands."
+  - "Create the changelog fragment (contract 5)."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests
+    expect: OK
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_spec.py -k brief
+    expect: "OK (briefs built from developer.md keep their size limit)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "sdlc-implementation section 2 has the block 'CI is a gate before CP-001' with four numbered steps and no longer says 'whose job names a human adds'"
+  - check: "sdlc-factory Orient step 2 has the bullets 'CI gate' and 'main is red' with both gh run list commands"
+  - check: "the front matter of the two skills and of developer.md is unchanged"
+
+out_of_scope:
+  - "a tool that reads the CI state of main (the orchestrator runs the two gh commands once per orientation)"
+  - "backend-developer.md and mobile-developer.md: their rule already is the check itself, and the brief rules in spec.py stay as they are"
+  - "the reference slice in the walking skeleton (TASK-381), the transfer of prototype styles (FI-1, P1), cross-cutting NFRs before the first UC (FI-4, P1)"
+  - "changing how sdlc-bugfix works"
+
+limits:
+  max_changed_lines: 60
+  max_files: 5
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only; write the passages as given, in the style of the surrounding file (one long line per paragraph or bullet). The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/skills, .agents/skills, .factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand. Do not run the commands the texts name for people (flow.py set, github_setup.py apply)."
