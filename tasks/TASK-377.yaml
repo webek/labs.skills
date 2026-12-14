@@ -1,0 +1,182 @@
+# FI-8 with A1, A4, A7 and A8 of benchmark/runs/factory-quality-analysis-2026-12-14.md: the engineering baseline.
+#
+# The review of two applications built by this factory (different harnesses and models) found the same defects in
+# both: a user upsert on every request, a lock taken before the access check, write conditions checked outside the
+# transaction, several queries per access check. The better application was better because of architecture decisions
+# its architect happened to make: an API client generated from OpenAPI with a query cache, no SQL across modules, one
+# error mechanism. The template requires none of them: sdlc-architecture asks for arc42, C4, one ADR per technology
+# layer, a threat model and costs, and solution-architect.md mentions "the error model" and "concurrency rules" in
+# one sentence.
+#
+# This spec writes the standard: five mandatory decisions, each with the default the factory recommends, what the ADR
+# must state, how it is enforced, and .NET and TypeScript examples. TASK-378 wires it into the architecture phase,
+# TASK-379 into code review. The text below was written by the planner and is the deliverable: the developer copies it.
+
+id: TASK-377
+title: "Add the engineering baseline standard"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-376]
+branch: feature/TASK-377-engineering-baseline
+base: main
+goal: "sdlc/standards/engineering-baseline.md lists the five architecture decisions every project must make, each with its default, what the ADR states, how it is enforced."
+
+context:
+  - path: AGENTS.md
+    why: "the standards list under 'Start here' (9-18): the new entry goes after 'Quality and testing' (15)"
+    lines: 5-19
+  - path: sdlc/standards/quality.md
+    why: "style of a factory standard: short sections, tables, one long line per paragraph or bullet"
+    lines: 1-36
+  - path: sdlc/standards/traceability.md
+    why: "section 'ADR enforcement' (from TASK-376): the `Enforced by:` line the new standard refers to"
+
+change:
+  - path: sdlc/standards/engineering-baseline.md
+    action: create
+    what: "the standard, exactly the text of contract 1"
+  - path: AGENTS.md
+    action: modify
+    what: "one line in the standards list (contract 2)"
+  - path: changes/unreleased/TASK-377-engineering-baseline.md
+    action: create
+    what: "changelog fragment, type Added (contract 3)"
+
+contract: |
+  1. sdlc/standards/engineering-baseline.md: the text between the two marker lines, with the four leading spaces
+     of every line removed (the markers are not part of the file). One long line per paragraph, bullet, or list item.
+    ----- BEGIN -----
+    # Engineering baseline
+
+    The architecture phase decides how the code is written before the first task spec exists. Five decisions are mandatory in every project. Reason: two applications built by this factory on different harnesses and models had the same defects (a user upsert on every request, a lock taken before the access check, a write condition checked outside the transaction, hand-written fetch code), and the better one was better because of decisions its architect happened to make. A decision written here does not depend on the model.
+
+    ## How it is used
+
+    - `solution-architect` writes one ADR per decision (`docs/03-architecture/adr/`, template `.claude/skills/sdlc-architecture/assets/adr.md`) and lists the five in arc42 §8. The ADR takes the default below, or names another option and the reason. It states every item under "The ADR states".
+    - Each of these ADRs names what enforces it in its `Enforced by:` line (`sdlc/standards/traceability.md` → "ADR enforcement"): a test or a lint rule wherever one is possible, `manual-review: <reason>` only where none is.
+    - A decision that does not apply (no frontend, a single module, no shared writes) still gets its ADR: one paragraph that says why.
+    - `task-planner` puts the rules a slice touches into its spec; reviewers check them with `sdlc/standards/quality.md` → "Code review".
+    - The rules are stack-neutral. The .NET and TypeScript lines are examples, not a technology choice.
+
+    | # | Decision | Default |
+    |---|---|---|
+    | 1 | Request pipeline | authenticate → access check in one query → parse and validate → transaction → lock → re-check → write → audit; no write on a read path |
+    | 2 | Error model and transactions | one error mechanism, one error-code catalog, one transaction per command |
+    | 3 | Frontend data layer | API client generated from OpenAPI, server state in a query cache |
+    | 4 | Module boundaries | a module's tables are touched by that module only, raw SQL included |
+    | 5 | Concurrency | every invariant has a lock with an in-transaction check and a database constraint |
+
+    ## 1. Request pipeline
+
+    Default: every request that writes runs these steps in this order.
+
+    1. **Authenticate**: validate the token or session. No database write.
+    2. **Access check**: one query (or one cached lookup) answers "may this caller do this to this resource". It runs before the body is used and before any lock.
+    3. **Parse and validate the body**: shape and field rules that need no stored state.
+    4. **Open the transaction.**
+    5. **Take the lock** (row lock or advisory lock). A caller without access or with an invalid body never reaches this step, so they cannot hold a lock.
+    6. **Re-check every condition the write depends on, inside the transaction and under the lock**: state such as "not archived", version, uniqueness, limits. A check before step 4 is an early exit, never the guarantee.
+    7. **Write.**
+    8. **Audit** in the same transaction (or through an outbox filled in it), then commit.
+
+    Read paths (GET) run steps 1 and 2, then read. A read path writes nothing: no user upsert, no "last seen" update, no audit insert in the request. Where an NFR demands an audit of reads, the ADR names how it is written without a write transaction per request (queue, batch).
+
+    Identity sync: the local user record follows the identity provider's claims only when they change. The request compares a cache entry keyed by the subject and a hash of the synced claims; it never upserts the user on every request.
+
+    The ADR states: the order (or the deviation and its reason); the component that owns each step (middleware, filter, pipeline behaviour, handler); the access query pattern and whether a caller without access gets 403 or 404; the identity-sync rule and its cache key; exempt requests (health, webhooks).
+
+    Enforce with integration tests: "a caller without access is refused without waiting while another connection holds the lock", "an invalid body is refused without waiting for the lock", "a GET issues no INSERT, UPDATE, or DELETE", "a second request with the same token writes no user row".
+
+    Examples. .NET: authentication middleware → endpoint filter for the access check → validator → handler with `BeginTransactionAsync`, `SELECT … FOR UPDATE` or `pg_advisory_xact_lock`, re-check, `SaveChangesAsync`; an EF Core `DbCommandInterceptor` counts commands in tests. TypeScript: auth middleware → access guard → schema validation (zod) → `db.transaction(async tx => { lock; re-check; write; audit })`.
+
+    ## 2. Error model and transactions
+
+    Default: one error mechanism for the whole backend, chosen once: a domain exception with one mapping middleware, or a result type with one mapping function. Never both. Domain code produces no HTTP status, and no `try`/`catch` outside the mapping component turns an error into a response.
+
+    - **Error-code catalog**: one file or type lists every code (a stable string such as `task.archived`), its HTTP status, and its message key. Responses are RFC 9457 problem details that carry the `code`; validation errors use one shape with the field errors.
+    - **Transactions**: one transaction per command, opened and committed in one place; no nested ad-hoc transactions; the isolation level is named (default: read committed with the explicit locks of decision 5); no call to another system (HTTP, mail, queue) inside an open transaction: use an outbox or call after the commit.
+
+    The ADR states: the mechanism; where the catalog lives and the code format; the response JSON; the status per error category (validation, unauthenticated, no access, not found, conflict, business rule, unexpected); where a transaction starts and ends; the isolation level; the rule for calls to other systems.
+
+    Enforce with: an architecture test or lint rule "no HTTP mapping outside the mapping component"; a contract test "every catalog code is in the OpenAPI document and produced by at least one test"; a test "an unexpected exception returns 500 problem details without a stack trace".
+
+    Examples. .NET: `DomainException(ErrorCode)` mapped by one `IExceptionHandler` to `ProblemDetails`. TypeScript: `class DomainError` mapped by one error middleware, or `Result<T, DomainError>` returned by handlers and mapped in one function.
+
+    ## 3. Frontend data layer
+
+    Default: the API client is generated from the backend's OpenAPI document, and all server state goes through a query cache library. No hand-written fetch hooks, no hand-written copies of API types, and one place that handles 401.
+
+    The ADR states: the generator and the command that runs it (also in CI); where the generated code lives and whether it is committed or built; the cache library; the query-key convention; what a mutation invalidates; where 401, 403, and network errors are handled. A project without a frontend says so.
+
+    Enforce with: a CI step that regenerates the client and fails on a difference (or generates it during the build); a lint rule that forbids `fetch` and HTTP libraries outside the API layer.
+
+    Examples. TypeScript: `openapi-typescript` with `openapi-fetch`, TanStack Query, ESLint `no-restricted-globals` for `fetch`. .NET clients (Blazor, MAUI): NSwag or Kiota, generated in the build.
+
+    ## 4. Module boundaries
+
+    Default: a module owns its tables. No other module reads or writes them: not through the ORM, not through raw SQL, not through a join or a view over another module's tables. Modules talk through a public contract (interfaces or a contracts package, events) or a read model that the owning module publishes.
+
+    The ADR states: the modules and the tables each one owns (a schema or a table prefix per module); the contract mechanism; how a read across modules is served; what is shared (IDs, clock, current user); one registration entry point per module.
+
+    Enforce with: an architecture test on type dependencies, and a test that scans SQL strings, migrations, and mapping files for table names owned by another module.
+
+    Examples. .NET: NetArchTest or ArchUnitNET, one `AddXxxModule()` per module, a schema per module. TypeScript: dependency-cruiser or `eslint-plugin-boundaries`, one `index.ts` as the public surface of a module.
+
+    ## 5. Concurrency
+
+    Default: every invariant that simultaneous requests could break has two guards: the lock with the in-transaction re-check of decision 1, and a database constraint (unique index, check constraint, foreign key, exclusion constraint) as the last line of defence. A violated constraint maps to a catalog code (409), never to a 500.
+
+    - Lock keys are deterministic and free of collisions: derived from the entity ID as a 64-bit value, not from a 32-bit hash of a text.
+    - Locks are taken in one fixed order (for example parent before child, ascending ID).
+    - Edits by users may use optimistic concurrency (version column, `If-Match`) where the ADR says so.
+
+    The ADR states: each invariant (with its BR ID), its lock, and its constraint; the lock type and key derivation; the lock order; optimistic or pessimistic per aggregate; the retry rule for deadlocks and serialization failures.
+
+    Enforce with: one concurrency test per invariant (N simultaneous requests, exactly the allowed number succeed, the final state is valid), and the constraint in a migration. A slice that adds or changes a lock, a transaction boundary, or raw SQL is planned with `tier: deep` and `review: deep`.
+
+    ## Not in this baseline
+
+    Stack profiles with ready-made configuration files, the dependency and supply-chain policy, the component library and design tokens, query budgets and performance tests, and the order of cross-cutting NFRs are not part of this standard. Until they have their own, the architect decides them in ADRs as before.
+    ----- END -----
+
+  2. AGENTS.md, standards list under "Start here", new line directly after the "Quality and testing" line (same
+     indent):
+       - Engineering baseline (five mandatory architecture decisions: request pipeline, error model, frontend data layer, module boundaries, concurrency): [sdlc/standards/engineering-baseline.md](sdlc/standards/engineering-baseline.md)
+
+  3. Changelog fragment changes/unreleased/TASK-377-engineering-baseline.md: create it with
+       python sdlc/tools/changelog.py new TASK-377 engineering-baseline --type Added --text '<text>'
+     where <text> is exactly:
+       New standard `sdlc/standards/engineering-baseline.md`: five architecture decisions every project must make (request pipeline, error model and transactions, frontend data layer, module boundaries, concurrency), each with the default of the factory, what the ADR states, and how it is enforced.
+
+steps:
+  - "Create sdlc/standards/engineering-baseline.md from contract 1: remove the four leading spaces, leave the marker lines out, keep every sentence as written."
+  - "AGENTS.md: the line of contract 2."
+  - "Run python sdlc/tools/sync_adapters.py --check; when it reports a difference, run python sdlc/tools/sync_adapters.py once."
+  - "Create the changelog fragment (contract 3)."
+  - "Run the acceptance commands through run_capture.py."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests
+    expect: OK
+  - check: "engineering-baseline.md has the sections 'How it is used', '1. Request pipeline' to '5. Concurrency', 'Not in this baseline'; each numbered section has a Default, 'The ADR states', 'Enforce with', and 'Examples' with .NET and TypeScript"
+  - check: "no line of the new file starts with four spaces that came from the spec, and the file has no marker line"
+
+out_of_scope:
+  - "wiring into sdlc-architecture, solution-architect, arc42, the architecture DoD, decisions.md (TASK-378) and into code review (TASK-379)"
+  - "a tool check that the five ADRs exist"
+  - "stack profiles (sdlc/stacks), dependency policy, frontend component and CSS rules, NFR ordering, query budgets and performance tests (P1 and P2 of the analysis)"
+  - "changing the wording of the decisions: a disagreement is reported as an open question, not edited in"
+
+limits:
+  max_changed_lines: 110
+  max_files: 3
+  max_turns: 25
+  timeout_minutes: 20
+
+review: quick
+notes: "Copy, do not rewrite: the text is the planner's deliverable and TASK-378 and TASK-379 quote its section names ('How it is used', the five numbered titles). The arrows (→), the ellipsis in `SELECT … FOR UPDATE`, and § are intended characters; save the file as UTF-8 without a byte order mark."

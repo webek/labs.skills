@@ -1,0 +1,122 @@
+# A2 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 2 of 2: the walking skeleton delivers the
+# reference slice, the planner points every later spec at it, the reviewer checks against it.
+#
+# Today CP-001 is "all parts start and talk to each other with one trivial endpoint/screen". The first real endpoint,
+# its tests and the first real screen are then written by whichever standard-tier session comes first, and every
+# later session copies or re-invents that. TASK-380 added the validator rule and the document template
+# (.claude/skills/sdlc-implementation/assets/reference-slice.md); TASK-377 to TASK-379 defined the engineering
+# baseline the slice must show. This spec is the process text that makes a project produce and use the slice.
+#
+# Text only. TASK-375 (section 2 of the implementation skill) and TASK-379 (quality.md, quick-reviewer.md) change the
+# same files before this spec runs; anchors below are given by text, not by line number.
+
+id: TASK-381
+title: "Add the reference slice to the walking skeleton"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-375, TASK-379, TASK-380]
+branch: feature/TASK-381-reference-slice-skeleton
+base: main
+goal: "CP-001 includes one complete reference slice written at deep tier with its file list, the planner names those files in later specs, the reviewer checks code against them."
+
+context:
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    why: "section 1 step 1 (the plan), section 2 Walking skeleton with the block 'CI is a gate before CP-001' from TASK-375: the new block goes after its last sentence ('The same four steps apply ...') and before '## 3.'"
+    lines: 10-36
+  - path: .claude/agents/task-planner.md
+    why: "bullets 'Each spec is self-contained' (17) and 'Tier:' (20)"
+    lines: 12-25
+  - path: sdlc/standards/quality.md
+    why: "section 'Code review': the topic line that starts 'Correctness against the UC' and the subsection 'Engineering baseline (yes or no)' from TASK-379"
+    lines: 37-66
+  - path: .claude/agents/quick-reviewer.md
+    why: "the 'Check:' bullet (14), already extended by TASK-379"
+    lines: 12-17
+
+change:
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "section 1 step 1: the reference use case comes first; section 2: new block 'Reference slice (part of CP-001)' (contract 1)"
+  - path: .claude/agents/task-planner.md
+    action: modify
+    what: "new bullet 'Reference slice and baseline'; the tier bullet (contract 2)"
+  - path: sdlc/standards/quality.md
+    action: modify
+    what: "the code review topic line gains the reference slice (contract 3)"
+  - path: .claude/agents/quick-reviewer.md
+    action: modify
+    what: "the 'Check:' bullet gains the reference slice (contract 4)"
+  - path: changes/unreleased/TASK-381-reference-slice-skeleton.md
+    action: create
+    what: "changelog fragment, type Changed (contract 5)"
+
+contract: |
+  1. .claude/skills/sdlc-implementation/SKILL.md
+     a. Section 1, step 1: "order of UCs (dependencies first, riskiest early)" becomes
+          order of UCs (the reference-slice UC of section 2 first, then dependencies first, riskiest early)
+     b. Section 2, new block after the sentence "The same four steps apply whenever a later PR adds or renames a
+        job in `ci.yml`." and before "## 3. Per spec" (blank line before and after):
+
+          **Reference slice (part of `CP-001`).** The walking skeleton ends with one complete slice that every later slice copies; developer sessions copy existing code better than they follow prose.
+          1. Choose the first use case of the plan that writes data under an invariant (a rule two simultaneous requests could break). When no UC has every element below, take the one with the most.
+          2. `task-planner` splits it as usual, every spec with `tier: deep` and `review: deep`. Together the specs deliver: one endpoint with the whole request pipeline of the baseline ADRs (`sdlc/standards/engineering-baseline.md`: access check, validation, transaction, lock, re-check, write, audit) and its error codes from the catalog; unit tests of the rule at every boundary, integration tests (a caller without access takes no lock, an invalid body is refused, the concurrency test of the invariant), and the acceptance tests of the UC; one screen that uses the generated API client and the query cache, the prototype's stylesheet and tokens (`docs/04-ux/prototype/`), and the empty, loading, and error states; and the tests or lint rules that the `Enforced by:` lines of the baseline ADRs name.
+          3. The last spec of the slice writes `docs/05-implementation/reference-slice.md` from [assets/reference-slice.md](assets/reference-slice.md): per pattern the `Applies to:` globs of the real layout and the reference files with what each one shows; a pattern the UC does not contain goes under "Not shown yet".
+          4. `code-reviewer` reviews every PR of the slice against the baseline ADRs and `sdlc/standards/quality.md` → "Engineering baseline (yes or no)". `CP-001` is added after the slice is merged, and its entry in `docs/05-implementation/checkpoints.md` names the reference slice document.
+
+          From then on `spec.py validate --strict` fails for a spec that changes a path of a reference pattern without a reference file in `context` (`sdlc/standards/task-spec.md` → "Reference slice"). A later slice that needs a pattern listed under "Not shown yet" is planned at deep tier and adds the pattern to the document in the same PR.
+
+  2. .claude/agents/task-planner.md
+     a. New bullet directly after the bullet "Each spec is self-contained: ...":
+          - Reference slice and baseline: when `docs/05-implementation/reference-slice.md` exists, a spec that adds or changes an endpoint, a screen, or another pattern listed there names that pattern's reference files in `context` (line ranges, and in `why` what to copy from each) and states only what differs: names, fields, rules, error codes, test cases; `spec.py validate --strict` fails without them. For a slice that handles a request, the contract gives the checks in the order of the request-pipeline ADR and the error codes from the catalog (`sdlc/standards/engineering-baseline.md`). A slice whose pattern is listed under "Not shown yet" adds it to the document.
+     b. Bullet "Tier:": "Use `deep` only for security, auth, migrations of existing data, money, or concurrency;"
+        becomes
+          Use `deep` only for security, auth, migrations of existing data, money, concurrency (a new or changed lock, transaction boundary, or raw SQL), the reference slice, or a pattern the reference slice does not show yet;
+        The rest of the bullet stays.
+     The front matter stays.
+
+  3. sdlc/standards/quality.md, section "Code review": the topic line that starts "Correctness against the UC and its
+     business rules" gains, directly before "· no dead code or TODO without an ID.":
+          · the code follows the reference files named in the spec's `context` (same order of steps, same error mechanism, same shape of tests), and a deviation the spec does not ask for is a finding
+
+  4. .claude/agents/quick-reviewer.md, bullet "Check:": append before its final period
+          ; the code follows the reference files named in the spec's `context` (order of steps, error mechanism, shape of tests), and a deviation the spec does not ask for is a finding
+
+  5. Changelog fragment changes/unreleased/TASK-381-reference-slice-skeleton.md: create it with
+       python sdlc/tools/changelog.py new TASK-381 reference-slice-skeleton --type Changed --text '<text>'
+     where <text> is exactly:
+       The walking skeleton (`CP-001`) ends with a reference slice written at deep tier and listed in `docs/05-implementation/reference-slice.md`; the planner names its files in the `context` of later specs and reviewers check code against them.
+
+steps:
+  - "sdlc-implementation SKILL.md: contract 1a and 1b, text as given."
+  - "task-planner.md: contract 2; quality.md: contract 3; quick-reviewer.md: contract 4."
+  - "python sdlc/tools/sync_adapters.py (rewrites the generated copies of the skill and the two roles)."
+  - "Run the acceptance commands through run_capture.py."
+  - "Create the changelog fragment (contract 5)."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k CodexAdapterTests
+    expect: OK
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_spec.py -k brief
+    expect: "OK (the briefs built from developer.md keep their size limit; task-planner.md is not part of a brief)"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "section 2 of sdlc-implementation has the blocks 'CI is a gate before CP-001' and 'Reference slice (part of CP-001)' in this order; the reference block has four numbered steps and links assets/reference-slice.md"
+  - check: "task-planner.md has the bullet 'Reference slice and baseline' and the extended tier rule"
+
+out_of_scope:
+  - "the general transfer of prototype CSS and tokens into the frontend, visual tests, and the reviewer check that CSS classes exist (FI-1, P1): here only the reference screen uses the prototype's styles"
+  - "cross-cutting NFRs before the first business UC (FI-4, A11), stack profiles (A10), a holistic review of main at checkpoints (I2)"
+  - "spec.py and the document template (TASK-380)"
+  - "backend-developer.md and mobile-developer.md: they already read only the files in `context`"
+
+limits:
+  max_changed_lines: 40
+  max_files: 5
+  max_turns: 25
+  timeout_minutes: 20
+
+review: quick
+notes: "The template .claude/skills/sdlc-implementation/assets/reference-slice.md exists after TASK-380 and sdlc/standards/engineering-baseline.md after TASK-377; the contract quotes what is needed from both. Text only; write the passages as given, one long line per paragraph, bullet, or list item, in the style of the surrounding file. The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/skills, .agents/skills, .factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand."

@@ -1,0 +1,143 @@
+# FI-8 / A1, A4, A7, A8 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 2: the architecture phase must
+# produce the engineering baseline.
+#
+# TASK-377 wrote sdlc/standards/engineering-baseline.md (five mandatory decisions) and TASK-376 made `Enforced by:` a
+# checked line of every ADR. Nothing in the architecture phase mentions either yet: the mandatory ADR list of
+# sdlc-architecture step 5 has no code-level decisions, arc42 section 8 is one line of keywords, solution-architect.md
+# covers the error model and concurrency in half a sentence, and the architecture DoD does not ask for them.
+#
+# Text only. Line numbers are those of main at 8849319; TASK-373 and TASK-375 change other lines of sdlc/process.md
+# before this spec runs (this spec touches only the `architecture` bullet of "Definition of Done per phase").
+
+id: TASK-378
+title: "Require the engineering baseline in the architecture phase"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-375, TASK-376, TASK-377]
+branch: feature/TASK-378-baseline-in-architecture
+base: main
+goal: "The architecture skill, the architect role, the arc42 template, the architecture DoD, and the ADR format require the five baseline ADRs, each with an `Enforced by:` line."
+
+context:
+  - path: .claude/skills/sdlc-architecture/SKILL.md
+    why: "step 5 ADRs (16) with the list of mandatory ADRs; steps 11 and 12 stay"
+    lines: 10-27
+  - path: .claude/skills/sdlc-architecture/assets/arc42.md
+    why: "section 8 Crosscutting concepts (26-27)"
+    lines: 20-31
+  - path: .claude/agents/solution-architect.md
+    why: "bullets 'Design for the implementer' (19) and 'Never edit an accepted ADR' (20); the review line (25)"
+    lines: 13-27
+  - path: sdlc/process.md
+    why: "Definition of Done per phase, bullet `architecture`"
+    lines: 52-60
+  - path: sdlc/standards/decisions.md
+    why: "the paragraph before 'ADR format' (23) and the section 'ADR format (MADR)' (25-31)"
+    lines: 19-32
+
+change:
+  - path: .claude/skills/sdlc-architecture/SKILL.md
+    action: modify
+    what: "step 5: the baseline ADRs and the `Enforced by:` rule as two sub-bullets (contract 1)"
+  - path: .claude/skills/sdlc-architecture/assets/arc42.md
+    action: modify
+    what: "section 8: the engineering baseline table (contract 2)"
+  - path: .claude/agents/solution-architect.md
+    action: modify
+    what: "two new bullets, two edited bullets, the review line (contract 3)"
+  - path: sdlc/process.md
+    action: modify
+    what: "architecture DoD (contract 4)"
+  - path: sdlc/standards/decisions.md
+    action: modify
+    what: "ADR format: `Enforced by:`, what may change in an accepted ADR, the baseline ADRs (contract 5)"
+  - path: changes/unreleased/TASK-378-baseline-in-architecture.md
+    action: create
+    what: "changelog fragment, type Changed (contract 6)"
+
+contract: |
+  1. .claude/skills/sdlc-architecture/SKILL.md, step 5
+     The sentence "Mandatory ADRs: architecture style, each technology layer, repository layout (`src/`, `tests/`,
+     `infra/`), authentication, ASVS level, hosting region, NIS2 applicability, test strategy." becomes
+       Mandatory ADRs: architecture style, each technology layer, repository layout (`src/`, `tests/`, `infra/`), authentication, ASVS level, hosting region, NIS2 applicability, test strategy, and the engineering baseline:
+     followed by two sub-bullets (indented three spaces under step 5, each one line):
+       - **Engineering baseline** (`sdlc/standards/engineering-baseline.md`): one ADR for each of its five decisions - request pipeline, error model and transactions, frontend data layer, module boundaries, concurrency. Each ADR takes the standard's default or names another option with the reason, and states every item the standard lists under "The ADR states". A decision that does not apply gets a one-paragraph ADR that says why. List the five in arc42 §8.
+       - **Enforcement**: every ADR has an `Enforced by:` line (`sdlc/standards/traceability.md` → "ADR enforcement"): the path of the test, lint configuration, or CI workflow that will fail when the decision is broken, or `manual-review: <reason>` where no tool can check it. The test may not exist yet; name where it will live. `trace_check.py` (step 12) fails on a proposed or accepted ADR without the line.
+     The step numbers 1 to 12 do not change.
+
+  2. .claude/skills/sdlc-architecture/assets/arc42.md, section 8: keep the existing line and add below it
+     (blank line between):
+       Engineering baseline (`sdlc/standards/engineering-baseline.md`):
+
+       | Decision | ADR | Chosen option | Enforced by |
+       |---|---|---|---|
+       | Request pipeline | ADR-#### | | |
+       | Error model and transactions | ADR-#### | | |
+       | Frontend data layer | ADR-#### | | |
+       | Module boundaries | ADR-#### | | |
+       | Concurrency | ADR-#### | | |
+
+  3. .claude/agents/solution-architect.md
+     a. Bullet "Design for the implementer": the part "the error model; time, time-zone, rounding, and concurrency
+        rules where they apply;" becomes "time, time-zone, and rounding rules where they apply;". The rest of the
+        bullet stays.
+     b. Two new bullets directly after it:
+          - Engineering baseline: write the five ADRs of `sdlc/standards/engineering-baseline.md` (request pipeline, error model and transactions, frontend data layer, module boundaries, concurrency). Take the default or justify another option, state every item the standard lists under "The ADR states", and list the five in arc42 §8. They fix the order of steps in a request, the one error mechanism, the frontend data layer, what a module may touch, and how invariants are guarded, so two developers cannot solve them differently.
+          - Every decision an implementer could make differently is in an ADR, and every ADR names what enforces it in its `Enforced by:` line: a test, a lint rule, or a CI job that fails when the decision is broken; `manual-review: <reason>` only when no tool can check it. `trace_check.py` fails on an ADR without the line.
+     c. Bullet "Never edit an accepted ADR; write a new one that supersedes it." becomes
+          - Never edit an accepted ADR; write a new one that supersedes it. Only its `Status:` and `Enforced by:` lines may change.
+     d. Review line: "check the design satisfies each NFR, matches accepted ADRs, and stays within cost." becomes
+          check the design satisfies each NFR, matches accepted ADRs, stays within cost, and has the five baseline ADRs complete with their `Enforced by:` lines.
+
+  4. sdlc/process.md, Definition of Done per phase, bullet `architecture`: "every significant choice has an ADR;"
+     becomes
+       every significant choice has an ADR with an `Enforced by:` line; the five engineering-baseline ADRs exist (`sdlc/standards/engineering-baseline.md`);
+     The rest of the bullet stays.
+
+  5. sdlc/standards/decisions.md
+     a. The paragraph "Record significant ones (affects more than one module, or someone would later ask "why?") as
+        an ADR. Minor ones go in the PR description." gains a third sentence:
+          The five decisions of `sdlc/standards/engineering-baseline.md` always get an ADR.
+     b. Section "ADR format (MADR)": new bullet after the `Status:` bullet:
+          - `Enforced by:` the test, lint configuration, or CI workflow that fails when the decision is broken (paths relative to the repository root, several separated by `;`), or `manual-review: <reason>` (`sdlc/standards/traceability.md` → "ADR enforcement"). `trace_check.py` reports a proposed or accepted ADR without it.
+     c. The bullet "An ADR is never edited after `accepted`; supersede it with a new one." becomes
+          - An ADR is never edited after `accepted`; supersede it with a new one. Only its `Status:` and `Enforced by:` lines may change.
+
+  6. Changelog fragment changes/unreleased/TASK-378-baseline-in-architecture.md: create it with
+       python sdlc/tools/changelog.py new TASK-378 baseline-in-architecture --type Changed --text '<text>'
+     where <text> is exactly:
+       The architecture phase requires the five engineering-baseline ADRs and an `Enforced by:` line in every ADR (architecture skill, architect role, arc42 template, Definition of Done, ADR format).
+
+steps:
+  - "sdlc-architecture SKILL.md: contract 1."
+  - "arc42.md: contract 2."
+  - "solution-architect.md: contract 3a to 3d."
+  - "process.md and decisions.md: contract 4 and 5."
+  - "python sdlc/tools/sync_adapters.py (rewrites the generated copies of the skill, its asset, and the role), then the acceptance commands."
+  - "Create the changelog fragment (contract 6)."
+
+acceptance:
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k CodexAdapterTests
+    expect: OK
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "step 5 of sdlc-architecture names the five baseline decisions with the titles of the standard and the `Enforced by:` rule; steps are still numbered 1 to 12"
+  - check: "arc42.md section 8 has the table with five decision rows; process.md architecture DoD names the baseline ADRs; decisions.md lists `Enforced by:` in the ADR format"
+
+out_of_scope:
+  - "a tool check that the five baseline ADRs exist (trace_check.py checks the `Enforced by:` line of every ADR, not which ADRs exist)"
+  - "the implementer dry run in the review step (A12), query budgets in the module design (A5), stack profiles (A10), dependency policy (A9), cross-cutting NFR list (A11): P1 and P2"
+  - "the code review checklist and reviewer escalation (TASK-379)"
+  - "other lines of sdlc/process.md"
+
+limits:
+  max_changed_lines: 50
+  max_files: 6
+  max_turns: 30
+  timeout_minutes: 20
+
+review: quick
+notes: "sdlc/standards/engineering-baseline.md exists after TASK-377 (its section names and the five decision titles are quoted in the contract; open it only to confirm a title). Text only; write the passages as given, one long line per bullet, in the style of the surrounding file. The agent file's front matter stays byte for byte. The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/skills, .agents/skills, .factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand."
