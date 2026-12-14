@@ -1,0 +1,158 @@
+# Part 3 of the factory self-test (requirement of 2026-12-14, see TASK-382): the git set-up of the clone.
+# Takes over the doctor rows 'git repository' and 'git hooks' and adds identity, origin, and the executable bit.
+
+id: TASK-384
+title: "Self-test group git: repository, hooks, identity, origin"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-383]
+branch: feature/TASK-384-selftest-git
+base: main
+goal: selftest.py reports whether the clone is a git repository with core.hooksPath sdlc/hooks, executable hook files, a commit identity, and an origin remote.
+
+context:
+  - path: sdlc/tools/dashboard.py
+    why: "cmd_doctor: the hooksPath read (206-207) and the rows 'git repository', 'git hooks' (216-217) this group takes over"
+    lines: 205-220
+  - path: sdlc/tools/guard_command.py
+    why: "line 223: the guard allows git config core.hooksPath only with the value sdlc/hooks, so that fix is an agent's"
+    lines: 221-223
+  - path: sdlc/GUIDE.md
+    why: "section 6: git init, the chmod of the hook files, gh repo create; these are a person's steps"
+    lines: 121-133
+  - path: sdlc/REFERENCE.md
+    why: "section 20 at the end of the file: groups table 'Grupa | Wiersze | FAIL, gdy | Naprawia' (rows are appended)"
+
+change:
+  - path: sdlc/tools/selftest_git.py
+    action: create
+    what: "group git: origin_url, parse_origin, check (contract 1)"
+  - path: sdlc/tools/tests/test_selftest_git.py
+    action: create
+    what: "unit tests with a fake selftest.run and a temporary folder (contract 2)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 20: row git in the groups table (contract 3, Polish)"
+  - path: changes/unreleased/TASK-384-selftest-git.md
+    action: create
+    what: "changelog fragment, type Added (contract 4)"
+
+contract: |
+  0. Framework from TASK-382 (sdlc/tools/selftest.py, on main when this task starts; do not change it):
+       import selftest as core
+       core.Row(id, status, found, fix="", owner="")   frozen dataclass; status "ok" | "warn" | "fail"; owner "" | "agent" | "person"
+       core.run(cmd: list[str], timeout=10.0, cwd=None) -> (exit code, output)   127 = program not found, 124 = timeout;
+            exit 0 -> stdout (stderr when stdout is empty), other exit -> stderr + "\n" + stdout; cwd defaults to core.ROOT
+       core.ROOT (the checkout, a Path), core.WINDOWS (os.name == "nt")
+     A group module is sdlc/tools/selftest_<group>.py with TTL and check() -> list[core.Row]. Call the helpers as
+     core.run / core.Row, so the tests patch selftest.run in one place.
+
+  1. sdlc/tools/selftest_git.py (stdlib only; imports: os, re, pathlib.Path, `import selftest as core`)
+     Docstring: """Self-test group `git`: repository, hooks, commit identity, origin remote (selftest.py)."""
+     TTL = 12 * 3600
+     HOOK_FILES = ("sdlc/hooks/commit-msg", "sdlc/hooks/pre-push", "sdlc/tools/hook.sh")
+     ORIGIN = re.compile(r"^(?:https?://(?:[^@/]+@)?|ssh://(?:[^@/]+@)?|git@)([^/:]+)(?::\d+(?=/))?[:/](.+?)/([^/]+?)(?:\.git)?/?$")
+
+     def origin_url(root: Path | None = None) -> str
+       code, out = core.run(["git", "remote", "get-url", "origin"], cwd=root or core.ROOT); out.strip() when code == 0, else "".
+     def parse_origin(url: str) -> tuple[str, str, str] | None
+       (host, owner, repository) from ORIGIN.match(url.strip()); None when it does not match. User names, tokens,
+       and ports are dropped.
+
+     def check(root: Path | None = None) -> list[core.Row]          # root defaults to core.ROOT
+       All git calls are core.run(["git", ...], cwd=root). Rows in this order:
+       a. git.repository
+            (root / ".git").exists() (a folder, or a file in a linked worktree) -> Row("git.repository", "ok", "git repository")
+            else -> return only [Row("git.repository", "fail", f"no .git in {root}",
+                                     "git init -b main (sdlc/GUIDE.md, section 6)", "person")]
+       b. git.hooks            code, out = git config core.hooksPath
+            out.strip() == "sdlc/hooks" -> Row("git.hooks", "ok", "sdlc/hooks")
+            else -> Row("git.hooks", "fail", out.strip() or "not set", "git config core.hooksPath sdlc/hooks", "agent")
+       c. git.hooks-executable (only when core.WINDOWS is False)
+            missing = [p for p in HOOK_FILES if (root / p).is_file() and not os.access(root / p, os.X_OK)]
+            none -> Row("git.hooks-executable", "ok", "commit-msg, pre-push, hook.sh")
+            else -> Row("git.hooks-executable", "fail", f"not executable: {', '.join(missing)}",
+                        f"chmod +x {' '.join(missing)}", "person")
+       d. git.identity         name = output of git config user.name, email = output of git config user.email
+                               (a value counts when the exit code is 0 and the stripped output is not empty)
+            both -> Row("git.identity", "ok", "user.name and user.email are set")          # the values are not printed
+            else -> Row("git.identity", "fail", f"{' and '.join(<missing keys, user.name first>)} not set",
+                        'git config --global user.name "<name>" && git config --global user.email "<email>"', "person")
+       e. git.origin           url = origin_url(root)
+            ""                       -> Row("git.origin", "warn", "no origin remote",
+                                            "gh repo create <org>/<name> --private --source . --push (sdlc/GUIDE.md, section 6)", "person")
+            parse_origin(url) is None -> Row("git.origin", "ok", "set (not a host/owner/repository URL)")
+            else                     -> Row("git.origin", "ok", f"{host}/{owner}/{repository}")
+          The raw URL is never put into a row: it can hold a token.
+
+  2. sdlc/tools/tests/test_selftest_git.py (unittest; header as in test_selftest.py; `import selftest`, `import selftest_git as git`)
+     Helper: def fake_run(table): return lambda cmd, timeout=10.0, cwd=None: table.get(tuple(cmd), (127, ""))
+     GOOD = {("git", "config", "core.hooksPath"): (0, "sdlc/hooks"), ("git", "config", "user.name"): (0, "Ada"),
+             ("git", "config", "user.email"): (0, "ada@example.com"),
+             ("git", "remote", "get-url", "origin"): (0, "https://x-access-token:SECRET@github.com/acme/app.git")}
+     Each test: a TemporaryDirectory as root; mock.patch.object(selftest, "run", fake_run(...)).
+     class GitGroupTests(unittest.TestCase):
+       test_parse_origin
+         "https://github.com/acme/app.git" -> ("github.com", "acme", "app"); "https://github.com/acme/app" -> the same;
+         "git@github.com:acme/app.git" -> the same; "ssh://git@github.com/acme/app.git" -> the same;
+         "https://user:tok@github.com/acme/app.git" -> the same; "https://github.com/acme/labs.skills.git" -> repository "labs.skills";
+         "ssh://git@ghe.acme.com:2222/acme/app.git" -> ("ghe.acme.com", "acme", "app");
+         "https://gitlab.com/group/sub/app.git" -> ("gitlab.com", "group/sub", "app");
+         "/srv/git/app.git" -> None; "file:///c/bare/app.git" -> None; "" -> None
+       test_all_ok (root with a .git folder; WINDOWS patched True; GOOD)
+         ids == ["git.repository", "git.hooks", "git.identity", "git.origin"]; every status "ok";
+         git.origin found == "github.com/acme/app"; "SECRET" and "ada@example.com" occur in no found and no fix
+       test_not_a_repository (empty root) -> exactly one row: git.repository, "fail", owner "person"
+       test_linked_worktree (root/.git is a file) -> git.repository is "ok"
+       test_hooks_path (WINDOWS True)
+         core.hooksPath (0, ".git/hooks") -> Row("git.hooks", "fail", ".git/hooks", "git config core.hooksPath sdlc/hooks", "agent")
+         core.hooksPath (1, "") -> found "not set"
+       test_identity (WINDOWS True)
+         user.email (1, "") -> Row id git.identity, "fail", found "user.email not set", owner "person"
+         user.name (0, "  ") and user.email (1, "") -> found "user.name and user.email not set"
+       test_origin (WINDOWS True)
+         remote (2, "error: No such remote 'origin'") -> git.origin "warn", found "no origin remote", owner "person"
+         remote (0, "/srv/git/app.git") -> git.origin "ok", found "set (not a host/owner/repository URL)"
+       test_hook_files_executable (skipped when os.name == "nt"; WINDOWS patched False; the three HOOK_FILES written into root)
+         all with mode 0o644 -> Row id git.hooks-executable, "fail", found
+           "not executable: sdlc/hooks/commit-msg, sdlc/hooks/pre-push, sdlc/tools/hook.sh", fix starts with "chmod +x sdlc/hooks/commit-msg", owner "person"
+         after os.chmod(..., 0o755) on all three -> "ok"; the row sits between git.hooks and git.identity
+       test_group_is_registered -> selftest.available()[:2] == ["tools", "git"] and selftest.ttl("git") == 43200
+
+  3. sdlc/REFERENCE.md, section 20, new last row of the groups table (Polish, exact text):
+       | `git` (ważność 12 h) | `git.repository`, `git.hooks`, `git.hooks-executable` (poza Windows), `git.identity`, `git.origin` | brak `.git`, `core.hooksPath` inne niż `sdlc/hooks`, hooki bez bitu wykonywalności, brak `user.name` lub `user.email`. `warn`: brak zdalnego `origin`. | `git.hooks`: agent (`git config core.hooksPath sdlc/hooks`); pozostałe: person |
+
+  4. Changelog fragment: python sdlc/tools/changelog.py new TASK-384 selftest-git --type Added --text '<text>'
+     with <text> exactly:
+       Factory self-test, part 3: the group `git` checks that the clone is a repository, that `core.hooksPath` is `sdlc/hooks`, that the hook files are executable (outside Windows), that `user.name` and `user.email` are set, and that an `origin` remote exists. The origin is shown as host/owner/repository, never as the raw URL.
+
+steps:
+  - "Write test_selftest_git.py (contract 2); it fails on the missing module."
+  - "Write selftest_git.py: ORIGIN, origin_url, parse_origin, check with rows a to e."
+  - "Run the tests of acceptance 1 until they pass."
+  - "Run python sdlc/tools/selftest.py --group git in this clone: all rows ok."
+  - "Add the REFERENCE.md row (contract 3) and the changelog fragment (contract 4)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"'
+    expect: OK (the earlier tests and the 9 new ones; test_hook_files_executable is skipped on Windows)
+  - run: python sdlc/tools/selftest.py --group git
+    expect: "git.repository, git.hooks, git.identity, git.origin are ok in this clone; git.origin shows host/owner/repository"
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+
+out_of_scope:
+  - "whether origin is reachable or is GitHub (TASK-386)"
+  - "branch protection, the current branch name (git_lint.py branch), uncommitted changes"
+  - "running git config for the person: the tool only prints the command"
+  - "signing keys, credential helpers, line-ending settings"
+
+limits:
+  max_changed_lines: 180
+  max_files: 4
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "sdlc/tools/selftest.py exists after TASK-382 (API in contract 0). About 60 lines of module, 90 of tests. One function check with five small blocks, or five row helpers of at most 10 lines each; no class. parse_origin and origin_url are reused by TASK-386: keep the signatures. Owner rule: only git.hooks is an agent's fix; hook.sh is a guard file and identity belongs to the person."

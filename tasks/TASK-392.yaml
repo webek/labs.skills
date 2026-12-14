@@ -1,0 +1,191 @@
+# Part 11 of the factory self-test (requirement of 2026-12-14, see TASK-382): the self-test at the start of every
+# session. The orchestrator runs it live in Orient step 1 (selftest.py --quick); the SessionStart hook of every
+# platform only prints the cached FAIL rows (selftest.session_note, TASK-382) and never runs a check.
+# Why the hook does not run the checks: the four harnesses give SessionStart 10 s (.claude/settings.json and the
+# generated .factory/hooks.json, .github/hooks/sdlc.json, .codex/hooks.json); a live run starts up to 15 programs and
+# several GitHub calls (20-60 s on the first run of a day); a killed hook prints nothing. The hook path is
+# hook.sh/hook.py/hook.ps1 -> events.py hook: the launchers and the settings are guard files (HUMAN_CONFIG), events.py
+# is not, so this slice changes events.py only and no hook configuration, on all four platforms at once.
+
+id: TASK-392
+title: "Run the self-test at the start of every session"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-391]
+branch: feature/TASK-392-selftest-session-start
+base: main
+goal: The orchestrator runs selftest.py --quick in Orient step 1 and turns FAIL rows into agent work or one person blocker, while the SessionStart hook prints the cached FAIL rows.
+
+context:
+  - path: sdlc/tools/events.py
+    why: "docstring line 6-7 (events.py hook); from_hook ends at 467, the hook section ends before line 470 '# ---------- compaction ----------'; cmd_hook (571-578) gets the print"
+    lines: 571-579
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    why: "Orient step 1 (line 16) and its first sub-bullet (17): the step text changes; steps 0 to 4 keep their numbers"
+    lines: 14-20
+  - path: sdlc/tools/state.py
+    why: "cmd_blocker (257-267): add appends without de-duplication; status prints 'Blocker [i]: <text> (since ...)' (167-168)"
+    lines: 255-267
+  - path: sdlc/tools/tests/test_tools.py
+    why: "ClaudeSourceUnderCopilotTests (1827-1852): Copilot's .claude copy of SessionStart must stay silent; the print must come after the duplicate_hook check"
+    lines: 1846-1856
+  - path: sdlc/REFERENCE.md
+    why: "section 6, row of events.py hook (125); section 20 is the last section of the file (TASK-382 to TASK-391)"
+    lines: 119-126
+  - path: sdlc/GUIDE.md
+    why: "section 8 'Uruchamianie': the paragraph after the table (226) gets the new paragraph"
+    lines: 215-227
+
+change:
+  - path: sdlc/tools/events.py
+    action: modify
+    what: "selftest_note() and the SessionStart print in cmd_hook; docstring of events.py hook (contract 1)"
+  - path: sdlc/tools/tests/test_selftest_session.py
+    action: create
+    what: "unit tests of the SessionStart note (contract 2)"
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "Orient step 1 runs the self-test; FAIL rows become agent work or one person blocker (contract 3)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 6 events.py hook row; section 20 paragraph 'Start sesji' (contract 4, Polish)"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "section 8: one paragraph about the self-test at the session start (contract 5, Polish)"
+  - path: changes/unreleased/TASK-392-selftest-session-start.md
+    action: create
+    what: "changelog fragment, type Added (contract 6)"
+
+contract: |
+  0. Already on main when this task starts (TASK-382 to TASK-391; do not change sdlc/tools/selftest.py):
+       selftest.session_note(now: float | None = None, path: Path | None = None) -> str
+         reads only the cache (selftest.CACHE, .sdlc/usage/selftest.json, resolved at call time), runs no check, writes
+         nothing. Returns "" when no cached row is FAIL; "Factory self-test: no result on this machine yet. Run:
+         python sdlc/tools/selftest.py --quick" without a valid cache entry; otherwise the line
+         "Factory self-test, cached <h> h ago (not re-checked; run python sdlc/tools/selftest.py --quick):", the FAIL
+         rows "  FAIL  <id padded to 26>  <found>  -> <owner>: <fix>", and the line
+         "selftest: <n> FAIL (person <n>, agent <n>), <n> warn, <n> ok", joined with "\n".
+       selftest.py --quick prints the same row and summary format for a live run (groups with a fresh cache are reused;
+       a FAIL row is re-checked after 15 minutes at the latest); selftest.py without --quick checks live and refreshes
+       the cache.
+
+  1. sdlc/tools/events.py
+     a. New function at the end of the hook section, directly before the line "# ---------- compaction ----------"
+        (two blank lines around it, as the other functions):
+          def selftest_note() -> str:
+              """The cached self-test FAIL rows the SessionStart hook prints; "" in runner sessions and on any error."""
+              if os.environ.get("SDLC_RUNNER_TASK"):
+                  return ""
+              try:
+                  import selftest  # noqa: PLC0415 - only the SessionStart hook needs it
+                  return selftest.session_note()
+              except Exception:  # noqa: BLE001 - the hook must never fail
+                  return ""
+     b. cmd_hook: inside the existing `if isinstance(payload, dict) and not duplicate_hook(payload):` block, after
+        `from_hook(payload)`, add exactly:
+                    if payload.get("hook_event_name") == "SessionStart":
+                        note = selftest_note()
+                        if note:
+                            print(note)  # SessionStart output becomes session context where the harness supports it
+        Nothing else in cmd_hook changes (the outer try/except stays the last guard).
+     c. Module docstring, the two lines of `events.py hook` become three:
+          "  events.py hook                    read a hook payload from stdin (Claude Code, Factory Droid, and"
+          "                                    Copilot's Claude-compatible format; never fails); on SessionStart it"
+          "                                    prints the cached self-test FAIL rows (selftest.session_note)"
+
+  2. sdlc/tools/tests/test_selftest_session.py (unittest; docstring """Tests for the session start of the factory
+     self-test: the SessionStart note of events.py hook (TASK-392)."""; REPO = Path(__file__).resolve().parents[3];
+     sys.path.insert(0, str(REPO / "sdlc" / "tools")); `import events`, `import selftest`). No test writes an event or
+     reads the real cache.
+     class SessionStartNoteTests(unittest.TestCase):
+       setUp: mock.patch.object(events, "from_hook") and mock.patch.object(events, "duplicate_hook", return_value=False),
+              both started with addCleanup(...stop); mock.patch.dict(os.environ) started the same way, then
+              os.environ.pop("SDLC_RUNNER_TASK", None).
+       def hook(self, payload: dict) -> str:
+              stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode("utf-8")))
+              with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(io.StringIO()) as out:
+                  self.assertIsNone(events.cmd_hook(argparse.Namespace()))
+              return out.getvalue()
+       START = {"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"}
+       test_selftest_note_calls_the_framework
+         selftest.session_note patched (mock.patch.object) to return "NOTE" -> events.selftest_note() == "NOTE"
+         the same with os.environ["SDLC_RUNNER_TASK"] = "TASK-1" -> "" and the patched session_note was not called
+         session_note patched with side_effect=RuntimeError("boom") -> ""
+       test_hook_prints_the_note_on_session_start_only (events.selftest_note patched to return "NOTE")
+         hook(START) == "NOTE\n"; events.from_hook was called once with START
+         hook({"hook_event_name": "SessionEnd", "session_id": "s1"}) == "" and selftest_note was not called
+         hook({"hook_event_name": "SubagentStart", "session_id": "s1", "agent_id": "a1"}) == ""
+         selftest_note returning "" -> hook(START) == ""
+         duplicate_hook returning True -> hook(START) == ""; from_hook and selftest_note were not called
+       test_hook_survives_a_failing_note
+         events.selftest_note patched with side_effect=RuntimeError("boom") -> hook(START) == "" (no exception)
+       test_note_from_a_real_cache (selftest.CACHE patched to tmp / "selftest.json" in a TemporaryDirectory)
+         cache {"version": 1, "groups": {"git": {"at": time.time() - 7300, "rows": [{"id": "git.hooks", "status": "fail",
+                "found": "not set", "fix": "git config core.hooksPath sdlc/hooks", "owner": "agent"}]}}}
+           -> hook(START).splitlines(): [0] starts with "Factory self-test, cached 2 h ago";
+              [1] == f"  FAIL  {'git.hooks':<26}  not set  -> agent: git config core.hooksPath sdlc/hooks";
+              [-1] == "selftest: 1 FAIL (person 0, agent 1), 0 warn, 0 ok"
+         no cache file -> hook(START) == "Factory self-test: no result on this machine yet. Run: python sdlc/tools/selftest.py --quick\n"
+         the same groups with status "ok" (fix "", owner "") -> hook(START) == ""
+
+  3. .claude/skills/sdlc-factory/SKILL.md, section "## 1. Orient (every start or resume)". Steps keep their numbers
+     (PR #94, TASK-375, adds bullets to step 2: anchor by text, not by line).
+     a. The line of step 1
+          1. Run `python sdlc/tools/state.py status` and `python sdlc/tools/flow.py show`.
+        becomes
+          1. Run `python sdlc/tools/selftest.py --quick`, then `python sdlc/tools/state.py status` and `python sdlc/tools/flow.py show`.
+     b. New first sub-bullet of step 1, directly before "   - No state file → go to **Intake**." (three spaces, one line):
+          - Self-test (factory set-up; it changes nothing, prints only `FAIL` rows and one summary line, and its first run of a day can take a minute). A row with `-> agent: <fix>` is work for this session: run the fix when it is one command, otherwise make it a task of the current phase, then confirm with `python sdlc/tools/selftest.py --group <group>` (without `--quick` it checks again and refreshes the cache). A row with `-> person: <fix>` is a protected blocker: when `state.py status` lists no blocker that starts with `selftest <row id>:`, record it once with `python sdlc/tools/state.py blocker add "selftest <row id>: <found> -> <fix>"` and name it in one line of your next report, then continue with the work it does not block. When the self-test no longer prints that row, `state.py blocker clear <i>`. Before intake (no state file) put the person rows into the intake message instead. The `SessionStart` hook shows the cached `FAIL` rows at the top of the session; this run is the one that counts.
+     Nothing else in the file changes.
+
+  4. sdlc/REFERENCE.md (Polish, exact text)
+     a. Section 6, the row that starts with "| `events.py hook` | H |" becomes:
+          | `events.py hook` | H | Czyta payload hooka (Claude Code, Factory, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Przy `SessionStart` (poza sesjami runnera) wypisuje wiersze `FAIL` autotestu z pamięci podręcznej (rozdział 20). Nigdy nie kończy się błędem. |
+     b. Section 20, new paragraph at the end of the file (blank line before it):
+          **Start sesji.** Orkiestrator (`sdlc-factory`, krok 1 sekcji Orient) uruchamia `selftest.py --quick`. Wiersz `FAIL` z właścicielem `agent` to zwykła praca tej sesji. Wiersz z właścicielem `person` agent zapisuje raz jako blokadę (`state.py blocker add "selftest <id>: …"`; bez duplikatu, gdy taka już jest), podaje w raporcie i usuwa, gdy wiersz zniknie. Hook `SessionStart` na każdej platformie (`events.py hook`) niczego nie sprawdza: dopisuje do kontekstu sesji wiersze `FAIL` z pamięci podręcznej z ich wiekiem albo, gdy autotest nie działał jeszcze na tym komputerze, jedną linię z komendą; bez wierszy `FAIL` milczy. Sesje runnera (`SDLC_RUNNER_TASK`) go pomijają. Pełny autotest w hooku byłby za wolny: grupy `tools` i `github` uruchamiają programy i pytają GitHuba, a hook ma 10 s.
+
+  5. sdlc/GUIDE.md, section 8, subsection "### Uruchamianie": directly after the line "Cały stan jest w repozytorium.
+     Nowa sesja albo inny komputer nie przeszkadza, bo agent zaczyna od `state.py status`." a new paragraph (blank line
+     before it, Polish, exact text):
+          Na starcie każdej sesji agent uruchamia autotest fabryki (`python sdlc/tools/selftest.py --quick`, rozdział 17.1). Braki, które może usunąć sam (np. `core.hooksPath`, wygenerowane adaptery), usuwa w trakcie pracy. Braki, które należą do Ciebie (instalacja programu, `gh auth login`, rulesety, runner, profil), zapisuje raz jako blokadę z komendą naprawy (widać ją w `state.py status`) i zgłasza w raporcie. Hook startu sesji pokazuje agentowi ostatnie wiersze `FAIL` z pamięci podręcznej także wtedy, gdy nie zaczynasz od `/sdlc-factory`.
+
+  6. Changelog fragment: python sdlc/tools/changelog.py new TASK-392 selftest-session-start --type Added --text '<text>'
+     with <text> exactly:
+       Factory self-test, session start: the orchestrator runs `python sdlc/tools/selftest.py --quick` in Orient step 1; an agent's `FAIL` row is work for the session, a person's `FAIL` row is recorded once as a blocker. The `SessionStart` hook of every platform adds the cached `FAIL` rows to the session context without running a check; runner sessions skip it.
+
+steps:
+  - "Write test_selftest_session.py (contract 2); it fails because events.selftest_note is missing."
+  - "Add selftest_note, the SessionStart print in cmd_hook, and the docstring lines to events.py (contract 1)."
+  - "Run acceptance 1 and 2 until they pass."
+  - "Edit Orient step 1 of the sdlc-factory skill (contract 3), then run python sdlc/tools/sync_adapters.py."
+  - "Edit REFERENCE.md (contract 4) and GUIDE.md (contract 5)."
+  - "Create the changelog fragment (contract 6) and run the remaining acceptance commands."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"'
+    expect: OK (the tests of TASK-382 to TASK-389 and the 4 new ones)
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k HookPayloadTests -k ClaudeSourceUnderCopilotTests -k EventsTests -k PresenceTests -k HandoffTests -k SyncAdaptersTests -k CodexAdapterTests
+    expect: OK (Copilot's .claude copy of SessionStart still prints nothing)
+  - run: python sdlc/tools/sync_adapters.py --check
+    expect: adapters up to date
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+  - check: ".factory/skills/sdlc-factory/SKILL.md and .agents/skills/sdlc-factory/SKILL.md carry the new Orient step 1, written by sync_adapters.py, not by hand"
+  - check: "git diff main --stat lists no change to sdlc/tools/hook.sh, hook.py, hook.ps1, .claude/settings.json, .factory/hooks.json, .github/hooks/sdlc.json, or .codex/hooks.json"
+
+out_of_scope:
+  - "running any check from a hook, or starting a background self-test from it (time budget, see the header comment)"
+  - "hook launchers and hook settings (guard files: a person's change); README.md (TASK-391 already puts selftest.py into the quick start)"
+  - "AGENTS.md and CLAUDE.md (TASK-377 of PR #94 edits AGENTS.md; the skill and the hook carry the session start)"
+  - "de-duplicating blockers inside state.py: the skill tells the agent to look at state.py status first"
+  - "a dashboard view of the self-test rows; verifying how Codex shows SessionStart output"
+
+limits:
+  max_changed_lines: 120
+  max_files: 6
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "Decision (requirement of 2026-12-14): the SessionStart hook only prints the cached summary, the Orient step runs the checks. Reasons: the hook has 10 s on every platform and the first live run of a day takes 20-60 s; the cache read takes milliseconds; events.py is the one non-guard file on the hook path of all four harnesses, so no generated hook file and no settings change. selftest_note is under 10 lines and the cmd_hook change is 4 lines; no new abstraction, no second cache reader (selftest.session_note owns the format). The print sits after the duplicate_hook check, so Copilot's muted .claude copy stays silent (ClaudeSourceUnderCopilotTests). The guard allows state.py blocker add for agents. Generated copies under .factory/ and .agents/ come from sync_adapters.py and are not counted in max_files."

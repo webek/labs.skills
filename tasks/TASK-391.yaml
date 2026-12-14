@@ -1,0 +1,153 @@
+# Part 10 of the factory self-test (requirement of 2026-12-14, see TASK-382): one list of checks. After TASK-383,
+# TASK-384, and TASK-385 every row of dashboard.py cmd_doctor exists in selftest.py, so doctor becomes an alias and
+# the documentation for people points to selftest.py.
+# Mapping of the old rows: Python, Node.js, npm, git, Backlog.md, uv, gh CLI -> group tools; git repository,
+# git hooks -> group git; project state, task board, collaboration -> group project.
+
+id: TASK-391
+title: "Make dashboard.py doctor an alias of selftest.py"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-389]
+branch: feature/TASK-391-doctor-alias
+base: main
+goal: dashboard.py doctor becomes an alias of selftest.py with the same rows and exit code; the user documentation names selftest.py instead of doctor.
+
+context:
+  - path: sdlc/tools/dashboard.py
+    why: "imports (22-24), cmd_doctor (205-232) to replace, parser line (245), docstring line 6"
+    lines: 1-35
+  - path: sdlc/tools/tests/test_tools.py
+    why: "header (imports, REPO, sys.path: 1-22) and the end of the file (3414-3417): the new test class goes before the __main__ block"
+    lines: 1-24
+  - path: sdlc/GUIDE.md
+    why: "the four places that name doctor: 119, 143, 509-518 (section 17.1), 660"
+    lines: 104-146
+  - path: sdlc/REFERENCE.md
+    why: "section 10, row of dashboard.py doctor (185); section 20 at the end of the file (added by TASK-382)"
+    lines: 179-187
+  - path: README.md
+    why: "quick start block, line 27"
+    lines: 18-30
+
+change:
+  - path: sdlc/tools/dashboard.py
+    action: modify
+    what: "cmd_doctor calls selftest.main([]); its check list and the two imports only it used go away (contract 1)"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "class DoctorAliasTests (contract 2)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 10 doctor row; one sentence in section 20 (contract 3, Polish)"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "sections 5, 7.1, 17.1, 20 name selftest.py (contract 4, Polish)"
+  - path: README.md
+    action: modify
+    what: "quick start runs selftest.py (contract 5)"
+  - path: changes/unreleased/TASK-391-doctor-alias.md
+    action: create
+    what: "changelog fragment, type Changed (contract 6)"
+
+contract: |
+  0. Already on main when this task starts (TASK-382 to TASK-389): sdlc/tools/selftest.py with
+       main(argv: list[str] | None = None) -> int      # prints the table of all groups; returns 1 when a row is FAIL, else 0
+     and the groups tools, git, project, toolchain, github, runner, harness.
+
+  1. sdlc/tools/dashboard.py
+     a. cmd_doctor becomes exactly:
+          def cmd_doctor(_: argparse.Namespace) -> None:
+              """Alias of selftest.py: the factory has one list of checks."""
+              import selftest  # noqa: PLC0415
+              sys.exit(selftest.main([]))
+        The list `checks`, the loop, and the variable `hooks` are deleted.
+     b. Delete the lines `import backlog_setup  # noqa: E402` and `import flow  # noqa: E402` (only cmd_doctor used
+        them); keep `sys.path.insert(0, str(Path(__file__).resolve().parent))` (selftest is imported through it).
+        version_of, node_major, require_basics, MIN_PYTHON, MIN_NODE stay: cmd_up and cmd_dev use them.
+     c. Docstring line 6 becomes:
+          "  dashboard.py doctor                         alias of selftest.py (the factory self-test)"
+     dashboard.ps1 passes `doctor` through and is not changed.
+
+  2. sdlc/tools/tests/test_tools.py: new class directly before `if __name__ == "__main__":` (two blank lines around it)
+       class DoctorAliasTests(unittest.TestCase):
+           def test_doctor_runs_the_selftest_and_keeps_its_exit_code(self) -> None:
+         imports dashboard and selftest inside the test (# noqa: PLC0415, as GithubSetupTests does). For code in (0, 1):
+         with mock.patch.object(selftest, "main", return_value=code) as main, dashboard.cmd_doctor(mock.Mock()) raises
+         SystemExit whose .code == code, and main.assert_called_once_with([]).
+           def test_dashboard_has_no_check_list_of_its_own(self) -> None:
+         text of REPO/sdlc/tools/dashboard.py: "core.hooksPath" not in text, "backlog_setup" not in text, "INSTALL_HINT" not in text.
+
+  3. sdlc/REFERENCE.md (Polish, exact text)
+     a. Section 10, the row that starts with "| `dashboard.py doctor` | C |" becomes:
+          | `dashboard.py doctor` | C | Alias `python sdlc/tools/selftest.py` (rozdział 20): te same wiersze i ten sam kod wyjścia; panel nie ma własnej listy sprawdzeń. |
+     b. Section 20, new paragraph directly after the commands table (the table with the rows `selftest.py [--group <grupa>]...`,
+        `--quick`, `--json`):
+          `python sdlc/tools/dashboard.py doctor` i `.\dashboard.ps1 doctor` uruchamiają to samo bez opcji.
+
+  4. sdlc/GUIDE.md (Polish, exact text)
+     a. Section 5, the sentence "Wszystko naraz sprawdzisz komendą `python sdlc/tools/dashboard.py doctor` (opis w rozdziale 17)." becomes:
+          Wszystko naraz sprawdzisz komendą `python sdlc/tools/selftest.py` (opis w rozdziale 17.1; `dashboard.py doctor` to jej alias).
+     b. Section 7.1, the code line "python sdlc/tools/dashboard.py doctor     # wszystko „ok”, poza ostrzeżeniami o braku stanu projektu" becomes:
+          python sdlc/tools/selftest.py             # co doinstalować lub ustawić; wiersz github.rulesets naprawisz w kroku 7.2 albo 7.3
+     c. Section 17.1: everything between the heading "### 17.1. Po instalacji (komputer)" and the heading
+        "### 17.2. Hooki gita" becomes (blank line after the first and before the second heading):
+          ```bash
+          python sdlc/tools/selftest.py
+          ```
+
+          Autotest niczego nie zmienia. Każdy wiersz ma wynik `ok`, `warn` (opcjonalne albo nie dało się sprawdzić) lub `FAIL` (wymagane), to, co znaleziono, komendę naprawy i właściciela naprawy: `person` (robisz to Ty: instalacja, `gh auth login`, rulesety, runner, profil) albo `agent` (agent naprawia to sam w trakcie pracy). Kod wyjścia `1` oznacza co najmniej jeden `FAIL`. Grupy:
+          - `tools`: Python, git, Node, npm, Backlog.md, `gh`, `uv`, Docker (lub Podman) z Compose v2, PowerShell;
+          - `git`: repozytorium, `core.hooksPath`, bit wykonywalności hooków, `user.name` i `user.email`, zdalne `origin`;
+          - `project`: stan projektu, tryb współpracy, tablica, `run.sh` i `run.ps1` (od fazy implementacji), joby `ci.yml` wśród wymaganych checków;
+          - `toolchain`: programy stosu z `.sdlc/toolchain.json` (od fazy architektury);
+          - `github`: zalogowany `gh`, zakresy `repo` i `workflow`, prawo zapisu do repozytorium, włączone Actions, rulesety i środowiska zgodne z profilem;
+          - `runner`: gdy ustawiono zmienną `SDLC_RUNS_ON`, czy runner z tą etykietą jest online;
+          - `harness`: platforma agentowa, jej hooki, zgodność adapterów, fallback modeli, dostępne CLI.
+
+          Jedna grupa: `python sdlc/tools/selftest.py --group github`. Bez sieci albo bez `gh` grupy `github` i `runner` dają ostrzeżenie zamiast błędu. `python sdlc/tools/dashboard.py doctor` to alias tej komendy. Wszystkie wiersze i opcje: [REFERENCE.md, rozdział 20](REFERENCE.md#20-autotest-fabryki-selftestpy).
+     d. Section 20, table row "| Panel nie startuje lub nie widać danych | `python sdlc/tools/dashboard.py doctor`; panel bez ..." :
+        only the command changes to `python sdlc/tools/selftest.py`; the rest of the row stays.
+
+  5. README.md, quick start code block: the line "python sdlc/tools/dashboard.py doctor" becomes
+       python sdlc/tools/selftest.py
+
+  6. Changelog fragment: python sdlc/tools/changelog.py new TASK-391 doctor-alias --type Changed --text '<text>'
+     with <text> exactly:
+       `python sdlc/tools/dashboard.py doctor` is now an alias of `python sdlc/tools/selftest.py`: the same rows and exit code, and no second list of checks. It therefore also reports GitHub, runner, harness, and toolchain rows, treats Python 3.11 as a warning instead of a failure, and exits 1 on any `FAIL` row. README, GUIDE, and REFERENCE name `selftest.py`.
+
+steps:
+  - "Add DoctorAliasTests to test_tools.py (contract 2); both tests fail."
+  - "Replace cmd_doctor, delete the two imports, fix the docstring line (contract 1)."
+  - "Run acceptance 1 and 2."
+  - "Edit REFERENCE.md (contract 3), GUIDE.md (contract 4), README.md (contract 5)."
+  - "Create the changelog fragment (contract 6) and run the remaining acceptance commands."
+
+acceptance:
+  - run: python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k DoctorAliasTests
+    expect: OK, 2 tests
+  - run: python sdlc/tools/dashboard.py doctor
+    expect: "the selftest table (first line 'Factory self-test: <root>', last line 'selftest: ...'); the exit code of selftest.py"
+  - run: git grep -n "dashboard.py doctor" -- README.md sdlc/GUIDE.md sdlc/REFERENCE.md
+    expect: "only lines that call it an alias (GUIDE sections 5 and 17.1, REFERENCE sections 10 and 20)"
+  - run: python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"
+    expect: OK
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+
+out_of_scope:
+  - "sdlc/dashboard/DESIGN.md (its three mentions of doctor stay true) and dashboard.ps1"
+  - "a dashboard view of the self-test rows (the --json output and .sdlc/usage/selftest.json are ready for it)"
+  - "new options for doctor (--quick, --json, --group): people who need them call selftest.py"
+  - "the session start (TASK-392: Orient step, SessionStart note, GUIDE section 8, REFERENCE section 20 paragraph)"
+  - "AGENTS.md and CLAUDE.md (TASK-377 of PR #94 edits AGENTS.md; the skill and the hook carry the session start)"
+
+limits:
+  max_changed_lines: 110
+  max_files: 6
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "Net deletion in dashboard.py (about 30 lines out, 4 in). Do not keep a fallback to the old list. The doctor exit code changes meaning slightly (any FAIL row of any group): that is intended and stated in the changelog. Polish texts are exact; keep the typographic quotes of the lines you do not rewrite."

@@ -1,0 +1,248 @@
+# Part 8 of the factory self-test (requirement of 2026-12-14, see TASK-382): the stack's own programs.
+# The factory cannot know a project's stack, so the architecture phase lists it in .sdlc/toolchain.json (committed)
+# and the self-test reads it. Risk this spec closes: the file is written by agents and arrives through PRs, and the
+# self-test starts programs outside the guard. Therefore a listed program is started with one of five fixed version
+# arguments only, is resolved through PATH only, and is not started when it resolves into the repository.
+
+id: TASK-389
+title: "Self-test group toolchain: the stack's programs from .sdlc/toolchain.json"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-388]
+branch: feature/TASK-389-selftest-toolchain
+base: main
+goal: selftest.py validates .sdlc/toolchain.json and reports every listed program of the project's stack against its minimum version, starting it with a fixed version argument only.
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "trusted() (143-152): a program inside the repository or the current folder is not started; reuse it"
+    lines: 141-153
+  - path: sdlc/tools/backlog_setup.py
+    why: "PHASES (30-31): the file is expected from the phase architecture on"
+    lines: 28-32
+  - path: sdlc/standards/run-script.md
+    why: "rule 'Only prerequisites: Git, Docker (with Compose), and the language runtime(s) chosen in architecture' (23)"
+    lines: 20-24
+  - path: sdlc/REFERENCE.md
+    why: "section 20 at the end of the file (groups table, rows are appended); section 18 file map (403-409)"
+    lines: 385-410
+
+change:
+  - path: sdlc/tools/selftest_toolchain.py
+    action: create
+    what: "group toolchain: validate, planted, program_row, check (contract 1)"
+  - path: sdlc/tools/tests/test_selftest_toolchain.py
+    action: create
+    what: "unit tests on temporary folders with a fake selftest.run and a fake shutil.which (contract 2)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 20: row toolchain (after project) and the file format; section 18: the file (contract 3, Polish)"
+  - path: changes/unreleased/TASK-389-selftest-toolchain.md
+    action: create
+    what: "changelog fragment, type Added (contract 4)"
+
+contract: |
+  0. Already on main when this task starts (do not change):
+     sdlc/tools/selftest.py (TASK-382):
+       import selftest as core
+       core.Row(id, status, found, fix="", owner="")   frozen dataclass; status "ok" | "warn" | "fail"; owner "" | "agent" | "person"
+       core.run(cmd: list[str], ...) -> (exit code, output)      # never called directly by this module
+       core.clip(text, limit=100) -> first non-blank line, stripped, cut to limit characters
+     sdlc/tools/selftest_tools.py (TASK-383):
+       selftest_tools.tool_row(rid, cmd: list[str], minimum: tuple[int, ...], fix, required=True) -> core.Row
+         starts cmd through core.run: program not found -> (fail when required else warn) "not found", fix, "person";
+         exit != 0 or no N.N in the output -> warn "version not readable (exit <code>)", "run it by hand: <cmd>", "person";
+         older than minimum -> (fail when required else warn) "<found> (needs <minimum>+)", fix, "person"; else ok "<found>".
+         minimum () accepts any version.
+     sdlc/tools/selftest_project.py (TASK-385):
+       selftest_project.read_json(path) -> (data, "") | (None, "missing") | (None, "not valid JSON")
+       selftest_project.phase(sdlc=None) -> the phase of .sdlc/state.json, None without a valid state file
+     A group module is sdlc/tools/selftest_<group>.py with TTL and check() -> list[core.Row].
+
+  1. sdlc/tools/selftest_toolchain.py (stdlib only; imports: re, shutil, pathlib.Path, `import backlog_setup`,
+     `from paths import SDLC_DIR`, `import selftest as core`, `import selftest_project as project`, `import selftest_tools as tools`)
+     Docstring: """Self-test group `toolchain`: the programs of the project's stack, listed in .sdlc/toolchain.json (selftest.py)."""
+     TTL = 4 * 3600
+     PHASES = backlog_setup.PHASES
+     KEYS = ("name", "command", "version_arg", "min", "install", "required", "adr")
+     VERSION_ARGS = ("--version", "-version", "version", "-v", "-V")
+     COMMAND = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+     MIN = re.compile(r"^\d+(\.\d+){0,2}$")
+     ADR = re.compile(r"^ADR-\d{4}$")
+     MAX_TOOLS = 40
+     MISSING = "no .sdlc/toolchain.json: the stack's programs are not checked"
+     FILE_FIX = "write .sdlc/toolchain.json from the technology ADRs (sdlc-architecture, step 2; format: sdlc/REFERENCE.md, section 20)"
+
+     File format (.sdlc/toolchain.json, UTF-8, committed):
+       {"schema": 1, "tools": [{"name": ".NET SDK", "command": "dotnet", "version_arg": "--version", "min": "9.0",
+                                "install": "https://dotnet.microsoft.com/download", "required": true, "adr": "ADR-0003"}]}
+
+     def validate(data: object) -> tuple[list[dict], list[str]]
+       (tools with every key of KEYS filled, []) for a valid document, else ([], errors). Checks in this order:
+         data is not a dict, or data.get("schema") != 1          -> ["schema must be 1"], stop
+         data.get("tools") is not a list                          -> ["tools must be a list"], stop
+         more than MAX_TOOLS entries                              -> ["at most 40 tools"], stop
+       Then for every entry, i counting from 1, all errors of all entries are collected in this order:
+         not a dict                                               -> f"tools[{i}] must be an object" (no further check of this entry)
+         keys outside KEYS                                        -> f"tools[{i}]: unknown keys {', '.join(sorted(extra))}"
+         name: str, 1 to 60 characters after strip()              -> else f"tools[{i}]: name is required (text, at most 60 characters)"
+         command: str matching COMMAND                            -> else f"tools[{i}]: command must be a program name without a path or arguments"
+         version_arg (default "--version") in VERSION_ARGS        -> else f"tools[{i}]: version_arg must be one of --version, -version, version, -v, -V"
+         min (default ""): "" or a str matching MIN               -> else f"tools[{i}]: min must look like 9, 9.0 or 9.0.1"
+         install: str, 1 to 200 characters after strip()          -> else f"tools[{i}]: install is required (how to install it, at most 200 characters)"
+         required (default True) is a bool                        -> else f"tools[{i}]: required must be true or false"
+         adr (default ""): "" or a str matching ADR               -> else f"tools[{i}]: adr must look like ADR-0007"
+         a valid command already used by an earlier entry         -> f"tools[{i}]: command {command} is listed twice"
+       An empty tools list is valid (a project without extra programs).
+
+     def planted(exe: str) -> bool
+       import autopilot  # noqa: PLC0415 - heavy imports, needed here only
+       return not autopilot.trusted(exe)       # inside the repository or directly in the current folder
+
+     def program_row(tool: dict) -> core.Row
+       command = tool["command"]; rid = "toolchain." + re.sub(r"[^a-z0-9]+", "-", command.lower()).strip("-")
+       exe = shutil.which(command)
+       exe and planted(exe) -> Row(rid, "warn", f"{command} resolves to a file inside the repository and was not started",
+                                   f"do not run it; check PATH (where {command} / which -a {command}) and install {command} outside the repository",
+                                   "person")
+         (the fix never names a command that would start the file: it may have been planted)
+       else -> tools.tool_row(rid, [command, tool["version_arg"]],
+                              tuple(int(x) for x in tool["min"].split(".")) if tool["min"] else (),
+                              tool["install"], tool["required"])
+       Nothing but [command, version_arg] is ever started for an entry, and never through a shell.
+
+     def check(sdlc: Path | None = None) -> list[core.Row]                       # sdlc defaults to SDLC_DIR
+       data, why = project.read_json(sdlc / "toolchain.json")
+       a. why == "missing": current = project.phase(sdlc)
+            current is None, or PHASES.index(current) < PHASES.index("architecture") -> []
+            current == "architecture" -> [Row("toolchain.file", "warn", MISSING, FILE_FIX, "agent")]     # being written in this phase
+            later phase               -> [Row("toolchain.file", "fail", MISSING, FILE_FIX, "agent")]
+       b. why == "not valid JSON" -> [Row("toolchain.file", "fail", ".sdlc/toolchain.json is not valid JSON", FILE_FIX, "agent")]
+       c. listed, errors = validate(data); errors ->
+            [Row("toolchain.file", "fail", core.clip(errors[0], 90) + (f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""),
+                 FILE_FIX, "agent")]                    # no program is started from an invalid file
+       d. [Row("toolchain.file", "ok", f"{len(listed)} program(s) listed")] + [program_row(t) for t in listed]
+     Owner rule: the file is an agent's (it is written from the ADRs); installing a program and a program found inside
+     the repository are a person's.
+
+  2. sdlc/tools/tests/test_selftest_toolchain.py (unittest; header as in test_selftest.py; `import selftest`, `import selftest_toolchain as toolchain`)
+     Helper: a recording fake run, as in test_selftest_runner.py:
+       def fake_run(table, calls):
+           def run(cmd, timeout=10.0, cwd=None):
+               calls.append(tuple(cmd)); return table.get(tuple(cmd), (127, ""))
+           return run
+     Each test: sdlc = a TemporaryDirectory path; write(doc) dumps doc as JSON to sdlc/"toolchain.json"; state(phase)
+     writes {"phase": phase} to sdlc/"state.json"; selftest.run patched with fake_run; toolchain.shutil.which patched with
+     a function (default: lambda name: f"/usr/bin/{name}"). entry(**over) = {"name": ".NET SDK", "command": "dotnet",
+     "install": "https://dotnet.microsoft.com/download", **over}.
+     class ToolchainGroupTests(unittest.TestCase):
+       test_validate_fills_defaults
+         validate({"schema": 1, "tools": [entry()]}) == ([{"name": ".NET SDK", "command": "dotnet", "version_arg": "--version",
+           "min": "", "install": "https://dotnet.microsoft.com/download", "required": True, "adr": ""}], [])
+         validate({"schema": 1, "tools": []}) == ([], [])
+       test_validate_document_errors
+         [] -> ([], ["schema must be 1"]); {"schema": 2, "tools": []} -> the same; {"schema": 1, "tools": {}} -> ["tools must be a list"];
+         41 entries -> ["at most 40 tools"]
+       test_validate_entry_errors (one entry each; expected error list)
+         "x" as the entry                         -> ["tools[1] must be an object"]
+         entry(args=["build"])                    -> ["tools[1]: unknown keys args"]
+         entry(name="  ")                         -> ["tools[1]: name is required (text, at most 60 characters)"]
+         entry(command=c) for c in ("bin/dotnet", "dotnet build", "..\\dotnet", "", "-rf", 7)
+                                                  -> ["tools[1]: command must be a program name without a path or arguments"]
+         entry(version_arg=v) for v in ("push", "clean -fdx", ["--version"], "")
+                                                  -> ["tools[1]: version_arg must be one of --version, -version, version, -v, -V"]
+         entry(min=m) for m in ("9.x", "v9", 9, "9.0.1.2") -> ["tools[1]: min must look like 9, 9.0 or 9.0.1"]
+         entry(min=m) for m in ("9", "9.0", "9.0.1") -> no error
+         entry() without the key install          -> ["tools[1]: install is required (how to install it, at most 200 characters)"]
+         entry(required="yes")                    -> ["tools[1]: required must be true or false"]
+         entry(adr="ADR-7")                       -> ["tools[1]: adr must look like ADR-0007"]
+         entry(command="bin/x", required=1)       -> the command error, then the required error (rule order)
+         [entry(), entry(name="again")]           -> ["tools[2]: command dotnet is listed twice"]
+       test_missing_file_by_phase
+         no state.json -> []; state("use-cases") -> []; state("architecture") -> [Row("toolchain.file", "warn", toolchain.MISSING, toolchain.FILE_FIX, "agent")];
+         state("ux") and state("implementation") -> the same row with status "fail"
+       test_invalid_file_starts_no_program
+         file text "{" -> [Row("toolchain.file", "fail", ".sdlc/toolchain.json is not valid JSON", toolchain.FILE_FIX, "agent")]
+         write({"schema": 1, "tools": [entry(command="git", version_arg="push"), entry(command="x/y")]}) -> one row, "fail", found
+           "tools[1]: version_arg must be one of --version, -version, version, -v, -V (+1 more)"; calls == [] in both cases
+       test_rows_for_listed_programs
+         tools: entry(min="9.0"), entry(name="Terraform", command="terraform", version_arg="version", install="https://developer.hashicorp.com/terraform/install", required=False),
+                entry(name="JDK", command="java", version_arg="-version", min="21", install="https://adoptium.net")
+         run table {("dotnet", "--version"): (0, "9.0.100"), ("java", "-version"): (0, 'openjdk version "21.0.2" 2024-01-16')} ->
+           [Row("toolchain.file", "ok", "3 program(s) listed"), Row("toolchain.dotnet", "ok", "9.0.100"),
+            Row("toolchain.terraform", "warn", "not found", "https://developer.hashicorp.com/terraform/install", "person"),
+            Row("toolchain.java", "ok", "21.0.2")]
+         calls == [("dotnet", "--version"), ("terraform", "version"), ("java", "-version")]
+       test_minimum_boundary
+         entry(min="9.0") with ("dotnet", "--version"): (0, "8.0.404") -> Row("toolchain.dotnet", "fail", "8.0.404 (needs 9.0+)",
+           "https://dotnet.microsoft.com/download", "person"); with (0, "9.0.0") -> ok "9.0.0"
+       test_program_inside_the_repository_is_not_started
+         which returning str(REPO / "dotnet.cmd") -> Row("toolchain.dotnet", "warn",
+           "dotnet resolves to a file inside the repository and was not started",
+           "do not run it; check PATH (where dotnet / which -a dotnet) and install dotnet outside the repository", "person"); calls == []
+       test_row_id_and_registration
+         entry(command="pg_dump") gives the row id "toolchain.pg-dump"; "toolchain" in selftest.available(); selftest.ttl("toolchain") == 14400
+
+  3. sdlc/REFERENCE.md (Polish, exact text)
+     a. Section 20, groups table: new row directly after the row that starts with "| `project` (zawsze na żywo) |"
+        (the table follows the print order tools, git, project, toolchain, github, runner, harness):
+          | `toolchain` (ważność 4 h) | `toolchain.file`, `toolchain.<program>` (po jednym na wpis) | brak `.sdlc/toolchain.json` po fazie `architecture` albo plik niepoprawny (naprawia agent); wymagany program stosu nieznaleziony albo starszy niż `min` (naprawia person). `warn`: brak pliku w fazie `architecture`, brak programu opcjonalnego, program znaleziony wewnątrz repozytorium (nie jest uruchamiany). | plik: agent; instalacja programu, program wewnątrz repozytorium: person |
+     b. Section 20, directly after the groups table (after its last row, `harness`; blank lines as shown):
+          Plik `.sdlc/toolchain.json` (commitowany; pisze go faza architektury na podstawie ADR-ów technologii) wymienia programy, których stos projektu wymaga na komputerze programisty i na runnerze CI:
+
+          ```json
+          {"schema": 1, "tools": [
+            {"name": ".NET SDK", "command": "dotnet", "version_arg": "--version", "min": "9.0", "install": "https://dotnet.microsoft.com/download", "required": true, "adr": "ADR-0003"}
+          ]}
+          ```
+
+          | Pole | Wymagane | Znaczenie |
+          |---|---|---|
+          | `name` | tak | nazwa dla człowieka (do 60 znaków) |
+          | `command` | tak | sama nazwa programu szukana w `PATH`, bez ścieżki i argumentów |
+          | `version_arg` | nie (`--version`) | jeden z: `--version`, `-version`, `version`, `-v`, `-V`; autotest uruchamia program wyłącznie z tym argumentem |
+          | `min` | nie | minimalna wersja: `9`, `9.0` albo `9.0.1`; bez niej liczy się sama obecność programu |
+          | `install` | tak | jak zainstalować (adres albo komenda, do 200 znaków); trafia do kolumny naprawy |
+          | `required` | nie (`true`) | `false`: brak programu to `warn`, nie `FAIL` |
+          | `adr` | nie | ADR, z którego wynika wymaganie, np. `ADR-0003` |
+
+          Plik z błędem daje jeden wiersz `toolchain.file` z wynikiem `FAIL` i żaden program z niego nie jest uruchamiany.
+     c. Section 18 (file map), new row after the row of `.sdlc/decisions-pending.md`:
+          | `.sdlc/toolchain.json` | A (faza architektury) | programy stosu projektu sprawdzane przez `selftest.py` (rozdział 20) |
+
+  4. Changelog fragment: python sdlc/tools/changelog.py new TASK-389 selftest-toolchain --type Added --text '<text>'
+     with <text> exactly:
+       Factory self-test, part 8: the group `toolchain` reads `.sdlc/toolchain.json` (name, command, version argument, minimum version, install hint, required or optional) and checks every listed program of the project's stack. The file is expected from the end of the architecture phase. A listed program is started only with one of five fixed version arguments, only when found on `PATH` outside the repository, and never from an invalid file.
+
+steps:
+  - "Write test_selftest_toolchain.py (contract 2); it fails on the missing module."
+  - "Write selftest_toolchain.py: constants, validate with the checks in the given order, planted, program_row, check."
+  - "Run the tests of acceptance 1 until they pass."
+  - "Try it by hand: a temporary .sdlc/toolchain.json listing git and one missing program; delete the file afterwards."
+  - "Add the REFERENCE.md texts (contract 3) and the changelog fragment (contract 4)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"'
+    expect: OK (the earlier tests and the 9 new ones)
+  - run: python sdlc/tools/selftest.py --group toolchain
+    expect: "in the template repository (no state, no file): no rows, the summary line, exit 0"
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+  - check: "the only place that starts a listed program is tools.tool_row with [command, version_arg]; no shell=True, no other argument"
+  - check: "git status shows no .sdlc/toolchain.json left from the manual try"
+
+out_of_scope:
+  - "writing .sdlc/toolchain.json in the architecture phase and its template (TASK-390)"
+  - "programs that need more than one argument to print a version (kubectl version --client): list them without min, or leave them out"
+  - "version pins in .nvmrc, global.json, .python-version; comparing with the CI runner's programs"
+  - "installing anything; a JSON schema file"
+
+limits:
+  max_changed_lines: 270
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "sdlc/tools/selftest.py, selftest_tools.py, and selftest_project.py exist after TASK-382, TASK-383, TASK-385 (API in contract 0). About 95 lines of module, 130 of tests, 20 of documentation. validate is one loop with one small check per field (a table of (key, test, message) is fine); no class, no jsonschema. Review deep because the file is repository content that makes the tool start programs: the reviewer checks the three limits (fixed version arguments, PATH only and not inside the repository, nothing started from an invalid file)."

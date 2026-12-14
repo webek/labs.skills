@@ -1,0 +1,180 @@
+# Part 4 of the factory self-test (requirement of 2026-12-14, see TASK-382): the project files the factory works on.
+# Takes over the doctor rows 'project state', 'task board', 'collaboration'. run.sh/run.ps1 are required from the
+# phase implementation on (CP-001 delivers them, sdlc/standards/run-script.md), not from architecture.
+
+id: TASK-385
+title: "Self-test group project: state, profile, board, run scripts, CI checks"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-384]
+branch: feature/TASK-385-selftest-project
+base: main
+goal: selftest.py reports the project state file, the collaboration profile, the task board config, the run scripts from implementation on, and ci.yml jobs that are not required checks.
+
+context:
+  - path: sdlc/tools/dashboard.py
+    why: "cmd_doctor rows 'project state', 'task board', 'collaboration' (218-223): the checks this group takes over"
+    lines: 205-225
+  - path: sdlc/tools/backlog_setup.py
+    why: "PHASES (30-31) and problems() (225-238): reused as they are"
+    lines: 225-240
+  - path: sdlc/tools/flow.py
+    why: "COLLABORATIONS (36), stored()/load() (60-83); ci_check_gap() does not exist on main yet (see contract 1e)"
+    lines: 35-84
+  - path: sdlc/tools/guard_command.py
+    why: "TOOL_ONLY_FILES (229-231): agents may not edit .sdlc/state.json and .sdlc/flow.json, so those fixes are a person's"
+    lines: 229-234
+  - path: sdlc/standards/run-script.md
+    why: "line 5: the first implementation checkpoint (CP-001) delivers run.sh and run.ps1"
+    lines: 1-8
+  - path: sdlc/REFERENCE.md
+    why: "section 20 at the end of the file: groups table (rows are appended)"
+
+change:
+  - path: sdlc/tools/selftest_project.py
+    action: create
+    what: "group project: read_json, phase, check (contract 1)"
+  - path: sdlc/tools/tests/test_selftest_project.py
+    action: create
+    what: "unit tests on temporary folders (contract 2)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 20: row project in the groups table (contract 3, Polish)"
+  - path: changes/unreleased/TASK-385-selftest-project.md
+    action: create
+    what: "changelog fragment, type Added (contract 4)"
+
+contract: |
+  0. Framework from TASK-382 (sdlc/tools/selftest.py, on main when this task starts; do not change it):
+       import selftest as core
+       core.Row(id, status, found, fix="", owner="")   frozen dataclass; status "ok" | "warn" | "fail"; owner "" | "agent" | "person"
+       core.clip(text, limit=100) -> first non-blank line, stripped, cut to limit characters
+       core.ROOT (the checkout, a Path)
+     A group module is sdlc/tools/selftest_<group>.py with TTL and check() -> list[core.Row].
+
+  1. sdlc/tools/selftest_project.py (stdlib only; imports: json, pathlib.Path, `import backlog_setup`, `import flow`,
+     `from paths import SDLC_DIR`, `import selftest as core`). This group starts no program and no network call.
+     Docstring: """Self-test group `project`: state, profile, task board, run scripts, CI checks (selftest.py)."""
+     TTL = 0                     # file reads only: always live, so a new phase shows at once
+     PHASES = backlog_setup.PHASES
+     STATE_FIX = "python sdlc/tools/state.py validate shows the error; restore .sdlc/state.json from git (git log -- .sdlc/state.json)"
+     FLOW_FIX = "python sdlc/tools/flow.py init --collaboration team|solo"
+     BOARD_FIX = "python sdlc/tools/backlog_setup.py setup --name <app>"
+     RUN_FIX = "copy .claude/skills/sdlc-implementation/assets/run.sh and run.ps1 to the repository root and adapt them (sdlc/standards/run-script.md)"
+
+     def read_json(path: Path) -> tuple[object, str]
+       (data, "") for a file with valid JSON; (None, "missing") when the file does not exist or cannot be read
+       (OSError); (None, "not valid JSON") on a ValueError. Read as UTF-8.
+     def phase(sdlc: Path | None = None) -> str | None
+       the "phase" of (sdlc or SDLC_DIR) / "state.json" when the file holds a JSON object whose phase is in PHASES; else None.
+
+     def check(root: Path | None = None, sdlc: Path | None = None) -> list[core.Row]     # defaults core.ROOT, SDLC_DIR
+       Rows in this order:
+       a. project.state        data, why = read_json(sdlc / "state.json")
+            why == "missing" -> return only [Row("project.state", "warn", "no .sdlc/state.json: the project is not started",
+                                                 "/sdlc-factory Start ... (intake runs state.py init)", "agent")]
+            why == "not valid JSON", data is not a dict, or data.get("phase") not in PHASES
+                             -> return only [Row("project.state", "fail", ".sdlc/state.json is not valid", STATE_FIX, "person")]
+            else             -> Row("project.state", "ok", f"phase {current}")          # current = data["phase"]
+       b. project.flow         data, why = read_json(sdlc / "flow.json")
+            why == "missing" -> Row("project.flow", "warn", "no .sdlc/flow.json: the solo profile applies", FLOW_FIX, "person")
+            not a dict, or data.get("collaboration") not in flow.COLLABORATIONS (also why == "not valid JSON")
+                             -> Row("project.flow", "fail", ".sdlc/flow.json is not valid", FLOW_FIX, "person")
+            else             -> Row("project.flow", "ok", data["collaboration"])
+       c. project.board        found = backlog_setup.problems()
+            []   -> Row("project.board", "ok", "backlog/config.yml matches the standard")
+            else -> Row("project.board", "fail", core.clip(found[0]) + (f" (+{len(found) - 1} more)" if len(found) > 1 else ""),
+                        BOARD_FIX, "agent")
+       d. project.run-scripts  only when PHASES.index(current) >= PHASES.index("implementation")
+            missing = [name for name in ("run.sh", "run.ps1") if not (root / name).is_file()]
+            none -> Row("project.run-scripts", "ok", "run.sh, run.ps1")
+            else -> Row("project.run-scripts", "warn" if current == "implementation" else "fail",
+                        f"missing: {', '.join(missing)}", RUN_FIX, "agent")
+          (warn in implementation: the walking skeleton delivers the scripts; from verification on they must exist)
+       e. project.ci-checks    gap_of = getattr(flow, "ci_check_gap", None)
+          flow.ci_check_gap() arrives with TASK-372 (not on main yet): it returns {"found": bool, "checks": [names],
+          "underivable": [ids], "missing": [names]} for .github/workflows/ci.yml against the profile's required checks.
+            gap_of is None, or gap = gap_of() has no true "found" -> no row
+            gap["missing"] empty -> Row("project.ci-checks", "ok", f"{len(gap['checks'])} ci.yml job(s) are required checks")
+            else -> Row("project.ci-checks", "fail", f"ci.yml jobs are not required checks: {', '.join(missing)}",
+                        "python sdlc/tools/flow.py set " + " ".join(f'--add-check "{m}"' for m in missing)
+                        + ", then python sdlc/tools/github_setup.py apply", "person")
+     Owner rule of this group: files only tools or people write (state.json, flow.json, the profile's checks) are a
+     person's fix; the board config and the run scripts are an agent's.
+
+  2. sdlc/tools/tests/test_selftest_project.py (unittest; header as in test_selftest.py; `import selftest`,
+     `import selftest_project as project`). Each test: one TemporaryDirectory, root = tmp, sdlc = tmp/".sdlc" (created);
+     mock.patch.object(project.backlog_setup, "problems", return_value=[]) unless the test says otherwise;
+     mock.patch.object(project.flow, "ci_check_gap", None, create=True) unless the test says otherwise.
+     Helpers: state(phase) writes {"phase": phase} to sdlc/state.json; flow(text) writes sdlc/flow.json.
+     class ProjectGroupTests(unittest.TestCase):
+       test_read_json_and_phase
+         missing file -> (None, "missing"); "{" -> (None, "not valid JSON"); '{"a": 1}' -> ({"a": 1}, "")
+         phase(sdlc): no file -> None; {"phase": "ux"} -> "ux"; {"phase": "nonsense"} -> None; "[1]" -> None
+       test_no_state_is_one_warn_row
+         check(root, sdlc) == [Row("project.state", "warn", "no .sdlc/state.json: the project is not started",
+                                   "/sdlc-factory Start ... (intake runs state.py init)", "agent")]
+       test_broken_state_is_one_fail_row
+         state.json "{" -> one row, "fail", owner "person", fix == project.STATE_FIX; the same for {"phase": "nonsense"} and for "[]"
+       test_started_project_is_ok
+         state("discovery"), flow('{"collaboration": "team"}') -> ids ["project.state", "project.flow", "project.board"],
+         founds ["phase discovery", "team", "backlog/config.yml matches the standard"], every status "ok"
+       test_flow_file
+         no flow.json -> project.flow "warn", owner "person", fix == project.FLOW_FIX
+         '{"collaboration": "duo"}' -> "fail"; "{" -> "fail"
+       test_board_problems
+         problems() returning ["statuses must be ['To Do']", "auto_commit must be false (commit messages follow sdlc/standards/git.md)"]
+         -> Row("project.board", "fail", "statuses must be ['To Do'] (+1 more)", project.BOARD_FIX, "agent");
+         one problem -> found without "(+"
+       test_run_scripts_by_phase (flow.json valid)
+         state("architecture") and state("ux") -> no row project.run-scripts
+         state("implementation"), no scripts -> Row("project.run-scripts", "warn", "missing: run.sh, run.ps1", project.RUN_FIX, "agent")
+         state("verification"), only run.sh written -> status "fail", found "missing: run.ps1"
+         state("deployment"), both written -> Row("project.run-scripts", "ok", "run.sh, run.ps1")
+       test_ci_checks_row (state("implementation"), both run scripts written)
+         ci_check_gap patched to None -> no row project.ci-checks
+         return_value {"found": False, "checks": [], "underivable": [], "missing": []} -> no row
+         {"found": True, "checks": ["build"], "underivable": [], "missing": []} -> Row("project.ci-checks", "ok", "1 ci.yml job(s) are required checks")
+         {"found": True, "checks": ["build-test", "Security scan"], "underivable": [], "missing": ["build-test", "Security scan"]}
+           -> "fail", owner "person", found "ci.yml jobs are not required checks: build-test, Security scan",
+              fix == 'python sdlc/tools/flow.py set --add-check "build-test" --add-check "Security scan", then python sdlc/tools/github_setup.py apply'
+       test_group_is_registered -> "project" in selftest.available() and selftest.ttl("project") == 0
+
+  3. sdlc/REFERENCE.md, section 20, new last row of the groups table (Polish, exact text):
+       | `project` (zawsze na żywo) | `project.state`, `project.flow`, `project.board`, `project.run-scripts` (od fazy `implementation`), `project.ci-checks` (gdy istnieje `flow.py ci-checks` i `.github/workflows/ci.yml`) | uszkodzony `.sdlc/state.json` lub `.sdlc/flow.json`, konfiguracja tablicy niezgodna ze standardem, brak `run.sh`/`run.ps1` od fazy `verification`, joby `ci.yml` poza wymaganymi checkami. `warn`: projekt bez stanu, brak `flow.json`, brak skryptów w fazie `implementation`. | `project.board`, `project.run-scripts`: agent; pozostałe: person |
+
+  4. Changelog fragment: python sdlc/tools/changelog.py new TASK-385 selftest-project --type Added --text '<text>'
+     with <text> exactly:
+       Factory self-test, part 4: the group `project` checks `.sdlc/state.json`, `.sdlc/flow.json`, the task board configuration, `run.sh` and `run.ps1` from the phase `implementation` on, and, where `flow.py ci-checks` exists, the `ci.yml` jobs that are not required checks.
+
+steps:
+  - "Write test_selftest_project.py (contract 2); it fails on the missing module."
+  - "Write selftest_project.py: read_json, phase, check with rows a to e."
+  - "Run the tests of acceptance 1 until they pass."
+  - "Run python sdlc/tools/selftest.py --group project in this repository: one warn row (no state file), exit 0."
+  - "Add the REFERENCE.md row (contract 3) and the changelog fragment (contract 4)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"'
+    expect: OK (the earlier tests and the 9 new ones)
+  - run: python sdlc/tools/selftest.py --group project
+    expect: "in the template repository (no .sdlc/state.json): the single row project.state warn, exit 0"
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+
+out_of_scope:
+  - "implementing flow.ci_check_gap (TASK-372); this group only calls it when it exists"
+  - ".sdlc/toolchain.json and the stack's programs (TASK-389)"
+  - "schema validation of state.json beyond the phase (state.py validate does it in CI)"
+  - "content of run.sh and run.ps1, docs/ files, traceability (trace_check.py)"
+  - "hosting modes without GitHub (TASK-307 to TASK-316 are not on main)"
+
+limits:
+  max_changed_lines: 190
+  max_files: 4
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: "sdlc/tools/selftest.py exists after TASK-382 (API in contract 0). About 70 lines of module, 100 of tests. One helper per row is fine (each under 12 lines); no class. backlog_setup.problems() reads the real checkout, so tests patch it; read_json and phase are reused by TASK-389: keep the signatures. Do not import state.py (its load() exits when the file is missing)."

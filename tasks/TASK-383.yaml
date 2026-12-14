@@ -1,0 +1,202 @@
+# Part 2 of the factory self-test (requirement of 2026-12-14, see TASK-382): the programs a factory machine needs and
+# their minimum versions. Source of the list and the versions: sdlc/GUIDE.md section 5 and dashboard.py cmd_doctor.
+
+id: TASK-383
+title: "Self-test group tools: programs and minimum versions"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-382]
+branch: feature/TASK-383-selftest-tools
+base: main
+goal: selftest.py reports the machine's programs (Python, git, Node, npm, Backlog.md, gh, uv, container engine with Compose v2, PowerShell) against minimum versions, with an install hint per row.
+
+context:
+  - path: sdlc/tools/dashboard.py
+    why: "cmd_doctor rows Python..uv and gh (205-225): the checks this group takes over; MIN_PYTHON, MIN_NODE (32-33)"
+    lines: 205-232
+  - path: sdlc/tools/backlog_setup.py
+    why: "MIN_VERSION and INSTALL_HINT (26-28) are reused, not copied"
+    lines: 23-29
+  - path: sdlc/GUIDE.md
+    why: "requirements table: Git 2.40+, Python 3.11+ (tools) and 3.12+ (dashboard), Node 22+, Docker or Podman with Compose"
+    lines: 104-119
+  - path: sdlc/standards/run-script.md
+    why: "rule 'Only prerequisites: Git, Docker (with Compose) ...' and 'Infrastructure runs from docker-compose.yml'"
+    lines: 20-25
+  - path: sdlc/REFERENCE.md
+    why: "section 20 'Autotest fabryki' at the end of the file (added by TASK-382): the groups table goes below it"
+
+change:
+  - path: sdlc/tools/selftest_tools.py
+    action: create
+    what: "group tools: parse_version, dotted, tool_row, python_row, TOOLS, container_rows, pwsh_row, check (contract 1)"
+  - path: sdlc/tools/tests/test_selftest_tools.py
+    action: create
+    what: "unit tests with a fake selftest.run (contract 2)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "section 20: the groups table with its first row (contract 3, Polish)"
+  - path: changes/unreleased/TASK-383-selftest-tools.md
+    action: create
+    what: "changelog fragment, type Added (contract 4)"
+
+contract: |
+  0. Framework from TASK-382 (sdlc/tools/selftest.py, on main when this task starts; do not change it):
+       import selftest as core
+       core.Row(id, status, found, fix="", owner="")   frozen dataclass; status "ok" | "warn" | "fail"; owner "" | "agent" | "person"
+       core.run(cmd: list[str], timeout=10.0, cwd=None) -> (exit code, output)   127 = program not found, 124 = timeout;
+            exit 0 -> stdout (stderr when stdout is empty), other exit -> stderr + "\n" + stdout; cwd defaults to core.ROOT
+       core.ROOT (the checkout, a Path), core.WINDOWS (os.name == "nt")
+     A group module is sdlc/tools/selftest_<group>.py with TTL (int, seconds) and check() -> list[core.Row]; selftest.py
+     finds it by its file name. Call the helpers as core.run / core.Row (never `from selftest import run`), so the
+     tests patch selftest.run in one place.
+
+  1. sdlc/tools/selftest_tools.py (stdlib only; imports: re, sys, pathlib.Path, `import backlog_setup`, `import selftest as core`)
+     Docstring: """Self-test group `tools`: programs on this machine and their minimum versions (selftest.py)."""
+     TTL = 4 * 3600
+     COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
+     PYTHON_FIX = "install Python 3.12+ (https://www.python.org/downloads/)"
+     DOCKER_FIX = "install Docker Desktop or Docker Engine with the Compose plugin (https://docs.docker.com/get-docker/)"
+     ENGINE_FIX = "start Docker Desktop (Linux: sudo systemctl start docker)"
+     COMPOSE_FIX = "install the Docker Compose v2 plugin (https://docs.docker.com/compose/install/)"
+     PWSH_FIX = "install PowerShell 7 (https://learn.microsoft.com/powershell/scripting/install/installing-powershell)"
+
+     def parse_version(text: str) -> tuple[int, ...] | None
+       first match of r"(\d+)\.(\d+)(?:\.(\d+))?" in text as a tuple of 2 or 3 ints; None without a match.
+     def dotted(version: tuple[int, ...]) -> str            # (2, 40) -> "2.40"
+
+     def tool_row(rid: str, cmd: list[str], minimum: tuple[int, ...], fix: str, required: bool = True) -> core.Row
+       bad = "fail" if required else "warn"; code, out = core.run(cmd). First rule that applies:
+         a. code == 127                         -> Row(rid, bad, "not found", fix, "person")
+         b. code != 0 or parse_version(out) is None
+                                                -> Row(rid, "warn", f"version not readable (exit {code})",
+                                                       f"run it by hand: {' '.join(cmd)}", "person")
+         c. version < minimum (tuple comparison) -> Row(rid, bad, f"{dotted(version)} (needs {dotted(minimum)}+)", fix, "person")
+         d. otherwise                            -> Row(rid, "ok", dotted(version))
+       minimum () means any version; a version equal to the minimum is ok.
+
+     def python_row(version: tuple[int, ...] | None = None) -> core.Row      # default tuple(sys.version_info[:3])
+       >= (3, 12) -> Row("tools.python", "ok", dotted(v))
+       >= (3, 11) -> Row("tools.python", "warn", f"{dotted(v)} (the tools work; the dashboard needs 3.12+)", PYTHON_FIX, "person")
+       else       -> Row("tools.python", "fail", f"{dotted(v)} (needs 3.11+)", PYTHON_FIX, "person")
+
+     TOOLS = [   # id, command, minimum, fix, required
+       ("tools.git", ["git", "--version"], (2, 40), "install Git 2.40+ (https://git-scm.com/downloads)", True),
+       ("tools.node", ["node", "--version"], (22,), "install Node.js 22 LTS or newer (https://nodejs.org)", True),
+       ("tools.npm", ["npm", "--version"], (), "npm comes with Node.js: reinstall Node.js 22 LTS (https://nodejs.org)", True),
+       ("tools.backlog", ["backlog", "--version"], backlog_setup.MIN_VERSION, backlog_setup.INSTALL_HINT, True),
+       ("tools.gh", ["gh", "--version"], (), "install GitHub CLI (https://cli.github.com), then: gh auth login", False),
+       ("tools.uv", ["uv", "--version"], (), "optional, faster dashboard installs: https://docs.astral.sh/uv/", False),
+     ]
+
+     def container_rows(root: Path | None = None) -> list[core.Row]           # root defaults to core.ROOT
+       bad = "fail" when root holds a file named in COMPOSE_FILES (the project needs containers), else "warn".
+       Engine: for (name, fmt) in (("docker", "{{.ServerVersion}}"), ("podman", "{{.Version.Version}}")):
+         code, out = core.run([name, "info", "--format", fmt], timeout=8); the first name whose code is not 127 is the
+         engine (podman is not asked when docker exists).
+       No engine          -> [Row("tools.docker", bad, "not found", DOCKER_FIX, "person")] and nothing else.
+       Row tools.docker   -> code == 0 and parse_version(out): Row("tools.docker", "ok", f"{name} engine {dotted(version)}")
+                             else: Row("tools.docker", bad, f"{name} is installed but its engine does not answer", ENGINE_FIX, "person")
+       Row tools.compose  -> code, out = core.run([name, "compose", "version", "--short"]); v = parse_version(out) if code == 0 else None
+                             v and v >= (2, 0): Row("tools.compose", "ok", f"compose {dotted(v)}")
+                             v:                 Row("tools.compose", bad, f"compose {dotted(v)} (needs 2.0+)", COMPOSE_FIX, "person")
+                             else:              Row("tools.compose", bad, "compose v2 plugin not found", COMPOSE_FIX, "person")
+       The compose row is produced also when the engine does not answer (the plugin is local).
+
+     def pwsh_row() -> core.Row
+       code, out = core.run(["pwsh", "--version"]); code == 0 and parse_version(out) -> Row("tools.pwsh", "ok", f"PowerShell {dotted(v)}")
+       else core.WINDOWS -> Row("tools.pwsh", "ok", "Windows PowerShell (powershell.exe); PowerShell 7 not installed")
+       else              -> Row("tools.pwsh", "warn", "not found: run.ps1 cannot be tried on this machine", PWSH_FIX, "person")
+
+     def check() -> list[core.Row]
+       [python_row()] + [tool_row(*t) for t in TOOLS] + container_rows() + [pwsh_row()]
+       Row ids in order: tools.python, tools.git, tools.node, tools.npm, tools.backlog, tools.gh, tools.uv,
+       tools.docker, tools.compose (absent when no engine is installed), tools.pwsh.
+
+  2. sdlc/tools/tests/test_selftest_tools.py (unittest; header as in test_selftest.py; `import selftest`, `import selftest_tools as tools`)
+     Helper in the file:
+       def fake_run(table):                      # {("git", "--version"): (0, "git version 2.55.0")}; anything else: not found
+           return lambda cmd, timeout=10.0, cwd=None: table.get(tuple(cmd), (127, ""))
+     Every test uses mock.patch.object(selftest, "run", fake_run({...})); no real program is started.
+     DOCKER = ("docker", "info", "--format", "{{.ServerVersion}}"); PODMAN = ("podman", "info", "--format", "{{.Version.Version}}")
+     class ToolsGroupTests(unittest.TestCase):
+       test_parse_version
+         "git version 2.55.0.windows.5" -> (2, 55, 0); "v24.16.0" -> (24, 16, 0); "5.7" -> (5, 7); "PowerShell 7.6.11" -> (7, 6, 11);
+         'openjdk version "21.0.2" 2024-01-16' -> (21, 0, 2); "no digits here" -> None; "version 7" -> None
+       test_tool_row_decision_table (cmd ["git", "--version"], fix "FIX")
+         (0, "git version 2.40.0"), minimum (2, 40)  -> Row("x.git", "ok", "2.40.0")              # the boundary is ok
+         (0, "git version 2.39.5"), minimum (2, 40)  -> Row("x.git", "fail", "2.39.5 (needs 2.40+)", "FIX", "person")
+         the same with required=False               -> status "warn"
+         not in the table, required True / False    -> Row("x.git", "fail" / "warn", "not found", "FIX", "person")
+         (0, "garbage")                             -> Row("x.git", "warn", "version not readable (exit 0)", "run it by hand: git --version", "person")
+         (3, "boom 1.2.3")                          -> found "version not readable (exit 3)", status "warn"
+         (0, "v22.0.0"), minimum (22,) -> ok "22.0.0"; (0, "v21.9.0"), minimum (22,) -> fail "21.9.0 (needs 22+)"
+         (0, "12.2.2"), minimum ()                  -> ok "12.2.2"
+       test_python_row
+         (3, 12, 0) -> ok "3.12.0"; (3, 11, 9) -> warn, found starts with "3.11.9", owner "person"; (3, 10, 4) -> fail "3.10.4 (needs 3.11+)"
+       test_container_rows (root = a TemporaryDirectory path)
+         {DOCKER: (0, "29.9.3"), ("docker", "compose", "version", "--short"): (0, "5.7.1")} ->
+           [Row("tools.docker", "ok", "docker engine 29.9.3"), Row("tools.compose", "ok", "compose 5.7.1")]
+         {DOCKER: (1, "error during connect"), compose (0, "2.29.1")} -> tools.docker is "warn", found
+           "docker is installed but its engine does not answer", owner "person"; tools.compose is ok
+         the same after writing root/"compose.yaml" -> tools.docker is "fail"
+         {DOCKER: (124, "")} -> tools.docker not answering, tools.compose "compose v2 plugin not found"
+         {PODMAN: (0, "5.2.1"), ("podman", "compose", "version", "--short"): (0, "2.29.1")} -> "podman engine 5.2.1", "compose 2.29.1"
+         {} -> exactly [Row("tools.docker", "warn", "not found", tools.DOCKER_FIX, "person")]
+         compose (0, "1.29.2") -> found "compose 1.29.2 (needs 2.0+)"; compose (1, "docker: 'compose' is not a docker command") ->
+           found "compose v2 plugin not found"
+       test_pwsh_row
+         {("pwsh", "--version"): (0, "PowerShell 7.6.11")} -> Row("tools.pwsh", "ok", "PowerShell 7.6.11")
+         {} with mock.patch.object(selftest, "WINDOWS", True) -> status "ok", found starts with "Windows PowerShell"
+         {} with WINDOWS False -> status "warn", owner "person", fix == tools.PWSH_FIX
+       test_check_row_ids_and_backlog_minimum
+         table: git 2.55.0, node v24.16.0, npm 12.2.2, backlog "1.49.9", DOCKER (0, "29.9.3"), compose (0, "5.7.1"), pwsh 7.6.11;
+         gh and uv missing -> ids == ["tools.python", "tools.git", "tools.node", "tools.npm", "tools.backlog", "tools.gh",
+         "tools.uv", "tools.docker", "tools.compose", "tools.pwsh"]; tools.backlog is fail with found "1.49.9 (needs 1.50.0+)"
+         and fix == backlog_setup.INSTALL_HINT; tools.gh and tools.uv are "warn" with found "not found";
+         with backlog "1.50.0" tools.backlog is ok
+       test_group_is_registered
+         "tools" in selftest.available() and selftest.ttl("tools") == 14400
+
+  3. sdlc/REFERENCE.md, section 20 (Polish, exact text), appended at the end of the section (blank line before):
+       Grupy sprawdzeń, w kolejności wydruku:
+
+       | Grupa | Wiersze | `FAIL`, gdy | Naprawia |
+       |---|---|---|---|
+       | `tools` (ważność 4 h) | `tools.python`, `tools.git`, `tools.node`, `tools.npm`, `tools.backlog`, `tools.gh`, `tools.uv`, `tools.docker`, `tools.compose`, `tools.pwsh` | Python < 3.11, git < 2.40, Node < 22, brak npm, Backlog.md < 1.50.0; silnik kontenerów albo Compose v2 nie działa, a w katalogu głównym jest plik compose. `warn`: Python 3.11 (panel wymaga 3.12), brak `gh`, `uv`, PowerShella poza Windows, Dockera w projekcie bez pliku compose. | person |
+
+  4. Changelog fragment: python sdlc/tools/changelog.py new TASK-383 selftest-tools --type Added --text '<text>'
+     with <text> exactly:
+       Factory self-test, part 2: the group `tools` checks Python, git, Node.js, npm, Backlog.md, `gh`, `uv`, the container engine (Docker or Podman) with Compose v2, and PowerShell against the minimum versions of `sdlc/GUIDE.md`, with an install hint for each.
+
+steps:
+  - "Write test_selftest_tools.py (contract 2); it fails on the missing module."
+  - "Write selftest_tools.py in the order of contract 1."
+  - "Run the tests of acceptance 1 until they pass."
+  - "Run python sdlc/tools/selftest.py --group tools on this machine and read the ten rows."
+  - "Add the groups table to REFERENCE.md section 20 (contract 3) and the changelog fragment (contract 4)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_selftest*.py"'
+    expect: OK (the 11 tests of TASK-382 and the 7 new ones)
+  - run: python sdlc/tools/selftest.py --group tools
+    expect: "rows tools.python ... tools.pwsh with the versions installed here; the summary line; exit 1 only when a row is FAIL"
+  - run: python sdlc/tools/changelog.py check
+    expect: exit 0
+  - check: "no test starts a real program: selftest.run is patched in every test"
+
+out_of_scope:
+  - "git configuration, project files, GitHub, runner, harness, stack toolchain (TASK-384 to TASK-389)"
+  - "removing the rows from dashboard.py cmd_doctor (TASK-391 makes it an alias)"
+  - "version pins of the project's stack (.nvmrc, global.json): they belong to .sdlc/toolchain.json (TASK-389)"
+  - "checking that docker compose can pull or start anything"
+
+limits:
+  max_changed_lines: 250
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "sdlc/tools/selftest.py exists after TASK-382; its API is quoted in contract 0, open it only to confirm a signature. About 100 lines of module and 120 of tests. One table (TOOLS) plus three small functions; no class, no per-OS branches except core.WINDOWS in pwsh_row. tool_row and parse_version are reused by TASK-389, keep their signatures."
