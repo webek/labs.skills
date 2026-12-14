@@ -6,7 +6,7 @@
 # no line for it, CP-001 can be marked, and the session may stop without telling anyone. Making a check required is a
 # human action (decisions.md, one-way door 9), so the agent side is a recorded Q-### plus a blocker.
 #
-# Design: the tools never write the blocker themselves. state.py shows and refuses; the Stop hook sends the session
+# Design: the tools never write the blocker themselves. state.py shows and warns (checkpoint add is never refused: human decision, 2026-12-14); the Stop hook sends the session
 # back once, until a blocker whose text contains "required checks" exists (the orchestrator writes it with the Q-###,
 # TASK-375 puts the steps into the skill). Line numbers are those of main at 8849319.
 
@@ -18,7 +18,7 @@ tier: standard
 depends_on: [TASK-372]
 branch: feature/TASK-373-ci-gap-status-stop-hook
 base: main
-goal: "While ci.yml jobs are not required checks, `state.py status` says so, `state.py checkpoint add` refuses, and the Stop hook asks once for a blocker that tells a person."
+goal: "While ci.yml jobs are not required checks, `state.py status`, `state.py checkpoint add` and the Stop hook warn, the hook asking once for a blocker that tells a person."
 
 context:
   - path: sdlc/tools/stop_check.py
@@ -45,7 +45,7 @@ change:
     what: "CI_GAP_MARK, ci_gap_reason(), one call in decide(), one docstring sentence (contract 1)"
   - path: sdlc/tools/state.py
     action: modify
-    what: "import flow; cmd_status prints the 'CI gate:' line; cmd_checkpoint add refuses while the gap exists (contract 2)"
+    what: "import flow; cmd_status prints the 'CI gate:' line; cmd_checkpoint add warns while the gap exists (contract 2)"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
     what: "two tests (contract 3)"
@@ -90,19 +90,20 @@ contract: |
        and, when missing is not empty, one line (names joined with ", "):
          CI gate: ci.yml jobs are not required checks: build-test, Security scan (a person adds them: flow.py set --add-check <job>, then github_setup.py apply)
      cmd_checkpoint, action "add", after the "already exists" check and before the checkpoint is appended:
-       when flow.ci_check_gap()["missing"] is not empty, sys.exit with
-         cannot add CP-001: ci.yml jobs are not required checks (build-test, Security scan), so CI does not gate merges to main; a person adds them (flow.py set --add-check <job>, then github_setup.py apply). Record the Q-### and add the checkpoint afterwards.
-       (CP-001 is a.id.) Nothing is saved and no event is emitted. `checkpoint set` is not changed.
+       when flow.ci_check_gap()["missing"] is not empty, print to stderr
+         warning: CP-001: ci.yml jobs are not required checks (build-test, Security scan), so CI does not gate merges to main; a person adds them (flow.py set --add-check <job>, then github_setup.py apply).
+       (CP-001 is a.id.) Then continue exactly as today: the checkpoint is saved, the event is emitted, exit code 0.
+       A warning only, never a refusal (human decision 2026-12-14). `checkpoint set` is not changed.
 
   3. Tests in sdlc/tools/tests/test_tools.py (subprocess through self.run_tool; CI = the text
      "jobs:\n  build-test:\n    runs-on: x\n  scan:\n    name: Security scan\n" written to .github/workflows/ci.yml)
-     StateTests.test_ci_gap_shows_in_status_and_refuses_checkpoints
+     StateTests.test_ci_gap_warns_in_status_and_checkpoint_add
        self.init(); `state.py status` does not contain "CI gate:"
        write CI -> status contains "CI gate: ci.yml jobs are not required checks: build-test, Security scan"
-       `state.py checkpoint add CP-001` -> exit code not 0; output contains "cannot add CP-001" and "build-test";
-         status still prints "Checkpoints awaiting review: none"
+       `state.py checkpoint add CP-001` -> exit 0; output contains "warning: CP-001" and "build-test";
+         status lists CP-001 among the checkpoints awaiting review
        `flow.py set --add-check build-test --add-check "Security scan"` -> exit 0
-       status does not contain "CI gate:"; `state.py checkpoint add CP-001` -> exit 0
+       status does not contain "CI gate:"; `state.py checkpoint add CP-002` -> exit 0, output contains no "warning"
      StopHookTests.test_ci_gap_asks_once_for_a_blocker
        self.init(); `state.py set-phase requirements`; self.stop() == ""
        write CI -> json.loads(self.stop()): decision "block"; the reason contains "build-test, Security scan",
@@ -114,22 +115,22 @@ contract: |
          rule works as before once the blocker exists)
 
   4. sdlc/process.md, "Continuation rules (for the orchestrator)", new bullet after the first one:
-       - While jobs of the project's `ci.yml` are not required checks (`python sdlc/tools/flow.py ci-checks`), `state.py status` prints a `CI gate:` line, `state.py checkpoint add` refuses, and the `Stop` hook sends the session back once to record a `Q-###` and a blocker whose text contains "required checks". With that blocker recorded the session may stop; a person adds the checks (`flow.py set --add-check`, `github_setup.py apply`).
+       - While jobs of the project's `ci.yml` are not required checks (`python sdlc/tools/flow.py ci-checks`), `state.py status` prints a `CI gate:` line, `state.py checkpoint add` prints a warning (it never refuses), and the `Stop` hook sends the session back once to record a `Q-###` and a blocker whose text contains "required checks". With that blocker recorded the session may stop; a person adds the checks (`flow.py set --add-check`, `github_setup.py apply`).
 
   5. sdlc/REFERENCE.md (Polish)
      Row `state.py status`: append " Gdy joby `ci.yml` nie są wymaganymi checkami (`flow.py ci-checks`), dopisuje wiersz `CI gate:` z ich listą."
-     Row `state.py checkpoint add ...`: append " Odmawia (`1`), dopóki joby `ci.yml` nie są wymaganymi checkami."
+     Row `state.py checkpoint add ...`: append " Ostrzega (bez odmowy), gdy joby `ci.yml` nie są wymaganymi checkami."
      Section "Hook `Stop` (`stop_check.py`)": append to its paragraph " Gdy joby `ci.yml` nie są wymaganymi checkami, a żaden bloker w `state.json` nie zawiera tekstu „required checks”, hook raz odsyła agenta, żeby zapisał `Q-###` i bloker dla człowieka; działa to w każdej fazie, także przy bramce."
 
   6. Changelog fragment changes/unreleased/TASK-373-ci-gap-status-stop-hook.md: create it with
        python sdlc/tools/changelog.py new TASK-373 ci-gap-status-stop-hook --type Added --text '<text>'
      where <text> is exactly:
-       While jobs of `ci.yml` are not required checks, `state.py status` prints a `CI gate:` line, `state.py checkpoint add` refuses, and the Stop hook sends the session back once to record a `Q-###` and a blocker for a person.
+       While jobs of `ci.yml` are not required checks, `state.py status` prints a `CI gate:` line, `state.py checkpoint add` warns, and the Stop hook sends the session back once to record a `Q-###` and a blocker for a person.
 
 steps:
   - "Write the two tests of contract 3; they fail."
   - "stop_check.py: CI_GAP_MARK, ci_gap_reason, the call in decide(), the docstring sentence."
-  - "state.py: import flow, the status line, the refusal in checkpoint add."
+  - "state.py: import flow, the status line, the warning in checkpoint add."
   - "process.md and REFERENCE.md: the texts of contract 4 and 5."
   - "Run the acceptance commands through run_capture.py."
   - "Create the changelog fragment (contract 6)."
@@ -145,7 +146,7 @@ acceptance:
 
 out_of_scope:
   - "writing the Q-### or the blocker from a tool: the orchestrator records them (TASK-375 writes the steps into sdlc-implementation and sdlc-factory)"
-  - "refusing `state.py complete-phase`, the dashboard, and events for the gap"
+  - "refusing `state.py checkpoint add` (a warning only, human decision 2026-12-14), refusing `state.py complete-phase`, the dashboard, and events for the gap"
   - "underivable jobs (matrix, reusable workflow): github_setup.py check warns about them (TASK-372); they do not count as a gap here"
 
 limits:

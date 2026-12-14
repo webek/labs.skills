@@ -197,7 +197,7 @@ acceptance:
 
 out_of_scope:
   - "adding the checks to .sdlc/flow.json or to the ruleset: a human action (flow.py set, github_setup.py apply); the guard blocks both for agents"
-  - "the status line, the checkpoint refusal and the Stop hook (TASK-373); the skill and role texts (TASK-374, TASK-375)"
+  - "the status line, the checkpoint warning and the Stop hook (TASK-373); the skill and role texts (TASK-374, TASK-375)"
   - "workflow files other than ci.yml, expanding a matrix into check names, and the jobs of sdlc-checks.yml"
   - "reading ci.yml from origin/main or from a pull request branch: the file of the checkout the tool runs in decides"
 
