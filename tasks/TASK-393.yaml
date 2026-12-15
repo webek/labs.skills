@@ -1,0 +1,60 @@
+# Follow-up of the Dependabot PRs #90, #91, #92 (merged 2026-12-14): opentelemetry-api is now pinned to 1.46.1 and
+# fastapi to 0.166.0, but the comment above the pin (added by TASK-335) still says the pin exists because fastapi
+# 0.165.0 needs opentelemetry-api below 1.46. sdlc-checks passed on main bd4fe24 with fastapi 0.166.0 and
+# opentelemetry-api 1.46.1 (dashboard job green), so the reason in the comment no longer holds. The pin itself stays:
+# it keeps installs reproducible and Dependabot keeps it current.
+
+id: TASK-393
+title: "Correct the opentelemetry-api pin comment"
+covers: []
+role: developer
+tier: light
+depends_on: []
+branch: fix/TASK-393-otel-pin-comment
+base: main
+goal: "The comment above the opentelemetry-api pin in sdlc/dashboard/requirements.txt states the current reason for the pin, not the fixed fastapi 0.165 incompatibility."
+
+context:
+  - path: sdlc/dashboard/requirements.txt
+    why: "line 2 is the stale comment, line 3 the pin"
+    lines: 1-6
+  - path: tasks/TASK-335.yaml
+    why: "why the pin was added (fastapi 0.165.0 get_logger call vs opentelemetry-api 1.46.0)"
+    lines: 44-70
+
+change:
+  - path: sdlc/dashboard/requirements.txt
+    action: modify
+    what: "replace line 2 (the comment) with the line in the contract; no other line changes"
+  - path: changes/unreleased/TASK-393-otel-pin-comment.md
+    action: create
+    what: "changelog fragment, type Changed, one bullet"
+
+contract: |
+  sdlc/dashboard/requirements.txt line 2 after the change (one line, LF):
+      # dependency of fastapi, pinned so every install gets the version CI tested (fastapi 0.166.0 works with 1.46.1); Dependabot keeps it current [TASK-335, TASK-393]
+  Lines 1 and 3-6 stay byte for byte.
+
+  changes/unreleased/TASK-393-otel-pin-comment.md, type Changed, ids TASK-393, one bullet on one line:
+    - Dashboard: the comment above the `opentelemetry-api` pin in `sdlc/dashboard/requirements.txt` now gives the current reason for the pin; the FastAPI 0.165 incompatibility it named is gone since FastAPI 0.166.0 and opentelemetry-api 1.46.1.
+
+steps:
+  - Replace line 2 of sdlc/dashboard/requirements.txt with the contract line.
+  - Create the changelog fragment from the contract.
+
+acceptance:
+  - check: "sdlc/dashboard/requirements.txt line 2 equals the contract line and `git diff main -- sdlc/dashboard/requirements.txt` shows one changed line"
+  - check: "CI job dashboard is green on the PR"
+
+out_of_scope:
+  - changing any version in requirements.txt or requirements-dev.txt
+  - removing the opentelemetry-api pin
+
+limits:
+  max_changed_lines: 20
+  max_files: 3
+  max_turns: 10
+  timeout_minutes: 10
+
+review: quick
+notes: "comment-only change in a requirements file; no code"
