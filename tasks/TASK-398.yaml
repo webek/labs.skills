@@ -1,0 +1,242 @@
+# Legacy code analysis, part 5 (see TASK-394 for the whole design): the inventory of a legacy source tree and the
+# credential detector. The inventory is the fixed list every later step works through: every file gets a role, every
+# line of a source file belongs to a unit, every unit gets an id (LU-0001..) and a module, calls and INCLUDE files are
+# resolved inside the source root only. Nothing here depends on the machine: the same source gives the same inventory.
+
+id: TASK-398
+title: "Build the legacy inventory: files, units, modules, calls"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-397]
+branch: feature/TASK-398-legacy-inventory
+base: main
+goal: legacy_inventory.build turns the files of a run into the deterministic inventory (roles, units with ids, modules, calls, shared data); legacy_secrets finds the credential values to mask.
+
+context:
+  - path: tasks/TASK-394.yaml
+    why: "S1 run.json and S2 inventory.json (the exact output shape)"
+    lines: 82-108
+  - path: tasks/TASK-394.yaml
+    why: "C1: the legacy_core functions to reuse (source_file, is_binary, read_lines, write_json)"
+    lines: 146-211
+  - path: tasks/TASK-397.yaml
+    why: "contract 1: the language scanner module contract (EXTENSIONS, form_of, STEP_OF, scan_file and its result)"
+    lines: 46-61
+  - path: tasks/TASK-397.yaml
+    why: "contract 4: the PAYROLL and GEOM sample lines the tests import and what the scanner finds in them"
+    lines: 112-201
+  - path: tasks/TASK-395.yaml
+    why: "contract 4: how units nest (parent path, start includes the lead-in comments), needed for ranges and modules"
+    lines: 96-139
+
+change:
+  - path: sdlc/tools/legacy_secrets.py
+    action: create
+    what: "find, masked, leaked (contract 1)"
+  - path: sdlc/tools/legacy_inventory.py
+    action: create
+    what: "scanner, read_files, innermost, build (contract 2 and 3)"
+  - path: sdlc/tools/tests/test_legacy_inventory.py
+    action: create
+    what: "unit tests with the cases of contract 4"
+  - path: changes/unreleased/TASK-398-legacy-inventory.md
+    action: create
+    what: "changelog fragment, type Added (contract 5)"
+
+contract: |
+  0. On main when this task starts (do not change):
+       legacy_core (as core): LegacyError, load_run(), source_root(run), source_file(run, rel) -> Path (E_PATH for
+         anything that is not a listed file), is_binary(path), read_lines(path, fallback) -> (lines, encoding)
+       legacy_fortran: EXTENSIONS (tuple of lower-case extensions), form_of(path, lines) -> "fixed" | "free" | "",
+         STEP_OF, scan_file(lines, form, functions=frozenset()) -> {"units": [unit], "signals", "unparsed", "preprocessor"}
+         with unit = {"kind", "name", "parent", "start", "end", "args", "entries", "implicit_none", "features", "calls",
+         "uses", "includes", "commons", "io", "exec", "interop"} (sorted by start; parent = names joined by "/")
+       run.json: {"source", "language", "fallback_encoding", "files": [{"path", "sha256"}] sorted by path, ...}
+
+  1. sdlc/tools/legacy_secrets.py  (imports: re)
+     Docstring: """Credential-like values in legacy source: found so that they can be masked, never written anywhere."""
+       MASK = "***"
+       NAME = r"\w*(?:PASSWORD|PASSWD|PASSW|PWD|SECRET|TOKEN|API_?KEY|CREDENTIAL)\w*"
+       ASSIGN = re.compile(rf"(?i)\b({NAME})['\"]?\s*(?:\([^()]*\))?\s*(?:=|/|:)\s*(['\"])(.+?)\2")
+       URL = re.compile(r"://[^/\s:@'\"]+:([^@\s/'\"]+)@")
+       def find(lines: list[str]) -> list[dict]
+           [{"line": n (1-based), "name": <group 1 of ASSIGN as written> | "url", "value": <group 3 of ASSIGN | group 1
+           of URL>}] for every match whose value.strip() has at least 3 characters; ordered by line, then ASSIGN before
+           URL, then position. The values exist only in memory: callers never print, log or store them.
+       def masked(lines: list[str]) -> list[str]
+           a copy of lines where, on each line with matches, every found value of that line is replaced by MASK
+           (longest value first)
+       def leaked(text: str, values: list[str]) -> bool
+           True when a value of at least 6 characters occurs in text (shorter values are common words and are
+           protected by masked quotes only)
+     Works on any text file (Fortran, shell, configuration). Quoted literals and URLs only; an unquoted shell
+     assignment is not detected (docstring: known limit).
+
+  2. sdlc/tools/legacy_inventory.py  (imports: importlib, posixpath; legacy_core as core)
+     Docstring: """Inventory of a legacy source tree: file roles, units with ids, modules, calls, shared data (inventory.json)."""
+       SCANNERS = {"fortran": "legacy_fortran"}
+       CODE_EXT = (".c", ".h", ".cc", ".cpp", ".hpp", ".py", ".sh", ".bash", ".csh", ".ksh", ".bat", ".cmd", ".ps1", ".pl",
+                   ".java", ".cs", ".cob", ".cbl", ".pas", ".bas", ".asm", ".s", ".sql", ".js", ".ts", ".go", ".rs", ".r",
+                   ".m", ".jcl", ".mk", ".cmake")
+       CODE_NAMES = ("makefile", "gnumakefile", "cmakelists.txt")
+       def scanner(language: str)            importlib.import_module(SCANNERS[language])
+       def read_files(run: dict, lang) -> list[dict]
+           one record per entry of run["files"], same order: {"path", "role", "form", "encoding", "binary", "lines": [str]}.
+           p = core.source_file(run, path). Binary (core.is_binary): role "other", form "", encoding "", lines [].
+           Otherwise lines, encoding = core.read_lines(p, run["fallback_encoding"]); ext = the lower-cased extension;
+           form = lang.form_of(path, lines) when ext in lang.EXTENSIONS else ""; role = "source" when form != "",
+           else "foreign" when ext in CODE_EXT or the lower-cased file name is in CODE_NAMES, else "other".
+       def innermost(units: list[dict], file: str, line: int) -> dict | None
+           the unit of that file with start <= line <= end and the greatest start; None when there is none
+       def build(run: dict, files: list[dict], lang) -> dict        the inventory, shape S2 of TASK-394
+
+  3. build, step by step (every list is sorted as S2 says; nothing depends on dictionary or directory order)
+     a. Scan: for every file with role "source": lang.scan_file(lines, form). functions = the names of all units of
+        kind "function" plus the names of their entries; when functions is not empty, scan every source file once
+        more with functions (function references become calls).
+     b. Units, in (file path, start) order, ids "LU-%04d" from 1:
+          source file: the scanner's units plus "file", "language": run["language"]
+          foreign file with at least one line: one unit {"kind": "file", "name": <file name without directories>,
+            "parent": "", "start": 1, "end": <line count>, "args": [], "entries": [], "implicit_none": False,
+            "features": {}, "calls": [], "uses": [], "includes": [], "commons": [], "io": [], "exec": [], "interop": [],
+            "language": ""}
+          files with role "other" and files without lines have no unit.
+     c. ranges: path(u) = parent + "/" + name, or name at top level. The children of u are the units of the same file
+        whose parent == path(u). ranges = [start, end] of u minus the [start, end] of its children, as ascending
+        [first, last] pairs without empty pieces.
+     d. module: top = u when parent == "", else the top-level unit of the same file that contains u.start.
+        top.kind == "module" -> key "mod:" + top.name, kind "module", name top.name; otherwise key "dir:" + d, kind
+        "directory", name d, with d = posixpath.dirname(file) or ".". "modules" lists each key once with its unit
+        ids (ascending) and its files (sorted, distinct).
+     e. includes: every include fact gets "file": with n = name.replace("\\", "/") the first of these that is a path
+        of the run: posixpath.normpath(posixpath.join(posixpath.dirname(file), n)); posixpath.normpath(n); the only
+        path whose file name equals the file name of n ignoring case. None of them -> "". A name that leaves the
+        source root simply matches no path: nothing outside the listed files is ever opened.
+     f. calls: the definitions of a name N are the units of kind "subroutine" or "function" named N and the units with
+        an entry named N. For a call fact of unit c: among the definitions (ascending id) the first with
+        module == c.module, else the first; "to" = its id, or null when there is none. "calls" holds every call fact
+        as {"from": c.id, "to", "name", "line", "via", "argc"}. "externals": every name with a null "to" once, with
+        its callers (ascending, distinct).
+     g. commons: every common fact grouped by name: {"name", "declared": [{"unit", "file", "line", "layout"}]}.
+     h. files: the records of read_files with "lines" replaced by the line count and "preprocessor" = the scanner's
+        count (0 for files that are not source). unparsed: the scanner's entries plus "file".
+     The inventory contains no absolute path, no time and no literal content except INCLUDE and OPEN file names.
+
+  4. sdlc/tools/tests/test_legacy_inventory.py (unittest, header as test_run_capture.py; import legacy, legacy_core as
+     core, legacy_inventory as inv, legacy_secrets as sec; from test_legacy_fortran import GEOM, PAYROLL (unittest
+     discover puts the tests folder on sys.path)). Base class as CoreCase of test_legacy_core.py (temporary root,
+     core.ROOT patched); helper tree(files: dict[str, bytes | list[str]]) writes each under root/legacy (a list of
+     lines is joined with "\n" plus a final "\n", UTF-8), runs legacy.main(["init", "--source", "legacy", "--force"])
+     and returns inv.build(run, inv.read_files(run, lang), lang) with run = core.load_run(), lang = inv.scanner("fortran").
+       PARAMS = ["C     Shared limits and state.", "      INTEGER MAXEMP", "      PARAMETER (MAXEMP = 100)",
+                 "      INTEGER LAST, COUNT", "      COMMON /STATE/ LAST, COUNT"]
+       SAMPLE = {"main.f": PAYROLL, "geom.f90": GEOM, "params.inc": PARAMS, "data.bin": b"\x00\x01\x02",
+                 "notes.txt": b"old notes\n", "run.sh": b"#!/bin/sh\nexport DB_TOKEN=\"tok-12345\"\n./payrun < hours.dat\n"}
+       test_sample_files_and_units (i = tree(SAMPLE))
+         i["files"] == [
+           {"path": "data.bin", "role": "other", "form": "", "encoding": "", "lines": 0, "binary": True, "preprocessor": 0},
+           {"path": "geom.f90", "role": "source", "form": "free", "encoding": "utf-8", "lines": 24, "binary": False, "preprocessor": 0},
+           {"path": "main.f", "role": "source", "form": "fixed", "encoding": "utf-8", "lines": 38, "binary": False, "preprocessor": 0},
+           {"path": "notes.txt", "role": "other", "form": "", "encoding": "utf-8", "lines": 1, "binary": False, "preprocessor": 0},
+           {"path": "params.inc", "role": "source", "form": "fixed", "encoding": "utf-8", "lines": 5, "binary": False, "preprocessor": 0},
+           {"path": "run.sh", "role": "foreign", "form": "", "encoding": "utf-8", "lines": 3, "binary": False, "preprocessor": 0}];
+         [(u["id"], u["file"], u["language"], u["kind"], u["name"], u["parent"], u["module"], u["start"], u["end"], u["ranges"]) for u in i["units"]] == [
+           ("LU-0001", "geom.f90", "fortran", "module", "GEOM", "", "mod:GEOM", 1, 24, [[1, 4], [24, 24]]),
+           ("LU-0002", "geom.f90", "fortran", "function", "AREA", "GEOM", "mod:GEOM", 5, 10, [[5, 10]]),
+           ("LU-0003", "geom.f90", "fortran", "subroutine", "TOTAL", "GEOM", "mod:GEOM", 11, 23, [[11, 23]]),
+           ("LU-0004", "main.f", "fortran", "program", "PAYRUN", "", "dir:.", 1, 19, [[1, 19]]),
+           ("LU-0005", "main.f", "fortran", "subroutine", "SUMUP", "", "dir:.", 20, 30, [[20, 30]]),
+           ("LU-0006", "main.f", "fortran", "subroutine", "AUDIT", "", "dir:.", 31, 38, [[31, 38]]),
+           ("LU-0007", "params.inc", "fortran", "fragment", "$FRAGMENT", "", "dir:.", 1, 5, [[1, 5]]),
+           ("LU-0008", "run.sh", "", "file", "run.sh", "", "dir:.", 1, 3, [[1, 3]])]
+       test_sample_modules_calls_and_shared_data (same inventory)
+         i["modules"] == [{"key": "dir:.", "kind": "directory", "name": ".", "units": ["LU-0004", "LU-0005", "LU-0006",
+           "LU-0007", "LU-0008"], "files": ["main.f", "params.inc", "run.sh"]}, {"key": "mod:GEOM", "kind": "module",
+           "name": "GEOM", "units": ["LU-0001", "LU-0002", "LU-0003"], "files": ["geom.f90"]}];
+         i["calls"] == [{"from": "LU-0004", "to": "LU-0005", "name": "SUMUP", "line": 15, "via": "call", "argc": 3},
+           {"from": "LU-0004", "to": None, "name": "SYSTEM", "line": 17, "via": "call", "argc": 1},
+           {"from": "LU-0004", "to": "LU-0006", "name": "AUDIT", "line": 18, "via": "call", "argc": 2}];
+         i["externals"] == [{"name": "SYSTEM", "callers": ["LU-0004"]}];
+         i["commons"] == [{"name": "STATE", "declared": [{"unit": "LU-0006", "file": "main.f", "line": 35, "layout":
+           "COUNT,LAST"}, {"unit": "LU-0007", "file": "params.inc", "line": 5, "layout": "LAST,COUNT"}]}];
+         the includes of LU-0004 == [{"name": "params.inc", "line": 3, "file": "params.inc"}]; i["unparsed"] == [];
+         "hunter2" and "tok-12345" occur nowhere in core.dumps(i)
+       test_same_source_gives_the_same_bytes
+         a second temporary root with the SAMPLE files written in reverse order and with "\r\n" line ends ->
+         core.dumps of both inventories are equal; inv.innermost(i["units"], "geom.f90", 8)["id"] == "LU-0002";
+         inv.innermost(i["units"], "notes.txt", 1) is None
+       test_nested_units_and_ranges
+         {"m.f90": ["module m", "contains", "subroutine a", "end subroutine a", "subroutine b", "contains",
+                    "subroutine c", "end subroutine c", "end subroutine b", "end module m"]}
+         -> (name, parent, start, end, ranges): ("M", "", 1, 10, [[1, 2], [10, 10]]), ("A", "M", 3, 4, [[3, 4]]),
+            ("B", "M", 5, 9, [[5, 6], [9, 9]]), ("C", "M/B", 7, 8, [[7, 8]]); every unit has module "mod:M"
+       test_directories_and_call_resolution
+         {"app/main.f": ["      PROGRAM P", "      CALL HELP(1)", "      CALL GONE", "      END", "      SUBROUTINE HELP(I)", "      END"],
+          "lib/util.f": ["      SUBROUTINE HELP(I, J)", "      ENTRY HELP2(I)", "      END"],
+          "lib/other.f": ["      SUBROUTINE X", "      CALL HELP(1, 2)", "      CALL HELP2(1)", "      END"]}
+         -> units P LU-0001 and HELP LU-0002 (dir:app), X LU-0003 and HELP LU-0004 (dir:lib);
+            [(c["from"], c["name"], c["to"]) for c in calls] == [("LU-0001", "HELP", "LU-0002"), ("LU-0001", "GONE", None),
+            ("LU-0003", "HELP", "LU-0004"), ("LU-0003", "HELP2", "LU-0004")]; externals == [{"name": "GONE", "callers": ["LU-0001"]}];
+            module keys == ["dir:app", "dir:lib"]
+       test_function_references_become_calls
+         {"f.f90": ["function area(r)", "  area = r * r", "end function area", "program p", "  y = area(2.0)", "end program p"]}
+         -> calls == [{"from": "LU-0002", "to": "LU-0001", "name": "AREA", "line": 5, "via": "function", "argc": 1}]
+       test_include_resolution_stays_inside_the_source
+         {"params.inc": PARAMS, "src/inc/defs.inc": ["      INTEGER K"], "src/a.f": ["      SUBROUTINE A",
+          "      INCLUDE 'PARAMS.INC'", "      INCLUDE 'inc/defs.inc'", "      INCLUDE '../../etc/passwd'",
+          "      INCLUDE 'gone.inc'", "      END"]}
+         -> [x["file"] for x in the includes of A] == ["params.inc", "src/inc/defs.inc", "", ""]
+       test_roles_encoding_and_empty_files
+         {"old.f": b"C za\xbf\xf3\xb3\xe6\n      SUBROUTINE O\n      END\n", "empty.f": b"", "empty.sh": b"", "Makefile":
+          b"all:\n", "x.c": b"int x;\n", "README": b"hi\n", "b.F90": b"program b\nend program b\n",
+          "bad.f": b"      SUBROUTINE Q\n      X = 1\n"}
+         -> role by path: Makefile foreign, README other, b.F90 source (form "free"), bad.f source, empty.f source,
+            empty.sh foreign, old.f source (encoding "cp1250"), x.c foreign; units: one per non-empty source or
+            foreign file and none for empty.f, empty.sh, README;
+            i["unparsed"] == [{"file": "bad.f", "line": 1, "end": 2, "reason": "SUBROUTINE Q has no END"}]
+       test_secrets_find_and_mask
+         lines = ["      CHARACTER*8 DBPASSWD", "      DBPASSWD = 'hunter2!'", "      DATA PWD /'abc123'/",
+                  "      PARAMETER (APIKEY = 'k-123')", "  \"password\": \"s3cret\",", "      WRITE (*,*) 'Enter password: '",
+                  "      PASSWD = ' '", "url = ftp://user:pa55word@host/x", "character(len=8) :: token = 'abc'"]
+         [(f["line"], f["name"], f["value"]) for f in sec.find(lines)] == [(2, "DBPASSWD", "hunter2!"), (3, "PWD", "abc123"),
+           (4, "APIKEY", "k-123"), (5, "password", "s3cret"), (8, "url", "pa55word"), (9, "token", "abc")];
+         sec.masked(lines)[1] == "      DBPASSWD = '***'"; masked line 8 == "url = ftp://user:***@host/x"; lines 1, 6
+         and 7 are unchanged; sec.leaked("x hunter2! y", ["hunter2!"]) is True; sec.leaked("abc", ["abc"]) is False;
+         sec.leaked("clean", ["hunter2!"]) is False
+
+  5. Changelog fragment: python sdlc/tools/changelog.py new TASK-398 legacy-inventory --type Added --text '<text>'
+     with <text> exactly:
+       Legacy code analysis, part 5: the inventory of a legacy source tree: every file gets a role (source, foreign code, other), every unit an id (`LU-0001`…), its own line ranges and a module (a Fortran `MODULE`, else the directory); calls, `INCLUDE` files and `COMMON` blocks are resolved inside the source root only. Credential-like values are detected so that they can be masked.
+
+steps:
+  - "Write test_legacy_inventory.py with the eight tests of contract 4; it fails because the modules are missing."
+  - "Write legacy_secrets.py (contract 1)."
+  - "Write read_files, innermost and the unit steps a to d of build, one helper per step."
+  - "Write the steps e to h (includes, calls, commons, files) as helpers; build only calls them in order."
+  - "Run acceptance 1 and 2 until they pass; create the changelog fragment (contract 5)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy_inventory.py"'
+    expect: OK, 8 tests
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy*.py"'
+    expect: OK (all legacy tests so far)
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "legacy_inventory.py opens files only through core.source_file; legacy_secrets.py has no print, no logging and no file access"
+
+out_of_scope:
+  - "signals.json, the cross-file rules and the scan command (TASK-399)"
+  - "a second language: SCANNERS has one entry; a new language adds a module legacy_<language>.py with the contract of TASK-397 and one entry here"
+  - "units inside foreign files: one unit per file, read with the common checklist only"
+  - "INCLUDE expansion and conditional compilation"
+  - "unquoted credentials and entropy-based detection"
+
+limits:
+  max_changed_lines: 400
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "About 35 lines of legacy_secrets.py, 170 of legacy_inventory.py, 190 of tests. Tier and review are deep: this slice decides what is read (only listed files, through core.source_file) and holds the credential detector that TASK-399 and TASK-403 rely on for masking. build is a pipeline of helpers (scan_sources, make_units, add_ranges, add_modules, resolve_includes, resolve_calls, group_commons), each under 25 lines, plain dictionaries, no classes, no caching. Resolution is by name only; the first definition in id order wins after the caller's own module, which is deterministic and documented, not clever. The expected values of contract 4 were derived by hand from TASK-395 to TASK-397; report a mismatch instead of adjusting a rule."

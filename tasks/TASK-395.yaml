@@ -1,0 +1,245 @@
+# Legacy code analysis, part 2 (see TASK-394 for the whole design): the lexical front end of the Fortran scanner.
+# It turns the physical lines of a file into statements (comments removed, continuation lines joined, character
+# literals lifted out) and finds the program units. It is a lexical scanner, not a compiler: what it cannot place it
+# reports in `unparsed`, and every line of a file ends up inside exactly one top-level unit, so nothing is skipped.
+
+id: TASK-395
+title: "Scan Fortran source form, statements and program units"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-394]
+branch: feature/TASK-395-legacy-fortran-source
+base: main
+goal: legacy_fortran_source.py turns the lines of a fixed-form or free-form Fortran file into statements with line ranges and into program units that cover every line of the file.
+
+context:
+  - path: tasks/TASK-394.yaml
+    why: "contract A (module map) and S2 (the unit fields kind, name, parent, start, end, args, entries that this slice produces)"
+    lines: 57-108
+  - path: sdlc/tools/tests/test_run_capture.py
+    why: "header of a test file that imports one tool module (REPO, sys.path, unittest)"
+    lines: 1-20
+
+change:
+  - path: sdlc/tools/legacy_fortran_source.py
+    action: create
+    what: "form_of, guess_form, encode, cut_comment, statements, units (contract 1 to 4)"
+  - path: sdlc/tools/tests/test_legacy_fortran_source.py
+    action: create
+    what: "unit tests with the cases of contract 5"
+  - path: changes/unreleased/TASK-395-legacy-fortran-source.md
+    action: create
+    what: "changelog fragment, type Added (contract 6)"
+
+contract: |
+  0. On main when this task starts (TASK-394): sdlc/tools/legacy_core.py and legacy.py. This module imports neither;
+     it works on a list of lines as legacy_core.read_lines returns them (no line ends, form feed already a blank).
+
+  1. sdlc/tools/legacy_fortran_source.py  (imports: re, dataclasses.dataclass)
+     Docstring: """Fortran front end of the legacy scanner: source form, statements, program units (lexical, no compiler)."""
+       FIXED_EXT = (".f", ".for", ".f77", ".ftn", ".fpp")
+       FREE_EXT = (".f90", ".f95", ".f03", ".f08", ".f18")
+       GUESS_EXT = (".inc", ".cmn", ".fi", ".fh")
+       def form_of(path: str, lines: list[str]) -> str
+           by the lower-cased extension of path: FIXED_EXT -> "fixed", FREE_EXT -> "free", GUESS_EXT -> guess_form(lines),
+           anything else -> "" (not Fortran).
+       def guess_form(lines: list[str]) -> str
+           "free" when at least one line L is free-form evidence, else "fixed". L is evidence when L.strip() != "" and
+           L[0] not in "Cc*!Dd#" and "\t" not in L[:6] and
+             (L[:5] contains a character that is neither a blank nor a digit, or cut_comment(L).rstrip() ends with "&").
+           Known limit (docstring): a free-form include whose every line starts with c or d in column 1 is read as fixed.
+
+  2. Literals and comments
+       def encode(text: str) -> tuple[str, tuple[str, ...]]
+           Walk the characters. Outside a literal: ' or " opens a literal with that quote character; a tab becomes a
+           blank; any other character is copied upper-cased. Inside: the quote character twice is one quote character
+           of the literal; once closes it and appends '' (two apostrophes) to the code. The end of the text closes an
+           open literal. Returns (" ".join(code.split()), literals in order).
+             encode("s = 'it''s; ok' // \"x\"") == ("S = '' // ''", ("it's; ok", "x"))
+       def cut_comment(text: str) -> str
+           the text before the first "!" that is outside a literal (same literal rule); the whole text when there is none.
+     Hollerith constants (5HHELLO) are not recognised (docstring: known limit).
+
+  3. Statements
+       @dataclass(frozen=True)
+       class Stmt:  start: int; end: int; label: str; code: str; literals: tuple[str, ...]
+           start/end: first and last physical line (1-based); label: the numeric statement label or ""; code and
+           literals: the result of encode() for the joined statement text.
+       def statements(lines: list[str], form: str) -> list[Stmt]
+     Both forms build raw statements (start, end, label, text), then per raw statement: code, lits = encode(text);
+     split code at ";" (encode removed literal content, so every ";" is a separator); each piece is stripped and, when
+     not empty, becomes one Stmt with the same start/end; the first piece keeps the label, the others get ""; a piece
+     takes as many literals as it has '' tokens, in order. A statement whose code is empty is dropped.
+     Preprocessor line (fixed: "#" in column 1; free: "#" is the first non-blank character): never joined, emitted in
+     place as Stmt(n, n, "", "#INCLUDE ''", (name,)) for #include "name" or #include <name>, else
+     Stmt(n, n, "", "#" + DIRECTIVE, ()) with the directive word upper-cased ("#IFDEF"). It does not close an open statement.
+     a. form "fixed", line n with text raw, first matching rule:
+          1. raw starts with "#"                              -> preprocessor line
+          2. raw.strip() == "" or raw[0] in "Cc*!Dd"          -> comment: skipped, an open statement stays open
+          3. tab form, re.match(r"([ \d]*)\t(.*)", raw)       -> label = group 1 stripped, rest = group 2; when label == ""
+                                                                 and rest[:1] in "123456789": continuation with rest[1:];
+                                                                 otherwise a new statement with text rest
+          4. raw[:5].strip() is not "" and not all digits     -> a new statement, label "", text raw (lenient)
+          5. otherwise                                        -> label = raw[:5].strip(); continuation when label == ""
+                                                                 and len(raw) > 5 and raw[5] not in " 0"; body = raw[6:72]
+                                                                 when 72 < len(raw) <= 80 and re.fullmatch(r"[ \d]*\d[ \d]*",
+                                                                 raw[72:]) (card sequence number), else raw[6:]
+        The text of rules 3 to 5 goes through cut_comment. A continuation appends " " + text to the open statement and
+        sets its end to n (without an open statement it starts a new one). A new statement closes the open one.
+     b. form "free", line n: s = raw.strip(); "#" first -> preprocessor line; s = cut_comment(s).rstrip(); s == "" ->
+        skipped (an open continuation stays open). With an open continuation: s starting with "&" appends s[1:] with
+        nothing in between, otherwise " " + s. Otherwise a new statement: re.match(r"(\d{1,5})\s+(.*)", s) gives
+        label and text, else label "". Text ending with "&": drop the "&", the statement stays open; else it is closed
+        with end n. The end of the file closes an open statement.
+
+  4. Program units
+       @dataclass(frozen=True)
+       class Unit:  kind: str; name: str; start: int; end: int; parent: str; args: tuple[str, ...]; entries: tuple[tuple[str, int], ...]
+           kind: "program" | "module" | "subroutine" | "function" | "block-data" | "fragment"; name upper-case;
+           parent: names of the enclosing units joined by "/" ("" at top level); entries: (ENTRY name, line).
+       def units(stmts: list[Stmt], total_lines: int) -> tuple[list[Unit], list[dict]]
+           returns (units sorted by start, unparsed [{"line", "end", "reason"}] sorted by line)
+     Patterns, matched against Stmt.code (a blank between keyword and name is required; docstring: F77 written without
+     blanks, SUBROUTINEFOO, is a known limit and ends up in a fragment):
+       PREFIX     = r"(?:(?:RECURSIVE|PURE|ELEMENTAL|IMPURE|MODULE)\s+)*"
+       TYPESPEC   = r"(?:INTEGER|REAL|COMPLEX|LOGICAL|CHARACTER|DOUBLE\s*PRECISION|DOUBLE\s*COMPLEX|TYPE\s*\([^()]*\))(?:\s*\*\s*(?:\d+|\(\s*\*\s*\))|\s*\([^()]*\))?"
+       ARGS       = r"\(([^()]*)\)"
+       program    r"^PROGRAM\s+([A-Z]\w*)$"
+       module     r"^MODULE\s+([A-Z]\w*)$"   and   r"^SUBMODULE\s*\([^()]*\)\s*([A-Z]\w*)$"   (both kind "module")
+       block-data r"^BLOCK\s*DATA(?:\s+([A-Z]\w*))?$"                      name "$BLOCKDATA" when absent
+       subroutine rf"^{PREFIX}SUBROUTINE\s+([A-Z]\w*)\s*(?:{ARGS})?\s*(?:BIND\s*\(.*\))?$"
+       function   rf"^{PREFIX}(?:{TYPESPEC}\s*)?{PREFIX}FUNCTION\s+([A-Z]\w*)\s*{ARGS}\s*(?:(?:RESULT|BIND)\s*\([^()]*\)\s*)*$"
+       END        r"^END\s*(?:(?:PROGRAM|MODULE|SUBMODULE|SUBROUTINE|FUNCTION|BLOCK\s*DATA)(?:\s+[A-Z]\w*)?)?$"
+       INTERFACE  r"^(?:ABSTRACT\s+)?INTERFACE\b"        END_INTERFACE  r"^END\s*INTERFACE\b"
+       CONTAINS   r"^CONTAINS$"                          ENTRY          r"^ENTRY\s+([A-Z]\w*)"
+     args: the ARGS group split at ",", stripped, "*" (alternate return) and "" dropped.
+     State: a stack of open units (each with a contains flag, false at first), interface depth d = 0, prev_end = 0.
+     For each statement s in order (first matching rule); after rules b to e prev_end = s.end:
+       a. code starts with "#"            -> nothing, prev_end stays (a preprocessor line is lead-in of the next unit,
+                                             like a comment)
+       b. d > 0                           -> END_INTERFACE: d -= 1; INTERFACE: d += 1; anything else is ignored
+                                             (interface bodies are declarations, not units)
+       c. a unit start                    -> while the stack is not empty and its top has contains == false: close the
+                                             top at prev_end as "not ended"; then push the unit with start = prev_end + 1
+                                             (the comment lines before the unit statement belong to the unit) and
+                                             parent = the names on the stack joined by "/"
+       d. END                             -> stack not empty: close the top at s.end as "ended"; empty stack: unparsed
+                                             {"line": s.start, "end": s.end, "reason": "END without an open unit"}
+       e. anything else                   -> empty stack: push the synthetic unit (start = prev_end + 1). Then
+                                             CONTAINS sets the top's contains flag; ENTRY adds (name, s.start) to the
+                                             top's entries; INTERFACE sets d = 1
+     After the last statement every open unit is closed at total_lines as "not ended" (innermost first).
+     Closing rules:  a real unit "ended" -> as it is.  A real unit "not ended" -> also unparsed {"line": start, "end": end,
+       "reason": "<KIND> <NAME> has no END"} with KIND = kind upper-cased.  The synthetic unit "ended" -> kind "program",
+       name "$MAIN" (an F77 main program without a PROGRAM statement).  The synthetic unit "not ended" -> kind
+       "fragment", name "$FRAGMENT" (an include file), no unparsed entry.
+     Finally: when no unit was produced and total_lines > 0 -> one Unit("fragment", "$FRAGMENT", 1, total_lines, "", (), ());
+     otherwise the top-level unit (parent "") with the greatest end gets end = total_lines (trailing comments).
+     Invariant: the top-level units cover lines 1..total_lines without gaps and without overlap.
+
+  5. sdlc/tools/tests/test_legacy_fortran_source.py (unittest, header as test_run_capture.py; import
+     legacy_fortran_source as src). Helper S(start, end, label, code, *lits) builds src.Stmt; fixed-form statement
+     lines below start with six blanks unless shown otherwise.
+     class FormTests
+       test_form_by_extension: form_of("a/B.F", []) == "fixed"; "x.f90" and "x.F90" -> "free"; "x.c" -> "";
+         form_of("p.inc", ["      COMMON /B/ X", "     &   , Y"]) == "fixed"; form_of("p.inc", ["integer :: n"]) == "free";
+         form_of("p.inc", ["  x = 1"]) == "free"; form_of("p.inc", ["c old comment", "      X = 1"]) == "fixed";
+         form_of("p.inc", ["      x = 1 + &"]) == "free"
+     class LiteralTests
+       test_encode_and_cut_comment: the encode example of contract 2; encode('x = "a""b"') == ("X = ''", ('a"b',));
+         encode("a\tb  c") == ("A B C", ()); encode("s = 'open") == ("S = ''", ("open",));
+         cut_comment("x = '!' ! c") == "x = '!' "; cut_comment("no comment") == "no comment"
+     class StatementTests
+       test_fixed_form
+         ["C comment", "      PROGRAM T", "      X = 1", "     & + 2", "  10  CONTINUE ! done", "* star", "D     PRINT *, X",
+          "      S = 'it''s; ok' ; Y=2", "      call  foo( a )", "      END"]
+         -> [S(2, 2, "", "PROGRAM T"), S(3, 4, "", "X = 1 + 2"), S(5, 5, "10", "CONTINUE"),
+             S(8, 8, "", "S = ''", "it's; ok"), S(8, 8, "", "Y=2"), S(9, 9, "", "CALL FOO( A )"), S(10, 10, "", "END")]
+       test_fixed_form_literal_keeps_exclamation_mark
+         ["      P = 'hunter2!' ! note"] -> [S(1, 1, "", "P = ''", "hunter2!")]
+       test_fixed_form_sequence_numbers_and_tabs
+         ["      CALL FOO(A)".ljust(72) + "00001230"] -> [S(1, 1, "", "CALL FOO(A)")];
+         ["      X = 1".ljust(72) + "+ Y"] -> [S(1, 1, "", "X = 1 + Y")]   (not a sequence number: kept);
+         ["\tX = 1", "\t1 + 2", "10\tCONTINUE"] -> [S(1, 2, "", "X = 1 + 2"), S(3, 3, "10", "CONTINUE")];
+         ["      X = 1", "     !  + 3"] -> [S(1, 2, "", "X = 1 + 3")]   ("!" in column 6 is a continuation mark)
+       test_free_form
+         ["program t  ! main", "  x = 1 + &", "      ! interleaved comment", "    & 2", "  print *, \"a!b\" ; y = 2",
+          "10 continue", "end program t"]
+         -> [S(1, 1, "", "PROGRAM T"), S(2, 4, "", "X = 1 + 2"), S(5, 5, "", "PRINT *, ''", "a!b"), S(5, 5, "", "Y = 2"),
+             S(6, 6, "10", "CONTINUE"), S(7, 7, "", "END PROGRAM T")]
+       test_preprocessor_lines
+         free ['#include "defs.h"', "#include <mpif.h>", "  #ifdef DEBUG", "x = 1"]
+         -> [S(1, 1, "", "#INCLUDE ''", "defs.h"), S(2, 2, "", "#INCLUDE ''", "mpif.h"), S(3, 3, "", "#IFDEF"), S(4, 4, "", "X = 1")]
+     class UnitTests (helper U(kind, name, start, end, parent="", args=(), entries=()); helper scan(lines, form) =
+       src.units(src.statements(lines, form), len(lines)))
+       test_f77_file_with_an_unnamed_main_program
+         fixed ["C main", "      X = 1", "      CALL SUB1(X)", "      END", "C helper", "      SUBROUTINE SUB1(A)",
+                "      A = A + 1", "      ENTRY SUB2(A)", "      END", "      REAL FUNCTION F(X, Y)", "      F = X", "      END",
+                "C trailing"]
+         -> ([U("program", "$MAIN", 1, 4), U("subroutine", "SUB1", 5, 9, args=("A",), entries=(("SUB2", 8),)),
+              U("function", "F", 10, 13, args=("X", "Y"))], [])
+       test_module_with_contained_procedures_and_an_interface
+         free ["module geom", "  implicit none", "  interface", "    subroutine ext(a)", "    end subroutine ext",
+               "  end interface", "contains", "  ! area of a circle", "  pure function area(r) result(a)",
+               "  end function area", "  subroutine show(r)", "  contains", "    subroutine inner",
+               "    end subroutine inner", "  end subroutine show", "end module geom"]
+         -> ([U("module", "GEOM", 1, 16), U("function", "AREA", 8, 10, "GEOM", ("R",)),
+              U("subroutine", "SHOW", 11, 15, "GEOM", ("R",)), U("subroutine", "INNER", 13, 14, "GEOM/SHOW")], [])
+       test_missing_end
+         fixed ["      SUBROUTINE A", "      X = 1", "      SUBROUTINE B", "      END"]
+         -> ([U("subroutine", "A", 1, 2), U("subroutine", "B", 3, 4)],
+             [{"line": 1, "end": 2, "reason": "SUBROUTINE A has no END"}]);
+         fixed ["      SUBROUTINE A", "      X = 1"] -> ([U("subroutine", "A", 1, 2)], the same unparsed entry)
+       test_fragments
+         fixed ["C     limits", "      INTEGER MAXEMP", "      COMMON /BLK/ A, B"] -> ([U("fragment", "$FRAGMENT", 1, 3)], []);
+         fixed ["C nothing"] -> ([U("fragment", "$FRAGMENT", 1, 1)], []);  [] with total_lines 0 -> ([], []);
+         free ["end"] -> ([U("fragment", "$FRAGMENT", 1, 1)], [{"line": 1, "end": 1, "reason": "END without an open unit"}])
+       test_block_end_statements_do_not_close_a_unit
+         fixed ["      SUBROUTINE A", "      IF (X) THEN", "      END IF", "      DO I = 1, 2", "      ENDDO",
+                "      ENDFILE 7", "      END FILE 7", "      END SELECT", "      END TYPE", "      END BLOCK", "      END"]
+         -> ([U("subroutine", "A", 1, 11)], [])
+       test_unit_statement_forms (each line alone, fixed, followed by "      END"; the first unit is)
+         "INTEGER FUNCTION N(I)" -> function N ("I",);  "DOUBLE PRECISION FUNCTION D(X)" -> D;
+         "CHARACTER*(*) FUNCTION C(X)" -> C;  "REAL*8 FUNCTION R8(X)" -> R8;  "INTEGER(KIND=4) FUNCTION K(I)" -> K;
+         "RECURSIVE FUNCTION FACT(N) RESULT(R)" -> FACT;  "TYPE(T) FUNCTION MK()" -> MK with args ();
+         "SUBROUTINE S(A, *, B)" -> subroutine S ("A", "B");  "SUBROUTINE NOARGS" -> NOARGS ();
+         "BLOCK DATA INIT" -> block-data INIT;  "BLOCKDATA" -> block-data "$BLOCKDATA";  "PROGRAM P" -> program P;
+         not unit starts (the result is program "$MAIN"): "REAL FUNCTIONAL(10)", "FUNCTION = 1", "MODULE PROCEDURE AREA",
+         "SUBROUTINEX = 2"
+       test_top_level_units_cover_every_line
+         for the inputs of the first three unit tests: the top-level units, in order, start at 1, each starts at the
+         previous end + 1, and the last ends at len(lines).
+
+  6. Changelog fragment: python sdlc/tools/changelog.py new TASK-395 legacy-fortran-source --type Added --text '<text>'
+     with <text> exactly:
+       Legacy code analysis, part 2: the Fortran scanner reads fixed form (F77: column 6 continuation, `C`/`*`/`!` comments, tab form, card sequence numbers) and free form (F90+: `&`, `;`) and finds `PROGRAM`, `MODULE`, `SUBROUTINE`, `FUNCTION`, `BLOCK DATA`, `ENTRY` and `CONTAINS`; unterminated units are reported, no line is left outside a unit.
+
+steps:
+  - "Write test_legacy_fortran_source.py with the cases of contract 5; it fails because the module is missing."
+  - "Implement form_of, guess_form, encode and cut_comment (contract 1 and 2)."
+  - "Implement statements: one helper per form that yields raw statements, one shared finishing step (contract 3)."
+  - "Implement units as the rule table of contract 4: one loop, one close helper."
+  - "Run acceptance 1 until it passes; create the changelog fragment (contract 6)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy_fortran_source.py"'
+    expect: OK, 14 tests
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "legacy_fortran_source.py imports only re and dataclasses, opens no file and starts no process"
+
+out_of_scope:
+  - "facts inside units (calls, COMMON, I/O), signals and the scan command (TASK-396 to TASK-399)"
+  - "Hollerith constants, SUBROUTINEFOO without a blank, MODULE PROCEDURE bodies of submodules, the 132-column limit"
+  - "evaluating preprocessor conditions: both branches of #if are read as code (TASK-398 counts the directives per file)"
+  - "INCLUDE expansion: an include file is its own fragment unit"
+
+limits:
+  max_changed_lines: 380
+  max_files: 3
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "About 190 lines of module and 180 of tests. Keep it a pipeline of small pure functions: lines -> raw statements (one generator per form) -> Stmt -> units; no parser classes, no token stream, no state outside the functions. units is one loop over the rule table with a close helper of about 12 lines; every function under 30 lines. The patterns are compiled once at module level. Determinism: the result depends only on the list of lines. When a test case and a rule of the contract disagree, stop and report it instead of bending the rule."

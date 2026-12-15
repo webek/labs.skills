@@ -1,0 +1,354 @@
+# Legacy code analysis, stage 1 (owner's requirement of 2026-12-15): the factory reads a whole legacy application
+# (first language: Fortran), writes its specification, finds defects (logic, security at three levels, performance) and
+# recommends repair, modernisation or rewrite. One script, sdlc/tools/legacy.py, owns the order of steps; the agent in
+# every harness runs the same loop: legacy.py next -> read code, fill the answer file -> legacy.py submit.
+# TASK-394..411 build it. This spec is the foundation: the module map, the shared JSON shapes (contract A and B, which
+# the later specs cite by section), the core helpers, the command line and `init`.
+# Later specs may only create files or modify files that exist on main today (spec.py checks paths against the
+# checkout), so legacy.py registers the commands of modules that exist and every later slice adds a module.
+
+id: TASK-394
+title: "Add the legacy analysis core: run state, safe source access, init"
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: feature/TASK-394-legacy-core-init
+base: main
+goal: legacy.py init records a legacy source directory inside the repository in docs/legacy-analysis/.run/run.json with newline-neutral file hashes, never following links out of the source root.
+
+context:
+  - path: sdlc/tools/paths.py
+    why: "TREE (the checkout the tool file is in) and STATE_ROOT (the main checkout): the analysis state lives in the main checkout, as context.py does for docs/00-discovery"
+  - path: sdlc/tools/run_capture.py
+    why: "write_json (255-259): the atomic tmp + os.replace pattern to reuse; here the bytes are written with write_bytes so Windows does not turn LF into CRLF"
+    lines: 255-260
+  - path: sdlc/tools/context.py
+    why: "sha256 (44-49): chunked hashing; rel (40-41): POSIX path relative to the root"
+    lines: 36-50
+  - path: sdlc/tools/tests/test_run_capture.py
+    why: "header of a test file that imports one tool module (REPO, sys.path, unittest)"
+    lines: 1-20
+  - path: sdlc/REFERENCE.md
+    why: "table of contents (11-29) and the last section 19 (411-421): the new section goes after the last one"
+    lines: 9-32
+
+change:
+  - path: sdlc/tools/legacy_core.py
+    action: create
+    what: "constants, LegacyError, paths, deterministic JSON and text writes, source listing, hashing, decoding, run state (contract C1)"
+  - path: sdlc/tools/legacy.py
+    action: create
+    what: "command line: registers the commands of the legacy_* modules that exist, maps LegacyError to exit 1 (contract C2)"
+  - path: sdlc/tools/legacy_init.py
+    action: create
+    what: "the init command (contract C3)"
+  - path: sdlc/tools/tests/test_legacy_core.py
+    action: create
+    what: "unit tests (contract D)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "new last section 'Analiza kodu legacy: legacy.py' with the init row, contents line (contract E, Polish)"
+  - path: changes/unreleased/TASK-394-legacy-core-init.md
+    action: create
+    what: "changelog fragment, type Added (contract F)"
+
+contract: |
+  A. MODULE MAP (all in sdlc/tools, Python standard library only; tests in sdlc/tools/tests/test_legacy_*.py)
+       legacy.py                 command line; commands come from the modules below through register(sub)        TASK-394
+       legacy_core.py            constants, errors, paths, JSON, source listing, hashing, decoding, run state      TASK-394
+       legacy_init.py            command init                                                                     TASK-394
+       legacy_fortran_source.py  Fortran source form, statements, program units                                   TASK-395
+       legacy_fortran_facts.py   Fortran facts of one statement (calls, USE, INCLUDE, COMMON, I/O, commands)      TASK-396
+       legacy_fortran.py         language scanner entry: scan_file (units with facts, signals, unparsed)          TASK-397
+       legacy_secrets.py         secret detection and masking                                                     TASK-398
+       legacy_inventory.py       files, units, modules, calls, shared data: the content of inventory.json         TASK-398
+       legacy_scan.py            cross-file signals, command scan: writes inventory.json and signals.json         TASK-399
+       legacy_checklist.py       loader of sdlc/legacy/common.json and <language>.json                            TASK-400
+       legacy_plan.py            work items, digests, results, findings, the current item                         TASK-401
+       legacy_work.py            commands next and status: task.json and the answer template                      TASK-402
+       legacy_validate.py        validation of analysis answers (understand .. application)                       TASK-403
+       legacy_review.py          validation of verify and recommend answers, score totals                         TASK-404
+       legacy_submit.py          command submit                                                                   TASK-405
+       legacy_docs.py            specification.md, modules.md, coverage.md                                        TASK-406
+       legacy_report.py          findings.md, recommendation.md, questions.md, README.md, command report          TASK-407
+       legacy_compare.py         command compare                                                                  TASK-411
+     Files: docs/legacy-analysis/ (documents), docs/legacy-analysis/.run/ (run.json, inventory.json, signals.json,
+     work.json, task.json, answers/<item>.json, results/<item>.json), sdlc/legacy/ (checklists, sample).
+     Rule for every file under docs/legacy-analysis/: no timestamp, no host or user name, no absolute path; JSON is
+     written with legacy_core.write_json, text with legacy_core.write_text (UTF-8, LF, atomic).
+
+  B. SHARED SHAPES (JSON; key order in files is alphabetical because write_json sorts keys)
+     S1 run.json (TASK-394 writes it, TASK-399 refreshes files and skipped)
+        {"version": 1, "procedure": "1", "source": "<POSIX path of the source root relative to the repository root>",
+         "language": "fortran", "fallback_encoding": "cp1250", "chunk_lines": 400,
+         "files": [{"path": "<POSIX path relative to the source root>", "sha256": "<source_hash>"}],   sorted by path
+         "skipped": [{"path": "...", "reason": "vcs" | "link" | "special"}]}                             sorted by path
+     S2 inventory.json (TASK-398)
+        {"version": 1, "language": "fortran",
+         "files": [{"path", "role": "source" | "foreign" | "other", "form": "fixed" | "free" | "", "encoding": "utf-8" |
+                    "<fallback>" | "", "lines": int, "binary": bool, "preprocessor": int}],              sorted by path
+         "units": [{"id": "LU-0001", "file", "language": "fortran" | "", "kind": "program" | "module" | "subroutine" |
+                    "function" | "block-data" | "fragment" | "file", "name", "parent": "<names of enclosing units joined
+                    by />" | "", "module": "<module key>", "start": int, "end": int, "ranges": [[first, last], ...]
+                    (own lines: start..end without the lines of directly contained units), "args": [str],
+                    "entries": [{"name", "line"}], "implicit_none": bool, "features": {"goto": int, "computed-goto": int,
+                    "arithmetic-if": int, "equivalence": int, "common": int, "entry": int},
+                    "calls": [{"name", "line", "via": "call" | "function", "argc": int}], "uses": [{"name", "line"}],
+                    "includes": [{"name", "line", "file": "<resolved path>" | ""}],
+                    "commons": [{"name", "line", "layout"}],
+                    "io": [{"op", "line", "unit", "file", "dynamic_file": bool, "format": str, "checked": bool}],
+                    "exec": [{"name", "line", "dynamic": bool}], "interop": [{"line", "detail"}]}],
+                    sorted by (file, start); ids LU-0001.. in that order
+         "modules": [{"key": "mod:<NAME>" | "dir:<POSIX directory, . for the source root>", "kind": "module" |
+                      "directory", "name", "units": [ids], "files": [paths]}],                           sorted by key
+         "calls": [{"from": id, "to": id | null, "name", "line", "via", "argc"}],        sorted by (from, line, name, via)
+         "commons": [{"name", "declared": [{"unit", "file", "line", "layout"}]}],        sorted by name; declared by (unit, line)
+         "externals": [{"name", "callers": [ids]}],                                      called names that no unit defines
+         "unparsed": [{"file", "line", "end", "reason"}]}                                sorted by (file, line, reason)
+     S3 signals.json (TASK-399)
+        {"version": 1, "signals": [{"id": "S-0001", "rule", "step": "logic" | "security" | "performance" | "modules" |
+          "application", "file", "line", "end", "unit": id | "", "module": key | "", "detail"}]}
+          sorted by (file, line, rule, detail); ids S-0001.. in that order; detail never contains a literal's content
+     S4 work item (TASK-401; work.json = {"version": 1, "procedure", "chunk_lines", "packs", "items": [static items]})
+        {"id": "W-0001", "step", "targets": [target, ...], "checklist": [item ids], "findings": [LF ids], "digest"}
+        target of understand|logic|security|performance: {"unit", "name", "kind", "file", "part": int (1-based),
+                  "parts": int, "ranges": [[first, last], ...], "signals": [signal ids]}
+        target of modules: {"module": key, "signals": [ids]}      target of application: {"application": true, "signals": [ids]}
+        verify: targets [], findings = the LF ids to verify.      recommend: targets [], findings [].
+     S5 analysis answer (the agent writes docs/legacy-analysis/.run/answers/<item>.json; TASK-403 validates)
+        {"item": "W-0001", "by": {"tool", "model", "session"}, "entries": [one entry per target, same order]}
+        understand entry: {"unit", "part", "purpose": text, "inputs": [fact], "outputs": [fact], "side_effects": [fact],
+                           "formulas": [fact], "rules": [fact], "none": {"<empty list name>": "<reason>"}}
+                          fact = {"text": str, "lines": [first, last]}
+        logic|security|performance entry: {"unit", "part", "checklist": [answer], "signals": [resolution], "findings": [finding]}
+        modules entry: {"module", "summary": text, "checklist", "signals", "findings"}
+        application entry: {"summary": text, "data_flow": text, "architecture": text, "checklist", "signals", "findings"}
+        answer = {"item": "<checklist id>", "answer": "finding" | "clear" | "not-applicable", "reason": text}
+        resolution = {"signal": "S-0004", "resolution": "finding" | "dismissed", "reason": text}
+        finding = {"checklist": "<checklist id>", "signals": [ids], "category": "logic" | "numeric" | "security" |
+                   "performance" | "maintainability", "severity": "critical" | "high" | "medium" | "low",
+                   "confidence": "high" | "medium" | "low", "title", "fact" (what the code does), "impact",
+                   "fix" (proposal), "cwe": "CWE-<n>" | "", "hypothesis": bool,
+                   "evidence": {"file": "<path relative to the source root>", "start": int, "end": int, "quote": str}}
+     S6 verify answer (TASK-404): {"item", "by", "verdicts": [{"finding": "LF-001", "verdict": "confirmed" | "rejected" |
+          "unproven", "reason": text, "evidence": {"file", "start", "end", "quote"} | null}]}
+     S7 recommend answer (TASK-404): {"item", "by", "scores": [{"strategy": "repair" | "modernize" | "rewrite",
+          "criterion": "<criterion id>", "score": 1..5, "reason": text, "findings": [LF ids]}],
+          "rewrite_target": {"language", "reason", "alternatives": [{"language", "reason"}]},
+          "questions": [{"criterion": "<criterion id>", "text", "why"}], "summary": text}
+     S8 saved result docs/legacy-analysis/.run/results/<item>.json (TASK-405): the accepted answer plus "step" and
+        "digest" (of the item); every finding gets "id": "LF-001"; a recommend result gets "totals": {strategy: int}
+        and "ranking": [strategies].
+     S9 Errors: raise legacy_core.LegacyError(code, message); legacy.py prints "legacy: <code>: <message>" to stderr
+        and exits 1. Validation problems of submit are text lines "<json path>: <V_CODE>: <text>".
+
+  C1. sdlc/tools/legacy_core.py
+      Docstring: """Shared pieces of the legacy code analysis (legacy.py): paths, deterministic files, safe source access."""
+      Imports: hashlib, json, os, pathlib.Path; sys.path.insert(0, <this folder>); import paths.
+        PROCEDURE = "1"
+        STEPS = ("understand", "logic", "security", "performance", "modules", "application", "verify", "recommend")
+        UNIT_STEPS = STEPS[:4]
+        LANGUAGES = ("fortran",)
+        ENCODINGS = ("cp1250", "latin-1", "iso8859-2", "cp852")
+        VCS_DIRS = (".git", ".svn", ".hg")
+        ROOT = paths.STATE_ROOT            # read at call time, tests patch legacy_core.ROOT
+        PACKS = paths.TREE / "sdlc" / "legacy"
+        class LegacyError(Exception):  __init__(self, code: str, message: str) sets self.code; str(e) == message
+        def root() -> Path                 ROOT.resolve()
+        def out_dir() -> Path              root() / "docs" / "legacy-analysis"
+        def run_dir() -> Path              out_dir() / ".run"
+        def dumps(data) -> str             json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+        def write_text(path: Path, text: str) -> None
+              path.parent.mkdir(parents=True, exist_ok=True); tmp = path.with_name(path.name + ".tmp");
+              tmp.write_bytes(text.encode("utf-8")); os.replace(tmp, path)       (bytes: no CRLF translation on Windows)
+        def write_json(path: Path, data) -> None        write_text(path, dumps(data))
+        def read_json(path: Path, code: str = "E_STATE")
+              missing file or invalid JSON -> LegacyError(code, "<POSIX path relative to root()>: <reason>")
+        def digest(data) -> str            sha256 hex of dumps(data).encode("utf-8")
+        def source_hash(path: Path) -> str
+              sha256 hex of the file bytes after replace(b"\r\n", b"\n"): the same source checked out with LF or CRLF
+              has one hash, so a run started on Linux continues on Windows.
+        def inside(path: Path, base: Path) -> bool      path == base or base in path.parents (both already resolved)
+        def resolve_source(arg: str) -> Path
+              p = Path(arg); relative paths are taken from root(); real = p.resolve(). Checks in this order:
+                E_SOURCE_MISSING   real is not an existing directory
+                E_SOURCE_OUTSIDE   not inside(real, root())      (covers .., absolute paths, links and junctions leading out)
+                E_SOURCE_ROOT      real == root()
+                E_SOURCE_OVERLAP   inside(real, out_dir()) or inside(out_dir(), real)
+              returns real. Messages name the path as given and the rule, for example
+              "../old: the legacy source must be a directory inside the repository".
+        def list_source(src: Path) -> tuple[list[str], list[dict]]
+              os.walk(src, followlinks=False), directory and file names sorted. For every entry p with POSIX relative
+              path r, first matching rule:
+                a directory named in VCS_DIRS                       -> skipped {"path": r, "reason": "vcs"}, not entered
+                os.path.islink(p) or Path(p).resolve() != src / r   -> skipped "link", never opened, never entered
+                a file entry that is not os.path.isfile             -> skipped "special"
+                otherwise a file                                    -> listed
+              Returns (sorted(paths), skipped sorted by path). sorted() on str: code point order, the same on every OS.
+        def snapshot(src: Path) -> tuple[list[dict], list[dict]]
+              ([{"path": r, "sha256": source_hash(src / r)} for r in paths], skipped)
+        def load_run() -> dict
+              read_json(run_dir() / "run.json", "E_NO_RUN"); a missing file gives the message
+              "no analysis run; start with: python sdlc/tools/legacy.py init --source <dir>".
+        def source_root(run: dict) -> Path              root() / run["source"]
+        def source_file(run: dict, rel: str) -> Path
+              The only way a later module opens a source file. E_PATH ("<rel>: not a file of the legacy source") when rel
+              is not a str, is empty, contains a backslash or ":", starts with "/", has a part equal to "", "." or "..",
+              is not a path of run["files"], or (source_root(run) / rel).resolve() != source_root(run) / rel.
+        def source_changes(run: dict) -> list[str]
+              Compares snapshot(source_root(run)) with run["files"] and run["skipped"]: lines "changed <path>",
+              "added <path>", "removed <path>", "skipped <path>" (skipped lists differ), sorted by path; [] when equal.
+        def require_unchanged(run: dict) -> None
+              changes -> LegacyError("E_SOURCE_CHANGED", "the legacy source changed after the scan (" + first 20 lines
+              joined by "; " + "); run: python sdlc/tools/legacy.py scan")
+        def is_binary(path: Path) -> bool               b"\0" in the first 8192 bytes
+        def read_lines(path: Path, fallback: str) -> tuple[list[str], str]
+              data = bytes without a leading UTF-8 BOM (EF BB BF); text = data.decode("utf-8"); on UnicodeDecodeError
+              text = data.decode(fallback, errors="replace"). lines = text.split("\n"); drop the last element when it is
+              ""; strip one trailing "\r" from every line; then replace every "\x0c", "\x1a" and remaining "\r" by one
+              blank. Returns (lines, "utf-8" or fallback). Line n of the file is lines[n - 1]: the numbering every editor
+              and agent tool shows. Never use str.splitlines (it also splits on form feed and NEL).
+
+  C2. sdlc/tools/legacy.py  (executable, "#!/usr/bin/env python3")
+      Docstring (usage block, as the other tools; all commands of the finished tool):
+        """Analysis of a legacy code base in fixed steps: the script keeps the order, the agent answers one task at a time.
+
+          legacy.py init --source <dir> [--language fortran] [--encoding cp1250] [--chunk-lines 400] [--force]
+          legacy.py scan                    inventory.json and signals.json from the source (again after a source change)
+          legacy.py next [--reset]          the current work item: task.json and the answer file to fill
+          legacy.py submit [<file>]         validate the answer; errors list what is missing, the item stays current
+          legacy.py status                  progress per step
+          legacy.py report [--partial]      documents in docs/legacy-analysis/
+          legacy.py compare <run dir> [--seeded <file>]   compare this run with another one
+
+        State: docs/legacy-analysis/.run/ in the main checkout. The legacy source is read, never run or changed.
+        """
+        MODULES = ("legacy_init", "legacy_scan", "legacy_work", "legacy_submit", "legacy_report", "legacy_compare")
+        def main(argv: list[str] | None = None) -> int
+          argparse parser (description=__doc__, RawDescriptionHelpFormatter), sub = add_subparsers(dest="cmd", required=True).
+          For name in MODULES: importlib.import_module(name).register(sub); a ModuleNotFoundError whose .name == name
+          skips that module (its slice is not merged yet), any other error propagates.
+          args = parser.parse_args(argv); try: return args.fn(args) or 0
+          except legacy_core.LegacyError as e: print(f"legacy: {e.code}: {e}", file=sys.stderr); return 1
+        if __name__ == "__main__": sys.exit(main())
+      Contract of a command module: def register(sub) -> None adds its sub-parsers and sets fn (args -> int | None).
+
+  C3. sdlc/tools/legacy_init.py
+        def register(sub) -> None
+          parser "init": --source (required), --language (choices legacy_core.LANGUAGES, default "fortran"),
+          --encoding (choices legacy_core.ENCODINGS, default "cp1250": the fallback for files that are not UTF-8),
+          --chunk-lines (int, default 400), --force; fn = cmd_init.
+        def cmd_init(args) -> int   checks in this order:
+          1. not 50 <= chunk_lines <= 2000 -> E_CHUNK "--chunk-lines must be between 50 and 2000"
+          2. src = legacy_core.resolve_source(args.source)
+          3. run.json exists and not --force -> E_RUN_EXISTS "a run exists for <source of that run>; --force replaces
+             run.json (accepted results stay and are reused only where the source did not change)"
+          4. files, skipped = legacy_core.snapshot(src); no files -> E_EMPTY "<source>: no files"
+          5. write run.json (shape S1; "source" = src.relative_to(root()).as_posix(); procedure = PROCEDURE);
+             print "legacy: run created: <n> files, <m> skipped; next: python sdlc/tools/legacy.py scan"; return 0
+        init deletes nothing and reads no file content except for hashing.
+
+  D. sdlc/tools/tests/test_legacy_core.py (unittest; REPO = Path(__file__).resolve().parents[3]; sys.path.insert(0,
+     str(REPO / "sdlc" / "tools")); import legacy, legacy_core as core). Base class CoreCase: setUp makes a
+     TemporaryDirectory (addCleanup), self.root = Path(tmp).resolve() / "repo" (created), patches core.ROOT to self.root
+     (mock.patch.object, addCleanup stop); helper put(rel, data: bytes) writes self.root / rel with parents;
+     Module-level function cli(*argv) -> (code, stdout, stderr) calls legacy.main(list(argv)) under redirect_stdout and
+     redirect_stderr (a SystemExit of argparse gives its code). It is a function, not a method: a TestCase method
+     named run would replace unittest.TestCase.run. Later test modules use: from test_legacy_core import CoreCase, cli.
+     A test that needs os.symlink calls self.skipTest("no symlink privilege") on OSError.
+       test_write_json_is_lf_sorted_and_atomic
+         core.write_json(root / "a" / "x.json", {"b": 1, "a": "ż"}) -> file bytes == b'{\n  "a": "\xc5\xbc",\n  "b": 1\n}\n';
+         no "*.tmp" file in the folder; core.read_json gives the same dict; read_json of a missing file raises
+         LegacyError with code "E_STATE"; with code="E_NO_RUN" that code.
+       test_source_hash_ignores_crlf
+         b"A\r\nB\r\n" and b"A\nB\n" -> equal hashes; b"A\nC\n" -> a different hash; digest({"a": 1}) == digest({"a": 1}).
+       test_read_lines
+         b"a\r\nb\n" -> (["a", "b"], "utf-8");  b"\xef\xbb\xbfx\n" -> (["x"], "utf-8");  b"" -> ([], "utf-8");
+         b"x" -> (["x"], "utf-8");  b"a\n\n" -> (["a", ""], "utf-8");  b"a\x0cb\rc\x1a\n" -> (["a b c "], "utf-8");
+         b"C za\xbf\xf3\xb3\xe6\n" with fallback "cp1250" -> (["C zażółć"], "cp1250"); with "latin-1" ->
+         (["C za¿ó³æ"], "latin-1");  "x\x85y\n".encode("latin-1") with "latin-1" -> one line (no split on NEL).
+       test_list_source_is_sorted_and_posix
+         files b/z.f, a/y.f, a/B.f, "a/x y.f", .git/config, .svn/entries under src
+         -> (["a/B.f", "a/x y.f", "a/y.f", "b/z.f"], [{"path": ".git", "reason": "vcs"}, {"path": ".svn", "reason": "vcs"}])
+       test_list_source_never_follows_links
+         src/a.f; outside/secret.f next to src; os.symlink(outside, src/out, target_is_directory=True);
+         os.symlink(outside/secret.f, src/s.f) -> paths == ["a.f"]; skipped == [{"path": "out", "reason": "link"},
+         {"path": "s.f", "reason": "link"}]
+       test_resolve_source
+         root/legacy exists -> resolve_source("legacy") == root / "legacy"; the absolute path of it works too;
+         "nope" -> E_SOURCE_MISSING; "../other" (an existing folder beside the repository) -> E_SOURCE_OUTSIDE;
+         "." -> E_SOURCE_ROOT; "docs" (root/docs exists) -> E_SOURCE_OVERLAP; "docs/legacy-analysis/.run" (exists)
+         -> E_SOURCE_OVERLAP; a symlink root/link -> the folder beside the repository -> E_SOURCE_OUTSIDE.
+       test_source_file_rejects_paths_outside_the_listing
+         run = {"source": "legacy", "files": [{"path": "a/b.f", "sha256": "x"}]} with that file on disk ->
+         source_file(run, "a/b.f") == root / "legacy" / "a" / "b.f"; each of "../x", "/etc/passwd", "a\\b.f", "C:/x",
+         "a/../a/b.f", "a//b.f", "./a/b.f", "", "a/c.f", None raises LegacyError with code "E_PATH".
+       test_init_writes_run_json
+         legacy/src/main.f = b"      END\r\n", legacy/README = b"x"; cli("init", "--source", "legacy") -> code 0, stdout
+         "legacy: run created: 2 files, 0 skipped; next: python sdlc/tools/legacy.py scan\n"; run.json parsed ==
+         {"version": 1, "procedure": "1", "source": "legacy", "language": "fortran", "fallback_encoding": "cp1250",
+          "chunk_lines": 400, "files": [{"path": "README", "sha256": <hash of b"x">}, {"path": "src/main.f", "sha256":
+          <hash of b"      END\n">}], "skipped": []}; a second init -> code 1, stderr starts with
+         "legacy: E_RUN_EXISTS:"; with --force -> code 0 and run.json bytes equal the first ones;
+         --chunk-lines 10 -> E_CHUNK; --source on an empty folder -> E_EMPTY; --encoding utf-16 -> SystemExit 2.
+       test_source_changes
+         after init: [] ; main.f rewritten with LF instead of CRLF -> []; content changed -> ["changed src/main.f"];
+         a new file src/b.f -> "added src/b.f"; README deleted -> "removed README"; require_unchanged raises
+         E_SOURCE_CHANGED whose message ends with "run: python sdlc/tools/legacy.py scan".
+       test_unknown_command_of_a_missing_module
+         cli("scan") raises SystemExit with code 2 while legacy_scan.py does not exist (skip the test when
+         importlib.util.find_spec("legacy_scan") is not None).
+
+  E. sdlc/REFERENCE.md (Polish, exact text). N = the number of the last "## <n>." section of the file plus 1 (20 today;
+     21 when "## 20. Autotest fabryki" of TASK-382 is already on main).
+     a. Table of contents, new last line:
+          N. [Analiza kodu legacy: legacy.py](#N-analiza-kodu-legacy-legacypy)
+     b. New section at the end of the file (blank line before the heading):
+          ## N. Analiza kodu legacy: `legacy.py`
+
+          Analiza istniejącego kodu (pierwszy język: Fortran) według stałej procedury. Kolejność kroków trzyma skrypt, a agent w każdym narzędziu wykonuje tę samą pętlę: `legacy.py next`, odczyt kodu i wypełnienie pliku odpowiedzi, `legacy.py submit`. Kod źródłowy musi leżeć w repozytorium (podkatalog); jest tylko czytany, nigdy uruchamiany ani zmieniany, a dowiązania prowadzące poza katalog źródeł są pomijane i wypisywane. Stan przebiegu leży w `docs/legacy-analysis/.run/` w głównym checkoucie: bez dat, nazw komputerów i ścieżek bezwzględnych, z końcami linii LF, żeby dwa przebiegi dało się porównać. Błąd komendy ma postać `legacy: <KOD>: <opis>` i kod wyjścia `1`.
+
+          | Komenda | Kto | Co robi |
+          |---|---|---|
+          | `legacy.py init --source <katalog> [--language fortran] [--encoding cp1250] [--chunk-lines 400] [--force]` | A, C | Zakłada przebieg: zapisuje w `run.json` katalog źródeł, język, kodowanie zapasowe dla plików spoza UTF-8 (`cp1250`, `latin-1`, `iso8859-2`, `cp852`), długość części dla długich jednostek i skrót SHA-256 każdego pliku (liczony po zamianie CRLF na LF). `E_SOURCE_OUTSIDE`: katalog poza repozytorium; `E_RUN_EXISTS`: przebieg już jest (`--force` zastępuje `run.json`, przyjęte wyniki zostają). |
+
+  F. Changelog fragment: python sdlc/tools/changelog.py new TASK-394 legacy-core-init --type Added --text '<text>'
+     with <text> exactly:
+       Legacy code analysis, part 1: `python sdlc/tools/legacy.py init --source <dir>` starts an analysis run of a legacy code base inside the repository (`docs/legacy-analysis/.run/run.json`: source, language, newline-neutral file hashes). Links that lead out of the source root are never followed.
+
+steps:
+  - "Write test_legacy_core.py with the ten tests of contract D; they fail because the modules are missing."
+  - "Write legacy_core.py in the order of contract C1; every function under 25 lines."
+  - "Write legacy.py (C2) and legacy_init.py (C3)."
+  - "Run acceptance 1 until it passes; run init by hand on a scratch folder inside the repository and delete docs/legacy-analysis afterwards."
+  - "Add the REFERENCE.md section and its contents line (contract E)."
+  - "Create the changelog fragment (contract F) and run the remaining acceptance commands."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy_core.py"'
+    expect: OK, 10 tests (symlink tests may be skipped on Windows without the privilege)
+  - run: python sdlc/tools/legacy.py --help
+    expect: the docstring with the seven usage lines; the command list shows init only
+  - run: python sdlc/tools/legacy.py init --source ..
+    expect: "stderr 'legacy: E_SOURCE_OUTSIDE: ...', exit 1, no docs/legacy-analysis folder created"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "git status shows no docs/legacy-analysis folder left in the checkout"
+  - check: "legacy_core.py opens source files only in source_hash, is_binary and read_lines; nothing in the three modules imports subprocess or calls os.system"
+
+out_of_scope:
+  - "scan, next, submit, report, compare and every checklist (TASK-395 to TASK-411)"
+  - "a legacy source outside the repository: refused, so that a run can continue in another harness and on another machine"
+  - "changes to state.py, the factory phases, the guard or the hook configuration"
+  - "locking for two sessions that work on one run at the same time (the procedure is single-threaded)"
+  - "deleting old answers or results on init --force"
+
+limits:
+  max_changed_lines: 380
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "About 150 lines of core, 30 of legacy.py, 35 of legacy_init.py, 150 of tests, 10 of documentation. Tier and review are deep because resolve_source, list_source and source_file are the containment boundary of the whole feature: every later module reads source files only through source_file. Simplest design: plain functions and one exception class, no classes for state, no caching. The link rule compares resolve() with the joined path, which covers symlinks and Windows junctions without os.path.isjunction (Python 3.11). Hashes are newline-neutral on purpose (a CRLF checkout must not look like a changed source); run.json carries no timestamp so that two runs over the same source are byte-identical. Contract A and B are the reference for TASK-395 to TASK-411: do not rename anything in them."

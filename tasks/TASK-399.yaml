@@ -1,0 +1,188 @@
+# Legacy code analysis, part 6 (see TASK-394 for the whole design): the `scan` step. It refreshes the file hashes of
+# the run, writes inventory.json (TASK-398) and signals.json: the scanner's suspicious places of every file plus four
+# rules that need the whole inventory (COMMON layouts that differ, argument counts of calls, INCLUDE files that are
+# missing, credential-like values). Every signal gets an id (S-0001..), a step and a unit; later the agent must rule
+# on each one. Same source, same bytes, on Windows and Linux.
+
+id: TASK-399
+title: "Add legacy.py scan: inventory.json and signals.json"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-398]
+branch: feature/TASK-399-legacy-scan
+base: main
+goal: legacy.py scan refreshes the run's file hashes and writes byte-stable inventory.json plus signals.json; no signal (scanner, cross-file, credential) contains a literal's content.
+
+context:
+  - path: tasks/TASK-394.yaml
+    why: "S1 run.json, S2 inventory.json, S3 signals.json (the output shape)"
+    lines: 82-112
+  - path: tasks/TASK-394.yaml
+    why: "C2: the register(sub) contract of a command module and how errors are printed"
+    lines: 213-235
+  - path: tasks/TASK-398.yaml
+    why: "contract 1 to 3: legacy_secrets.find, legacy_inventory.read_files, innermost, build and how calls, includes and commons are resolved; contract 4 (first lines): the SAMPLE tree the tests import"
+    lines: 57-135
+  - path: tasks/TASK-397.yaml
+    why: "contract 1: scan_file result and STEP_OF (rule -> step)"
+    lines: 46-61
+  - path: sdlc/REFERENCE.md
+    why: "the section 'Analiza kodu legacy: legacy.py' added by TASK-394 at the end of the file: the command table gets a row"
+
+change:
+  - path: sdlc/tools/legacy_scan.py
+    action: create
+    what: "signals, cmd_scan, register (contract 1 and 2)"
+  - path: sdlc/tools/tests/test_legacy_scan.py
+    action: create
+    what: "unit tests with the cases of contract 3"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "row of legacy.py scan in the command table of the legacy section (contract 4, Polish)"
+  - path: changes/unreleased/TASK-399-legacy-scan.md
+    action: create
+    what: "changelog fragment, type Added (contract 5)"
+
+contract: |
+  0. On main when this task starts (do not change):
+       legacy_core (as core): load_run(), run_dir(), source_root(run), snapshot(src) -> (files, skipped),
+         write_json(path, data), LegacyError(code, message), source_changes(run)
+       legacy_inventory (as inv): scanner(language) -> module, read_files(run, lang) -> [{"path", "role", "form",
+         "encoding", "binary", "lines": [str]}], innermost(units, file, line) -> unit | None, build(run, files, lang) -> S2
+       legacy_secrets: find(lines) -> [{"line", "name", "value"}]  (name "url" for a URL with credentials)
+       language module (lang): STEP_OF {rule: step}, scan_file(lines, form) -> {"signals": [{"rule", "line", "end", "detail"}], ...}
+       legacy.py registers this module's commands through register(sub) (MODULES already lists "legacy_scan").
+
+  1. sdlc/tools/legacy_scan.py  (imports: legacy_core as core, legacy_inventory as inv, legacy_secrets)
+     Docstring: """The scan step of the legacy analysis: inventory.json and signals.json from the source (legacy.py scan)."""
+       def signals(run: dict, files: list[dict], inventory: dict, lang) -> dict
+         returns {"version": 1, "signals": [...]} (shape S3). Collect records {"rule", "step", "file", "line", "end",
+         "unit", "module", "detail"} from the five sources below, sort by (file, line, rule, detail), then number them
+         "S-%04d" from 1. unit_of(file, line) = inv.innermost(inventory["units"], file, line); "unit" = its id or "",
+         "module" = its module or "".
+           a. scanner       every source file: lang.scan_file(lines, form)["signals"]; step = lang.STEP_OF[rule];
+                            unit and module from unit_of(file, line)
+           b. common-layout every block of inventory["commons"] with more than one distinct layout. Place: the first
+                            declared entry (they are sorted by unit, line): its file, line (end = line) and unit.
+                            All declaring units in one module -> step "modules", module = that key; otherwise step
+                            "application", module "". detail "COMMON /<name>/ is declared with <n> layouts: " +
+                            " | ".join("<unit> <layout>" for the first declaration of each distinct layout, in order)
+           c. call-arity    every call of inventory["calls"] with a target whose name equals the call name (a call
+                            that resolves through an ENTRY is skipped) and argc != len(target args). Place: the file of
+                            the calling unit, the call line. step "modules", unit = from, module = the caller's module.
+                            detail "<name> is called with <argc> argument(s), <target id> takes <n>"
+           d. include-missing  every include of a unit with "file" == "". step "modules", unit and module of that
+                            unit, detail "INCLUDE file is not in the source: <name>"
+           e. hardcoded-secret every entry of legacy_secrets.find(lines) of every file that is not binary (any role).
+                            step "application", unit and module from unit_of (both "" in a file without units),
+                            detail "URL with embedded credentials" when name == "url", else
+                            "credential-like value assigned to <name>". The value is never used.
+       def cmd_scan(args) -> int
+         1. run = core.load_run() (E_NO_RUN); src = core.source_root(run); not a directory -> E_SOURCE_MISSING
+            "<run source>: the legacy source directory is gone"
+         2. files, skipped = core.snapshot(src); no files -> E_EMPTY "<run source>: no files"; run["files"] and
+            run["skipped"] are replaced and run.json is written again (this is what clears E_SOURCE_CHANGED)
+         3. lang = inv.scanner(run["language"]); records = inv.read_files(run, lang); inventory = inv.build(run,
+            records, lang); write inventory.json, then signals.json (signals(run, records, inventory, lang)) into core.run_dir()
+         4. print "legacy: scanned <n> files (<s> source, <f> foreign, <o> other): <u> units, <m> modules, <g> signals,
+            <x> unparsed; next: python sdlc/tools/legacy.py next" (one line); return 0
+       def register(sub) -> None       parser "scan" without options; fn = cmd_scan
+     scan deletes nothing: answers and results of earlier items stay; TASK-401 decides by digest which are still valid.
+
+  2. Determinism: both files go through core.write_json (sorted keys, LF, UTF-8, no timestamp); every list is sorted by
+     the keys S2 and S3 name; ids depend only on that order. Scanning the same source twice, or a CRLF checkout of it
+     on another OS, gives byte-identical run.json, inventory.json and signals.json.
+
+  3. sdlc/tools/tests/test_legacy_scan.py (unittest, header as test_run_capture.py; import legacy, legacy_core as core;
+     from test_legacy_inventory import SAMPLE). Base class as CoreCase of test_legacy_core.py; helper write(files,
+     eol="\n") writes each entry under root/legacy (a list of lines joined with eol plus a final eol; bytes as they
+     are); helper cli(*argv) -> (code, stdout, stderr) as in test_legacy_core.py; helper load(name) reads
+     docs/legacy-analysis/.run/<name> as JSON.
+       test_scan_writes_inventory_and_signals
+         write(SAMPLE); cli("init", "--source", "legacy"); cli("scan") -> code 0, stdout == "legacy: scanned 6 files
+         (3 source, 1 foreign, 2 other): 8 units, 2 modules, 15 signals, 0 unparsed; next: python sdlc/tools/legacy.py next\n";
+         [(s["id"], s["file"], s["line"], s["rule"], s["step"], s["unit"], s["module"]) for s in load("signals.json")["signals"]] == [
+           ("S-0001", "geom.f90", 8, "single-literal", "logic", "LU-0002", "mod:GEOM"),
+           ("S-0002", "geom.f90", 14, "implicit-save", "logic", "LU-0003", "mod:GEOM"),
+           ("S-0003", "main.f", 8, "hardcoded-secret", "application", "LU-0004", "dir:."),
+           ("S-0004", "main.f", 9, "io-unchecked", "security", "LU-0004", "dir:."),
+           ("S-0005", "main.f", 10, "io-unchecked", "security", "LU-0004", "dir:."),
+           ("S-0006", "main.f", 10, "path-dynamic", "application", "LU-0004", "dir:."),
+           ("S-0007", "main.f", 11, "io-unchecked", "security", "LU-0004", "dir:."),
+           ("S-0008", "main.f", 13, "io-unchecked", "security", "LU-0004", "dir:."),
+           ("S-0009", "main.f", 16, "real-equality", "logic", "LU-0004", "dir:."),
+           ("S-0010", "main.f", 17, "command-exec", "application", "LU-0004", "dir:."),
+           ("S-0011", "main.f", 18, "call-arity", "modules", "LU-0004", "dir:."),
+           ("S-0012", "main.f", 22, "assumed-size", "security", "LU-0005", "dir:."),
+           ("S-0013", "main.f", 28, "integer-division", "logic", "LU-0005", "dir:."),
+           ("S-0014", "main.f", 35, "common-layout", "modules", "LU-0006", "dir:."),
+           ("S-0015", "run.sh", 2, "hardcoded-secret", "application", "LU-0008", "dir:.")];
+         details: S-0003 "credential-like value assigned to DBPASSWD"; S-0011 "AUDIT is called with 2 argument(s),
+         LU-0006 takes 1"; S-0014 "COMMON /STATE/ is declared with 2 layouts: LU-0006 COUNT,LAST | LU-0007 LAST,COUNT";
+         S-0015 "credential-like value assigned to DB_TOKEN"; load("inventory.json")["units"] has 8 entries
+       test_no_literal_content_reaches_the_run_files
+         after the scan above: none of b"hunter2", b"tok-12345" occurs in the bytes of run.json, inventory.json, signals.json
+       test_scan_is_byte_stable_across_line_ends_and_repeats
+         root A: write(SAMPLE), init, scan; a second scan leaves the bytes of inventory.json and signals.json unchanged;
+         root B (a second temporary root): the text files of SAMPLE written with eol "\r\n" in reverse order, init,
+         scan -> run.json, inventory.json and signals.json have the same bytes as in A, and none contains b"\r"
+       test_scan_clears_a_source_change
+         after init and scan: main.f gets one more line "C     end of file" appended -> core.source_changes(core.load_run())
+         == ["changed main.f"]; cli("scan") -> code 0; core.source_changes(core.load_run()) == []; the files entry of
+         main.f in inventory.json has "lines": 39
+       test_scan_needs_a_run_and_a_source
+         cli("scan") without init -> code 1, stderr starts with "legacy: E_NO_RUN:"; after init, the folder legacy
+         renamed away -> code 1, "legacy: E_SOURCE_MISSING:"
+       test_cross_file_rules
+         write({"a/one.f": ["      SUBROUTINE ONE", "      COMMON /BLK/ X, Y", "      INCLUDE 'gone.inc'", "      CALL TWO(1)",
+                             "      CALL TWO2(1, 2)", "      END"],
+                "b/two.f": ["      SUBROUTINE TWO(A, B)", "      COMMON /BLK/ X", "      ENTRY TWO2(A)", "      END"],
+                "cfg/app.ini": b"url = ftp://user:pa55word@host/x\n"}); init; scan ->
+         [(s["file"], s["line"], s["rule"], s["step"], s["unit"], s["module"], s["detail"]) for s in signals] == [
+           ("a/one.f", 2, "common-layout", "application", "LU-0001", "", "COMMON /BLK/ is declared with 2 layouts: LU-0001 X,Y | LU-0002 X"),
+           ("a/one.f", 3, "include-missing", "modules", "LU-0001", "dir:a", "INCLUDE file is not in the source: gone.inc"),
+           ("a/one.f", 4, "call-arity", "modules", "LU-0001", "dir:a", "TWO is called with 1 argument(s), LU-0002 takes 2"),
+           ("cfg/app.ini", 1, "hardcoded-secret", "application", "", "", "URL with embedded credentials")];
+         b"pa55word" is not in the bytes of signals.json   (the call of TWO2 resolves through an ENTRY: no arity signal)
+
+  4. sdlc/REFERENCE.md (Polish, exact text): in the section "Analiza kodu legacy: `legacy.py`" a new last row of the
+     command table:
+          | `legacy.py scan` | A, C | Odświeża skróty plików w `run.json` i zapisuje `inventory.json` (pliki z rolą `source`, `foreign` albo `other`, jednostki `LU-0001`…, moduły, wywołania, bloki `COMMON`, miejsca nierozpoznane w `unparsed`) oraz `signals.json` (miejsca podejrzane `S-0001`… z regułą, krokiem i jednostką). Skaner jest leksykalny i niczego nie uruchamia. To samo źródło daje te same pliki co do bajtu, także po zmianie końców linii. Po każdej zmianie źródeł trzeba uruchomić `scan` ponownie (`E_SOURCE_CHANGED` w pozostałych komendach). |
+
+  5. Changelog fragment: python sdlc/tools/changelog.py new TASK-399 legacy-scan --type Added --text '<text>'
+     with <text> exactly:
+       Legacy code analysis, part 6: `python sdlc/tools/legacy.py scan` writes `inventory.json` and `signals.json` (suspicious places with an id, a rule and a step, including differing `COMMON` layouts, argument-count mismatches, missing `INCLUDE` files and credential-like values, whose content is never written). The same source gives byte-identical files on Windows and Linux.
+
+steps:
+  - "Write test_legacy_scan.py with the six tests of contract 3; it fails because the module is missing."
+  - "Implement signals: one helper per source a to e returning records, then the sort and the numbering."
+  - "Implement cmd_scan and register."
+  - "Run acceptance 1 and 2 until they pass."
+  - "Add the REFERENCE.md row (contract 4) and the changelog fragment (contract 5); run the remaining acceptance commands."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy_scan.py"'
+    expect: OK, 6 tests
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy*.py"'
+    expect: OK (all legacy tests so far)
+  - run: python sdlc/tools/legacy.py --help
+    expect: the command list shows init and scan
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "git status shows no docs/legacy-analysis folder left in the checkout"
+
+out_of_scope:
+  - "work items, checklists and anything that reads signals.json (TASK-400 onwards)"
+  - "deleting or migrating answers and results after a rescan"
+  - "new scanner rules or changes to legacy_inventory.py, legacy_secrets.py and the Fortran modules"
+  - "signals for unparsed spots and skipped files: the coverage document lists them (TASK-406)"
+
+limits:
+  max_changed_lines: 300
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "About 100 lines of module and 150 of tests. Review is deep because rule e is where a credential value could leak into a committed file: the detail is built from the name only. One helper per signal source, each returning a list of records, under 20 lines; signals() concatenates, sorts and numbers. The scanner is run a second time per source file here (build does not keep its signals); that keeps legacy_inventory unchanged and costs milliseconds. The expected table of contract 3 was derived by hand from the rules of TASK-395 to TASK-398; report a mismatch with the rule that causes it instead of editing the table."
