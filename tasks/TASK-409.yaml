@@ -1,0 +1,165 @@
+# Legacy code analysis, part 16 (see TASK-394 for the whole design): a small Fortran code base with known, planted
+# defects and the list of those defects. It is the yardstick of the acceptance criterion: a person runs the analysis
+# on it in each agent tool; the work-item list and the coverage must be identical, and the list of planted defects
+# each run found shows how the models differ. The three files are the fixtures the scanner tests already use.
+
+id: TASK-409
+title: "Add the Fortran sample with planted defects and its defect list"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-403]
+branch: feature/TASK-409-legacy-sample
+base: main
+goal: sdlc/legacy/sample holds a three-file Fortran code base with fifteen planted defects at every checklist level, plus seeded.json that names each defect with its lines.
+
+context:
+  - path: tasks/TASK-397.yaml
+    why: "contract 4: the constants PAYROLL (38 lines, main.f) and GEOM (24 lines, geom.f90) of test_legacy_fortran.py and the signals the scanner raises on them"
+    lines: 112-201
+  - path: tasks/TASK-398.yaml
+    why: "contract 1: legacy_secrets.masked"
+    lines: 57-74
+  - path: tasks/TASK-398.yaml
+    why: "contract 4 (first lines): the constant PARAMS (params.inc) of test_legacy_inventory.py"
+    lines: 126-135
+  - path: tasks/TASK-400.yaml
+    why: "contract 1 and 2: the checklist item ids the defect list refers to"
+    lines: 51-110
+  - path: tasks/TASK-403.yaml
+    why: "contract 1 and 4: val.norm and the quote rule every seeded quote must pass"
+    lines: 51-132
+
+change:
+  - path: sdlc/legacy/sample/src/main.f
+    action: create
+    what: "the 38 lines of PAYROLL, LF, final newline"
+  - path: sdlc/legacy/sample/src/geom.f90
+    action: create
+    what: "the 24 lines of GEOM, LF, final newline"
+  - path: sdlc/legacy/sample/src/params.inc
+    action: create
+    what: "the 5 lines of PARAMS, LF, final newline"
+  - path: sdlc/legacy/sample/seeded.json
+    action: create
+    what: "the fifteen planted defects (contract 2)"
+  - path: sdlc/tools/tests/test_legacy_sample.py
+    action: create
+    what: "tests that keep the sample, the defect list, the scanner and the checklists in step (contract 3)"
+  - path: changes/unreleased/TASK-409-legacy-sample.md
+    action: create
+    what: "changelog fragment, type Added (contract 4)"
+
+contract: |
+  0. On main when this task starts (do not change): sdlc/tools/tests/test_legacy_fortran.py with PAYROLL and GEOM,
+     test_legacy_inventory.py with PARAMS; legacy_core (as core) with PACKS (the folder sdlc/legacy) and read_lines;
+     legacy_secrets.masked(lines); legacy_checklist (as cl) with items(step, language) -> [item ids];
+     legacy_plan (as plan) with load_state(), static_items(state), ANALYSIS_STEPS; legacy_validate (as val) with norm,
+     CATEGORIES, SEVERITIES; legacy.main([...]).
+
+  1. Sample files (source root sdlc/legacy/sample/src): produce them from the test constants, do not retype them:
+       python -c "import sys; sys.path[:0] = ['sdlc/tools', 'sdlc/tools/tests']; from pathlib import Path; from test_legacy_fortran import PAYROLL, GEOM; from test_legacy_inventory import PARAMS; d = Path('sdlc/legacy/sample/src'); d.mkdir(parents=True, exist_ok=True); [(d / n).write_bytes(('\n'.join(x) + '\n').encode('utf-8')) for n, x in (('main.f', PAYROLL), ('geom.f90', GEOM), ('params.inc', PARAMS))]"
+     The credential value in main.f line 8 is deliberately short and simple: the repository's own secret scan must not
+     flag it. Do not replace it with something that looks like a real key.
+
+  2. sdlc/legacy/sample/seeded.json (UTF-8, LF, final newline; one defect per line inside "defects"):
+       {"version": 1, "source": "src", "defects": [ {...}, ... ]}
+     defect = {"id", "level", "step", "unit", "module", "checklist", "categories", "severity", "cwe", "hypothesis",
+               "file", "start", "end", "quote", "rules", "title"}   (keys in this order)
+       level       "logic" | "security-language" | "security-modules" | "security-application" | "modules" |
+                   "performance" | "architecture"
+       step        the step whose work item should find it; unit = the unit name for unit steps, else "";
+                   module = the module key for step "modules", else ""
+       categories  finding categories that count as this defect, the expected one first
+       rules       scanner rules that raise a signal inside start..end for this defect ([] when the scanner is blind to it)
+       quote       text of the lines start..end, with a credential value written as ***
+     The fifteen defects (id | level | step | unit | module | checklist | categories | severity | cwe | file | start-end |
+     rules | quote | title); "hypothesis" is true for SD-15 only; "-" means "" (or [] for rules):
+       SD-01 | logic | logic | SUMUP | - | LOG-01 | logic | high | - | main.f | 25-26 | - | DO 20 I = 1, N + 1 | Loop reads one element past N
+       SD-02 | logic | logic | SUMUP | - | F-LOG-02 | numeric, logic | high | - | main.f | 28-28 | integer-division | RATE = 1/2 | Rate is always zero (integer division)
+       SD-03 | logic | logic | PAYRUN | - | F-LOG-04 | numeric, logic | low | - | main.f | 16-16 | real-equality | IF (TOTAL .EQ. 0.0) PRINT | Total compared with 0.0 for equality
+       SD-04 | logic | logic | AREA | - | F-LOG-03 | numeric, logic | medium | - | geom.f90 | 8-8 | single-literal | pi = 3.14159 | Single-precision literal for pi in double-precision code
+       SD-05 | logic | logic | TOTAL | - | F-LOG-06 | logic | medium | - | geom.f90 | 14-14 | implicit-save | integer :: calls = 0 | Call counter is saved between calls
+       SD-06 | security-language | security | PAYRUN | - | SEC-01 | security | critical | CWE-787 | main.f | 11-13 | io-unchecked | READ (10,*) HOURS(I) | Hours are read into a fixed array without a bound check
+       SD-07 | security-language | security | SUMUP | - | F-SEC-02 | security | medium | CWE-125 | main.f | 22-22 | assumed-size | REAL H(*), T | Assumed-size array indexed without a size check
+       SD-08 | modules | modules | - | dir:. | MOD-01 | logic, security | high | - | main.f | 18-18 | call-arity | CALL AUDIT(TOTAL, N) | AUDIT is called with two arguments and takes one
+       SD-09 | modules | modules | - | dir:. | MOD-02 | logic, security | high | - | main.f | 35-35 | common-layout | COMMON /STATE/ COUNT, LAST | COMMON /STATE/ has two different layouts
+       SD-10 | security-modules | modules | - | dir:. | MOD-SEC-01 | security | high | CWE-20 | main.f | 15-15 | - | CALL SUMUP(HOURS, N, TOTAL) | N from the input file reaches SUMUP unchecked
+       SD-11 | security-application | application | - | - | APP-SEC-03 | security | critical | CWE-798 | main.f | 8-8 | hardcoded-secret | DBPASSWD = '***' | Password written in the source
+       SD-12 | security-application | application | - | - | APP-SEC-01 | security | critical | CWE-78 | main.f | 17-17 | command-exec | CALL SYSTEM('lpr ' // FNAME) | Operating-system command built from input
+       SD-13 | security-application | application | - | - | APP-SEC-02 | security | high | CWE-22 | main.f | 9-10 | path-dynamic | OPEN (10, FILE=FNAME) | File name from input opened without restriction
+       SD-14 | architecture | application | - | - | APP-02 | maintainability | low | - | geom.f90 | 2-2 | - | module geom | Module geom is never used
+       SD-15 | performance | performance | TOTAL | - | PERF-01 | performance | low | - | geom.f90 | 18-22 | - | s = s + grid(i, j) | Loop order fights the column-major layout
+     Example of one line of the file:
+       {"id": "SD-02", "level": "logic", "step": "logic", "unit": "SUMUP", "module": "", "checklist": "F-LOG-02", "categories": ["numeric", "logic"], "severity": "high", "cwe": "", "hypothesis": false, "file": "main.f", "start": 28, "end": 28, "quote": "RATE = 1/2", "rules": ["integer-division"], "title": "Rate is always zero (integer division)"},
+     The line ranges of the defects do not overlap, so a finding can be matched to one defect by file and lines.
+
+  3. sdlc/tools/tests/test_legacy_sample.py (unittest, header as test_run_capture.py; import json, re, shutil, legacy,
+     legacy_core as core, legacy_checklist as cl, legacy_plan as plan, legacy_secrets, legacy_validate as val; from
+     test_legacy_fortran import GEOM, PAYROLL; from test_legacy_inventory import PARAMS). Module-level names (the
+     end-to-end test of TASK-410 imports them):
+       SAMPLE_DIR = core.PACKS / "sample"            SRC = SAMPLE_DIR / "src"
+       LEVELS = ("logic", "security-language", "security-modules", "security-application", "modules", "performance", "architecture")
+       def seeded() -> list[dict]                    the "defects" of seeded.json
+       def copy_sample(root) -> None                 shutil.copytree(SRC, root / "legacy")
+     Base class as CoreCase of test_legacy_core.py (temporary root, core.ROOT patched); cli(*argv) as in test_legacy_plan.py.
+       test_files_are_the_scanner_fixtures
+         sorted names in SRC == ["geom.f90", "main.f", "params.inc"]; for (name, lines) in (("main.f", PAYROLL),
+         ("geom.f90", GEOM), ("params.inc", PARAMS)): (SRC / name).read_bytes() == ("\n".join(lines) + "\n").encode("utf-8")
+       test_defect_list_is_well_formed
+         the file is {"version": 1, "source": "src", "defects": [...]}; [d["id"] for d in seeded()] ==
+         ["SD-%02d" % n for n in range(1, 16)]; every defect has exactly the sixteen keys; {d["level"]} == set(LEVELS);
+         categories is a non-empty list within val.CATEGORIES; severity in val.SEVERITIES; cwe matches r"^CWE-\d+$" when
+         "security" in categories, else cwe == ""; hypothesis == (categories[0] == "performance"); step in
+         plan.ANALYSIS_STEPS and step != "understand"; (unit != "") == (step in core.UNIT_STEPS);
+         (module != "") == (step == "modules"); checklist in cl.items(step, "fortran")
+       test_quotes_match_the_masked_source
+         for every defect: lines = legacy_secrets.masked(core.read_lines(SRC / file, "cp1250")[0]); 1 <= start <= end <=
+         len(lines); val.norm(quote) is in val.norm("\n".join(lines[start - 1:end])) and has at least
+         min(12, that text's length) characters; b"hunter2" is not in the bytes of seeded.json
+       test_defects_do_not_overlap
+         per file, sorted by start: every start is greater than the previous end
+       test_scanner_and_plan_agree_with_the_list
+         copy_sample(root); cli("init", "--source", "legacy") and cli("scan") return 0; state = plan.load_state():
+         [u["name"] for u in units] == ["GEOM", "AREA", "TOTAL", "PAYRUN", "SUMUP", "AUDIT", "$FRAGMENT"];
+         len(state["signals"]) == 14; len(plan.static_items(state)) == 15;
+         for every defect and every rule in its rules: a signal exists with that rule, the defect's file, the defect's
+         step and start <= line <= end; for every defect with a unit: a unit with that name in that file has
+         start <= defect start and defect end <= end; every signal rule of the scan occurs in the rules of some
+         defect except "io-unchecked" at lines 9 and 10 (two signals that are not planted defects)
+
+  4. Changelog fragment: python sdlc/tools/changelog.py new TASK-409 legacy-sample --type Added --text '<text>'
+     with <text> exactly:
+       Legacy code analysis, part 16: `sdlc/legacy/sample/` holds a small Fortran code base with fifteen planted defects (logic and numeric errors, weaknesses of language constructs, of modules and of the application, a performance problem, an architecture problem) and `seeded.json`, the list of those defects, for comparing analysis runs of different agent tools.
+
+steps:
+  - "Create the three source files with the command of contract 1; check with git diff --stat that they have 38, 24 and 5 lines."
+  - "Write seeded.json from the table of contract 2, one defect per line."
+  - "Write test_legacy_sample.py with the helpers and the five tests of contract 3."
+  - "Run acceptance 1 and 2; when a quote or a rule does not match, report which one instead of changing the sample files."
+  - "Create the changelog fragment (contract 4)."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy_sample.py"'
+    expect: OK, 5 tests
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy*.py"'
+    expect: OK (all legacy tests so far)
+  - run: 'python -c "import json; d=json.load(open(''sdlc/legacy/sample/seeded.json'', encoding=''utf-8''))[''defects'']; print(len(d), sorted({x[''level''] for x in d}))"'
+    expect: "15 and the seven levels"
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+
+out_of_scope:
+  - "changing PAYROLL, GEOM or PARAMS: the scanner and inventory tests depend on their line numbers"
+  - "a build file, input data or anything that runs the sample: legacy code is read, never executed"
+  - "expected wording of findings: models phrase them differently; only file, lines and category are compared (TASK-411)"
+  - "the end-to-end test (TASK-410) and the comparison of runs (TASK-411)"
+
+limits:
+  max_changed_lines: 230
+  max_files: 6
+  max_turns: 30
+  timeout_minutes: 20
+
+review: quick
+notes: "About 67 lines of sample, 20 of JSON, 110 of tests. No logic to design: the work is exactness. The tests tie four things together so that they cannot drift apart: the sample files and the scanner fixtures, the defect list and the checklists, the quotes and the masking rule, the rules and the scanner's signals. The quote of SD-11 contains *** because the validators compare against masked lines; the value itself must not appear in seeded.json. The line ranges and rules were derived by hand from the specs of TASK-397 to TASK-399; a mismatch in test_scanner_and_plan_agree_with_the_list is a finding to report, not something to paper over."

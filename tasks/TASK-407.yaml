@@ -1,0 +1,280 @@
+# Legacy code analysis, part 14 (see TASK-394 for the whole design): the `report` step. The script, not the model,
+# writes the seven documents of docs/legacy-analysis/ in a fixed layout. Facts and proposals stay apart: findings.md
+# says what is wrong and where (with the verification verdict), recommendation.md holds the scores, the computed
+# ranking of repair, modernise or rewrite, the target language and the proposed fix of every finding, questions.md
+# what only the owner can decide (LQ-01 is always the choice of strategy), README.md the summary.
+
+id: TASK-407
+title: "Add legacy.py report: findings, recommendation, questions, summary"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-406]
+branch: feature/TASK-407-legacy-report
+base: main
+goal: legacy.py report writes the seven documents of docs/legacy-analysis in a fixed layout from the accepted results, refusing an unfinished run unless --partial is given.
+
+context:
+  - path: tasks/TASK-394.yaml
+    why: "S5 to S8: finding fields, verdicts, scores, rewrite_target, questions, totals and ranking of the saved results; C1: out_dir(), write_text"
+    lines: 119-211
+  - path: tasks/TASK-406.yaml
+    why: "contract 1 to 4: docs.view(), cell(), table(), specification(), modules(), coverage() and the layout conventions this slice continues"
+    lines: 44-121
+  - path: tasks/TASK-405.yaml
+    why: "contract 4 (helpers): complete, add_finding and step"
+    lines: 105-130
+  - path: tasks/TASK-400.yaml
+    why: "contract 1: the criteria (id, weight, basis) and strategies shown in recommendation.md"
+    lines: 86-96
+  - path: sdlc/REFERENCE.md
+    why: "the section 'Analiza kodu legacy: legacy.py' at the end of the file: the command table gets a row, the section a document list"
+
+change:
+  - path: sdlc/tools/legacy_report.py
+    action: create
+    what: "shown, findings_md, recommendation_md, questions_md, readme_md, cmd_report, register (contract 1 to 6)"
+  - path: sdlc/tools/tests/test_legacy_report.py
+    action: create
+    what: "unit tests with the cases of contract 7"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "row of legacy.py report and the list of documents in the legacy section (contract 8, Polish)"
+  - path: changes/unreleased/TASK-407-legacy-report.md
+    action: create
+    what: "changelog fragment, type Added (contract 9)"
+
+contract: |
+  0. On main when this task starts (do not change):
+       legacy_docs (as docs): view() -> {"run", "inventory", "signals", "items", "results", "findings", "verdicts",
+         "open", "complete"}; cell(text); table(headers, rows) -> list[str]; specification(v), modules(v), coverage(v) -> str
+       a finding record of v["findings"]: the fields of S5 plus "id", "item", "step", "unit", "module", "by"
+       v["verdicts"]: {LF id: {"verdict", "reason", "evidence", "item", "by"}}
+       the saved recommend result: "scores", "rewrite_target", "questions", "summary", "totals", "ranking"
+       legacy_checklist (as cl): criteria(), strategies(); legacy_validate.Source(run, inventory).secrets();
+       legacy_secrets.leaked(text, values); legacy_core: out_dir(), write_text(path, text), LegacyError
+     Document conventions as in legacy_docs: lines joined with "\n" plus a final "\n", one blank line around headings,
+     tables and paragraphs, no trailing blanks, no date, no absolute path; model text unchanged (cell() in tables).
+
+  1. sdlc/tools/legacy_report.py  (imports: legacy_core as core, legacy_checklist as cl, legacy_docs as docs,
+     legacy_secrets, legacy_validate as val)
+     Docstring: """The report step of the legacy analysis: findings, recommendation, questions, summary (legacy.py report)."""
+       ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+       def shown(v: dict) -> tuple[list[dict], list[dict]]
+           (kept, rejected): the findings whose verdict is not "rejected", sorted by (ORDER[severity], id), and the
+           rejected ones sorted by id. verdict_of(f) = v["verdicts"][id]["verdict"], or "not verified" without one.
+       place(f) = "<evidence file>:<start>-<end>"
+       scope(f) = f["unit"] or f["module"] or "application"      where the finding was made (unit id, module key)
+       def recommendation(v: dict) -> dict | None      the done result with step "recommend", None without one
+       def findings_md(v) -> str    def recommendation_md(v) -> str    def questions_md(v) -> str    def readme_md(v) -> str
+       DOCUMENTS = (("README.md", readme_md), ("specification.md", docs.specification), ("findings.md", findings_md),
+                    ("modules.md", docs.modules), ("coverage.md", docs.coverage),
+                    ("recommendation.md", recommendation_md), ("questions.md", questions_md))
+
+  2. findings_md
+       # Legacy analysis: findings
+       Findings in `<run source>`: <n> (<c> critical, <h> high, <m> medium, <l> low); rejected ones are not counted. This document says what the code does and why it is a problem; proposed fixes are in recommendation.md.
+       table ID | Severity | Category | CWE | Verification | Scope | Place | Title       one row per kept finding
+       then per kept finding, same order:
+       ## <id> <title>
+       - Severity: <severity>; confidence: <confidence>; category: <category>
+       - CWE: <cwe>                                                    (only when not empty)
+       - Hypothesis: not measured                                      (only when hypothesis is true)
+       - Place: `<place>` (scope <scope>, step <step>, checklist <checklist>)
+       - Verification: <verdict> by <tool>/<model>: <reason>           | "- Verification: not verified"
+       - Found by: <tool>/<model>
+       **Fact.** <fact>
+       **Impact.** <impact>
+       a fenced block: the line "```text", the quote (its own line breaks kept), the line "```"
+       ## Rejected in verification
+       table ID | Title | Place | Reason        one row per rejected finding; without any: "None."
+     The "fix" of a finding never appears in this document.
+
+  3. recommendation_md      (r = recommendation(v))
+       # Legacy analysis: recommendation
+       r is None: the paragraph "_The recommendation step is not done yet._", then section "Proposed fixes" only.
+       Otherwise:
+       <r["summary"]>
+       The choice between the strategies is the owner's decision (LQ-01 in questions.md). The totals are computed by the script from the scores below and the fixed weights; they inform the decision and do not make it.
+       ## Ranking
+       table Rank | Strategy | Total (100-500)        rows in r["ranking"] order with r["totals"]
+       ## Rewrite target
+       Language: **<language>**. <reason>
+       table Alternative | Reason                      (only when alternatives is not empty)
+       ## Scores
+       table Criterion | Weight | Basis | Repair | Modernize | Rewrite      one row per criterion of cl.criteria()
+       then per criterion:
+       ### <criterion id>
+       - <strategy>: <score>, <reason> (<LF ids joined by ", ">)           one bullet per strategy of cl.strategies();
+                                                                            the parenthesis only with findings
+       ## Proposed fixes
+       table ID | Severity | Place | Proposal         one row per kept finding (order of shown), Proposal = fix;
+                                                      without any: "None."
+
+  4. questions_md
+       # Legacy analysis: questions for the owner
+       Only the owner can answer these. In a factory project record each answer as a Q-### decision (sdlc/standards/decisions.md).
+       ## LQ-01 Which strategy: repair, modernize or rewrite?
+       r is None: "The recommendation step is not done yet."
+       otherwise: "Computed ranking: <strategy> (<total>), <strategy> (<total>), <strategy> (<total>). Rewrite target proposed by the analysis: <language>."
+                  "Options: A repair, B modernize in <run language>, C rewrite in <language>."
+       then per question k of r["questions"] (k from 0):
+       ## LQ-<k + 2, two digits> <text>
+       Criterion: <criterion>. Why it matters: <why>
+
+  5. readme_md
+       # Legacy analysis of `<run source>`
+       Status: complete                         | Status: incomplete, <done> of <total> work items done
+       table Item | Value with the rows
+         Language | <language>
+         Files | <n> (<s> source, <f> foreign, <o> other)
+         Units | <u> in <m> modules
+         Lines in units | <sum of own lines of all units>
+         Signals | <g> (<a> settled as findings, <b> dismissed, <c> open)
+         Findings | <n kept> (<c> critical, <h> high, <m> medium, <l> low), <r> rejected in verification
+         Ranking by score | <strategy> (<total>), ... in ranking order      | "not done yet" without r
+       ## Most severe findings
+       table ID | Severity | Title | Place        the first 10 of kept; without any: "None."
+       ## Documents
+       - [specification.md](specification.md): what the code does
+       - [findings.md](findings.md): defects, weaknesses, performance hypotheses
+       - [modules.md](modules.md): modules, calls, shared data
+       - [coverage.md](coverage.md): what was read and what was not
+       - [recommendation.md](recommendation.md): repair, modernize or rewrite; proposed fixes
+       - [questions.md](questions.md): decisions and data only the owner has
+       ## How this was produced
+       Procedure version <run procedure>. Steps, checklists and acceptance rules are fixed by `sdlc/tools/legacy.py` and are the same in every agent tool; the sentences of the findings come from the model that wrote them (coverage.md, "Who did the work"). The legacy source was read, never run. Performance findings are hypotheses until measured.
+
+  6. def cmd_report(args) -> int
+       1. v = docs.view()                                (E_NO_RUN, E_NO_SCAN, E_SOURCE_CHANGED pass through)
+       2. not v["complete"] and not args.partial -> E_INCOMPLETE "<k> of <total> work items are open; continue with
+          python sdlc/tools/legacy.py next, or write the documents anyway with --partial"
+       3. texts = [(name, fn(v)) for name, fn in DOCUMENTS]; values = val.Source(v["run"], v["inventory"]).secrets();
+          a text with legacy_secrets.leaked(text, values) -> E_SECRET "a credential value would be written to <name>;
+          nothing was written" (a second line of defence behind submit)
+       4. core.write_text(core.out_dir() / name, text) for every document; print "legacy: wrote 7 documents to
+          docs/legacy-analysis/ (complete)" or "(incomplete, <done> of <total> work items done)"; return 0
+       def register(sub) -> None      parser "report" with --partial (store_true); fn = cmd_report
+     report writes only these seven files, each atomically, and never touches the .run folder.
+
+  7. sdlc/tools/tests/test_legacy_report.py (unittest, header as test_run_capture.py; import legacy_report as report;
+     from test_legacy_inventory import SAMPLE; from test_legacy_submit import add_finding, complete, step as
+     submit_step). Base class and helpers write, cli, scan as in test_legacy_plan.py, SDLC_PLATFORM="claude-code".
+     doc(name) = the lines of docs/legacy-analysis/<name>. Helper finished(case): scan(SAMPLE), then
+       19 static steps (session "s-1") with three findings:
+         W-0006: add_finding(a, 1, "F-LOG-02", ["S-0013"], "main.f", 28, 28, "RATE = 1/2", category="numeric",
+                 severity="high", title="Rate is always zero")                                              -> LF-001
+         W-0007: add_finding(a, 0, "SEC-01", ["S-0008"], "main.f", 11, 13, "READ (10,*) HOURS(I)", category="security",
+                 severity="critical", cwe="CWE-787", title="Hours array can overflow")                      -> LF-002
+         W-0019: add_finding(a, 0, "APP-SEC-03", ["S-0003"], "main.f", 8, 8, "DBPASSWD = '***'", category="security",
+                 severity="critical", cwe="CWE-798", title="Password in the source")                        -> LF-003
+       the verify step W-0020 (session "s-2") with the verdicts edited: LF-001 "confirmed", reason "1/2 is integer
+         division, so RATE is 0.", evidence {"file": "main.f", "start": 28, "end": 28, "quote": "RATE = 1/2"}; LF-002
+         "rejected", reason "MAXEMP is checked before this program runs."; LF-003 stays "unproven";
+       the recommend step W-0021 (session "s-2") with (rewrite, memory-safety) = 5, (rewrite, numeric-fidelity) = 1,
+         (modernize, maintainability) = 5.
+       test_report_refuses_an_unfinished_run
+         scan(SAMPLE); cli("report") -> code 1, stderr starts with "legacy: E_INCOMPLETE: 19 of 19 work items are open";
+         no README.md; cli("report", "--partial") -> code 0, stdout "legacy: wrote 7 documents to docs/legacy-analysis/
+         (incomplete, 0 of 19 work items done)\n"; the folder holds exactly the seven names of DOCUMENTS plus ".run";
+         README.md has the line "Status: incomplete, 0 of 19 work items done" and "| Ranking by score | not done yet |";
+         recommendation.md has "_The recommendation step is not done yet._"; questions.md has
+         "## LQ-01 Which strategy: repair, modernize or rewrite?" followed by "The recommendation step is not done yet."
+       test_findings_document (finished; cli("report") -> code 0, "... (complete)"; f = doc("findings.md") contains)
+           "Findings in `legacy`: 2 (1 critical, 1 high, 0 medium, 0 low); rejected ones are not counted. This document says what the code does and why it is a problem; proposed fixes are in recommendation.md."
+           "| LF-003 | critical | security | CWE-798 | unproven | application | main.f:8-8 | Password in the source |"
+           "| LF-001 | high | numeric |  | confirmed | LU-0005 | main.f:28-28 | Rate is always zero |"
+           "## LF-003 Password in the source"
+           "- CWE: CWE-798"
+           "- Place: `main.f:8-8` (scope application, step application, checklist APP-SEC-03)"
+           "- Place: `main.f:28-28` (scope LU-0005, step logic, checklist F-LOG-02)"
+           "- Verification: unproven by claude-code/test-model: not reproduced by the test answerer"
+           "- Verification: confirmed by claude-code/test-model: 1/2 is integer division, so RATE is 0."
+           "- Found by: claude-code/test-model"
+           "DBPASSWD = '***'"
+           "| LF-002 | Hours array can overflow | main.f:11-13 | MAXEMP is checked before this program runs. |"
+         the LF-003 row comes before the LF-001 row; "## LF-002" is absent; "Correct the statement." (the fix) is absent
+       test_recommendation_and_questions (finished, report)
+         recommendation.md contains "| 1 | modernize | 320 |", "| 2 | repair | 300 |", "| 3 | rewrite | 280 |",
+         "Language: **Rust**. memory safety with comparable speed", "| numeric-fidelity | 20 | code | 3 | 3 | 1 |",
+         "| team-skills | 15 | owner | 3 | 3 | 3 |", "- rewrite: 5, no strong difference seen" under "### memory-safety",
+         "| LF-003 | critical | main.f:8-8 | Correct the statement. |", "| LF-001 | high | main.f:28-28 | Correct the statement. |"
+         and no row for LF-002; questions.md contains "Computed ranking: modernize (320), repair (300), rewrite (280).
+         Rewrite target proposed by the analysis: Rust.", "Options: A repair, B modernize in fortran, C rewrite in Rust.",
+         "## LQ-02 Question from the test answerer?", "Criterion: team-skills. Why it matters: The score depends on it.",
+         "## LQ-03 Question from the test answerer?"
+       test_readme (finished, report; README.md contains)
+           "# Legacy analysis of `legacy`"
+           "Status: complete"
+           "| Files | 6 (3 source, 1 foreign, 2 other) |"
+           "| Units | 8 in 2 modules |"
+           "| Lines in units | 70 |"
+           "| Signals | 15 (3 settled as findings, 12 dismissed, 0 open) |"
+           "| Findings | 2 (1 critical, 1 high, 0 medium, 0 low), 1 rejected in verification |"
+           "| Ranking by score | modernize (320), repair (300), rewrite (280) |"
+           "| LF-003 | critical | Password in the source | main.f:8-8 |"
+           "- [coverage.md](coverage.md): what was read and what was not"
+       test_report_is_deterministic_and_clean
+         finished + report in two temporary roots (the second with "\r\n" source files): the bytes of all seven
+         documents are equal; none contains b"\r", b"hunter2", b"tok-12345" or the temporary directory name; a second
+         cli("report") leaves the bytes unchanged
+       test_report_never_writes_a_credential_value
+         finished; then the saved result results/W-0019.json is edited by hand so that the fact of LF-003 contains
+         "hunter2!" (its digest unchanged); cli("report") -> code 1, stderr starts with "legacy: E_SECRET:"; no
+         README.md exists
+       test_report_stops_on_a_changed_source
+         finished; main.f gets a line appended; cli("report") -> code 1, "legacy: E_SOURCE_CHANGED:"
+
+  8. sdlc/REFERENCE.md (Polish, exact text): in the section "Analiza kodu legacy: `legacy.py`"
+     a. a new last row of the command table:
+          | `legacy.py report [--partial]` | A, C | Zapisuje dokumenty w `docs/legacy-analysis/` w stałym układzie. Bez `--partial` wymaga zakończenia wszystkich zadań (`E_INCOMPLETE`); z `--partial` dokumenty pokazują stan niepełny. Układ i kolejność są takie same w każdym narzędziu, a treść zdań pochodzi od modelu. |
+     b. at the end of the section (blank line before), a new paragraph and table:
+          **Dokumenty** (`docs/legacy-analysis/`):
+
+          | Plik | Zawartość |
+          |---|---|
+          | `README.md` | streszczenie: liczby plików, jednostek, sygnałów i ustaleń, ranking strategii, najpoważniejsze ustalenia |
+          | `specification.md` | stan faktyczny: co robi aplikacja, każdy moduł i każda jednostka (wejścia, wyjścia, efekty uboczne, wzory, reguły) |
+          | `findings.md` | ustalenia `LF-###`: błędy logiczne i numeryczne, bezpieczeństwo (z CWE), wydajność (hipotezy), z dowodem i wynikiem weryfikacji; odrzucone osobno; bez propozycji poprawek |
+          | `modules.md` | mapa modułów, wywołania między modułami, nazwy zewnętrzne, bloki `COMMON` |
+          | `coverage.md` | co przeczytano, a czego nie: role plików, pominięte dowiązania, miejsca nierozpoznane, otwarte zadania, każdy sygnał i jego rozstrzygnięcie, narzędzie i model wyników |
+          | `recommendation.md` | oceny trzech strategii (naprawić, zmodernizować, przepisać) w ośmiu kryteriach, suma liczona przez skrypt, język docelowy, propozycje poprawek do ustaleń |
+          | `questions.md` | pytania do właściciela `LQ-##`; `LQ-01` to zawsze wybór strategii, który zatwierdza człowiek (w projekcie fabryki jako `Q-###`) |
+
+  9. Changelog fragment: python sdlc/tools/changelog.py new TASK-407 legacy-report --type Added --text '<text>'
+     with <text> exactly:
+       Legacy code analysis, part 14: `python sdlc/tools/legacy.py report` writes `docs/legacy-analysis/`: `README.md`, `specification.md`, `findings.md` (with verification verdicts, rejected findings apart, no proposals), `modules.md`, `coverage.md`, `recommendation.md` (scores, computed ranking of repair, modernise or rewrite, target language, proposed fixes) and `questions.md` for the owner.
+
+steps:
+  - "Write test_legacy_report.py with the seven tests of contract 7; it fails because the module is missing."
+  - "Write shown, place, recommendation and findings_md (contract 1 and 2)."
+  - "Write recommendation_md and questions_md (contract 3 and 4)."
+  - "Write readme_md (contract 5)."
+  - "Write cmd_report and register (contract 6); run acceptance 1 and 2 until they pass."
+  - "Add the REFERENCE.md row and the document table (contract 8) and the changelog fragment (contract 9); run the remaining acceptance commands."
+
+acceptance:
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy_report.py"'
+    expect: OK, 7 tests
+  - run: 'python -m unittest discover -s sdlc/tools/tests -p "test_legacy*.py"'
+    expect: OK (all legacy tests so far)
+  - run: python sdlc/tools/legacy.py --help
+    expect: the command list shows init, scan, next, status, submit and report
+  - run: python sdlc/tools/changelog.py check --base origin/main
+    expect: exit 0
+  - check: "findings.md never shows a fix and recommendation.md never repeats fact or impact: facts and proposals are in separate documents"
+
+out_of_scope:
+  - "the skill and the Polish guide (TASK-408); comparing two runs (TASK-411)"
+  - "writing Q-### entries into .sdlc/decisions-pending.md or calling state.py: questions.md is the hand-over, the skill tells the agent what to do with it"
+  - "translated headings, diagrams, HTML or PDF output"
+  - "deleting old documents or the .run folder"
+
+limits:
+  max_changed_lines: 400
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "About 190 lines of module, 180 of tests, 15 of documentation. Four pure renderers built from section helpers that return lists of lines (under 25 lines each), reusing docs.cell and docs.table; cmd_report is four numbered steps. No template engine, no classes. All seven texts are rendered before the first file is written, so E_SECRET and E_INCOMPLETE leave the folder untouched. Sorting: severity order then id; never a set or dictionary order. The expected numbers of contract 7 rest on the SAMPLE tree (own lines 46 + 24 = 70; signals S-0013, S-0008 and S-0003 settled as findings, the other 12 dismissed) and on the weights of TASK-400 (300, +20, -40)."
