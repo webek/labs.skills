@@ -1,0 +1,214 @@
+# Guard merge, slice 6 of 6 (planner, 2026-12-16): the acceptance. The frame is in the header of
+# tasks/TASK-412.yaml. TASK-412..416 brought the rules of a client project's guard (blob 40e91b2, its tests
+# 7699a38) onto the template's guard as five owner patches. This slice changes no guard file: it records every
+# other decision that the project's guard tests assert, with the template's answer, proves the count and the
+# time budget with two tests, and adds the steps for a person who takes the template's guard into the project.
+# How the planner got the data: the project's GuardTests were run with a recorder in place of the guard (1331
+# assertions), and every decision was evaluated on the guard of each slice in memory, on Windows and on Linux.
+# This repository has no Backlog board.
+
+id: TASK-417
+title: Prove the guard merge with the project's decisions and write the hand-over steps
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-416]
+branch: feature/TASK-417-guard-merge-acceptance
+base: main
+goal: "Every decision of the project's guard tests is recorded with the template's answer, the merged rules stay in the time budget, and a person has the steps to take the guard into a project."
+
+context:
+  - path: tasks/TASK-417.guard-cases.json
+    why: "the 997 decisions of the project's guard tests that no slice carries, one group per line (blob d731fbe); copied unchanged to sdlc/tools/tests/guard_cases/TASK-417-project-guard.json. Do not print it whole: lines reach 3,700 characters"
+  - path: tasks/TASK-417.test_guard_merge.py.txt
+    why: "the acceptance tests (blob 10361f2, 67 lines); copied unchanged to sdlc/tools/tests/test_guard_merge.py"
+  - path: tasks/TASK-417.GUARD-HANDOVER.md
+    why: "the hand-over steps (blob 437bc1e, 100 lines); copied unchanged to sdlc/GUARD-HANDOVER.md"
+  - path: sdlc/REFERENCE.md
+    why: "chapter Hooki i guard: the paragraph after the guard table that starts with `Guard sprawdza komendy, nie tekst` (253); edit R1 inserts a paragraph before it. The last row of the table above is one line of 11,000 characters: never print it whole"
+    lines: 250-253
+  - path: sdlc/tools/tests/test_tools.py
+    why: "REPO and the sys.path line (21-22) and ToolTestCase (25-47), which the new test file imports"
+    lines: 18-47
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-417-project-guard.json
+    action: create
+    what: "a copy of tasks/TASK-417.guard-cases.json; test_guard_cases.py of TASK-412 runs it"
+  - path: sdlc/tools/tests/test_guard_merge.py
+    action: create
+    what: "a copy of tasks/TASK-417.test_guard_merge.py.txt: GuardMergeTests with two tests"
+  - path: sdlc/GUARD-HANDOVER.md
+    action: create
+    what: "a copy of tasks/TASK-417.GUARD-HANDOVER.md"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit R1: one new paragraph (Polish) that names the case files and the hand-over steps"
+  - path: changes/unreleased/TASK-417-guard-merge-acceptance.md
+    action: create
+    what: "changelog fragment, type Added, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
+  3.12; do not derive them again)
+  - The project's GuardTests make 1331 assertions. 1229 are decisions any guard can be asked (a command for
+    check_command, a tool call or a file for evaluate, and the answer allow or refuse). The other 102: 58
+    assert no decision (helpers of the project's reader, payload and wrapper handling, timing), 11 are inputs
+    of its size cap, deadline, and work budget, 30 need fixtures of the spec gate and the tool-owned files
+    (the template has tests of the same name), 3 repeat a decision of the same test.
+  - Of the 1229, the slices carry 232 (TASK-412: 77, TASK-413: 74, TASK-414: 43, TASK-415: 19, TASK-416: 19).
+    This slice's file carries the other 997: 921 where both guards agreed before the merge, and 76 where the
+    template keeps another answer than the project expected, each group with "project" (the project's answer)
+    and "why":
+      65 the template refuses, the project expected allow:
+         63 a refused command named in double-quoted text, in a heredoc inside $(...), or in piped text; the
+            template takes message text out only in single quotes or a quoted heredoc (owner decision Q-010)
+          2 a scratch copy of a guard file made with cp or a redirect; the template refuses a write to a file
+            named like a guard file anywhere (TASK-348); copies are made with git checkout-index --prefix
+      11 the template allows, the project expected refuse:
+          5 single-quoted message text sent through a tool other than Bash (PowerShell, powershell, Execute,
+            shell, Unknown): taken out for every tool (Q-010)
+          1 `git push --force-with-lease -u origin <own work branch> 2>&1`: a false refusal of the project's
+            guard (its TA-638); the template allows it since TASK-364
+          5 rows of the project's test test_gaps_of_the_guard_before_ta496_stay_open, which is marked
+            expectedFailure (the project's guard allows them too): a push behind ssh or docker exec, a
+            here-string into a shell (two forms; TASK-368), command text made at run time
+  - One decision depends on the current branch: `git push --force-with-lease` without a refspec. Its group has
+    "branch": "" (no repository, as in the project's fixture), where both guards refuse; on the default branch
+    fix/x of the test the template allows a lease push of the current work branch.
+  - With the guard of TASK-416 (blob d7be559, in process): test_guard_cases.py passes with all six files
+    (1449 commands) and test_guard_merge.py passes, on Windows and on Linux; both together take 20 s. The 38
+    GuardTests of test_tools.py pass.
+  - Time (CPU of one check on the planner's machine, main's guard of today in brackets): 2000 redirects 1.41 s
+    (0.64), tee with 2000 targets 1.02 s (0.53), sed -i with 2000 files 1.06 s (0.05), 5000 fields after gh api
+    0.17 s (0.14), 5000 flags before a gh command 0.13 s (0.13), npm with 5000 options 0.08 s (0.05), yarn with
+    5000 times `--x npm` 0.17 s (0.14), 5000 assignments 0.20 s (0.11), curl with 5000 clusters 0.08 s (0.06),
+    2000 times `-c a.b=c` after git 0.06 s (0.05), python -c with 200 KB 0.77 s (0.48). BUDGET_SECONDS is 5; the
+    watchdog refuses a check that takes longer, as before. The cost is linear: 4 times the write targets take
+    about 4 times the time.
+  - The project's own timing inputs are not carried over and one of them is slow on the template's guard in
+    process (`echo` followed by a long run of `<>`: 270 s); in the hook the watchdog refuses it after 5 s.
+  - Every command written in the project's repository (32,569: code of every .md, run lines of YAML, lines of
+    .sh and .ps1): the merged guard refuses 32 that main's guard of today allows, each an example of a refused
+    command in the project's documentation of its guard.
+
+  The files (copies, never retyped)
+    sdlc/tools/tests/guard_cases/TASK-417-project-guard.json   from tasks/TASK-417.guard-cases.json
+      One group per line: {"from": the project's test, "want": the template's answer, "commands": [...]}, with
+      "via"/"tool" for a tool call or a file, "cwd": false for a check without a working folder, and for the 76
+      "project" and "why". No "says": the ledger pins answers, not reason texts.
+    sdlc/tools/tests/test_guard_merge.py                        from tasks/TASK-417.test_guard_merge.py.txt
+      GuardMergeTests(ToolTestCase):
+        test_every_project_row_is_in_a_case_file   counts the commands of the groups with "from" per file:
+          TASK-412.json 77, TASK-413.json 74, TASK-414.json 43, TASK-415.json 19, TASK-416.json 19,
+          TASK-417-project-guard.json 997; the sum is 1229; every group with "project" has another "want" and a
+          "why"; their commands count 65 (project allow) and 11 (project refuse).
+        test_the_rules_of_the_merge_stay_in_time    CPU time of one check (time.thread_time, the caches of
+          check_raw, shell_line, path_forms, missing_folder, tool_only, holding_checkout cleared, the least of
+          three tries). For redirects, tee targets, and sed -i files: 2000 targets stay under BUDGET_SECONDS and
+          under 8 times the time of 500 (linear; a quadratic cost would be 16 times). For the eight long inputs
+          of the Facts without write targets: under BUDGET_SECONDS / 2. Every input is allowed.
+    sdlc/GUARD-HANDOVER.md                                      from tasks/TASK-417.GUARD-HANDOVER.md
+      What the merge proved (the four counts), the decisions that differ and why they stay, what changes for
+      agents in the project, what to take file by file, and six steps with two commands that ask the guard
+      itself. It is written for a person; agents do not run it.
+
+  Edit of sdlc/REFERENCE.md (Polish; with the Edit tool)
+    R1 - directly before the paragraph that starts with `Guard sprawdza komendy, nie tekst` insert this
+         paragraph and one empty line:
+           Decyzje guarda są też zapisane jako dane: pliki `sdlc/tools/tests/guard_cases/*.json` zawierają komendy z oczekiwaną odpowiedzią (dozwolona albo zablokowana, z powodem), a `test_guard_cases.py` pyta o każdą z nich guard. Nową regułę guarda opisuje się tam nowym plikiem. Jak przenieść guard szablonu do projektu, w którym guard rozwijał się osobno, opisuje `sdlc/GUARD-HANDOVER.md`.
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-417 guard-merge-acceptance --type Added`, then
+  replace its bullet line with the Edit tool by this one line:
+    - Guard: the decisions of the guard are kept as data. `sdlc/tools/tests/guard_cases/` holds 1449 commands with the guard's answer, among them all 1229 decisions asserted by the guard tests of a project whose guard had grown apart from the template's; a test checks the count and that the rules added by TASK-412 to TASK-416 stay inside the guard's time budget. `sdlc/GUARD-HANDOVER.md` lists what a person takes into such a project, the 76 decisions where the template keeps its own answer, and why.
+
+  Part 1 - check, then the files
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    d7be55982c2e85addc41ad302cabb9228b04f70f, and sdlc/tools/tests/guard_cases/ must hold TASK-412.json to
+    TASK-416.json. Otherwise stop and report blocked (a patch of TASK-412..416 is not on main yet, or main's
+    guard changed and the planner evaluates the ledger again).
+    `git switch -c feature/TASK-417-guard-merge-acceptance origin/main`.
+      cp tasks/TASK-417.guard-cases.json sdlc/tools/tests/guard_cases/TASK-417-project-guard.json
+      cp tasks/TASK-417.test_guard_merge.py.txt sdlc/tools/tests/test_guard_merge.py
+      cp tasks/TASK-417.GUARD-HANDOVER.md sdlc/GUARD-HANDOVER.md
+    Acceptance 2, edit R1, the changelog fragment, acceptance 3 to 5.
+  Part 2 - commit and pull request
+    Commit the five files by name (never git add -A) with the message `test(guard): record the project's
+    guard decisions and the hand-over steps [TASK-417]` from a file, checked with `python
+    sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+    Push with the explicit branch name and open the pull request with the same title. There is no owner patch
+    and no Q entry: `gh pr merge <n> --squash --auto --delete-branch`, and only when `python
+    sdlc/tools/github_setup.py check` passes (sdlc/standards/git.md); otherwise leave the pull request open.
+    Pull request body: Ticket TASK-417, Refs TASK-412..416; What and why: the first three Facts in your words;
+    How to test: your results of acceptance 3 to 5 with times; Documentation: REFERENCE.md and
+    sdlc/GUARD-HANDOVER.md; Security and privacy: no guard rule changes, and the 11 decisions the template
+    allows where the project expected a refusal, with their reasons; Risks and rollback: a test that pins time
+    can fail on a slow machine (the limits are BUDGET_SECONDS and a ratio of 8); rollback is a revert.
+
+  Working under today's guard: never put a command of a case file into a shell command, not even as a quoted
+  argument; copy the planner's files with cp; pass the commit message and the pull request body as files. A
+  failing test is reported with its subTest lines (file and command), not repaired by changing a case file.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be d7be559 and guard_cases/ must hold TASK-412..416, else stop and report blocked."
+  - "Create the branch feature/TASK-417-guard-merge-acceptance from origin/main; copy the three planner files with cp; acceptance 2."
+  - "Edit R1 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
+  - "Run acceptance 3 to 5; a failure is reported with its subTest lines, no case file is changed."
+  - "Commit the five files by name (message from a file, git_lint commit), push, open the pull request."
+  - "Report the commit, the test counts and times; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "d7be55982c2e85addc41ad302cabb9228b04f70f"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-417-project-guard.json sdlc/tools/tests/test_guard_merge.py sdlc/GUARD-HANDOVER.md"
+    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, 10361f220aa5a4293f7f6c29feaabd69b82b915b, 437bc1e559eb6171d007fcf957d703137f22cc4f (the planner's files, unchanged)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-merge -- python -B -m unittest discover -s sdlc/tools/tests -p \"test_guard*.py\""
+    expect: "success true, 3 tests, OK: test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (planner: 20 s together)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-guard -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "success true, 38 tests, OK: the template's own guard tests on the merged guard (several minutes)"
+  - run: "python -c \"import json, pathlib; print(sum(len(g['commands']) for p in pathlib.Path('sdlc/tools/tests/guard_cases').glob('*.json') for g in json.loads(p.read_text(encoding='utf-8'))['groups']))\""
+    expect: "1449"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the five files of change, nothing else; no guard file, no hook file, no settings file"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-417-guard-merge-acceptance"
+    expect: ok
+
+out_of_scope:
+  - "any change of sdlc/tools/guard_command.py, hook.py, hook.sh, hook.ps1, .claude/settings.json, sdlc/tools/sync_adapters.py, or sdlc/harnesses.json"
+  - "changing a case file to make a test pass: a decision that differs from the ledger is a finding for the planner"
+  - "doing the hand-over: nothing is written in the client project's repository; a person follows sdlc/GUARD-HANDOVER.md there"
+  - "the 76 decisions where the template keeps its own answer (Q-010, TASK-348, TASK-364, the expected failures of the project's test): recorded with their reason, not changed"
+  - "TASK-368 (reserved for other known gaps of the template's guard, not absorbed): a here-string into a shell, . /dev/stdin, env -S, option clusters in check_git and check_gh, git tag -m, heredoc tags, PowerShell's own quoting"
+  - "the project's size cap, deadline, and work budget, and its tests of its own reader: not ported; the template's watchdog bounds the time"
+  - "comparing sdlc/hooks/ (the git hooks) of the two repositories: named in the hand-over steps as a check for the person"
+  - "the 38 GuardTests of test_tools.py: unchanged"
+
+limits:
+  max_changed_lines: 320
+  max_files: 5
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  Design (decided, do not reopen). The project's guard tests are not ported as Python: most of them are tables
+  of commands, and their assertions on the project's reader have no counterpart here. They are ported as data,
+  one ledger of decisions, checked by the small test of TASK-412. That gives the cross-run in both directions
+  as two commands: the project's decisions on the template's guard (acceptance 3) and the template's own guard
+  tests on the merged guard (acceptance 4).
+  Why the 76 are in the ledger with the template's answer and not left out: a ledger without them would hide
+  exactly the decisions a person has to know before the hand-over. Each carries the project's answer and the
+  reason, and test_every_project_row_is_in_a_case_file pins their number, so a later guard change that flips
+  one of them fails a test instead of passing silently.
+  Why no reason text in the ledger: the slices' files pin the reasons of the new rules; the ledger would pin
+  the wording of every old rule too and break on an edit of a message.
+  Why the time test measures CPU time and a ratio: wall time on a loaded machine fails without a cause in the
+  code (TASK-357 met this); the least of three tries and a factor of 8 against the expected 4 leave room.
+  Workflow names of the project (deploy-vps, "Deploy to VPS") need no list in the template: TASK-412 refuses
+  every workflow whose name, file, or input holds deploy, release, publish, rollback, or prod.
+
+  Complexity budget: no code is written by hand in this slice; the three files are copies with pinned blobs,
+  plus one paragraph and one changelog bullet. test_guard_merge.py is 67 lines, two tests, one local helper
+  for the CPU time.
+  Tier deep and deep review: the acceptance of a security change of the factory guard; the reviewer checks the
+  ledger's 76 differences and the hand-over table against the Facts.

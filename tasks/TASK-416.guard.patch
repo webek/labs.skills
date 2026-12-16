@@ -1,0 +1,219 @@
+diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+index 32810cc..d7be559 100644
+--- a/sdlc/tools/guard_command.py
++++ b/sdlc/tools/guard_command.py
+@@ -248,6 +248,8 @@
+     ("sdlc/tools/hook.py", "the factory guard is changed by humans"),
+     ("sdlc/tools/hook.sh", "the factory guard is changed by humans"),
+     ("sdlc/tools/hook.ps1", "the factory guard is changed by humans"),
++    ("sdlc/tools/sync_adapters.py", "it writes the hook configuration of every harness; it is changed by humans"),
++    ("sdlc/harnesses.json", "harness command lines and permission flags are changed by humans"),
+     ("backlog/tasks/", "use the backlog CLI (sdlc/standards/backlog.md)"),
+     ("backlog/completed/", "use the backlog CLI (sdlc/standards/backlog.md)"),
+ ]
+@@ -356,6 +358,106 @@
+                    for name in {n for s in words if s != t for n in names[s]} for form in path_forms(t, cwd)))
+ 
+ 
++# Shell writes to the files that only factory tools or people write (TOOL_ONLY_FILES), which check_file refuses
++# for the file tools: a redirect, a write verb, a download or another command that writes over a file, sed -i and
++# perl -i, and Python code that holds a write call and names such a file. A path the shell makes at run time
++# ($D/settings.json) cannot be compared, so there a file name of the guard or of the factory state is enough.
++GUARD_NAMES = {"guard_command.py", "hook.py", "hook.sh", "hook.ps1", "sync_adapters.py", "harnesses.json",
++               "settings.json", "state.json", "flow.json"}
++NOT_LITERAL = ("the write target is not a literal path and its file name is a factory guard or state file name; "
++               "use a literal path")
++MAX_PARTS = 256  # path segments looked up for one write target; a longer path is refused unchecked (fail closed)
++OVERWRITE_VERBS = CLOBBER_VERBS - {"rm", "rmdir", "rd", "unlink", "del", "erase", "remove-item", "ri"}
++IN_PLACE_STOP = {"sed": set("efl"), "perl": set("eEMmIxCdDF")}  # option letters whose value is the rest of the word
++# The first argument of open() is read for at most 200 characters, so a large input is scanned in linear time.
++PY_WRITE = re.compile(r"""\bopen\s*\([^,)]{0,200},\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]"""
++                      r"""|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]"""
++                      r"""|\.write_(?:text|bytes)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(|\bos\.(?:replace|rename)\s*\(""")
++PYTHON_WORD = re.compile(r"(?i)(?<![\w.-])(?:python[\d.]*|py|pypy[\d.]*)(?:\.exe)?(?![\w.-])")
++
++
++def tool_only_rule(rel: str) -> str | None:
++    """The TOOL_ONLY_FILES reason for rel, a path relative to its checkout with / separators, or None. Compared
++    without case, as Windows and macOS open .SDLC/STATE.JSON as .sdlc/state.json."""
++    low = rel.lower()
++    for prefix, reason in TOOL_ONLY_FILES:
++        if low == prefix or (prefix.endswith("/") and low.startswith(prefix)):
++            return f"{rel} is not edited directly: {reason}"
++    return None
++
++
++def msys_path(path: str) -> str:
++    """The Git Bash form /c/x of a Windows path as C:/x (only on Windows); any other path as it is."""
++    m = re.match(r"/([A-Za-z])(?:/|$)", path)
++    return f"{m[1].upper()}:/{path[m.end():]}" if m and os.name == "nt" else path
++
++
++@functools.lru_cache(maxsize=None)
++def holding_checkout(path: Path) -> Path | None:
++    """The checkout that holds path: path itself or the nearest folder above it that has .git (the rule of
++    relative()). Kept per folder, so the write targets of one folder cost one walk up."""
++    if (path / ".git").exists():
++        return path
++    return None if path.parent == path else holding_checkout(path.parent)
++
++
++@functools.lru_cache(maxsize=None)
++def tool_only(path: str, cwd: str | None, names: tuple[str, ...] = ("",)) -> str | None:
++    """Why a shell command may not write path: a tool-only file (tool_only_rule) of the checkout that holds it,
++    read from cwd with links and 8.3 names resolved, trailing dots, spaces, and :streams dropped (config_form);
++    names: the file names a copy lands inside path when it is a folder ("" is path itself). A path the shell makes
++    at run time ($, %, a backtick, ~ at its start) is refused by its file name alone (GUARD_NAMES), and a path of
++    more than MAX_PARTS segments unchecked. One lookup per distinct target and working folder."""
++    if not path or path.startswith("-"):
++        return None
++    if path.startswith("~") or any(mark in path for mark in "$%`"):
++        return NOT_LITERAL if name_of(path).split(":")[0].rstrip(". ") in GUARD_NAMES else None
++    full = Path(cwd or ".", msys_path(path))
++    if len(full.parts) > MAX_PARTS:
++        return HUMAN_BUDGET
++    try:
++        real = full.resolve()
++        rel = real.relative_to(holding_checkout(real) or Path(cwd or ".").resolve()).as_posix()
++    except (OSError, ValueError, RuntimeError):  # a path that cannot be read, or one outside the checkout
++        return None
++    return next(filter(None, (tool_only_rule(config_form(f"{rel}/{name}")) for name in names)), None)
++
++
++def in_place(base: str, arg: str) -> bool:
++    """arg makes sed or perl (base) rewrite the files it names: sed -i, -Ei, -ni, -i.bak, --in-place[=suffix]; perl
++    -i, -pi, -lpi, -0pi, -0777pi, -i.bak. Not sed -e's/i/j/' or perl -MList::Util=max: the letters of a word with
++    one dash are read from the left, and a letter that takes the rest of the word as its value ends the reading
++    (IN_PLACE_STOP; perl's -l and -0 take only digits, so the cluster goes on after them)."""
++    if base == "sed" and (arg == "--in-place" or arg.startswith("--in-place=")):
++        return True
++    if not arg.startswith("-") or arg.startswith("--"):
++        return False
++    return next((letter == "i" for letter in arg[1:] if letter == "i" or letter in IN_PLACE_STOP[base]), False)
++
++
++def check_edits(base: str, args: list[str], cwd: str | None) -> str | None:
++    """sed or perl (base: the program name without its suffix) with an in-place option (in_place) rewrites every
++    file it names: harness configuration and tool-only files are refused; the script is a word like any other."""
++    if base not in IN_PLACE_STOP or not any(in_place(base, a) for a in args):
++        return None
++    paths = [a for a in args if not a.startswith("-")]
++    if any(guard_config(p, cwd=cwd) for p in paths):
++        return HUMAN_CONFIG
++    return next(filter(None, (tool_only(p, cwd) for p in paths)), None)
++
++
++def python_writes(code: str) -> str | None:
++    """Python code that holds a write call (PY_WRITE) and names a tool-only path. Coarse on purpose: a read of such
++    a file next to an unrelated write also matches. Called only for text that Python runs: python -c, a heredoc
++    opened on a line that names a Python interpreter (PYTHON_WORD), and text piped into an interpreter; any other
++    heredoc is data."""
++    text = code.replace("\\", "/").lower()
++    if PY_WRITE.search(code):
++        return next((f"{prefix} is not edited directly: {reason}" for prefix, reason in TOOL_ONLY_FILES
++                     if prefix in text), None)
++    return None
++
++
+ def check_writes(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+     """A write verb at the command position whose argument is a decision file, the answer store, a planted program,
+     or harness configuration. A copy or move writes its named destination, else every word after the first (a value
+@@ -363,7 +465,8 @@
+     of rsync, whose options name files it writes: --log-file=x, --write-batch x); a rename writes in the
+     source's folder; copy_config adds what else it does. More than PAIR_LIMIT destination and source pairs
+     are refused unchecked (fail closed). A copy, move, or link onto a harness folder that is not there yet would make
+-    its source that folder (missing_folder)."""
++    its source that folder (missing_folder). Every target is also checked as a tool-only file (tool_only), for a
++    copy also under the name each source gets inside it."""
+     if exe not in WRITE_VERBS:
+         return None
+     words, named = write_operands(args, exe)
+@@ -385,7 +488,8 @@
+         return HUMAN_CONFIG
+     if any(planted(t) for t in targets):
+         return HUMAN_PROGRAMS
+-    return None
++    names = tuple(sorted({""} | ({copied_name(exe, s) for s in words} if exe in COPY_VERBS else set())))
++    return next(filter(None, (tool_only(t, cwd, names) for t in targets)), None)
+ 
+ 
+ def unquote(raw: str) -> str:
+@@ -1405,7 +1509,7 @@
+     elif PYTHON.match(exe):
+         kind, value, rest = python_target(args)
+         if kind == "c":
+-            return check_code(value)
++            return check_code(value) or python_writes(value)
+         name = value + ".py" if kind == "m" else value
+     positional = next((a for a in rest if not a.startswith("-")), "")
+     if name == "questions.py" and positional in ("answer", "submit", "discard"):
+@@ -1445,13 +1549,18 @@
+ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | None:
+     """Removing, emptying, or downloading over harness configuration or a folder that holds it (CLOBBER_VERBS), and
+     copilot config KEY VALUE, KEY -- VALUE, or --rm, which write ~/.copilot/settings.json (with --repo or --local
+-    .github/copilot/settings*.json), also as gh copilot or npx @github/copilot@latest; copilot config KEY reads."""
++    .github/copilot/settings*.json), also as gh copilot or npx @github/copilot@latest; copilot config KEY reads.
++    A command that writes over the files it names (OVERWRITE_VERBS: CLOBBER_VERBS without the removers) is also
++    refused for a tool-only file (tool_only)."""
+     if exe in CLOBBER_VERBS:
+         paths = [w for w in write_operands(args)[0] if "://" not in w or exe not in DOWNLOAD_VERBS]
+         if exe == "dd":  # dd reads if=path and writes of=path
+             paths = [w[3:] for w in paths if w.startswith("of=")]
+         if any(guard_config(p, cwd=cwd, folders=True) for p in paths):
+             return HUMAN_CONFIG
++        reason = next(filter(None, (tool_only(p, cwd) for p in paths if exe in OVERWRITE_VERBS)), None)
++        if reason:
++            return reason
+     if exe in ("gh", "gh.exe") and args[:1] == ["copilot"]:
+         exe, args = "copilot", args[1:]
+     if exe.split("@")[0] in COPILOT and "config" in args:
+@@ -1593,6 +1702,9 @@
+         return HUMAN_PROGRAMS
+     if any(guard_config(t, cwd=cwd) for t in targets if t):
+         return HUMAN_CONFIG
++    reason = next(filter(None, (tool_only(t, cwd) for t in targets)), None)
++    if reason:
++        return reason
+     if sets_git_config([w for w in map(unquote, raw) if w]):
+         return PUSH_REASON
+     try:
+@@ -1616,7 +1728,7 @@
+     exe = name_of(seg[0])
+     args = seg[1:]
+     reason = (check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
+-              or check_verbs(program_base(exe), args))
++              or check_edits(program_base(exe), args, cwd) or check_verbs(program_base(exe), args))
+     if reason:
+         return reason
+     if exe in CLAUDE and (SKIP_PERMISSIONS & set(args) or "--permission-mode=bypassPermissions" in args
+@@ -1675,7 +1787,7 @@
+         return reason
+     command, bodies = split_heredocs(command)
+     for opener, body in bodies:  # text fed to an interpreter is code; any other heredoc is data (a message)
+-        reason = check_code(body)
++        reason = check_code(body) or (python_writes(body) if PYTHON_WORD.search(opener) else None)
+         if not reason and depth < 3 and shell_line(opener):
+             reason = check_command(body, cwd, depth + 1)
+         if reason:
+@@ -1739,7 +1851,7 @@
+         if sep == "|" and n and depth < 3 and any(reads_stdin(seg) for seg in commands(raw)):
+             for prev in commands(segs[n - 1][1]):  # text piped into an interpreter is code
+                 text = " ".join(prev[1:])
+-                reason = check_code(text) or check_command(text, cwd, depth + 1)
++                reason = check_code(text) or python_writes(text) or check_command(text, cwd, depth + 1)
+                 if reason:
+                     return reason
+     return None
+@@ -1830,9 +1942,9 @@
+     rel = relative(path, root)
+     if only_write is not None and not any(rel == w or rel.startswith(w.rstrip("/") + "/") for w in only_write):
+         return f"this role may write only: {', '.join(only_write)}"
+-    for prefix, reason in TOOL_ONLY_FILES:
+-        if rel == prefix or (prefix.endswith("/") and rel.startswith(prefix)):
+-            return f"{rel} is not edited directly: {reason}"
++    reason = tool_only_rule(rel)
++    if reason:
++        return reason
+     if guard_config(rel, anywhere=Path(rel).is_absolute() or rel.startswith(("~", "$", "%"))):
+         return f"{rel} is not edited directly: {HUMAN_CONFIG}"
+     if DECISION_FILE.match(rel):

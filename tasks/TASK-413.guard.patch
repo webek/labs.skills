@@ -1,0 +1,178 @@
+diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+index 260385c..abb3f27 100644
+--- a/sdlc/tools/guard_command.py
++++ b/sdlc/tools/guard_command.py
+@@ -46,7 +46,7 @@
+ WRAPPERS = {"sudo", "env", "nohup", "time", "command", "exec", "xargs", "nice", "call", "&", ".",
+             "if", "then", "elif", "else", "while", "until", "do", "!", "coproc"}
+ SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell", "pwsh.exe", "powershell.exe", "cmd", "cmd.exe"}
+-GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
++GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+ DANGEROUS_TARGETS = re.compile(r"^(?:/|~|~/|\$HOME|\$env:USERPROFILE|\.|\./|\.\.|\.\./?|\*|\./\*|\.git/?|[A-Za-z]:[\\/]?|/[a-z]/?)$")
+ 
+ # Answer and decision files (questions.py, human_input.py) and the commands that write them.
+@@ -214,8 +214,8 @@
+     (r"(?i)\bdrop\s+(database|schema)\b", "dropping databases is a one-way door"),
+     (r"\b(npm|pnpm|yarn)\s+publish\b|\bdotnet\s+nuget\s+push\b|\btwine\s+upload\b|\bcargo\s+publish\b",
+      "publishing packages is an external commitment"),
+-    (r"SDLC_ALLOW_MAIN_PUSH", "the main-push escape hatch is for humans only"),
+-    (r"SDLC_SPEC_GATE", "the spec gate is switched off only by a person, when starting the harness"),
++    (r"(?i)SDLC_ALLOW_MAIN_PUSH", "the main-push escape hatch is for humans only"),
++    (r"(?i)SDLC_SPEC_GATE", "the spec gate is switched off only by a person, when starting the harness"),
+     (r"\bstate\.py\b.*\bgate\s+G[1-3]\s+(approved|approved-with-changes|rejected)\b",
+      "gate decisions are recorded by humans: the dashboard, a 'G1 approved' chat message, or a decision file"),
+     (r"\bflow\.py\b.*\bset\b|\bflow\.py\b.*\binit\b.*--force", "the collaboration profile (team/solo) is changed by humans"),
+@@ -1038,6 +1038,101 @@
+     return ref
+ 
+ 
++# Configuration that changes where git push sends what, or adds a file that can: git reads it from -c and
++# --config-env, from git config, and from the GIT_CONFIG* variables of the environment. push.autoSetupRemote only
++# sets the upstream; GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_SYSTEM=/dev/null only take configuration away.
++PUSH_KEY = r"(?:push\.(?!autosetupremote\Z)|remote\.|branch\.|url\.|include\.path$|includeif\..+\.path$)"
++PUSH_CONFIG = re.compile(r"(?i)^" + PUSH_KEY)
++PUSH_CONFIG_KEY = re.compile(r"(?i)^(?:push\.(?!autosetupremote\Z).+|remote\.pushdefault"
++                             r"|remote\..+\.(?:push|pushurl|mirror)|branch\..+\.(?:pushremote|remote|merge)"
++                             r"|url\..+\.pushinsteadof|include\.path|includeif\..+\.path)$")
++GIT_CONFIG_ENV = re.compile(r"(?i)^(?:GIT_CONFIG(?:_GLOBAL|_SYSTEM)?(?:(?:\+|\?\?)=|=(?!/dev/null\Z))"
++                            r"|GIT_CONFIG_KEY_\d+(?:\+|\?\?)?=(?:core\.hookspath|" + PUSH_KEY + ")"
++                            r"|GIT_CONFIG_PARAMETERS(?:\+|\?\?)?=.*\b(?:push|remote|branch|url|include"
++                            r"|includeif|core\.hookspath)\.?)")
++ENV_PLACE = r"(?:-[a-z]+:)?(?:(?:microsoft\.powershell\.core\\)?environment::|env:[\\/]?)"  # PowerShell: env:X
++SET_ITEM_GIT_CONFIG = re.compile(r"(?i)^" + ENV_PLACE + "GIT_CONFIG")
++GIT_CONFIG_WORD = re.compile(r"(?i)^" + ENV_PLACE + "?GIT_CONFIG")
++GIT_CONFIG_NAME = re.compile(r"(?i)^" + ENV_PLACE + r"?GIT_CONFIG(?:_GLOBAL|_SYSTEM|_COUNT|_PARAMETERS|_KEY_\d+"
++                             r"|_VALUE_\d+)?$")
++ENV_PROVIDER = re.compile(r"(?i)^(?:-[a-z]+:)?(?:(?:microsoft\.powershell\.core\\)?environment::|env:)")
++ENV_SET = re.compile(r"(?is)^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\+|\?\?)?=(?P<value>.*)\Z")
++PS_ENV = re.compile(r"(?i)^\$\{env:([^}]*)\}?|^\$?env:")
++ASSIGN_OPS = ("=", "+=", "??=")
++ASSIGN_START = re.compile(r"(?:\+|\?\?)?=")
++ENV_ITEM_VERBS = {"set-item", "si", "new-item", "ni", "set-content", "sc", "add-content", "ac",
++                  "clear-item", "cli", "set-variable", "sv", "new-variable", "nv"}
++ENV_COPY_VERBS = {"copy-item", "cpi", "copy", "cp", "rename-item", "rni", "ren", "rename", "move-item", "mi",
++                  "move", "mv"}
++SET_ENV_VAR = re.compile(r"(?i)SetEnvironmentVariable\b.*\bGIT_CONFIG")
++CONFIG_READ_FLAGS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--unset",
++                     "--unset-all", "--remove-section", "--rename-section"}
++PUSH_REASON = ("git takes no push, remote, branch, url, or include configuration from the command line or the "
++               "environment, and no hooks path from the environment; push an explicit work branch (git push -u "
++               "origin feature/...)")
++
++
++def env_word(word: str) -> str:
++    """word without its PowerShell environment prefix: ${env:X} -> X, $env:X=1 -> X=1, env:X -> X; other words
++    as they are. The closing brace may be missing: the readings cut a } off the end of a word."""
++    return PS_ENV.sub(lambda m: m[1] or "", word, count=1)
++
++
++def env_sets_config(text: str) -> bool:
++    """text, NAME=VALUE (also += and ??=), sets configuration for git push: GIT_CONFIG_ENV matches, or NAME is
++    a GIT_CONFIG variable (GIT_CONFIG_NAME) and VALUE is empty or made at run time (it starts with $, (, @, or a
++    backtick), so the guard cannot read it (fail closed: GIT_CONFIG_KEY_0=$K)."""
++    m = ENV_SET.match(text)
++    return bool(GIT_CONFIG_ENV.match(text)
++                or m and GIT_CONFIG_NAME.match(m["name"]) and (m["value"] == "" or m["value"][0] in "$(@`"))
++
++
++def env_assignments(words: list[str]) -> list[str]:
++    """NAME<op>VALUE for the PowerShell assignments written with a space after the name: three words ($env:X = v,
++    $env:X += v, $env:X ??= v), two with the operator glued to the value ($env:X ='v'), or the name and the operator
++    alone when no word follows (the readings start a new command at ( and $(, so in $env:X = (Join-Path a b) the
++    value counts as empty: unknown). The name goes through env_word()."""
++    out = []
++    for name, op, value in zip(words, words[1:], words[2:] + [""]):
++        if op in ASSIGN_OPS:
++            out.append(env_word(name) + op + value)
++        elif ASSIGN_START.match(op):
++            out.append(env_word(name) + op)
++    return out
++
++
++def sets_git_config(words: list[str]) -> bool:
++    """words, the words of one command without their quotes (wrappers and assignments before the name included),
++    set a GIT_CONFIG* variable that can carry configuration for git push: an assignment in any word (X=v, $env:X=v,
++    env X=v, export X=v) or over several words (env_assignments), a PowerShell cmdlet that sets, copies, renames,
++    or moves an item of the environment provider (Set-Item env:X, Copy-Item env:A env:X, sl env:; si X v), or
++    [Environment]::SetEnvironmentVariable."""
++    seg = strip_wrappers(words)
++    verb = name_of(seg[0]) if seg else ""
++    named = any(GIT_CONFIG_NAME.match(w) for w in words)
++    return bool(any(env_sets_config(env_word(w)) for w in words)
++                or any(env_sets_config(a) for a in env_assignments(words))
++                or words and GIT_CONFIG_NAME.match(words[0])
++                or verb in ENV_ITEM_VERBS and any(SET_ITEM_GIT_CONFIG.match(w) for w in words)
++                or verb in ENV_COPY_VERBS and any(ENV_PROVIDER.match(w) for w in words)
++                and any(GIT_CONFIG_WORD.match(w) for w in words)
++                or verb in ENV_ITEM_VERBS | ENV_COPY_VERBS and named
++                or SET_ENV_VAR.search(" ".join(words)))
++
++
++def check_git_config(rest: list[str]) -> str | None:
++    """git config that stores configuration for git push (PUSH_CONFIG_KEY with a value, --add, or --replace-all);
++    reading and unsetting stay allowed; rest are the words after config."""
++    if CONFIG_READ_FLAGS & set(rest) or rest[:1] in (["get"], ["list"], ["unset"], ["remove-section"],
++                                                      ["rename-section"]):
++        return None
++    for i, a in enumerate(rest):
++        if PUSH_CONFIG_KEY.match(a):
++            stores = any(not w.startswith("-") for w in rest[i + 1:]) or {"--add", "--replace-all"} & set(rest)
++            return PUSH_REASON if stores else None
++    return None
++
++
+ def check_git_paths(sub: str, rest: list[str], cwd: str | None) -> str | None:
+     """git mv and git rm move and delete files like mv and rm. Pathspec magic (:(top)x, :/x) is dropped. git's * also
+     matches /, so git rm with a wildcard in the first segment reaches every folder and is refused, and a later
+@@ -1054,14 +1149,18 @@
+ 
+ 
+ def check_git(args: list[str], cwd: str | None) -> str | None:
+-    i, base = 0, cwd  # base: where git mv and git rm read their paths from (git -C <folder>)
++    i, base, keys = 0, cwd, []  # base: where git mv and git rm read their paths from; keys: of -c, --config-env
+     while i < len(args) and args[i].startswith("-"):
+         if args[i] in GIT_GLOBAL_WITH_VALUE:
+             if args[i] == "-c" and i + 1 < len(args) and args[i + 1].lower().startswith("core.hookspath"):
+                 return "git hooks stay at sdlc/hooks"
++            if args[i] in ("-c", "--config-env") and i + 1 < len(args):
++                keys.append(args[i + 1].partition("=")[0])
+             if args[i] == "-C" and i + 1 < len(args):
+                 base = os.path.join(base or "", os.path.expanduser(args[i + 1]))
+             i += 1
++        elif args[i].startswith("--config-env="):
++            keys.append(args[i].split("=")[1])
+         i += 1
+     if i >= len(args):
+         return None
+@@ -1078,8 +1177,12 @@
+         if {"-d", "--delete", "-f", "--force"} & set(flags):
+             return "tags never move or disappear"
+         return None
++    if sub == "config":
++        return check_git_config(rest)
+     if sub != "push":
+         return None
++    if any(PUSH_CONFIG.match(k) for k in keys):
++        return PUSH_REASON
+     if {"--mirror", "--all", "--tags", "--prune"} & set(flags):
+         return "push explicit work branches only (no --all, --mirror, --tags, --prune)"
+     if {"--delete", "-d"} & set(flags):
+@@ -1360,7 +1463,8 @@
+ 
+ @functools.lru_cache(maxsize=None)
+ def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
+-    """check_segment for raw as a tuple: the targets of its redirects, then every command it may run (commands)."""
++    """check_segment for raw as a tuple: the targets of its redirects, a GIT_CONFIG* variable it sets
++    (sets_git_config), then every command it may run (commands)."""
+     targets = redirect_targets(list(raw))
+     if any(ANSWER_PATH.search(t) for t in targets):
+         return HUMAN_FILES
+@@ -1368,6 +1472,8 @@
+         return HUMAN_PROGRAMS
+     if any(guard_config(t, cwd=cwd) for t in targets if t):
+         return HUMAN_CONFIG
++    if sets_git_config([w for w in map(unquote, raw) if w]):
++        return PUSH_REASON
+     try:
+         runs = commands(list(raw))
+     except OverflowError:  # too many readings behind the options of a wrapper: refused unchecked (fail closed)

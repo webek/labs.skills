@@ -1,0 +1,100 @@
+{"spec": "TASK-416", "about": "shell writes to tool-only files", "folders": ["other/.git", "other/.sdlc", "docs"], "groups": [
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": ".sdlc/state.json is not edited directly: use sdlc/tools/state.py", "commands": [
+  "echo x >> .sdlc/state.json"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "sdlc/harnesses.json is not edited directly: harness command lines and permission flags are changed by humans", "commands": [
+  "cat a.json > sdlc/harnesses.json",
+  "sed -ni 'p' sdlc/harnesses.json",
+  "python3 -c \"from pathlib import Path; Path('sdlc/harnesses.json').write_text('{}')\"",
+  "echo x > {root}/sdlc/harnesses.json",
+  "wget -qO sdlc/harnesses.json https://example.com/h.json",
+  "irm https://example.com/s.json -Ou sdlc/harnesses.json"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "sdlc/tools/sync_adapters.py is not edited directly: it writes the hook configuration of every harness; it is changed by humans", "commands": [
+  "mv x.py sdlc/tools/sync_adapters.py"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": ".sdlc/flow.json is not edited directly: the collaboration profile is changed by humans (flow.py set)", "commands": [
+  "echo '{}' | tee .sdlc/flow.json"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "hooks, hook switches, and permissions of the agent harnesses and the factory guard are changed by people", "commands": [
+  "sed -i 's/exit 2/exit 0/' sdlc/tools/hook.sh",
+  "sed --in-place=.bak s/a/b/ sdlc/tools/hook.ps1",
+  "perl -pi -e 's/a/b/' sdlc/tools/guard_command.py",
+  "sed -Ei 's/a/b/' sdlc/tools/hook.sh"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "sdlc/tools/guard_command.py is not edited directly: the factory guard is changed by humans", "commands": [
+  "python -c \"open('sdlc/tools/guard_command.py', 'w').write('')\""]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "sdlc/tools/hook.py is not edited directly: the factory guard is changed by humans", "commands": [
+  "python -c \"import shutil; shutil.copy('x.py', 'sdlc/tools/hook.py')\""]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "docs/traceability.md is not edited directly: generated: python sdlc/tools/trace_check.py --write", "commands": [
+  "bash -c 'echo x > docs/traceability.md'"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "the write target is not a literal path and its file name is a factory guard or state file name; use a literal path", "commands": [
+  "echo '{}' > \"$D/settings.json\""]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "sdlc/tools/sync_adapters.py is not edited directly: it writes the hook configuration of every harness; it is changed by humans", "via": "file", "commands": [
+  "sdlc/tools/sync_adapters.py"]},
+ {"about": "refused by the project's guard tests, allowed by the template before this task", "from": "test_shell_writes_to_tool_only_files", "want": "refuse", "says": "sdlc/harnesses.json is not edited directly: harness command lines and permission flags are changed by humans", "via": "file", "commands": [
+  "sdlc/harnesses.json"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".SDLC/STATE.JSON is not edited directly: use sdlc/tools/state.py", "commands": [
+  "echo x > .SDLC/STATE.JSON"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".sdlc/flow.json is not edited directly: the collaboration profile is changed by humans (flow.py set)", "commands": [
+  "echo x > .sdlc/flow.json."]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".sdlc/state.json is not edited directly: use sdlc/tools/state.py", "commands": [
+  "cp /tmp/state.json .sdlc/",
+  "cp /tmp/state.json .sdlc",
+  "truncate -s 0 .sdlc/state.json",
+  "python - <<'EOF'\nopen('.sdlc/state.json','w').write('{}')\nEOF",
+  "echo x > other/.sdlc/state.json",
+  "echo x > {root}/other/.sdlc/state.json",
+  "echo x > .sdlc/state.json:s",
+  "python3 -c \"import pathlib; pathlib.Path('.SDLC/state.json').write_text('{}')\""]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".sdlc/flow.json is not edited directly: the collaboration profile is changed by humans (flow.py set)", "via": "tool", "tool": "PowerShell", "commands": [
+  "Copy-Item x.json -Destination .sdlc/flow.json",
+  "'{}' | Out-File -FilePath .sdlc/flow.json"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".sdlc/events/2026-12.jsonl is not edited directly: use sdlc/tools/events.py emit", "commands": [
+  "tee -a .sdlc/events/2026-12.jsonl"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "sdlc/harnesses.json is not edited directly: harness command lines and permission flags are changed by humans", "commands": [
+  "dd if=x of=sdlc/harnesses.json",
+  "echo \"open('sdlc/harnesses.json','w')\" | python -"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "hooks, hook switches, and permissions of the agent harnesses and the factory guard are changed by people", "commands": [
+  "sed -i s/a/b/ .claude/settings.json",
+  "sed -i 's/a/b/' sdlc/tools/hook.sh"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "sdlc/tools/sync_adapters.py is not edited directly: it writes the hook configuration of every harness; it is changed by humans", "commands": [
+  "perl -i.bak -pe s/a/b/ sdlc/tools/sync_adapters.py"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "the write target is not a literal path and its file name is a factory guard or state file name; use a literal path", "commands": [
+  "echo x > \"$ROOT/state.json\"",
+  "echo x > sdlc/harnesses.json::$DATA",
+  "echo x > \"$D/harnesses.json\""]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".sdlc/state.json is not edited directly: use sdlc/tools/state.py", "via": "tool", "tool": "PowerShell", "commands": [
+  "Set-Content .sdlc/state.json '{}'"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "the guard cannot check this command in time (too many operands or a slow path lookup): split it, or name the destination of a copy or move (cp -t <folder>, -Destination <folder>)", "commands": [
+  "echo x > a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/x"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "backlog/tasks/task-1.md is not edited directly: use the backlog CLI (sdlc/standards/backlog.md)", "commands": [
+  "echo x >> backlog/tasks/task-1.md"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".github/agents/x.agent.md is not edited directly: generated: python sdlc/tools/sync_adapters.py", "commands": [
+  "cat a > .github/agents/x.agent.md"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": ".sdlc/usage/harnesses.json is not edited directly: written by the Claude Code status line and hooks (sdlc/tools/usage.py)", "commands": [
+  "echo x > .sdlc/usage/harnesses.json"]},
+ {"about": "the template's rows: refused since this task", "want": "refuse", "says": "docs/traceability.md is not edited directly: generated: python sdlc/tools/trace_check.py --write", "commands": [
+  "python scripts/gen.py > docs/traceability.md"]},
+ {"about": "ordinary commands that stay allowed", "want": "allow", "commands": [
+  "cat .sdlc/state.json",
+  "python sdlc/tools/state.py status > .sdlc/runs/status.txt",
+  "cp .sdlc/state.json /tmp/state-backup.json",
+  "echo x > docs/notes.md",
+  "sed -n 1,5p sdlc/harnesses.json",
+  "sed -i s/a/b/ docs/notes.md",
+  "perl -pi -e s/a/b/ README.md",
+  "sed -e 's/i/j/' sdlc/harnesses.json",
+  "python -c \"import json; print(json.load(open('.sdlc/state.json'))['phase'])\"",
+  "python sdlc/tools/sync_adapters.py --check",
+  "tee docs/notes.md",
+  "curl -o docs/x.json https://example.com/x.json",
+  "git diff > .sdlc/runs/x.patch",
+  "echo x > \"$TMP/notes.md\"",
+  "mv docs/a.md docs/b.md",
+  "cp tasks/x.json sdlc/tools/tests/guard_corpus.json",
+  "git commit -F - <<'EOF'\nfix: open('sdlc/harnesses.json', 'w') is refused\nEOF",
+  "python - <<'EOF'\nprint(open('.sdlc/state.json').read())\nEOF",
+  "cp sdlc/harnesses.json docs/harnesses-copy.json",
+  "echo x > state.json",
+  "python sdlc/tools/trace_check.py --write",
+  "echo x > .sdlc/decisions-pending.md",
+  "cp a.txt b.txt",
+  "git diff --stat > .sdlc/runs/diff.txt",
+  "sed -i s/a/b/ src/app.py"]}
+]}

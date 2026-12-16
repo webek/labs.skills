@@ -1,0 +1,284 @@
+# Guard merge, slice 2 of 6 (planner, 2026-12-16). The frame is in the header of tasks/TASK-412.yaml: the
+# template's guard is the base, the rules of a client project's guard (blob 40e91b2) are brought onto the
+# template's reading of a command, the owner applies every guard change as a patch, and the message text rule
+# (Q-010) is not reopened. This slice: configuration that changes where git push sends what.
+# The planner applied the edits in memory (no guard file was written) on top of TASK-412's guard and measured
+# what the contract states. This repository has no Backlog board.
+
+id: TASK-413
+title: Refuse configuration for git push from the command line and the environment
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-412]
+branch: fix/TASK-413-guard-push-config
+base: main
+goal: "The guard refuses push, remote, branch, url, or include configuration given to git by -c, --config-env, git config, or a GIT_CONFIG variable, and the hatch variables in any letter case."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout. After TASK-412 origin/main's file is blob 260385c: GIT_GLOBAL_WITH_VALUE (49), PATTERNS (209-226), check_git_paths (1041), check_git (1056-1109), check_raw (1362-1384)"
+    lines: 1041-1110
+  - path: tasks/TASK-413.guard.patch
+    why: "the guard change of this slice as a diff (index 260385c..abb3f27, 7 hunks, 111 insertions, 5 deletions); applied to copy b with git apply, never retyped"
+  - path: tasks/TASK-413.guard-cases.json
+    why: "the 105 commands of this slice with the guard's answer (blob c2dfbcf); copied unchanged to sdlc/tools/tests/guard_cases/TASK-413.json"
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish), rows from 237; the last row of the table is one line of 11,000 characters: never print it whole. Edits R1 and R2"
+    lines: 233-240
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-413.json
+    action: create
+    what: "a copy of tasks/TASK-413.guard-cases.json; test_guard_cases.py of TASK-412 runs it, no test code changes"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits R1 (row Omijanie kontroli) and R2 (a new row after it), Polish"
+  - path: changes/unreleased/TASK-413-guard-push-config.md
+    action: create
+    what: "changelog fragment, type Security, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
+  3.12; do not derive them again)
+  - The guard refuses a push to main by its refspec. git can be told the refspec, the remote, or a file with
+    more configuration elsewhere, and then a plain `git push` or `git push -u origin feature/x` sends to main.
+    The guard of TASK-412 (blob 260385c) allows: `git -c remote.origin.push=HEAD:main push`,
+    `git --config-env=remote.origin.push=REFSPEC push`, `git config remote.origin.push HEAD:main`,
+    `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:main git push`,
+    `GIT_CONFIG_GLOBAL=/tmp/evil.gitconfig git push`, `git -c include.path=/tmp/evil.gitconfig push -u origin
+    feature/x`, in PowerShell `$env:GIT_CONFIG_GLOBAL = 'C:/x'; git push -u origin feature/x` and
+    `Set-Item env:GIT_CONFIG_GLOBAL C:/evil.gitconfig`; also `export GIT_CONFIG_KEY_0=core.hooksPath` (the hooks
+    path from the environment; PATTERNS catches only the form with a value after it) and the two hatch
+    variables written in lower case (Windows reads environment names without case).
+  - The project's guard refuses these: 74 decisions of its guard tests fail on the guard of TASK-412 for these
+    causes (72 of test_push_config_token_and_raw_http, 2 of test_gaps_of_the_guard_before_ta496_stay_open). All
+    74 are in the case file.
+  - The patch: tasks/TASK-413.guard.patch, `index 260385c..abb3f27`, 7 hunks, 111 insertions and 5 deletions.
+    Patched blob abb3f27929067fdb0a7dc552a1aa6489f2bb4cfe, 1986 lines, LF, no new line over 120 characters.
+  - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412 and TASK-413 pass on
+    Windows and on Linux. On the guard of TASK-412, 85 of the 105 commands of this file fail (74 and 11).
+  - Time (CPU of one check): 5000 assignments before a command (39 KB) 0.20 s, main's guard 0.11 s; 2000
+    times `-c a.b=c` after git 0.06 s.
+  - Not verified by the planner: whether sdlc/hooks/pre-push reads the hatch variable in lower case on every
+    system (the guard refused the planner's grep for the name). The rule refuses the lower-case name whatever
+    the hook does.
+
+  Guard change (the owner patch; the code is the diff, this is what it holds and where it is called)
+    GIT_GLOBAL_WITH_VALUE (49) gains "--config-env", so check_git finds the subcommand behind
+    `--config-env <key>=<variable>`.
+    PATTERNS: the two hatch entries get (?i) in front: r"(?i)SDLC_ALLOW_MAIN_PUSH", r"(?i)SDLC_SPEC_GATE".
+    A block directly before check_git_paths, constants: PUSH_KEY, PUSH_CONFIG, PUSH_CONFIG_KEY, GIT_CONFIG_ENV,
+    ENV_PLACE, SET_ITEM_GIT_CONFIG, GIT_CONFIG_WORD, GIT_CONFIG_NAME, ENV_PROVIDER, ENV_SET, PS_ENV, ASSIGN_OPS,
+    ASSIGN_START, ENV_ITEM_VERBS, ENV_COPY_VERBS, SET_ENV_VAR, CONFIG_READ_FLAGS, PUSH_REASON; functions:
+      env_word(word: str) -> str                         ${env:X} -> X, $env:X=1 -> X=1, env:X -> X
+      env_sets_config(text: str) -> bool                 NAME=VALUE sets configuration for push (E2)
+      env_assignments(words: list[str]) -> list[str]     PowerShell assignments written over two or three words
+      sets_git_config(words: list[str]) -> bool          called by check_raw (E1)
+      check_git_config(rest: list[str]) -> str | None    called by check_git for the subcommand config (E4)
+    check_git: collects the keys of `-c <key>=<value>`, `--config-env <key>=<variable>`, and
+    `--config-env=<key>=<variable>` while it skips git's own options; `config` goes to check_git_config(rest);
+    for `push`, a key that matches PUSH_CONFIG gives PUSH_REASON before every other push rule (E3).
+    check_raw: after the checks of the redirect targets and before commands():
+    `if sets_git_config([w for w in map(unquote, raw) if w]): return PUSH_REASON`.
+    PUSH_REASON = "git takes no push, remote, branch, url, or include configuration from the command line or
+    the environment, and no hooks path from the environment; push an explicit work branch (git push -u origin
+    feature/...)" (one string).
+
+  Decision tables
+  E1 Where the environment rule runs: check_raw, so for every command whatever its program and behind every
+     wrapper, because a variable set in one command steers a push in a later one (`export ...; git push`). It
+     reads every word of the command without its quotes.
+  E2 sets_git_config(words) is true when
+       a word, after env_word, is NAME=VALUE (also NAME+=VALUE and NAME??=VALUE) and
+         NAME is GIT_CONFIG, GIT_CONFIG_GLOBAL, or GIT_CONFIG_SYSTEM and VALUE is not exactly /dev/null (with +=
+           or ??= every value), or
+         NAME is GIT_CONFIG_KEY_<n> and VALUE starts with core.hookspath or a PUSH_KEY (push. but not
+           push.autosetupremote, remote., branch., url., include.path, includeif.<...>.path), or
+         NAME is GIT_CONFIG_PARAMETERS and VALUE names push, remote, branch, url, include, includeif, or
+           core.hookspath, or
+         NAME is any GIT_CONFIG name (also _COUNT and _VALUE_<n>) and VALUE is empty or starts with $, (, @, or
+           a backtick: made at run time, the guard cannot read it (fail closed);
+       the same for a PowerShell assignment over several words ($env:X = v, $env:X ='v', ${env:X} += v);
+       the first word of the command is a GIT_CONFIG name;
+       a PowerShell cmdlet that sets an item (Set-Item, New-Item, Set-Content, Add-Content, Clear-Item,
+         Set-Variable, New-Variable and their aliases) names env:GIT_CONFIG... or Environment::GIT_CONFIG..., or a
+         bare GIT_CONFIG name (after Set-Location env:);
+       a cmdlet that copies, renames, or moves (Copy-Item, Rename-Item, Move-Item and their aliases, also cp, mv,
+         ren, copy, move, rename) has a word of the environment provider and a GIT_CONFIG word;
+       the words hold SetEnvironmentVariable and, after it, GIT_CONFIG.
+     All letter cases count. Not refused: GIT_CONFIG_COUNT=1 with a literal number, GIT_CONFIG_KEY_0=user.name,
+     GIT_CONFIG_VALUE_0=bot, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, GIT_TERMINAL_PROMPT=0.
+  E3 check_git, subcommand push: PUSH_CONFIG = (?i)^PUSH_KEY on each collected key.
+       git -c push.default=matching push; git -C . -c push.default=current push origin         PUSH_REASON
+       git -c branch.feature/x.merge=refs/heads/main push; git -C sub -c branch.x.remote=evil push   PUSH_REASON
+       git --config-env remote.origin.push=REFSPEC push origin                                 PUSH_REASON
+       git -c includeIf.onbranch:feature/x.path=/tmp/evil.gitconfig push -u origin feature/x   PUSH_REASON
+       git -c core.quotepath=off status; git -c user.name=bot -c user.email=b@x commit -m x    allowed
+     The keys count only for push: `git -c remote.origin.url=... fetch` is not this rule's.
+  E4 check_git_config(rest), rest = the words after config:
+       rest holds --get, --get-all, --get-regexp, --get-urlmatch, --list, -l, --unset, --unset-all,
+         --remove-section, --rename-section, or starts with get, list, unset, remove-section,
+         rename-section                                                                     None
+       a word matches PUSH_CONFIG_KEY (push.<x> but not push.autoSetupRemote, remote.pushDefault,
+         remote.<r>.push|pushurl|mirror, branch.<b>.pushRemote|remote|merge, url.<u>.pushInsteadOf,
+         include.path, includeIf.<c>.path; any letter case) and a word that is no option follows
+         it, or rest holds --add or --replace-all                                           PUSH_REASON
+       else                                                                                 None
+     git config remote.origin.push HEAD:main; git config --add remote.origin.push x; git config set
+     url.https://x/.pushInsteadOf origin; git config --global includeIf.onbranch:main.path /tmp/evil.gitconfig;
+     git config --replace-all push.default upstream -> PUSH_REASON. git config remote.origin.push (a read);
+     git config --unset remote.origin.push; git config --global push.autoSetupRemote true; git config
+     core.hooksPath sdlc/hooks; git config user.email bot@example.com; git config --get remote.origin.url
+     -> allowed.
+  E5 The hatch names: `export sdlc_allow_main_push=1` -> "the main-push escape hatch is for humans only";
+     in PowerShell `$env:sdlc_spec_gate = 'off'` -> "the spec gate is switched off only by a person, when
+     starting the harness".
+
+  Cases (sdlc/tools/tests/guard_cases/TASK-413.json, 105 commands; the file is the test data, read it there):
+  74 refused from the project's tests (every form of E2 to E4), 11 refused of the template (E5, `env
+  GIT_CONFIG_GLOBAL=/tmp/e git push -u origin feature/x`, `sudo -E GIT_CONFIG_GLOBAL=/tmp/e git push`, `bash -c
+  'GIT_CONFIG_KEY_0=remote.origin.push git push'`, `if true; then GIT_CONFIG_GLOBAL=/tmp/e git push; fi`,
+  `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0=/dev/null git commit -m x`), and 20
+  allowed: `git push -u origin feature/x`, `git config --get remote.origin.url`, `git config --get-regexp
+  '^remote\.'`, `git config --list`, `git remote -v`, `git branch --set-upstream-to=origin/feature/x`,
+  `GIT_TERMINAL_PROMPT=0 git fetch`, `env GIT_CONFIG_GLOBAL=/dev/null git status`, `export PATH=$PATH:/x`, in
+  PowerShell `$env:GIT_TRACE = '1'; git fetch`, and the allowed commands of E2 to E4.
+  test_guard_cases.py (TASK-412) runs every file of guard_cases/; this slice adds no test code.
+
+  Edits of sdlc/REFERENCE.md (Polish; with the Edit tool)
+    R1 - in the row that starts with `| Omijanie kontroli |` replace
+           `SDLC_ALLOW_MAIN_PUSH`, `gh pr merge --admin`
+         by
+           `SDLC_ALLOW_MAIN_PUSH` i `SDLC_SPEC_GATE` (wielkość liter dowolna), `gh pr merge --admin`
+    R2 - directly after the row that starts with `| Omijanie kontroli |` insert this row (one line):
+           | Konfiguracja pusha | Konfiguracja, która zmienia, dokąd i co wysyła `git push`, podana poza plikiem konfiguracji repozytorium: `git -c <klucz>=… push` i `git --config-env <klucz>=ZMIENNA push` dla kluczy `push.*` (poza `push.autoSetupRemote`), `remote.*`, `branch.*`, `url.*`, `include.path`, `includeIf.*.path`; `git config <klucz> <wartość>` (także `--add`, `--replace-all`) dla `push.*`, `remote.pushDefault`, `remote.*.push`/`pushurl`/`mirror`, `branch.*.pushRemote`/`remote`/`merge`, `url.*.pushInsteadOf`, `include.path`, `includeIf.*.path`; zmienne środowiska `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` (poza wartością `/dev/null`), `GIT_CONFIG_KEY_<n>` z takim kluczem albo z `core.hooksPath`, `GIT_CONFIG_PARAMETERS`, ustawiane w dowolnej formie (`X=… git push`, `export`, `env`, `$env:X = …`, `Set-Item env:X`, `Copy-Item env:A env:X`, `[Environment]::SetEnvironmentVariable`), także z wartością tworzoną dopiero w czasie działania. Odczyt i usuwanie (`git config --get`, `--list`, `--unset`), `git config user.email …`, `git config core.hooksPath sdlc/hooks` i `git push -u origin feature/…` są dozwolone |
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-413 guard-push-config --type Security`, then
+  replace its bullet line with the Edit tool by this one line:
+    - Guard: git takes no configuration that changes where a push goes from the command line or the environment. Refused: `git -c` and `git --config-env` with a push, remote, branch, url, or include key before `push`; `git config` that stores such a key (reading and unsetting stay allowed); and the variables `GIT_CONFIG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_KEY_<n>`, and `GIT_CONFIG_PARAMETERS` set in any form (an assignment before the command, `export`, `env`, PowerShell `$env:`, `Set-Item`, `Copy-Item`, `[Environment]::SetEnvironmentVariable`), also the hooks path given that way. The two hatch variables of the factory are refused in any letter case. `git push -u origin feature/...`, `git config --get`, and `git config user.email` stay allowed.
+
+  Working under today's guard: it checks the text of every shell command, also text in double quotes. Never put
+  a command of the case file or another refused command into a shell command, not even as a quoted argument
+  (the hatch names of E5 included: write them only with the Edit tool); copy the planner's file with cp; write
+  the commit message, the pull request body, and the Q entry with the Write or Edit tool (files under
+  .sdlc/runs/) and pass them with `git commit -F <file>` and `gh pr create --body-file <file>`. A refusal is
+  not worked around: report it.
+
+  Part 1 - the branch and its files (no guard file is touched)
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    260385c1823c29a48bbea72d6e1cd1fc466b443c. Any other hash: stop and report blocked with the hash (the patch
+    of TASK-412 is not on main yet, or main's guard changed). sdlc/tools/tests/test_guard_cases.py must exist.
+    `git switch -c fix/TASK-413-guard-push-config origin/main`.
+      cp tasks/TASK-413.guard-cases.json sdlc/tools/tests/guard_cases/TASK-413.json
+    Acceptance 2, then edits R1 and R2, then the changelog fragment. Commit the three files by name (never git
+    add -A) with the message `fix(guard): refuse configuration for git push [TASK-413]` from a file, checked
+    with `python sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.5
+    <noreply@anthropic.com>`. Push with the explicit branch name. Open a draft pull request with the same title,
+    no auto-merge. In this checkout test_every_recorded_decision now fails for 85 commands: expected until the
+    owner applies the patch.
+
+  Part 2 - the owner patch (guard_command.py is changed only in copy b, never in a checkout)
+    From the worktree root, after the commit of part 1:
+      git checkout-index -a --prefix=.sdlc/runs/TASK-413/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-413/b/
+      git apply --directory=.sdlc/runs/TASK-413/b tasks/TASK-413.guard.patch
+    Copy a is never edited; `git status --short` shows the checkout unchanged. If git apply refuses the diff or
+    acceptance 3 prints another hash: stop and report blocked with the output; do not edit the copy by hand.
+    Run acceptance 3 to 7. Then write the owner patch from the copies (exit 1 of git diff means differences);
+    <main checkout> is the output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`:
+      git -C .sdlc/runs/TASK-413 diff --no-index --no-prefix --output=<main checkout>/.sdlc/patches/TASK-413-guard-push-config.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Acceptance 8.
+
+  The Q entry: append to <main checkout>/.sdlc/decisions-pending.md with the Edit tool, numbered one above the
+  highest `## Q-` heading of the file, in the form of Q-012:
+    ## Q-0NN — Apply the guard patch of TASK-413 (git takes no push, remote, branch, url, or include configuration from the command line or the environment)
+    - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
+    - Blocks: the merge of the pull request of TASK-413 (branch fix/TASK-413-guard-push-config; its test test_every_recorded_decision fails for 85 commands until the patch is on the branch) and TASK-414, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-413-guard-push-config.patch` in the main checkout, `index 260385c..abb3f27`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-413-guard-push-config`, `git pull`, check that the second line of the patch reads `index 260385c..abb3f27`, `git apply .sdlc/patches/TASK-413-guard-push-config.patch` (path in the main checkout), commit `fix(guard): refuse configuration for git push [TASK-413]`, push. B) leave the guard as it is: a refspec, a remote, or an included file given by -c, git config, or a GIT_CONFIG variable keeps turning an allowed push into a push to main.
+    - Recommendation: A. The rule for the environment reads every word of every command and refuses a GIT_CONFIG variable that can carry push configuration, also when its value is made at run time; git's own rules read the keys of -c and --config-env and what git config stores. Reading and unsetting configuration, `git config user.email`, `git config core.hooksPath sdlc/hooks`, and `git push -u origin feature/...` stay allowed. Refused although harmless: any command that only names such a variable with a value (echo GIT_CONFIG_GLOBAL=/x).
+    - Asked: <date> · Status: open
+
+  Pull request body (sections of .github/pull_request_template.md): Ticket TASK-413, Refs TASK-412, TASK-414..417;
+  What and why: the first two Facts in your words, and that the guard change is the owner patch of the Q entry;
+  How to test: your results of acceptance 3 to 8; Security and privacy: what is refused now (the changelog
+  bullet) and what stays open (out_of_scope); Risks and rollback: the list "Refused although harmless" of
+  notes; rollback is a revert of the squash commit.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be 260385c, else stop and report blocked. Create the branch fix/TASK-413-guard-push-config from origin/main."
+  - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
+  - "Edits R1 and R2 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
+  - "Commit the three files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Make copies a and b with git checkout-index; apply tasks/TASK-413.guard.patch to copy b with git apply --directory."
+  - "Run acceptance 3 to 7 on the copies."
+  - "Write the owner patch from the copies into the main checkout's .sdlc/patches/; acceptance 8."
+  - "Append the Q entry, fill the pull request body, report the commit, the blobs, the test counts; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "260385c1823c29a48bbea72d6e1cd1fc466b443c"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-413.json"
+    expect: "c2dfbcf09befc64b66752910dd71e9f9adf66a7e (the planner's file, unchanged)"
+  - run: "git hash-object .sdlc/runs/TASK-413/b/sdlc/tools/guard_command.py"
+    expect: "abb3f27929067fdb0a7dc552a1aa6489f2bb4cfe"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-413-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-413/b/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy b (patched guard): success true, 1 test, OK"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-413-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-413/a/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy a (the guard of TASK-412): success false; the log ends with FAILED (failures=85), every one a command of TASK-413.json that the guard allows (AssertionError: unexpectedly None)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-413-guard-b -- python -B -m unittest discover -s .sdlc/runs/TASK-413/b/sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 tests, OK (several minutes)"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-413/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-413-guard-push-config.patch: its second line reads `index 260385c..abb3f27 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "sdlc/tools/tests/guard_cases/TASK-413.json, sdlc/REFERENCE.md, changes/unreleased/TASK-413-guard-push-config.md, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-413-guard-push-config"
+    expect: ok
+  - check: "the pull request is a draft without auto-merge; the Q entry is in the main checkout's decisions-pending.md; guard_command.py, hook.py, hook.sh, hook.ps1, and .claude/settings.json were written in no checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.py, hook.sh, hook.ps1, or .claude/settings.json in any checkout: the owner applies the patch"
+  - "changing the diff or the case file of the planner: a wrong one is reported, not repaired"
+  - "forms neither guard refuses: git remote add or set-url, git config remote.<name>.url, a push to an explicit URL (the branch rules still read its refspec), a configuration file edited with a file tool or an editor, git config --file"
+  - "a variable set by a program the guard does not read (a Python or Node script, a .env file, a shell profile)"
+  - "TASK-368 (reserved, not absorbed): option clusters and other spellings of an option in check_git (git push -fu, --forc), git tag -m, a here-string into a shell, env -S, PowerShell's own quoting"
+  - "double-quoted text that names such a variable (git log --grep with the name and a value): refused, as the message text rule says (Q-010); not reopened"
+  - "printing the token, raw HTTP, subcommands behind options, shell writes to tool-only files: TASK-414..416"
+  - "refactoring, renames, or moving existing functions; a new module, class, or import"
+
+limits:
+  max_changed_lines: 200
+  max_files: 3
+  max_turns: 60
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Design (decided, do not reopen). Two places, one reason (PUSH_REASON). git's own words are read where git is
+  read: check_git collects the keys of -c and --config-env and sends `git config` to check_git_config. The
+  environment is read in check_raw for every command, because the variable and the push need not stand in one
+  command and need no git at all (`export ...`, `Set-Item env:...`); the rule is the project's, word for word,
+  put on the words the template's readings give.
+  Why two key lists: before `push` every push, remote, branch, url, or include key can steer this one push
+  (PUSH_CONFIG, wide). `git config` also serves ordinary work (`git config remote.origin.url`, `git config
+  branch.x.description`), so there only the keys that steer a push are refused (PUSH_CONFIG_KEY, narrow).
+  Why a run-time value is refused: `GIT_CONFIG_KEY_0=$K` can hold any key; the guard cannot read it.
+  Why (?i) on the hatch names: Windows reads environment names without case, and PowerShell is a tool of the
+  harnesses.
+
+  Refused although harmless (for the pull request body, Risks): a command that only names a GIT_CONFIG variable
+  with a value (`echo GIT_CONFIG_GLOBAL=/x`, `git log --grep "GIT_CONFIG_KEY_0=remote.origin.push"`);
+  `GIT_CONFIG_GLOBAL=<a real file>` before a command that does not push; `git -c remote.origin.<key>=... push` with a harmless key; `git config
+  branch.<b>.merge <ref>` (use `git branch --set-upstream-to` or `git push -u`); PowerShell `Clear-Item
+  env:GIT_CONFIG_GLOBAL`.
+  What this guard allows that the guard of TASK-412 refuses: nothing was found (the 38 GuardTests, the 4026
+  commands of this repository, the 1229 decisions of the project's tests).
+
+  Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
+  docstrings: sets_git_config 17 lines (one boolean expression, a line per form of E2), env_assignments 12,
+  check_git_config 11, the others under 8; check_git grows by 10 lines to 64. The test is data: no test code.
+  Coordination: this diff is pinned on TASK-412's blob 260385c and TASK-414 on this slice's abb3f27; a changed
+  blob means the planner pins the later slices again.
+  Tier deep and deep review: a security change of the factory guard.
