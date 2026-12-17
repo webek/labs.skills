@@ -1,0 +1,247 @@
+# Guard merge, slice 3 of 6 (planner, 2026-12-16). The frame is in the header of tasks/TASK-412.yaml: the
+# template's guard is the base, the rules of a client project's guard (blob 40e91b2) are brought onto the
+# template's reading of a command, the owner applies every guard change as a patch, and the message text rule
+# (Q-010) is not reopened. This slice: the GitHub token is not printed, and nothing writes to the GitHub API past
+# gh. The planner applied the edits in memory (no guard file was written) on top of TASK-413's guard and measured
+# what the contract states. This repository has no Backlog board.
+
+id: TASK-414
+title: Keep the GitHub token inside gh and refuse raw HTTP writes to the GitHub API
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-413]
+branch: fix/TASK-414-guard-token-http
+base: main
+goal: "The guard refuses commands that print the stored GitHub token and raw HTTP requests that write to api.github.com or uploads.github.com."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout. After TASK-413 origin/main's file is blob abb3f27: DOWNLOAD_VERBS (130), check_git (1151-1212), check_gh (1330-1357), check_segment (1458), check_run (1493-1520)"
+    lines: 1458-1520
+  - path: tasks/TASK-414.guard.patch
+    why: "the guard change of this slice as a diff (index abb3f27..72f6b7c, 4 hunks, 83 insertions, no deletion); applied to copy b with git apply, never retyped"
+  - path: tasks/TASK-414.guard-cases.json
+    why: "the 72 commands of this slice with the guard's answer (blob 8e56d2c); copied unchanged to sdlc/tools/tests/guard_cases/TASK-414.json"
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish), rows from 237; the last row of the table is one line of 11,000 characters: never print it whole. Edit R1"
+    lines: 233-248
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-414.json
+    action: create
+    what: "a copy of tasks/TASK-414.guard-cases.json; test_guard_cases.py of TASK-412 runs it, no test code changes"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit R1: a new row after the row that starts with | Sieć |, Polish"
+  - path: changes/unreleased/TASK-414-guard-token-http.md
+    action: create
+    what: "changelog fragment, type Security, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
+  3.12; do not derive them again)
+  - gh and git hold the GitHub token of the person who started the harness. The guard of TASK-413 (blob
+    abb3f27) allows a command that prints it (`gh auth token`, `gh auth status --show-token`, `gh auth
+    git-credential get`, `git credential fill`, `git credential-manager get`, `git-credential-manager get`) and a
+    request that writes to the GitHub API without gh, so past every gh rule of the guard (`curl -X POST
+    https://api.github.com/repos/o/r/pulls/3/reviews -d '{"event":"APPROVE"}'`, `curl -XPUT
+    https://api.github.com/repos/o/r/branches/main/protection`, `wget --method=DELETE ...`, `Invoke-RestMethod
+    -Method Post -Uri https://api.github.com/repos/o/r/releases -Body '{}'`).
+  - The project's guard refuses these: 43 decisions of its guard tests fail on the guard of TASK-413 for these
+    causes (37 of test_push_config_token_and_raw_http, 6 of test_gh_flags_before_the_subcommand). All 43 are in
+    the case file.
+  - The patch: tasks/TASK-414.guard.patch, `index abb3f27..72f6b7c`, 4 hunks, 83 insertions and no deletion.
+    Patched blob 72f6b7cb98582b1489f0581a1dd9b23556ba311b, 2069 lines, LF, no new line over 120 characters.
+  - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412..414 pass on Windows and
+    on Linux. On the guard of TASK-413, 56 of the 72 commands of this file fail (43 and 13).
+  - Time (CPU of one check): curl with 5000 option clusters (20 KB) 0.08 s, main's guard 0.06 s.
+
+  Guard change (the owner patch; the code is the diff, this is what it holds and where it is called)
+    A block directly before check_segment, constants: TOKEN_REASON, GITHUB_API_HOST, PS_METHOD, PS_BODY,
+    CURL_SHORT_VALUE, CURL_BODY, LONG_BODY, HTTP_REASON; functions:
+      program_base(exe: str) -> str                      a name_of() result without .exe, .cmd, .bat, .ps1
+      show_token(arg: str) -> bool                       the word makes gh auth status print the token
+      gh_auth_prints_token(words: list[str]) -> bool     called by check_gh for the group auth (T1)
+      curl_short(args: list[str]) -> list[tuple[str, str]]   the short options of curl with their values
+      check_http(exe: str, args: list[str]) -> str | None    called by check_run for a download program (T3)
+    check_gh: directly after `rest` is made: for the group auth, gh_auth_prints_token(every word but auth) ->
+    TOKEN_REASON.
+    check_git: after the branch for `config`: the subcommand `credential` with the word fill, or a subcommand
+    that starts with `credential-` with the word get -> TOKEN_REASON (T2).
+    check_run: after the branch for gh: a program whose program_base starts with `git-credential-` with the
+    word get -> TOKEN_REASON; a program whose program_base is in DOWNLOAD_VERBS -> check_http(program_base(exe),
+    args).
+    TOKEN_REASON = "the GitHub token stays inside gh; agents never print it or pass it on".
+    HTTP_REASON = "raw HTTP writes to the GitHub API bypass the guard; use the gh commands it checks (gh pr
+    create, gh api .../statuses)" (one string).
+
+  Decision tables
+  T1 gh auth (the words after gh, found as TASK-412 finds them; every word but `auth` is read, because gh takes
+     a flag before the action with the next word as its value):
+       a word that is no flag is token or git-credential                          TOKEN_REASON
+       a word that is no flag is status, and a word is --show-token,              TOKEN_REASON
+         --show-token=<anything but false or 0>, or starts with one - and
+         holds the letter t (-t, -at, -t=1)
+       else (gh auth status, gh auth login --with-token, gh auth setup-git,       allowed
+         gh auth refresh -s read:project)
+     gh --hostname github.com auth token; gh auth -h github.com token; gh auth -h "" token; gh auth --user
+     someone token; gh --show-token=true auth status; gh -at auth status; echo $(gh auth token) -> TOKEN_REASON.
+  T2 git and its helpers:
+       git credential fill; git -C . credential fill; x=$(git credential fill <<<'host=github.com')   TOKEN_REASON
+       git credential-manager get; git credential-store get; git credential-wincred get              TOKEN_REASON
+       git-credential-manager get; git-credential-manager.exe get; git-credential-osxkeychain get    TOKEN_REASON
+       git credential approve; git credential-cache exit; git-credential-manager --version;          allowed
+         git-credential-manager diagnose
+  T3 check_http(exe, args) for curl, wget, Invoke-WebRequest, Invoke-RestMethod, iwr, irm (also curl.exe,
+     wget.exe), only when a word names api.github.com or uploads.github.com (any letter case):
+       the method                    --request M, --request=M, --method M, --method=M; for curl -X M and -XM, also
+                                     in a cluster (-sX POST, -sXPOST); PowerShell -Method M, -Method:M,
+                                     -CustomMethod M, and their shortened forms (-Me, -Cu)
+       a body                        curl -d, -F, -T (also in a cluster: -sd @r.json, -fsSLd x, -d@body.json);
+                                     every option that starts with --data; --json, --form, --form-string,
+                                     --upload-file, --post-data, --post-file, --body-data, --body-file (also
+                                     with =value); PowerShell -Body, -InFile, -Form
+       refused (HTTP_REASON)         a body, or a method other than GET, HEAD, OPTIONS
+       allowed                       no method and no body, or GET, HEAD, OPTIONS without a body
+     curl -s https://api.github.com/repos/o/r/pulls/3; curl -H "Accept: application/vnd.github+json"
+     https://api.github.com/repos/o/r; curl -sSLo out.json https://api.github.com/repos/o/r/releases/latest;
+     curl -I https://api.github.com; wget -q https://api.github.com/zen -O zen.txt; Invoke-RestMethod -Uri
+     https://api.github.com/repos/o/r/pulls -Method Get; curl -X POST https://example.com/hook -d x=1 (another
+     host) -> allowed.
+     curl -X PATCH https://api.github.com/repos/o/r/pulls/3 -d '{}'; curl --json '{}'
+     https://api.github.com/graphql; curl.exe -XDELETE https://api.github.com/repos/o/r/git/refs/heads/x; sudo
+     curl -sX POST https://uploads.github.com/repos/o/r/releases/1/assets; wget --post-file=b.json
+     https://api.github.com/repos/o/r/merges; irm https://api.github.com/repos/o/r/pulls/3/merge -Method:Put;
+     Invoke-WebRequest -Uri https://uploads.github.com/repos/o/r/releases/1/assets -InFile app.apk ->
+     HTTP_REASON.
+
+  Cases (sdlc/tools/tests/guard_cases/TASK-414.json, 72 commands; the file is the test data, read it there):
+  43 refused from the project's tests, 13 refused of the template, 16 allowed; the tables above name the kinds.
+  test_guard_cases.py (TASK-412) runs every file of guard_cases/; this slice adds no test code.
+
+  Edit of sdlc/REFERENCE.md (Polish; with the Edit tool)
+    R1 - directly after the row that starts with `| Sieć |` insert this row (one line):
+           | Token i surowe HTTP | Wypisanie tokenu GitHuba: `gh auth token`, `gh auth git-credential`, `gh auth status --show-token`/`-t` (także z flagą przed akcją: `gh auth -h github.com token`), `git credential fill`, `git credential-<helper> get`, `git-credential-<helper> get`. Zapis do API GitHuba z pominięciem `gh`: `curl`, `wget`, `Invoke-RestMethod`, `Invoke-WebRequest` (także `iwr`, `irm`, `curl.exe`) na `api.github.com` albo `uploads.github.com` z metodą inną niż GET/HEAD/OPTIONS (`-X POST`, `-sXPATCH`, `--request=DELETE`, `-Method Post`) albo z treścią (`-d`, `--data*`, `--json`, `-F`, `-T`, `--post-data`, `--post-file`, `-Body`, `-InFile`, `-Form`). Odczyt (`curl -s https://api.github.com/repos/o/r/pulls/3`), `gh auth status` i zapis na inne hosty są dozwolone; do zapisu w GitHubie służą komendy `gh`, które guard sprawdza |
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-414 guard-token-http --type Security`, then
+  replace its bullet line with the Edit tool by this one line:
+    - Guard: the GitHub token stays inside gh and git. Refused: commands that print it (`gh auth token`, `gh auth git-credential`, `gh auth status --show-token` or `-t`, `git credential fill`, `git credential-<helper> get`, `git-credential-<helper> get`, also with a flag before the action), and raw HTTP that writes to `api.github.com` or `uploads.github.com` with `curl`, `wget`, `Invoke-RestMethod`, or `Invoke-WebRequest` (a method other than GET, HEAD, or OPTIONS, or a request body), because such a request passes every gh rule of the guard. Reads of the API, `gh auth status`, and requests to other hosts stay allowed.
+
+  Working under today's guard: it checks the text of every shell command, also text in double quotes. Never put
+  a command of the case file or another refused command into a shell command, not even as a quoted argument;
+  copy the planner's file with cp; write the commit message, the pull request body, and the Q entry with the
+  Write or Edit tool (files under .sdlc/runs/) and pass them with `git commit -F <file>` and `gh pr create
+  --body-file <file>`. A refusal is not worked around: report it.
+
+  Part 1 - the branch and its files (no guard file is touched)
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    abb3f27929067fdb0a7dc552a1aa6489f2bb4cfe. Any other hash: stop and report blocked with the hash (the patch
+    of TASK-413 is not on main yet, or main's guard changed).
+    `git switch -c fix/TASK-414-guard-token-http origin/main`.
+      cp tasks/TASK-414.guard-cases.json sdlc/tools/tests/guard_cases/TASK-414.json
+    Acceptance 2, then edit R1, then the changelog fragment. Commit the three files by name (never git add -A)
+    with the message `fix(guard): keep the GitHub token inside gh [TASK-414]` from a file, checked with `python
+    sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+    Push with the explicit branch name. Open a draft pull request with the same title, no auto-merge. In this
+    checkout test_every_recorded_decision now fails for 56 commands: expected until the owner applies the patch.
+
+  Part 2 - the owner patch (guard_command.py is changed only in copy b, never in a checkout)
+    From the worktree root, after the commit of part 1:
+      git checkout-index -a --prefix=.sdlc/runs/TASK-414/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-414/b/
+      git apply --directory=.sdlc/runs/TASK-414/b tasks/TASK-414.guard.patch
+    Copy a is never edited; `git status --short` shows the checkout unchanged. If git apply refuses the diff or
+    acceptance 3 prints another hash: stop and report blocked with the output; do not edit the copy by hand.
+    Run acceptance 3 to 7. Then write the owner patch from the copies (exit 1 of git diff means differences);
+    <main checkout> is the output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`:
+      git -C .sdlc/runs/TASK-414 diff --no-index --no-prefix --output=<main checkout>/.sdlc/patches/TASK-414-guard-token-http.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Acceptance 8.
+
+  The Q entry: append to <main checkout>/.sdlc/decisions-pending.md with the Edit tool, numbered one above the
+  highest `## Q-` heading of the file, in the form of Q-012:
+    ## Q-0NN — Apply the guard patch of TASK-414 (the GitHub token is not printed, and raw HTTP does not write to the GitHub API)
+    - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
+    - Blocks: the merge of the pull request of TASK-414 (branch fix/TASK-414-guard-token-http; its test test_every_recorded_decision fails for 56 commands until the patch is on the branch) and TASK-415, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-414-guard-token-http.patch` in the main checkout, `index abb3f27..72f6b7c`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-414-guard-token-http`, `git pull`, check that the second line of the patch reads `index abb3f27..72f6b7c`, `git apply .sdlc/patches/TASK-414-guard-token-http.patch` (path in the main checkout), commit `fix(guard): keep the GitHub token inside gh [TASK-414]`, push. B) leave the guard as it is: an agent can print the token of the person who started it, and can approve, merge, or change protection with curl, past every gh rule.
+    - Recommendation: A. The patch only adds rules (83 insertions, no deletion): gh auth, git credential, and the credential helpers when they print the token, and curl, wget, Invoke-RestMethod, and Invoke-WebRequest when they write to api.github.com or uploads.github.com. Reads of the API and requests to other hosts stay allowed. Refused although harmless: `curl -G -d per_page=100 https://api.github.com/...` (a GET that carries its query with -d).
+    - Asked: <date> · Status: open
+
+  Pull request body (sections of .github/pull_request_template.md): Ticket TASK-414, Refs TASK-412, TASK-413,
+  TASK-415..417; What and why: the first two Facts in your words, and that the guard change is the owner patch
+  of the Q entry; How to test: your results of acceptance 3 to 8; Security and privacy: what is refused now
+  (the changelog bullet) and what stays open (out_of_scope); Risks and rollback: the list "Refused although
+  harmless" of notes; rollback is a revert of the squash commit.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be abb3f27, else stop and report blocked. Create the branch fix/TASK-414-guard-token-http from origin/main."
+  - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
+  - "Edit R1 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
+  - "Commit the three files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Make copies a and b with git checkout-index; apply tasks/TASK-414.guard.patch to copy b with git apply --directory."
+  - "Run acceptance 3 to 7 on the copies."
+  - "Write the owner patch from the copies into the main checkout's .sdlc/patches/; acceptance 8."
+  - "Append the Q entry, fill the pull request body, report the commit, the blobs, the test counts; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "abb3f27929067fdb0a7dc552a1aa6489f2bb4cfe"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-414.json"
+    expect: "8e56d2c1ecd74399b403f13dfc0048a66290efe2 (the planner's file, unchanged)"
+  - run: "git hash-object .sdlc/runs/TASK-414/b/sdlc/tools/guard_command.py"
+    expect: "72f6b7cb98582b1489f0581a1dd9b23556ba311b"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-414-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-414/b/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy b (patched guard): success true, 1 test, OK"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-414-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-414/a/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy a (the guard of TASK-413): success false; the log ends with FAILED (failures=56), every one a command of TASK-414.json that the guard allows (AssertionError: unexpectedly None)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-414-guard-b -- python -B -m unittest discover -s .sdlc/runs/TASK-414/b/sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 tests, OK (several minutes)"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-414/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-414-guard-token-http.patch: its second line reads `index abb3f27..72f6b7c 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "sdlc/tools/tests/guard_cases/TASK-414.json, sdlc/REFERENCE.md, changes/unreleased/TASK-414-guard-token-http.md, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-414-guard-token-http"
+    expect: ok
+  - check: "the pull request is a draft without auto-merge; the Q entry is in the main checkout's decisions-pending.md; guard_command.py, hook.py, hook.sh, hook.ps1, and .claude/settings.json were written in no checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.py, hook.sh, hook.ps1, or .claude/settings.json in any checkout: the owner applies the patch"
+  - "changing the diff or the case file of the planner: a wrong one is reported, not repaired"
+  - "ways to the token neither guard refuses: printing GH_TOKEN or GITHUB_TOKEN from the environment, reading gh's hosts.yml or a .git-credentials file, a script file that calls gh auth token"
+  - "HTTP clients neither guard reads: Python, Node, or PowerShell code, httpie, nc, a curl configuration file (-K), a method or body given by a variable; hosts of GitHub Enterprise"
+  - "writes to other hosts and every read of the GitHub API: allowed on purpose"
+  - "TASK-368 (reserved, not absorbed): option clusters and other spellings of an option in check_git and check_gh, a here-string into a shell, PowerShell's own quoting"
+  - "gh api and gh workflow run (TASK-412), push configuration (TASK-413), subcommands behind options and shell writes to tool-only files (TASK-415, TASK-416)"
+  - "refactoring, renames, or moving existing functions; a new module, class, or import"
+
+limits:
+  max_changed_lines: 160
+  max_files: 3
+  max_turns: 60
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Design (decided, do not reopen). The token rule sits where each program is read: gh auth in check_gh (on the
+  command words of TASK-412), git credential in check_git, the helper programs and the HTTP programs in
+  check_run. For gh auth every word but `auth` is read without finding the action, because gh takes a flag
+  before the action with the next word as its value (`gh auth -h github.com token`): a word token or
+  git-credential anywhere counts (fail closed).
+  The HTTP rule is narrow on purpose: only the two API hosts of github.com, only a write. A read is how agents
+  look at the API when gh has no command for it, and other hosts are application work.
+  program_base() is new here and reused by TASK-415 and TASK-416 (npm.cmd, terraform.exe, sed.exe).
+
+  Refused although harmless (for the pull request body, Risks): `curl -G -d per_page=100
+  https://api.github.com/...` (a GET with its query in -d: put the query in the URL or use gh api); `gh auth
+  status --hostname token` (a value named token); a request to another host whose arguments name
+  api.github.com next to a body (`curl -d x https://example.com/?next=api.github.com`).
+  What this guard allows that the guard of TASK-413 refuses: nothing (the patch has no deletion, and the two
+  new branches of check_run stand after the branches for git and gh and before the branches for rm).
+
+  Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
+  docstrings: curl_short 17 lines, check_http 17, the others under 8. The test is data: no test code.
+  Coordination: this diff is pinned on TASK-413's blob abb3f27 and TASK-415 on this slice's 72f6b7c; a changed
+  blob means the planner pins the later slices again.
+  Tier deep and deep review: a security change of the factory guard that concerns a credential.

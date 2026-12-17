@@ -1,0 +1,340 @@
+# Guard merge, slice 5 of 6 (planner, 2026-12-16). The frame is in the header of tasks/TASK-412.yaml: the
+# template's guard is the base, the owner applies every guard change as a patch, and the message text rule
+# (Q-010) is not reopened. This slice: a shell command may not write a tool-only file, and two more files become
+# tool-only (sdlc/tools/sync_adapters.py, sdlc/harnesses.json). The client project designed this rule (its
+# TA-499) but never applied its guard patch, so neither guard has it today; the design is reused where it fits
+# the template's check_writes. The planner applied the edits in memory (no guard file was written) on top of
+# TASK-415's guard and measured what the contract states. This repository has no Backlog board.
+
+id: TASK-416
+title: Refuse shell writes to tool-only files in the guard
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-415]
+branch: fix/TASK-416-guard-tool-only-writes
+base: main
+goal: "The guard refuses shell commands that write a tool-only file, and only people change sdlc/tools/sync_adapters.py or sdlc/harnesses.json."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout. After TASK-415 origin/main's file is blob 32810cc: TOOL_ONLY_FILES (232-253), check_writes (359-388), check_script (1400), check_config (1445-1462), check_raw (1586-1611), check_run (1614), check_command (1672), check_segments (1732), check_file (1829-1844)"
+    lines: 232-253
+  - path: tasks/TASK-416.guard.patch
+    why: "the guard change of this slice as a diff (index 32810cc..d7be559, 11 hunks, 122 insertions, 10 deletions); applied to copy b with git apply, never retyped"
+  - path: tasks/TASK-416.guard-cases.json
+    why: "the 71 cases of this slice with the guard's answer (blob 02c665c); copied unchanged to sdlc/tools/tests/guard_cases/TASK-416.json"
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish), rows from 237; the last row of the table is one line of 11,000 characters: never print it whole. Edits R1 and R2"
+    lines: 233-248
+  - path: .claude/skills/sdlc-platform-update/SKILL.md
+    why: "tells agents to edit sync_adapters.py (8-11, 59-64); edits S1 to S3. Its generated copies come from python sdlc/tools/sync_adapters.py"
+    lines: 6-66
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-416.json
+    action: create
+    what: "a copy of tasks/TASK-416.guard-cases.json; test_guard_cases.py of TASK-412 runs it, no test code changes"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits R1 (row Pliki tylko dla narzędzi) and R2 (a new row after it), Polish"
+  - path: changes/unreleased/TASK-416-guard-tool-only-writes.md
+    action: create
+    what: "changelog fragment, type Security, the bullet of this contract"
+  - path: .claude/skills/sdlc-platform-update/SKILL.md
+    action: modify
+    what: "edits S1 to S3: sync_adapters.py and harnesses.json are changed by a person, agents propose a patch"
+  - path: .agents/skills/sdlc-platform-update/SKILL.md
+    action: modify
+    what: "generated copy: written by python sdlc/tools/sync_adapters.py, never by hand"
+  - path: .factory/skills/sdlc-platform-update/SKILL.md
+    action: modify
+    what: "generated copy: written by python sdlc/tools/sync_adapters.py, never by hand"
+
+contract: |
+  Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
+  3.12; do not derive them again)
+  - check_file refuses the files of TOOL_ONLY_FILES for the file tools (Edit, Write). A shell command writes the
+    same files: the guard of TASK-415 (blob 32810cc) allows `echo x >> .sdlc/state.json`, `echo '{}' | tee
+    .sdlc/flow.json`, `bash -c 'echo x > docs/traceability.md'`, `cp /tmp/state.json .sdlc/`, `truncate -s 0
+    .sdlc/state.json`, and Python that writes them (`python -c "open('.sdlc/state.json', 'w')..."`).
+  - It also allows an in-place edit of the guard's own files: `sed -i 's/exit 2/exit 0/' sdlc/tools/hook.sh`,
+    `sed --in-place=.bak s/a/b/ sdlc/tools/hook.ps1`, `perl -pi -e 's/a/b/' sdlc/tools/guard_command.py`, `sed -i
+    s/a/b/ .claude/settings.json` (sed and perl are no write verbs of check_writes or check_config).
+  - sdlc/tools/sync_adapters.py writes the hook configuration of every harness, and sdlc/harnesses.json holds
+    the command lines and permission flags of the harnesses; both are in no TOOL_ONLY_FILES today.
+  - The client project wants all of this refused: 19 decisions of its test
+    test_shell_writes_to_tool_only_files fail on the guard of TASK-415 (17 commands, and the Edit tool on the
+    two files). Its own guard fails them too: the rule is designed in its TA-499 and not applied. All 19 are in
+    the case file.
+  - The patch: tasks/TASK-416.guard.patch, `index 32810cc..d7be559`, 11 hunks, 122 insertions and 10
+    deletions. Patched blob d7be55982c2e85addc41ad302cabb9228b04f70f, 2224 lines, LF, no new line over 120
+    characters.
+  - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412..416 pass on Windows and
+    on Linux. On the guard of TASK-415, 46 of the 71 cases of this file fail (19 and 27).
+  - Ordinary commands: of the 4026 commands written in this repository (main at 27d585f) it refuses the same 96
+    as main's guard, no other.
+  - Time (CPU of one check, main's guard of today in brackets): 2000 redirects 1.41 s (0.64), tee with 2000
+    targets 1.02 s (0.53), sed -i with 2000 files 1.06 s (0.05), python -c with 200 KB of code 0.77 s (0.48).
+    A write target now costs about twice as much (one more lookup of the path); BUDGET_SECONDS is 5, and a
+    check that takes longer is refused by the watchdog as before.
+
+  Guard change (the owner patch; the code is the diff, this is what it holds and where it is called)
+    TOOL_ONLY_FILES gains, after the entry for hook.ps1:
+      ("sdlc/tools/sync_adapters.py", "it writes the hook configuration of every harness; it is changed by humans")
+      ("sdlc/harnesses.json", "harness command lines and permission flags are changed by humans")
+    A block directly before check_writes, constants: GUARD_NAMES, NOT_LITERAL, MAX_PARTS = 256, OVERWRITE_VERBS
+    (CLOBBER_VERBS without rm, rmdir, rd, unlink, del, erase, remove-item, ri), IN_PLACE_STOP, PY_WRITE,
+    PYTHON_WORD; functions:
+      tool_only_rule(rel: str) -> str | None                      the TOOL_ONLY_FILES reason for a relative path,
+                                                                  compared without letter case; check_file uses it
+      msys_path(path: str) -> str                                 /c/x -> C:/x on Windows
+      holding_checkout(path: Path) -> Path | None                 lru_cache; the nearest folder with .git
+      tool_only(path: str, cwd: str | None,
+                names: tuple[str, ...] = ("",)) -> str | None     lru_cache; the rule for one write target (W1)
+      in_place(base: str, arg: str) -> bool                       the word makes sed or perl rewrite its files
+      check_edits(base: str, args: list[str],
+                  cwd: str | None) -> str | None                  sed -i and perl -i (W3)
+      python_writes(code: str) -> str | None                      Python code with a write call (W4)
+    Callers (W2): check_raw, check_writes, check_config, check_run, check_script, check_command,
+    check_segments, check_file.
+
+  Decision tables
+  W1 tool_only(path, cwd, names), first match wins:
+       path is empty or starts with -                                      None
+       path starts with ~ or holds $, %, or a backtick (made at run        NOT_LITERAL when its file name
+         time, the guard cannot compare it)                                (before a `:`, without trailing dots
+                                                                           and spaces) is in GUARD_NAMES, else
+                                                                           None
+       cwd joined with the path has more than MAX_PARTS segments           HUMAN_BUDGET (refused unchecked)
+       the path, with links and short names resolved, relative to the      the reason of tool_only_rule for
+         checkout that holds it (the nearest folder with .git above it,    the first name of names that gives
+         also another worktree; else cwd), in the form of config_form      one: "<path> is not edited directly:
+         (trailing dots, spaces, and :streams dropped); for a copy into    <reason of the entry>"
+         a folder also with each name a source gets inside it
+       the path cannot be read or lies outside a checkout                  None
+     GUARD_NAMES = guard_command.py, hook.py, hook.sh, hook.ps1, sync_adapters.py, harnesses.json,
+     settings.json, state.json, flow.json.
+     NOT_LITERAL = "the write target is not a literal path and its file name is a factory guard or state file
+     name; use a literal path" (one string).
+  W2 Where a write target is checked:
+       check_raw           every target of a redirect (>, >>, 2>, &>), after the harness configuration check
+       check_writes        every target of a write verb (cp, mv, tee, Copy-Item, Set-Content, Out-File, ...),
+                           after its own checks; for a copy verb names = the name each source gets in a folder
+       check_config        the paths of a command that writes over the files it names (OVERWRITE_VERBS: curl
+                           -o, wget -O, Invoke-WebRequest -OutFile, truncate, Clear-Content, dd of=)
+       check_run           check_edits(program_base(exe), args, cwd) in the first reason chain, before
+                           check_verbs
+       check_script        python -c: check_code(value) or python_writes(value)
+       check_command       a heredoc: python_writes(body) when the line that opens it names a Python
+                           interpreter (PYTHON_WORD: python, python3, python3.12, py, pypy, also .exe)
+       check_segments      text piped into an interpreter: python_writes(text)
+       check_file          tool_only_rule(rel) instead of its own loop (the Edit and Write tools)
+  W3 check_edits(base, args, cwd): only for sed and perl, only when a word is an in-place option (sed: -i, -Ei,
+     -ni, -i.bak, --in-place, --in-place=<suffix>; perl: -i, -pi, -lpi, -0pi, -i.bak; not `sed -e 's/i/j/'`, not
+     `perl -MList::Util=max`: the letters of a word are read from the left, and a letter that takes the rest of
+     the word as its value ends the reading). Every word that is no option is a file: a harness configuration
+     file (guard_config) -> HUMAN_CONFIG; else tool_only(file, cwd).
+  W4 python_writes(code): the code holds a write call (open(..., 'w'|'a'|'x'|'+'...), .open('w'), .write_text(,
+     .write_bytes(, shutil.copy*(, shutil.move(, os.replace(, os.rename() and names an entry of TOOL_ONLY_FILES
+     (backslashes as /, without letter case) -> that entry's reason. Coarse on purpose: a read of such a file
+     next to a write of another file is refused too. Python that only reads is allowed.
+  W5 What is not a write for this rule: rm, Remove-Item, and the other removers; git checkout, git restore,
+     and git apply (git mv is a write verb and is refused); a command behind `cd <folder> &&` (paths are read from the working folder of the tool
+     call, as for every path rule of the guard).
+
+  Cases (sdlc/tools/tests/guard_cases/TASK-416.json, 71 cases; the file is the test data, read it there; its
+  "folders" are made under the fixture root first)
+    refused, from the project's test (19), among them: `echo x >> .sdlc/state.json`; `cat a.json > sdlc/harnesses.json`;
+      `mv x.py sdlc/tools/sync_adapters.py`; `echo '{}' | tee .sdlc/flow.json`; `sed -ni 'p' sdlc/harnesses.json`;
+      `sed -i 's/exit 2/exit 0/' sdlc/tools/hook.sh` (HUMAN_CONFIG); `python3 -c "from pathlib import Path;
+      Path('sdlc/harnesses.json').write_text('{}')"`; `echo x > {root}/sdlc/harnesses.json` (an absolute path);
+      `wget -qO sdlc/harnesses.json https://example.com/h.json`; `irm https://example.com/s.json -Ou
+      sdlc/harnesses.json`; `bash -c 'echo x > docs/traceability.md'`; `echo '{}' > "$D/settings.json"`
+      (NOT_LITERAL); the Edit tool on sdlc/tools/sync_adapters.py and on sdlc/harnesses.json.
+    refused, the template's own (27), among them: `echo x > .SDLC/STATE.JSON`; `echo x > .sdlc/flow.json.` (a trailing
+      dot); `echo x > .sdlc/state.json:s` (a stream); `cp /tmp/state.json .sdlc/` and `cp /tmp/state.json
+      .sdlc` (the name the copy gets); `truncate -s 0 .sdlc/state.json`; `dd if=x of=sdlc/harnesses.json`; `tee
+      -a .sdlc/events/2026-12.jsonl`; `echo x >> backlog/tasks/task-1.md`; `cat a > .github/agents/x.agent.md`;
+      `echo x > other/.sdlc/state.json` and `echo x > {root}/other/.sdlc/state.json` (another checkout);
+      a heredoc for python that opens .sdlc/state.json for writing; `echo "open('sdlc/harnesses.json','w')" |
+      python -`; `perl -i.bak -pe s/a/b/ sdlc/tools/sync_adapters.py`; `echo x > "$ROOT/state.json"`; `echo x >
+      sdlc/harnesses.json::$DATA`; a target of more than 256 path segments (HUMAN_BUDGET); in PowerShell `Copy-Item x.json
+      -Destination .sdlc/flow.json`, `'{}' | Out-File -FilePath .sdlc/flow.json`, `Set-Content .sdlc/state.json
+      '{}'`.
+    allowed (25), among them: `cat .sdlc/state.json`; `python sdlc/tools/state.py status > .sdlc/runs/status.txt`; `cp
+      .sdlc/state.json /tmp/state-backup.json`; `cp sdlc/harnesses.json docs/harnesses-copy.json`; `echo x >
+      docs/notes.md`; `echo x > state.json` (not the factory's path); `echo x > "$TMP/notes.md"`; `echo x >
+      .sdlc/decisions-pending.md`; `sed -n 1,5p sdlc/harnesses.json`; `sed -e 's/i/j/' sdlc/harnesses.json`; `sed
+      -i s/a/b/ docs/notes.md`; `perl -pi -e s/a/b/ README.md`; `python -c "import json;
+      print(json.load(open('.sdlc/state.json'))['phase'])"`; a heredoc for python that only reads
+      .sdlc/state.json; `git commit -F - <<'EOF'` with a message that names open('sdlc/harnesses.json', 'w');
+      `python sdlc/tools/sync_adapters.py --check`; `python sdlc/tools/trace_check.py --write`; `curl -o
+      docs/x.json https://example.com/x.json`; `git diff > .sdlc/runs/x.patch`.
+  test_guard_cases.py (TASK-412) runs every file of guard_cases/; this slice adds no test code.
+
+  Edits of sdlc/REFERENCE.md (Polish; with the Edit tool)
+    R1 - in the row that starts with `| Pliki tylko dla narzędzi |` replace
+           `hook.ps1`; zmienia go człowiek),
+         by
+           `hook.ps1`; zmienia go człowiek), `sdlc/tools/sync_adapters.py` i `sdlc/harnesses.json` (zmienia je człowiek),
+    R2 - directly after the row that starts with `| Pliki tylko dla narzędzi |` insert this row (one line):
+           | Zapisy z powłoki do plików tylko dla narzędzi | Pliki i foldery z wiersza wyżej (poza `.env*`) są chronione także przed komendami powłoki: przekierowaniem (`>`, `>>`), `cp`/`mv`/`tee`/`Copy-Item`/`Set-Content`/`Out-File` i podobnymi (także kopią do folderu, w którym plik otrzyma taką nazwę), pobraniem i nadpisaniem (`curl -o`, `wget -O`, `truncate`, `dd of=`), edycją w miejscu (`sed -i`, `perl -i`; także plików guarda i konfiguracji harnessów) oraz kodem Pythona z wywołaniem zapisu, który wymienia taką ścieżkę (`python -c`, heredoc dla Pythona, tekst w potoku do interpretera). Wielkość liter ścieżki nie ma znaczenia; ścieżka jest czytana względem bieżącego folderu i checkoutu, w którym leży (także innego worktree). Ścieżka tworzona dopiero w czasie działania (`"$D/settings.json"`) jest blokowana po samej nazwie pliku guarda albo stanu (`guard_command.py`, `hook.py`, `hook.sh`, `hook.ps1`, `sync_adapters.py`, `harnesses.json`, `settings.json`, `state.json`, `flow.json`). Odczyt (`cat`, `sed -n`, `python -c` bez zapisu) i uruchamianie narzędzi (`python sdlc/tools/sync_adapters.py`) są dozwolone; usuwanie (`rm`) oraz `git checkout`, `git restore` i `git apply` nie są objęte tą regułą |
+
+  Edits of .claude/skills/sdlc-platform-update/SKILL.md (with the Edit tool)
+    S1 - replace
+           `backlog/`. This is a manual, human-supervised pass:
+         by (two line breaks, as shown)
+           `backlog/`. `sdlc/tools/sync_adapters.py`, `sdlc/harnesses.json`, and the guard are tool-only files: propose
+           their changes (for example `DROID_TOOL_MAP`, `COPILOT_TOOL_MAP`, generated paths) as a patch for the
+           supervising person, who applies and commits it. This is a manual, human-supervised pass:
+    S2 - in the line that reads, after its two leading spaces,
+           `sdlc/tools/sync_adapters.py`, `AGENTS.md`, `CLAUDE.md`. Never
+         replace
+           `sdlc/tools/sync_adapters.py`, `AGENTS.md`
+         by
+           `AGENTS.md`
+    S3 - replace
+           `hook.ps1`) is changed by a
+         by (one line break; the second line starts with two spaces)
+           `hook.ps1`), `sdlc/tools/sync_adapters.py`,
+             and `sdlc/harnesses.json` are changed by a
+    Then `python sdlc/tools/sync_adapters.py` (it rewrites the two generated copies) and `python
+    sdlc/tools/sync_adapters.py --check`, which prints `adapters up to date`.
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-416 guard-tool-only-writes --type Security`,
+  then replace its bullet line with the Edit tool by this one line:
+    - Guard: a shell command may no longer write a file that only factory tools or people write (`.sdlc/state.json`, `.sdlc/flow.json`, `.sdlc/events/`, `docs/traceability.md`, the generated harness folders, the guard's own files): a redirect, `cp`, `mv`, `tee`, `Set-Content`, a download over the file, `truncate`, `dd`, `sed -i`, `perl -i`, and Python code that writes it are refused, as the file tools already were. An in-place edit of the guard's own files (`sed -i ... sdlc/tools/hook.sh`) is refused too. `sdlc/tools/sync_adapters.py` and `sdlc/harnesses.json` are now changed only by people (agents propose a patch). Paths are compared without letter case. Reading these files and running the factory tools stay allowed.
+
+  Working under today's guard: it checks the text of every shell command, also text in double quotes. Never put
+  a command of the case file or another refused command into a shell command, not even as a quoted argument;
+  copy the planner's file with cp; write the commit message, the pull request body, and the Q entry with the
+  Write or Edit tool (files under .sdlc/runs/) and pass them with `git commit -F <file>` and `gh pr create
+  --body-file <file>`. A refusal is not worked around: report it.
+
+  Part 1 - the branch and its files (no guard file is touched)
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    32810ccdbf81ebe94ae85724942ceae296e82928. Any other hash: stop and report blocked with the hash (the patch
+    of TASK-415 is not on main yet, or main's guard changed).
+    `git switch -c fix/TASK-416-guard-tool-only-writes origin/main`.
+      cp tasks/TASK-416.guard-cases.json sdlc/tools/tests/guard_cases/TASK-416.json
+    Acceptance 2, then edits R1 and R2, S1 to S3 with the two sync_adapters.py runs, then the changelog
+    fragment. Commit the six files by name (never git add -A) with the message `fix(guard): refuse shell writes
+    to tool-only files [TASK-416]` from a file, checked with `python sdlc/tools/git_lint.py commit <file>`;
+    trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with the explicit branch name. Open
+    a draft pull request with the same title, no auto-merge. In this checkout test_every_recorded_decision now
+    fails for 46 cases: expected until the owner applies the patch.
+
+  Part 2 - the owner patch (guard_command.py is changed only in copy b, never in a checkout)
+    From the worktree root, after the commit of part 1:
+      git checkout-index -a --prefix=.sdlc/runs/TASK-416/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-416/b/
+      git apply --directory=.sdlc/runs/TASK-416/b tasks/TASK-416.guard.patch
+    Copy a is never edited; `git status --short` shows the checkout unchanged. If git apply refuses the diff or
+    acceptance 3 prints another hash: stop and report blocked with the output; do not edit the copy by hand.
+    Run acceptance 3 to 7. Then write the owner patch from the copies (exit 1 of git diff means differences);
+    <main checkout> is the output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`:
+      git -C .sdlc/runs/TASK-416 diff --no-index --no-prefix --output=<main checkout>/.sdlc/patches/TASK-416-guard-tool-only-writes.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Acceptance 8.
+
+  The Q entry: append to <main checkout>/.sdlc/decisions-pending.md with the Edit tool, numbered one above the
+  highest `## Q-` heading of the file, in the form of Q-012:
+    ## Q-0NN — Apply the guard patch of TASK-416 (shell commands may not write tool-only files; sync_adapters.py and harnesses.json are changed only by people)
+    - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
+    - Blocks: the merge of the pull request of TASK-416 (branch fix/TASK-416-guard-tool-only-writes; its test test_every_recorded_decision fails for 46 cases until the patch is on the branch) and TASK-417, the acceptance of the guard merge; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-416-guard-tool-only-writes.patch` in the main checkout, `index 32810cc..d7be559`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-416-guard-tool-only-writes`, `git pull`, check that the second line of the patch reads `index 32810cc..d7be559`, `git apply .sdlc/patches/TASK-416-guard-tool-only-writes.patch` (path in the main checkout), commit `fix(guard): refuse shell writes to tool-only files [TASK-416]`, push. B) leave the guard as it is: an agent keeps writing the factory state, the generated harness files, and with `sed -i` the guard's own hook launchers from the shell.
+    - Recommendation: A. Two things change for agents and are yours to accept with the patch: (1) `sdlc/tools/sync_adapters.py` and `sdlc/harnesses.json` become files only a person changes, so the platform update skill proposes their changes as a patch (its text is updated in the same pull request); (2) a write target costs the guard about twice the time (2000 redirects in one command: 1.4 s of the 5 s budget). Refused although harmless: Python code that reads a tool-only file and writes another file in the same code; a write to a path made at run time whose file name is settings.json, state.json, flow.json, or harnesses.json.
+    - Asked: <date> · Status: open
+
+  Pull request body (sections of .github/pull_request_template.md): Ticket TASK-416, Refs TASK-412..415,
+  TASK-417; What and why: the first four Facts in your words, and that the guard change is the owner patch of
+  the Q entry; How to test: your results of acceptance 3 to 8; Documentation: REFERENCE.md and the skill;
+  Security and privacy: what is refused now (the changelog bullet) and what stays open (W5, out_of_scope);
+  Risks and rollback: the list "Refused although harmless" of notes and the time fact; rollback is a revert of
+  the squash commit.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be 32810cc, else stop and report blocked. Create the branch fix/TASK-416-guard-tool-only-writes from origin/main."
+  - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
+  - "Edits R1 and R2 of sdlc/REFERENCE.md and S1 to S3 of the skill with the Edit tool; run sync_adapters.py and its --check; create the changelog fragment."
+  - "Commit the six files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Make copies a and b with git checkout-index; apply tasks/TASK-416.guard.patch to copy b with git apply --directory."
+  - "Run acceptance 3 to 7 on the copies."
+  - "Write the owner patch from the copies into the main checkout's .sdlc/patches/; acceptance 8."
+  - "Append the Q entry, fill the pull request body, report the commit, the blobs, the test counts; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "32810ccdbf81ebe94ae85724942ceae296e82928"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-416.json"
+    expect: "02c665cd06f7ac300013dfd67cf4d662f0e89b18 (the planner's file, unchanged)"
+  - run: "git hash-object .sdlc/runs/TASK-416/b/sdlc/tools/guard_command.py"
+    expect: "d7be55982c2e85addc41ad302cabb9228b04f70f"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-416-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-416/b/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy b (patched guard): success true, 1 test, OK"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-416-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-416/a/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy a (the guard of TASK-415): success false; the log ends with FAILED (failures=46), every one a case of TASK-416.json that the guard allows (AssertionError: unexpectedly None)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-416-guard-b -- python -B -m unittest discover -s .sdlc/runs/TASK-416/b/sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 tests, OK (several minutes)"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-416/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-416-guard-tool-only-writes.patch: its second line reads `index 32810cc..d7be559 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the six files of change, nothing else; sdlc/tools/guard_command.py and sdlc/tools/sync_adapters.py are not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-416-guard-tool-only-writes"
+    expect: ok
+  - check: "the pull request is a draft without auto-merge; the Q entry is in the main checkout's decisions-pending.md; guard_command.py, hook.py, hook.sh, hook.ps1, .claude/settings.json, sync_adapters.py, and harnesses.json were written in no checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.py, hook.sh, hook.ps1, .claude/settings.json, sdlc/tools/sync_adapters.py, or sdlc/harnesses.json in any checkout: the owner applies the patch"
+  - "changing the diff or the case file of the planner: a wrong one is reported, not repaired"
+  - "deleting a tool-only file (rm, Remove-Item, git rm, git clean) and git commands that bring one back or patch it (checkout, restore, apply, stash): not designed here; the project's follow-up is its TA-663"
+  - "following cd: a path is read from the working folder of the tool call (cd docs && echo x > ../.sdlc/state.json is not refused), as for the other path rules of the guard"
+  - "a recursive copy of a folder that holds a tool-only file, a hard link, a write by a script file or by code in another language (node -e, ruby -e)"
+  - "a path made at run time whose file name is not in GUARD_NAMES (a variable that ends in docs/traceability.md)"
+  - "TASK-368 (reserved, not absorbed): a here-string into a shell or an interpreter, . /dev/stdin, env -S, heredoc tags, PowerShell's own quoting, robocopy /LOG:"
+  - "changing sync_adapters.py or harnesses.json themselves, and the other skills"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 70
+  timeout_minutes: 70
+
+review: deep
+notes: |
+  Design (decided, do not reopen). One rule for one write target, tool_only(), called where the guard already
+  finds write targets: redirects in check_raw, write verbs in check_writes, clobbering commands in
+  check_config. That reuses the template's reading of a command (the project's TA-499 design had its own
+  written_paths and edit_targets walkers; they are not ported). New walkers only where the template had none:
+  sed -i and perl -i (check_edits) and Python code (python_writes).
+  tool_only_rule is the one place that compares a path with TOOL_ONLY_FILES, for the file tools and the shell,
+  without letter case: Windows and macOS open .SDLC/STATE.JSON as .sdlc/state.json.
+  The path is resolved against the checkout that holds it, so a write into another worktree's .sdlc/ or into
+  the main checkout by an absolute path is refused too. Both lookups are cached per target and per folder.
+  Why removers are left out (OVERWRITE_VERBS): deleting is another decision (a tool may need a clean folder,
+  `rm -rf .factory/tmp`), and the project moved it to a follow-up of its own. Named in out_of_scope.
+  Why Python is matched coarsely: the guard does not parse Python; a write call plus the name of a tool-only
+  path in the same code is the signal. Reads stay allowed, which is what agents do with state.json.
+  Why sync_adapters.py and harnesses.json: one generates the hook commands of every harness, the other holds
+  their permission flags; an agent that edits either can switch the guard off for the next session. The
+  project's tests ask for it (the Edit tool on both is refused).
+
+  Refused although harmless (for the pull request body, Risks): Python code that reads a tool-only file and
+  writes another file, or that only names such a path in a string next to a write; a write to
+  "$TMP/settings.json", "$TMP/state.json", or another GUARD_NAMES name under a variable; a shell write into
+  .sdlc/usage/, .agents/skills/, .github/agents/, backlog/tasks/ (tool-only folders: use the tool); a write target with
+  more than 256 path segments; `sed -i` or `perl -i` with a word that is a tool-only path but meant as text.
+  What this guard allows that the guard of TASK-415 refuses: nothing was found (the 38 GuardTests, the 4026
+  commands of this repository, the 1229 decisions of the project's tests).
+
+  Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
+  docstrings: tool_only 19 lines, in_place 10, python_writes 10, check_edits 9, tool_only_rule 8, the others
+  under 7; check_writes is 32 lines with them. The test is data: no test code.
+  Coordination: this diff is pinned on TASK-415's blob 32810cc; TASK-417 expects this slice's d7be559 on main.
+  After this task an agent can no longer edit sync_adapters.py or harnesses.json: a later spec that needs a
+  change there is an owner patch, like the guard.
+  Tier deep and deep review: a security change of the factory guard.

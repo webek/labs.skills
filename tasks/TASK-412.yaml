@@ -1,0 +1,338 @@
+# Guard merge, slice 1 of 6 (planner, 2026-12-16). Two versions of the factory guard grew apart: the template's
+# (this repository, guard blob f5aacc8, the base) and a client project's (guard blob 40e91b2, its tests 7699a38).
+# TASK-412..416 bring the project's rules onto the template's reading of a command, TASK-417 proves the result, so
+# the project can take the template's guard without losing protection.
+# Decided by the owner, do not reopen: the template is the base and its shell reading stays (readings, nested,
+# wrapped, message_free); the project's reader (its own lex, masked_mentions, baseline_check) is not ported;
+# message text is taken out only in single quotes or a quoted heredoc (Q-010); only a person changes
+# guard_command.py, hook.py, hook.sh, hook.ps1, and .claude/settings.json.
+# Method of the planner: every guard edit of the five slices was applied to main's source in memory and loaded as
+# a module (no guard file was written anywhere); the 38 GuardTests of the template pass on every stage; the 1229
+# decisions that the project's guard tests assert were recorded as data and evaluated on every stage, on Windows
+# and on Linux. Each slice has three planner files next to its spec: the guard change as a diff
+# (tasks/<ID>.guard.patch), its cases (tasks/<ID>.guard-cases.json), and this spec.
+# This repository has no Backlog board (backlog CLI: "No Backlog.md project found").
+
+id: TASK-412
+title: Read gh commands in the guard as gh reads them
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-412-guard-gh-rules
+base: main
+goal: "The guard finds the gh command behind flags, aliases, or empty arguments, reads gh api as the request it sends, and refuses runs of release or deployment workflows by name."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout (the edit goes to copy b only). origin/main's file is blob f5aacc8: commands (917-923), check_gh (1108-1137), check_raw (1245-1261), check_run (1264-1291)"
+    lines: 1108-1291
+  - path: tasks/TASK-412.guard.patch
+    why: "the guard change of this slice as a diff (index f5aacc8..260385c, 3 hunks, 146 insertions, 23 deletions); applied to copy b with git apply, never retyped"
+  - path: tasks/TASK-412.guard-cases.json
+    why: "the 138 commands of this slice with the guard's answer (blob 7a5a97f); copied unchanged to sdlc/tools/tests/guard_cases/TASK-412.json"
+  - path: tasks/TASK-412.test_guard_cases.py.txt
+    why: "the test file that runs every case file (blob e87d600, 62 lines); copied unchanged to sdlc/tools/tests/test_guard_cases.py"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "REPO and the sys.path line (21-22) and ToolTestCase (25-47), which the new test file imports; GuardTests (312) stays unchanged"
+    lines: 18-47
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish), rows 237-249; row 249 is one line of 11,000 characters: never print it whole. Edits R1 and R2"
+    lines: 233-248
+
+change:
+  - path: sdlc/tools/tests/test_guard_cases.py
+    action: create
+    what: "a copy of tasks/TASK-412.test_guard_cases.py.txt: GuardCaseTests.test_every_recorded_decision runs every file of guard_cases/"
+  - path: sdlc/tools/tests/guard_cases/TASK-412.json
+    action: create
+    what: "a copy of tasks/TASK-412.guard-cases.json"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits R1 (row Wydania) and R2 (a new row after the row Scalanie), Polish"
+  - path: changes/unreleased/TASK-412-guard-gh-rules.md
+    action: create
+    what: "changelog fragment, type Security, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-16 on origin/main 27d585f; Windows 11 with Python 3.14 and Git Bash,
+  WSL Ubuntu with Python 3.12; do not derive them again)
+  - origin/main's guard is blob f5aacc824d36be10d95d4417caa5d182fe2d9a9e (1757 lines). Its check_gh (1108-1137)
+    takes args[0] as the group and args[1] as the action, and reads gh api only for -X or --method as a word of
+    its own and for a short list of paths. gh (cobra) takes flags anywhere, so main's guard allows:
+    `gh pr -R o/r merge 3 --admin`, `gh -R o/r pr review 3 --approve`, `gh pr --repo "" merge 3 --admin` (an empty
+    argument is the value of the flag before it), in PowerShell `& gh -R o/r pr merge 3 --admin`, the aliases
+    `gh rs -R o/r delete 1`, `gh secret remove TOKEN`, `gh release new v1.0.0`, and through the API a method glued or
+    in a cluster (`-XDELETE`, `-iX PUT`), the method before the word api (`gh -X PUT api repos/o/r/pulls/3/merge`), a
+    merge, a release, an approving review, file contents, a transfer, the repository itself, GraphQL mutations,
+    and a workflow dispatch. `gh workflow run` is refused only for release-tag and deploy-prod.
+  - The project's guard refuses these: 77 decisions of its guard tests fail on main's guard for these causes
+    (44 of test_gh_api_methods_and_human_endpoints, 33 of test_gh_flags_before_the_subcommand). All 77 are in the
+    case file, with the reason each must get.
+  - The patch: tasks/TASK-412.guard.patch, `index f5aacc8..260385c`, 3 hunks, 146 insertions and 23 deletions.
+    Patched blob 260385c1823c29a48bbea72d6e1cd1fc466b443c, 1880 lines, LF, no new line over 120 characters (the
+    longest line stays main's 133). `git apply --check` accepts it on main's file.
+  - With the patch (in process): the 38 GuardTests of test_tools.py pass; the case file passes on Windows and
+    on Linux. On main's guard 100 of its 138 commands fail (the 77 of the project and 23 of the template).
+  - Ordinary commands: of the 4026 commands written in this repository (code of every .md, run lines of YAML,
+    lines of .sh and .ps1) the guard with all five patches refuses the same 96 as main's guard, no other.
+  - Time (CPU of one check): 5000 fields after gh api (54 KB) 0.17 s, 5000 flags before the command 0.13 s;
+    main's guard 0.14 s and 0.13 s. BUDGET_SECONDS is 5.
+
+  Guard change (the owner patch; the code is the diff, this is what it holds and where it is called)
+    Constants, all placed directly before check_gh: GH_GROUP_ALIASES {"rs": "ruleset"}; GH_ACTION_ALIASES
+    {(secret, remove): delete, (variable, remove): delete, (release, new): create}; EMPTY_WORD = "''" (stands for
+    an empty argument); GH_API_OPTIONS (-X, --method: method; -f, --raw-field: text; -F, --field: field; --input:
+    input); GH_API_VALUE_FLAGS (-H, --header, -q, --jq, -t, --template, --hostname, --cache, -p, --preview);
+    HUMAN_WORKFLOWS; GH_API_PROTECTED; GH_API_REPO_ROOT; GH_API_REVIEW; GH_API_WORKFLOW; GRAPHQL_APPROVAL;
+    GRAPHQL_HUMAN; the reasons SQUASH_ONLY, HUMAN_RELEASES, HUMAN_RUNS, HUMAN_PROTECTION, HUMAN_APPROVAL (the
+    texts of today's check_gh, word for word) and BLIND_GRAPHQL (new).
+    Functions:
+      gh_command_words(args: list[str]) -> list[int]                      new; called by check_gh
+      gh_api_option(arg: str) -> tuple[str, str | None]                   new; called by gh_api_request
+      gh_api_request(rest: list[str]) -> tuple[str, str, list[str], bool] new; called by check_gh_api
+      gh_run_words(rest: list[str]) -> list[str]                          new; called by check_gh
+      check_gh_api(rest: list[str]) -> str | None                         new; called by check_gh for group api
+      check_gh(args: list[str]) -> str | None                             replaced; called by check_run as today
+                                                                          (exe gh or gh.exe) and by check_raw (D6)
+      commands(raw: list[str], empty: str = "") -> list[list[str]]        new parameter; check_raw calls it with
+                                                                          EMPTY_WORD for the reading of D6
+      check_raw                                                           its last statement becomes D6
+
+  Decision tables
+  D1 gh_command_words: the places of the group and the action in args (at most two), read from the left; the
+     search ends at the word `--`.
+       a word that does not start with - and is not EMPTY_WORD    a command word: its place is recorded
+       --name or -x (two characters) without =                    a flag with a value: this word and the next
+                                                                  are skipped (cobra takes the next word as
+                                                                  the value of every flag it does not know
+                                                                  as boolean; a boolean flag before the
+                                                                  action, --help or --version, only prints)
+       any other word that starts with -                          stands alone (--repo=o/r, -R=o/r, -XPUT)
+       EMPTY_WORD                                                 never a command word
+     pr -R o/r merge 3 --admin -> [0, 3]; -R o/r pr review 3 --approve -> [2, 3]; -X PUT api repos/o/r -> [2, 3];
+     pr --repo '' merge 3 --admin -> [0, 3]; pr -R -- merge 3 --admin -> [0, 3]; -R pr pr merge 3 -> [2, 3].
+  D2 check_gh: no command word -> None. group = the first command word through GH_GROUP_ALIASES; action = the
+     second (or "") through GH_ACTION_ALIASES; rest = every other word (for api: every word but the group, the
+     second command word is the path). First match wins, in today's order:
+       repo + delete|archive|rename|edit                      "repository settings and deletion are one-way doors
+                                                              for humans"
+       pr merge + --admin in rest                             "bypassing branch protection is not allowed"
+       pr merge + --merge|-m|--rebase|-r in rest              SQUASH_ONLY
+       pr review + --approve|-a in rest                       HUMAN_APPROVAL
+       release + create|delete|edit                           HUMAN_RELEASES
+       secret|variable|ruleset + set|delete|create|edit       "secrets, variables, and rulesets are managed by
+                                                              humans"
+       workflow run + a word of gh_run_words(rest) that is    HUMAN_RUNS
+         all digits or matches HUMAN_WORKFLOWS
+       api                                                    check_gh_api(rest)
+  D3 gh_api_request(rest) -> (METHOD, path, fields, blind). An option is read in every form gh takes
+     (gh_api_option): --method=PUT, --method PUT, -X PUT, -XPUT, -iX PUT, -iXPUT, -f k=v, -fk=v, --raw-field=k=v.
+     The value of a GH_API_VALUE_FLAGS option is skipped. path = the first word that is no option and no
+     option's value (EMPTY_WORD is no path), cut at ? or #. METHOD = the value of -X or --method in upper case;
+     without one POST when a field or --input is given, else GET. blind = --input, or -F/--field with key=@file.
+  D4 check_gh_api(rest), first match wins:
+       METHOD is GET                                                     None
+       GH_API_PROTECTED in path, or path is repos/<owner>/<repo> itself  HUMAN_PROTECTION
+       path ends with /pulls/<n>/merge                                   SQUASH_ONLY
+       path holds /releases at its end or before a /                     HUMAN_RELEASES
+       path ends with /pulls/<n>/reviews or .../reviews/<m>/events,      HUMAN_APPROVAL
+         and blind or a field event=approve (any letter case)
+       path holds actions/workflows/<wf>/dispatches or /runs,            HUMAN_RUNS
+         and <wf> is all digits or matches HUMAN_WORKFLOWS
+       path is not graphql                                               None
+       blind                                                             BLIND_GRAPHQL
+       the fields name addPullRequestReview or submitPullRequestReview   HUMAN_APPROVAL
+         and hold the word APPROVE
+       the fields match GRAPHQL_HUMAN (mergePullRequest, mergeBranch,    HUMAN_PROTECTION
+         createCommitOnBranch, updateRepository, archiveRepository,
+         create|update|delete of Ref, Release, BranchProtectionRule,
+         RepositoryRuleset, updateRefs)
+       else                                                              None
+     GH_API_PROTECTED is today's list plus /contents/ and /transfer.
+  D5 Workflow names (decision for the template: no project list). HUMAN_WORKFLOWS =
+     (?i)deploy|release|publish|rollback|(?<![a-z])prod(?:uction)?(?![a-z]). gh_run_words(rest) is every word
+     after gh workflow run but the branch or tag given to --ref or -r (also --ref=<value>), so the workflow's
+     name or file and every input count, a ref does not.
+       refused: deploy.yml, deploy-vps.yml, "Deploy to VPS", release-tag.yml, publish-packages.yml,
+                rollback-db.yml, prod.yml, "Production rollout", ci.yml -f environment=production,
+                ci.yml -f env=PROD, ci.yml -f target=deploy, 42, --ref main deploy-vps.yml
+       allowed: sdlc-checks.yml --ref feature/x, backport.yml -f pr=123, products.yml, reproduce.yml,
+                ci.yml -r release/1.4, ci.yml --ref=fix/TASK-9-deploy-log,
+                sdlc-checks.yml --ref feature/TASK-9-release-notes
+  D6 check_raw, after today's readings: when no reading gave a reason and a raw word of the command unquotes to
+     the empty string, the command is read once more with its empty arguments kept as EMPTY_WORD
+     (commands(raw, EMPTY_WORD)), and check_gh checks each reading whose program is gh or gh.exe. So
+     `gh pr --repo "" merge 3 --admin` and `gh api --hostname "" -X PUT repos/o/r/pulls/3/merge` are refused;
+     a command without an empty argument costs nothing more.
+
+  Cases (sdlc/tools/tests/guard_cases/TASK-412.json, 138 commands; the file is the test data, read it there)
+    refused, from the project's tests (77), for example:
+      gh api -XDELETE repos/o/r/branches/main/protection                    HUMAN_PROTECTION
+      gh api -X PATCH repos/o/r -f default_branch=x                         HUMAN_PROTECTION
+      gh api -iX PUT repos/o/r/pulls/3/merge                                SQUASH_ONLY
+      gh api repos/o/r/pulls/3/reviews -F event=approve -f body=ok          HUMAN_APPROVAL
+      gh api repos/o/r/releases -f tag_name=v1.0.0                          HUMAN_RELEASES
+      gh api repos/o/r/actions/workflows/12345678/dispatches -f ref=main    HUMAN_RUNS
+      gh api graphql -F query=@q.graphql                                    BLIND_GRAPHQL
+      gh pr -R o/r merge 3 --admin; gh pr --repo "" merge 3 --admin         bypassing branch protection ...
+      gh -R '' pr review 3 --approve                                        HUMAN_APPROVAL
+      gh rs -R o/r delete 1; gh secret remove TOKEN                         secrets, variables, and rulesets ...
+      gh release new v1.0.0                                                 HUMAN_RELEASES
+      & gh -R o/r pr merge 3 --admin   (tool PowerShell)                    bypassing branch protection ...
+    refused, the template's own (28: 23 new, 5 refused before too): the names of D5, `sudo -u root gh pr -R o/r
+      review 3 --approve`, `bash -c 'gh -R o/r pr merge 3 --admin'`, `echo $(gh pr -R o/r merge 3 --admin)`,
+      `gh api "" -X DELETE repos/o/r`, `gh api repos/o/r/pulls/3/reviews --input review.json`.
+    allowed (33): gh api repos/o/r/pulls/3; gh api --paginate repos/o/r/pulls; gh pr create -R o/r --title t
+      --body b; gh pr view 3 -R o/r; gh pr merge 3 --squash --auto -R o/r; gh api -X POST
+      repos/o/r/issues/3/comments -f body=ok; gh api repos/o/r/statuses/abc -f state=success -f
+      context=sdlc/review; gh api repos/o/r/pulls -f title=t -f head=feature/x -f base=main; gh api graphql -f
+      query='query { viewer { login } }'; gh api repos/o/r/pulls/3/reviews -f event=COMMENT -f body=ok; gh api -H
+      'Accept: application/vnd.github+json' repos/o/r/branches/main/protection (a GET); gh run list --workflow
+      release-tag.yml; gh workflow view deploy.yml; the allowed names of D5; in PowerShell `& gh -R o/r pr view 3`.
+
+  The test file (sdlc/tools/tests/test_guard_cases.py, a copy of tasks/TASK-412.test_guard_cases.py.txt)
+    GuardCaseTests(ToolTestCase).test_every_recorded_decision reads every sdlc/tools/tests/guard_cases/*.json and
+    asks the guard in process for each command, one subTest per command: want allow -> the answer is None; want
+    refuse -> an answer that holds the group's "says". The file format is in its docstring. It first asserts
+    that guard_command.__file__ is REPO/sdlc/tools/guard_command.py: tests of a copy must read the copy's guard,
+    never the guard of another checkout that stands earlier on sys.path. TASK-413..417 only add files to
+    guard_cases/; they do not change this test.
+
+  Edits of sdlc/REFERENCE.md (Polish; with the Edit tool)
+    R1 - in the row that starts with `| Wydania |` replace
+           `gh workflow run release-tag/deploy-prod…`
+         by
+           `gh workflow run` dla workflow, którego nazwa, plik albo parametr (`-f`, `-F`) zawiera `deploy`, `release`, `publish`, `rollback` albo `prod`/`production` (wielkość liter dowolna), albo wskazanego numerem; gałąź podana w `--ref` się nie liczy
+    R2 - directly after the row that starts with `| Scalanie |` insert this row (one line):
+           | gh: flagi, aliasy i API | Komenda `gh` jest znajdowana tak, jak znajduje ją gh: flagi mogą stać przed grupą i przed akcją (`gh pr -R o/r merge 3 --admin`, `gh -R o/r pr review 3 --approve`, `gh pr --repo "" merge 3 --admin`, w PowerShellu `& gh …`), liczą się aliasy (`gh rs`, `gh secret remove`, `gh variable remove`, `gh release new`). `gh api` jest czytane jako żądanie: metoda z `-X`/`--method` w każdej formie (`-XDELETE`, `--method=PUT`, `-iX PUT`), a bez niej POST, gdy jest pole (`-f`, `-F`, `--field`, `--raw-field`) albo `--input`. Zapis (każda metoda poza GET) jest blokowany dla: rulesetów, środowisk, ochrony gałęzi, współpracowników, hooków, kluczy, sekretów, zmiennych, zespołów, `/merges`, `git/refs`, `/actions/permissions`, `/contents/`, `/transfer` i samego repozytorium (`PATCH`/`DELETE repos/o/r`); scalenia PR (`…/pulls/N/merge`); wydań (`…/releases`); zatwierdzającej recenzji (`…/pulls/N/reviews` z `event=APPROVE` albo z treścią z pliku); uruchomienia workflow wydania lub wdrożenia (`…/actions/workflows/<plik>/dispatches`); GraphQL z pliku (`--input`, `-F query=@plik`) oraz mutacji, które scalają, commitują albo zmieniają refy, wydania i ochronę. Odczyty (`gh api repos/o/r/pulls/3`, zapytanie GraphQL `query`) i zwykłe zapisy (komentarz, `…/statuses/<sha>`, utworzenie PR) są dozwolone |
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-412 guard-gh-rules --type Security`, then replace
+  its bullet line (`- Describe the change ...`) with the Edit tool by this one line:
+    - Guard: gh commands are read the way gh reads them, so a refused command no longer passes with a flag before its group or action (`gh pr -R o/r merge 3 --admin`, `gh -R o/r pr review 3 --approve`, `gh pr --repo "" merge 3 --admin`), under an alias (`gh rs`, `gh secret remove`, `gh release new`), or as a raw API request. `gh api` is read as the request it sends (the method in any form, POST when a field or `--input` is given), and a write is refused for protection, access, refs, secrets, file contents, a transfer, the repository itself, a pull request merge, a release, an approving review, a run of a release or deployment workflow, and GraphQL mutations that merge, commit, or change refs, releases, or protection. `gh workflow run` is refused for every workflow whose name, file, or input holds deploy, release, publish, rollback, or prod, or that is given by number (before: only release-tag and deploy-prod). Reads and ordinary writes (a comment, a commit status, a new pull request) stay allowed.
+
+  Working under today's guard: it checks the text of every shell command, also text in double quotes. Never put
+  a command of the case file or another refused command into a shell command, not even as a quoted argument;
+  copy the planner's files with cp, do not retype them; write the commit message, the pull request body, and the
+  Q entry with the Write or Edit tool (files under .sdlc/runs/) and pass them with `git commit -F <file>` and
+  `gh pr create --body-file <file>`. A refusal is not worked around: report it.
+
+  Part 1 - the branch and its files (no guard file is touched)
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    f5aacc824d36be10d95d4417caa5d182fe2d9a9e. Any other hash: stop and report blocked with the hash (main's
+    guard changed; the planner re-pins the diff). `git switch -c fix/TASK-412-guard-gh-rules origin/main`.
+      mkdir -p sdlc/tools/tests/guard_cases
+      cp tasks/TASK-412.guard-cases.json sdlc/tools/tests/guard_cases/TASK-412.json
+      cp tasks/TASK-412.test_guard_cases.py.txt sdlc/tools/tests/test_guard_cases.py
+    Acceptance 2, then edits R1 and R2, then the changelog fragment. Commit the four files by name (never git
+    add -A) with the message `fix(guard): read gh commands as gh reads them [TASK-412]` from a file, checked
+    with `python sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.5
+    <noreply@anthropic.com>`. Push with the explicit branch name. Open a draft pull request with the same title,
+    no auto-merge. In this checkout test_every_recorded_decision now fails for 100 commands: expected until the
+    owner applies the patch.
+
+  Part 2 - the owner patch (guard_command.py is changed only in copy b, never in a checkout)
+    From the worktree root, after the commit of part 1 (.sdlc/runs/ is gitignored):
+      git checkout-index -a --prefix=.sdlc/runs/TASK-412/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-412/b/
+      git apply --directory=.sdlc/runs/TASK-412/b tasks/TASK-412.guard.patch
+    Copy a is never edited; `git status --short` shows the checkout unchanged. If git apply refuses the diff or
+    acceptance 3 prints another hash: stop and report blocked with the output; do not edit the copy by hand.
+    Run acceptance 3 to 7. Then write the owner patch from the copies (exit 1 of git diff means differences);
+    <main checkout> is the output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`:
+      git -C .sdlc/runs/TASK-412 diff --no-index --no-prefix --output=<main checkout>/.sdlc/patches/TASK-412-guard-gh-rules.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Acceptance 8.
+
+  The Q entry: append to <main checkout>/.sdlc/decisions-pending.md with the Edit tool, numbered one above the
+  highest `## Q-` heading of the file (the planner expects Q-013), in the form of Q-012:
+    ## Q-0NN — Apply the guard patch of TASK-412 (gh commands are read as gh reads them: flags before the command, aliases, gh api as a request, release and deployment workflows by name)
+    - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
+    - Blocks: the merge of the pull request of TASK-412 (branch fix/TASK-412-guard-gh-rules; its test test_every_recorded_decision fails for 100 commands until the patch is on the branch) and TASK-413, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-412-guard-gh-rules.patch` in the main checkout, `index f5aacc8..260385c`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case file pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-412-guard-gh-rules`, `git pull`, check that the second line of the patch reads `index f5aacc8..260385c`, `git apply .sdlc/patches/TASK-412-guard-gh-rules.patch` (path in the main checkout), commit `fix(guard): read gh commands as gh reads them [TASK-412]`, push. B) leave the guard as it is: a flag before the gh command, an alias, or a raw gh api request keeps passing the rules for merges, approvals, releases, protection, and deployment runs.
+    - Recommendation: A. Every rule of today's check_gh stays with its text; the command words are found as gh finds them, gh api is read as a request, and the workflow rule goes from two names to every name with deploy, release, publish, rollback, or prod. The 38 GuardTests pass; of 4026 commands written in this repository no other is refused.
+    - Asked: <date> · Status: open
+
+  Pull request body (sections of .github/pull_request_template.md): Ticket TASK-412, Refs TASK-413..417; What
+  and why: the first two Facts in your words, and that the guard change is the owner patch of the Q entry; How
+  to test: your results of acceptance 3 to 8; Security and privacy: what is refused now (the changelog bullet)
+  and what stays open (out_of_scope); Risks and rollback: the list "Refused although harmless" of notes;
+  rollback is a revert of the squash commit.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be f5aacc8, else stop and report blocked. Create the branch fix/TASK-412-guard-gh-rules from origin/main."
+  - "Copy the case file and the test file from tasks/ to sdlc/tools/tests/ with cp; acceptance 2."
+  - "Edits R1 and R2 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
+  - "Commit the four files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Make copies a and b with git checkout-index; apply tasks/TASK-412.guard.patch to copy b with git apply --directory."
+  - "Run acceptance 3 to 7 on the copies."
+  - "Write the owner patch from the copies into the main checkout's .sdlc/patches/; acceptance 8."
+  - "Append the Q entry, fill the pull request body, report the commit, the blobs, the test counts; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "f5aacc824d36be10d95d4417caa5d182fe2d9a9e"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-412.json sdlc/tools/tests/test_guard_cases.py"
+    expect: "7a5a97f02f27e76f46aa44659453ce88746edd01 and e87d600682e08a04bba250697e1b41b54b0153e7 (the planner's files, unchanged)"
+  - run: "git hash-object .sdlc/runs/TASK-412/b/sdlc/tools/guard_command.py"
+    expect: "260385c1823c29a48bbea72d6e1cd1fc466b443c"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-412-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-412/b/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy b (patched guard): success true, 1 test, OK"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-412-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-412/a/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy a (main's guard): success false; the log ends with FAILED (failures=100), each a refused command that main's guard allows (AssertionError: unexpectedly None)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-412-guard-b -- python -B -m unittest discover -s .sdlc/runs/TASK-412/b/sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 tests, OK (several minutes: most tests start the guard as a process)"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-412/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-412-guard-gh-rules.patch: its second line reads `index f5aacc8..260385c 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "sdlc/tools/tests/test_guard_cases.py, sdlc/tools/tests/guard_cases/TASK-412.json, sdlc/REFERENCE.md, changes/unreleased/TASK-412-guard-gh-rules.md, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-412-guard-gh-rules"
+    expect: ok
+  - check: "the pull request is a draft without auto-merge; the Q entry is in the main checkout's decisions-pending.md; guard_command.py, hook.py, hook.sh, hook.ps1, and .claude/settings.json were written in no checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.py, hook.sh, hook.ps1, or .claude/settings.json in any checkout: the owner applies the patch"
+  - "changing the diff, the case file, or the test file of the planner: a wrong one is reported, not repaired"
+  - "TASK-368 (reserved for other known gaps of the template's guard, not absorbed here): option clusters and other spellings of an option in check_git and check_gh (gh pr review 5 -aF, gh pr merge 3 --admin=true, git commit -qn, git push -fu), git tag -m, a here-string into a shell, . /dev/stdin, env -S, heredoc tags, PowerShell's own quoting"
+  - "gh forms neither guard refuses: an alias a user defined with gh alias set, gh extensions, gh run rerun, gh workflow enable or disable, a repository_dispatch (gh api repos/o/r/dispatches)"
+  - "a list of project workflow names: the rule is generic (D5)"
+  - "the project's reader (its own lex, masked_mentions, baseline_check) and its size cap; the message text rule (Q-010)"
+  - "push configuration, the token, raw HTTP, subcommands behind options, shell writes to tool-only files: TASK-413..416"
+  - "refactoring, renames, or moving existing functions; a new module, class, or import"
+
+limits:
+  max_changed_lines: 260
+  max_files: 4
+  max_turns: 60
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Design (decided, do not reopen). One reader for gh: gh_command_words finds the group and the action the way
+  cobra does, and every rule of today's check_gh is kept with its text and its order. gh api is not matched as
+  text; it is read into the request it sends (method, path, fields), because the method and the fields come in
+  many spellings and in any order. The tables hold every option of gh api that takes a value (gh 2.x); gh
+  itself rejects an option it does not know, so a value cannot hide behind one.
+  Why EMPTY_WORD and a reading of its own: the readings of the guard drop empty arguments, which is right for
+  every other program; gh takes "" as the value of the flag before it, so `gh pr --repo "" merge 3 --admin`
+  merges. The extra reading runs only for a command that holds an empty argument and only for gh.
+  Why names by word and not a list (D5): the project's guard lists its own workflows (deploy-vps, "Deploy to
+  VPS"); the template cannot know a project's names, and a missed name runs a deployment. The value of --ref is
+  left out so that a branch named release/1.4 or fix/TASK-9-deploy-log does not refuse an ordinary run.
+
+  Refused although harmless (for the pull request body, Risks): `gh workflow run` of a harmless workflow whose
+  name or input holds one of the five words (release-notes.yml, ci.yml -f target=deploy) or that is given by its
+  number; a write through gh api to a path of GH_API_PROTECTED that changes nothing protected (a PUT of
+  .../contents/ on a work branch: use git); a review body sent with --input (the guard cannot read the file: use
+  -f event=COMMENT -f body=...); GraphQL sent with --input.
+  What this guard allows that main refuses: nothing was found (the 38 GuardTests, the 4026 commands of this
+  repository, the 1229 decisions of the project's tests). Do not write "allows nothing that main refuses".
+
+  Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with docstrings:
+  check_gh 30 lines, check_gh_api 27, gh_api_request 21, gh_command_words 16, the others under 12. The test is
+  data plus one small test file; add no helper and no test to test_tools.py.
+  Coordination: TASK-413 pins its diff on this slice's blob 260385c; if this slice's blob changes, TASK-413..416
+  are pinned again by the planner. The cases of later slices are added as files, so the slices do not touch
+  each other's tests.
+  Tier deep and deep review: a security change of the factory guard.

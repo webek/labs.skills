@@ -1,0 +1,208 @@
+diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+index f5aacc8..260385c 100644
+--- a/sdlc/tools/guard_command.py
++++ b/sdlc/tools/guard_command.py
+@@ -914,12 +914,16 @@
+     return out
+ 
+ 
+-def commands(raw: list[str]) -> list[list[str]]:
++def commands(raw: list[str], empty: str = "") -> list[list[str]]:
+     """The commands that raw, the raw words of one command, may run, each once: as before (the words without their
+     quotes and wrappers), and the words without redirects (plain_words) behind every wrapper and its options
+-    (wrapped). OverflowError: see wrapped."""
+-    first, plain = strip_wrappers([w for w in map(unquote, raw) if w]), plain_words(raw)
+-    rest = first if plain == raw else strip_wrappers([w for w in map(unquote, plain) if w])
++    (wrapped). empty: the word that stands for an empty argument ("" or ''); without it such an argument is
++    dropped, as before. OverflowError: see wrapped."""
++    def words(some: list[str]) -> list[str]:
++        return [w or empty for w in map(unquote, some) if w or empty]
++
++    first, plain = strip_wrappers(words(raw)), plain_words(raw)
++    rest = first if plain == raw else strip_wrappers(words(plain))
+     return [list(seg) for seg in dict.fromkeys(map(tuple, [first] + wrapped(rest))) if seg]
+ 
+ 
+@@ -1105,36 +1109,149 @@
+     return None
+ 
+ 
++# gh (cobra) takes flags anywhere, so the command words are found the way gh finds them (gh_command_words), and
++# gh api is read as the request it sends (gh_api_request).
++GH_GROUP_ALIASES = {"rs": "ruleset"}  # cobra aliases of guarded gh commands
++GH_ACTION_ALIASES = {("secret", "remove"): "delete", ("variable", "remove"): "delete", ("release", "new"): "create"}
++EMPTY_WORD = "''"  # an empty argument ("" or '') kept as a word for gh: cobra takes it as the value of a flag
++GH_API_OPTIONS = {"-X": "method", "--method": "method", "-f": "text", "--raw-field": "text", "-F": "field",
++                  "--field": "field", "--input": "input"}  # the options of gh api that the rules read
++GH_API_VALUE_FLAGS = {"-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
++# Workflows that release or deploy, by a word of their name, file, or inputs; a numeric id names no workflow here,
++# and the branch or tag given to --ref is no workflow (gh_run_words).
++HUMAN_WORKFLOWS = re.compile(r"(?i)deploy|release|publish|rollback|(?<![a-z])prod(?:uction)?(?![a-z])")
++GH_API_PROTECTED = re.compile(r"rulesets|environments|protection|collaborators|/hooks|/keys|secrets|variables|"
++                              r"/teams|/merges|git/refs|/actions/permissions|/contents/|/transfer")
++GH_API_REPO_ROOT = re.compile(r"/?repos/[^/]+/[^/]+/?")  # with fullmatch: PATCH or DELETE of the repository itself
++GH_API_REVIEW = re.compile(r"/pulls/\d+/reviews(?:/\d+/events)?/?$")
++GH_API_WORKFLOW = re.compile(r"actions/workflows/(?P<wf>[^/]+)/(?:dispatches|runs)\b")
++GRAPHQL_APPROVAL = re.compile(r"\b(?:addPullRequestReview|submitPullRequestReview)\b")
++GRAPHQL_HUMAN = re.compile(r"\b(?:mergePullRequest|mergeBranch|createCommitOnBranch|updateRepository|"
++                           r"archiveRepository|(?:create|update|delete)(?:Ref|Release|BranchProtectionRule|"
++                           r"RepositoryRuleset)|updateRefs)\b")
++SQUASH_ONLY = "pull requests are squash-merged only (gh pr merge --squash --auto)"
++HUMAN_RELEASES = "GitHub Releases are created by the 'release-tag' workflow"
++HUMAN_RUNS = "releases and production deployments are triggered by humans"
++HUMAN_PROTECTION = "changing repository protection, access, refs, or secrets through the API is for humans"
++HUMAN_APPROVAL = "agents never approve pull requests; the reviewer subagent posts a comment and the sdlc/review status"
++BLIND_GRAPHQL = "GraphQL from a file cannot be checked; pass the query inline with -f query=..."
++
++
++def gh_command_words(args: list[str]) -> list[int]:
++    """The places in args, the words after gh, of the command group and its action (at most two), found as gh
++    (cobra) finds command names: a word that does not start with - is a name; --name or a two-letter -x without =
++    also takes the next word as its value (cobra does so for every flag it does not know as boolean; a boolean flag
++    before the action, --help or --version, only prints text); other words that start with - stand alone; --
++    ends the search. An empty argument (EMPTY_WORD) is a value when a flag takes it and never a name.
++    gh pr -R o/r merge 3 -> [0, 3]; gh -X PUT api repos/o/r -> [2, 3]; gh pr --repo "" merge -> [0, 3]."""
++    found, i = [], 0
++    while i < len(args) and len(found) < 2 and args[i] != "--":
++        a = args[i]
++        if not a.startswith("-") and a != EMPTY_WORD:
++            found.append(i)
++        elif a.startswith("-") and "=" not in a and (a.startswith("--") or len(a) == 2):
++            i += 1
++        i += 1
++    return found
++
++
++def gh_api_option(arg: str) -> tuple[str, str | None]:
++    """(option, the value glued to it or None) of one word after gh api that starts with - : --method=PUT, -XPUT,
++    -fk=v, -X; -i (--include) before another letter of a cluster is dropped (-iX PUT, -iXPUT, -if k=v)."""
++    if arg.startswith("--"):
++        name, bound, value = arg.partition("=")
++        return name, value if bound else None
++    arg = re.sub(r"^-i+(?=.)", "-", arg)
++    return arg[:2], arg[2:] or None
++
++
++def gh_api_request(rest: list[str]) -> tuple[str, str, list[str], bool]:
++    """(METHOD, path without ?query, the fields as "key=value", blind) of the words after gh api, in any order.
++    Without -X or --method gh sends POST when the request has a field or --input, else GET. blind: the body comes
++    from a file the guard does not read (--input, or -F/--field key=@file)."""
++    method, path, fields, blind, i = "", "", [], False, 0
++    while i < len(rest):
++        arg, i = rest[i], i + 1
++        if not arg.startswith("-"):
++            path = path or ("" if arg == EMPTY_WORD else arg)
++            continue
++        name, value = gh_api_option(arg)
++        kind = GH_API_OPTIONS.get(name, "")
++        if (kind or name in GH_API_VALUE_FLAGS) and value is None and i < len(rest):
++            value, i = rest[i], i + 1
++        if kind == "method":
++            method = value or ""
++        elif kind:
++            blind = blind or kind == "input" or kind == "field" and (value or "").partition("=")[2].startswith("@")
++            fields += [value or ""] if kind != "input" else []
++    method = method or ("POST" if fields or blind else "GET")
++    return method.upper(), re.split(r"[?#]", path)[0], fields, blind
++
++
++def gh_run_words(rest: list[str]) -> list[str]:
++    """The words after gh workflow run that name the workflow or carry an input: every word but the branch or tag
++    given to --ref or -r (a ref named release/1.4 or fix/TASK-9-deploy-log is no deployment)."""
++    return [a for i, a in enumerate(rest)
++            if not a.startswith("--ref=") and not (i and rest[i - 1] in ("--ref", "-r"))]
++
++
++def check_gh_api(rest: list[str]) -> str | None:
++    """gh api with a method that writes (not GET), by its path, in this order: protection, access, refs, secrets,
++    file contents, a transfer, or the repository itself; a merge of a pull request; a release; an approving review
++    (event=APPROVE, or a body the guard cannot read); a run of a release or deployment workflow; GraphQL from a
++    file, an approving review, or a mutation that merges, commits, or changes refs, releases, or protection."""
++    method, path, fields, blind = gh_api_request(rest)
++    text = " ".join(fields)
++    if method == "GET":
++        return None
++    if GH_API_PROTECTED.search(path) or GH_API_REPO_ROOT.fullmatch(path):
++        return HUMAN_PROTECTION
++    if re.search(r"/pulls/\d+/merge/?$", path):
++        return SQUASH_ONLY
++    if re.search(r"/releases(?:/|$)", path):
++        return HUMAN_RELEASES
++    if GH_API_REVIEW.search(path) and (blind or any(re.fullmatch(r"(?i)event=approve", f) for f in fields)):
++        return HUMAN_APPROVAL
++    workflow = GH_API_WORKFLOW.search(path)
++    if workflow and (workflow["wf"].isdigit() or HUMAN_WORKFLOWS.search(workflow["wf"])):
++        return HUMAN_RUNS
++    if path.strip("/") != "graphql":
++        return None
++    if blind:
++        return BLIND_GRAPHQL
++    if GRAPHQL_APPROVAL.search(text) and re.search(r"\bAPPROVE\b", text):
++        return HUMAN_APPROVAL
++    return HUMAN_PROTECTION if GRAPHQL_HUMAN.search(text) else None
++
++
+ def check_gh(args: list[str]) -> str | None:
+-    if len(args) < 2:
++    """The rules for gh; args are the words after gh. The group and the action are found behind flags
++    (gh_command_words: gh pr -R o/r merge, gh -R o/r pr review), aliases count (GH_GROUP_ALIASES,
++    GH_ACTION_ALIASES), and rest is every other word."""
++    words = gh_command_words(args)
++    if not words:
+         return None
+-    group, action, rest = args[0], args[1], args[2:]
+-    if group == "api":
+-        rest = args[1:]
++    group = GH_GROUP_ALIASES.get(args[words[0]], args[words[0]])
++    action = args[words[1]] if len(words) > 1 else ""
++    action = GH_ACTION_ALIASES.get((group, action), action)
++    rest = [a for i, a in enumerate(args) if i not in words[:1 if group == "api" else 2]]
+     if group == "repo" and action in ("delete", "archive", "rename", "edit"):
+         return "repository settings and deletion are one-way doors for humans"
+     if group == "pr" and action == "merge":
+         if "--admin" in rest:
+             return "bypassing branch protection is not allowed"
+         if {"--merge", "-m", "--rebase", "-r"} & set(rest):
+-            return "pull requests are squash-merged only (gh pr merge --squash --auto)"
++            return SQUASH_ONLY
+     if group == "pr" and action == "review" and {"--approve", "-a"} & set(rest):
+-        return "agents never approve pull requests; the reviewer subagent posts a comment and the sdlc/review status"
++        return HUMAN_APPROVAL
+     if group == "release" and action in ("create", "delete", "edit"):
+-        return "GitHub Releases are created by the 'release-tag' workflow"
++        return HUMAN_RELEASES
+     if group in ("secret", "variable", "ruleset") and action in ("set", "delete", "create", "edit"):
+         return "secrets, variables, and rulesets are managed by humans"
+-    if group == "workflow" and action == "run" and any(re.search(r"release-tag|deploy-prod", a) for a in rest):
+-        return "releases and production deployments are triggered by humans"
+-    if group == "api":
+-        has_fields = bool({"-f", "-F", "--field", "--raw-field", "--input"} & set(rest))
+-        method = next((rest[i + 1] for i, a in enumerate(rest[:-1]) if a in ("-X", "--method")),
+-                      "POST" if has_fields else "GET").upper()
+-        path = next((a for a in rest if not a.startswith("-")), "")
+-        if method != "GET" and re.search(r"rulesets|environments|protection|collaborators|/hooks|/keys|secrets|"
+-                                         r"variables|/teams|/merges|git/refs|/actions/permissions", path):
+-            return "changing repository protection, access, refs, or secrets through the API is for humans"
+-    return None
++    if group == "workflow" and action == "run":
++        if any(a.isdigit() or HUMAN_WORKFLOWS.search(a) for a in gh_run_words(rest)):
++            return HUMAN_RUNS
++    return check_gh_api(rest) if group == "api" else None
+ 
+ 
+ def check_rm(args: list[str], powershell: bool) -> str | None:
+@@ -1258,7 +1375,13 @@
+     # The first reading of a command with a redirect keeps it as words (2>&1, >log); bash does not pass them to git,
+     # so git's rules read only the readings without redirects, which commands() always holds too (TASK-364).
+     kept = strip_wrappers([w for w in map(unquote, raw) if w]) if plain_words(list(raw)) != list(raw) else None
+-    return next((reason for reason in (check_run(seg, cwd, depth, git=seg != kept) for seg in runs) if reason), None)
++    reason = next((reason for reason in (check_run(seg, cwd, depth, git=seg != kept) for seg in runs) if reason), None)
++    if reason or all(map(unquote, raw)):
++        return reason
++    # gh takes an empty argument as the value of the flag before it (gh pr --repo "" merge 3 --admin merges), so a
++    # command with one is read once more for gh with its empty arguments kept (EMPTY_WORD).
++    kept_empty = [seg for seg in commands(list(raw), EMPTY_WORD) if name_of(seg[0]) in ("gh", "gh.exe")]
++    return next((reason for reason in map(check_gh, (seg[1:] for seg in kept_empty)) if reason), None)
+ 
+ 
+ def check_run(seg: list[str], cwd: str | None, depth: int, git: bool = True) -> str | None:

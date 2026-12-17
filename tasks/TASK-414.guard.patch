@@ -1,0 +1,115 @@
+diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+index abb3f27..72f6b7c 100644
+--- a/sdlc/tools/guard_command.py
++++ b/sdlc/tools/guard_command.py
+@@ -1179,6 +1179,8 @@
+         return None
+     if sub == "config":
+         return check_git_config(rest)
++    if sub == "credential" and "fill" in rest or sub.startswith("credential-") and "get" in rest:
++        return TOKEN_REASON  # git credential fill and git credential-<helper> get print the stored token
+     if sub != "push":
+         return None
+     if any(PUSH_CONFIG.match(k) for k in keys):
+@@ -1338,6 +1340,8 @@
+     action = args[words[1]] if len(words) > 1 else ""
+     action = GH_ACTION_ALIASES.get((group, action), action)
+     rest = [a for i, a in enumerate(args) if i not in words[:1 if group == "api" else 2]]
++    if group == "auth" and gh_auth_prints_token([a for i, a in enumerate(args) if i != words[0]]):
++        return TOKEN_REASON
+     if group == "repo" and action in ("delete", "archive", "rename", "edit"):
+         return "repository settings and deletion are one-way doors for humans"
+     if group == "pr" and action == "merge":
+@@ -1453,6 +1457,81 @@
+         if len(values) > 1 or any(a == "--" or a.split("=")[0] == "--rm" for a in rest):
+             return HUMAN_CONFIG
+     return None
++
++
++# The GitHub token stays inside gh and git: nothing prints it (gh auth token, gh auth status --show-token, a git
++# credential helper asked for it), and nothing writes to the GitHub API past gh, whose commands the guard reads.
++TOKEN_REASON = "the GitHub token stays inside gh; agents never print it or pass it on"
++GITHUB_API_HOST = re.compile(r"(?i)\b(?:api|uploads)\.github\.com\b")
++PS_METHOD = re.compile(r"(?i)^-(?:me(?:t(?:h(?:o(?:d)?)?)?)?"
++                       r"|cu(?:s(?:t(?:o(?:m(?:m(?:e(?:t(?:h(?:o(?:d)?)?)?)?)?)?)?)?)?)?)"
++                       r"(?::(?P<value>.+))?$")  # -Method and PowerShell 7's -CustomMethod, also shortened
++PS_BODY = re.compile(r"(?i)^-(?:body|infile|form)(?::.*)?$")
++CURL_SHORT_VALUE = set("AbcCdDeEFHKmoQrTuUwxXyYz")  # the short options of curl that take a value
++CURL_BODY = {"-d", "-F", "-T"}
++LONG_BODY = {"--json", "--form", "--upload-file", "--form-string", "--post-data", "--post-file",
++             "--body-data", "--body-file"}  # curl and wget; every --data* option counts too
++HTTP_REASON = ("raw HTTP writes to the GitHub API bypass the guard; use the gh commands it checks "
++               "(gh pr create, gh api .../statuses)")
++
++
++def program_base(exe: str) -> str:
++    """exe, a name_of() result, without a Windows program suffix: curl.exe -> curl, npm.cmd -> npm."""
++    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", exe)
++
++
++def show_token(arg: str) -> bool:
++    """arg makes gh auth status print the token: --show-token, --show-token=<not false or 0>, or a word with one
++    dash whose letters hold t (-t, -at, -t=1; -a alone does not)."""
++    if arg.startswith("--show-token"):
++        return arg == "--show-token" or arg[:13] == "--show-token=" and arg[13:].lower() not in ("false", "0")
++    return arg.startswith("-") and not arg.startswith("--") and "t" in arg[1:].lower()
++
++
++def gh_auth_prints_token(words: list[str]) -> bool:
++    """words, every word of a gh auth command but auth itself, can print the token: a word that is no flag is
++    token or git-credential, or is status while a show_token() word stands anywhere. Read without finding the
++    action: gh takes a flag before the action with the next word as its value (gh auth -h github.com token)."""
++    plain = {w for w in words if not w.startswith("-")}
++    return bool({"token", "git-credential"} & plain) or "status" in plain and any(map(show_token, words))
++
++
++def curl_short(args: list[str]) -> list[tuple[str, str]]:
++    """(short option, its value) for the words of curl with one dash, clusters included: -sXPOST, -sX POST,
++    -sd @r.json, -fsSLo out; an option without a value gets ""."""
++    out, i = [], 0
++    while i < len(args):
++        arg, i = args[i], i + 1
++        letters = arg[1:] if arg.startswith("-") and not arg.startswith("--") else ""
++        for n, letter in enumerate(letters):
++            if letter not in CURL_SHORT_VALUE:
++                out.append((f"-{letter}", ""))
++                continue
++            value = letters[n + 1:]
++            if not value and i < len(args):
++                value, i = args[i], i + 1
++            out.append((f"-{letter}", value))
++            break
++    return out
++
++
++def check_http(exe: str, args: list[str]) -> str | None:
++    """curl, wget, Invoke-RestMethod, or Invoke-WebRequest (exe: its name without a suffix) that writes to
++    api.github.com or uploads.github.com: a method other than GET, HEAD, or OPTIONS, or a request body."""
++    if not any(GITHUB_API_HOST.search(a) for a in args):
++        return None
++    method, body = "", False
++    for i, arg in enumerate(args):
++        ps = PS_METHOD.match(arg)
++        if arg in ("--request", "--method") or ps and not ps["value"]:
++            method = args[i + 1] if i + 1 < len(args) else method
++        elif arg.startswith(("--request=", "--method=")) or ps:
++            method = ps["value"] if ps else arg.partition("=")[2]
++        body = body or arg.split("=")[0] in LONG_BODY or arg.startswith("--data") or bool(PS_BODY.match(arg))
++    for flag, value in curl_short(args) if exe == "curl" else []:
++        method = value if flag == "-X" and value else method
++        body = body or flag in CURL_BODY
++    return HTTP_REASON if body or method.upper() not in ("", "GET", "HEAD", "OPTIONS") else None
+ 
+ 
+ def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
+@@ -1513,6 +1592,10 @@
+         return check_git(args, cwd) if git else None
+     if exe in ("gh", "gh.exe"):
+         return check_gh(args)
++    if program_base(exe).startswith("git-credential-") and "get" in args:
++        return TOKEN_REASON
++    if program_base(exe) in DOWNLOAD_VERBS:
++        return check_http(program_base(exe), args)
+     if exe in ("rm", "rmdir"):
+         return check_rm(args, powershell=False)
+     if exe in ("remove-item", "ri", "del", "erase", "rd"):

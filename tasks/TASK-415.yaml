@@ -1,0 +1,254 @@
+# Guard merge, slice 4 of 6 (planner, 2026-12-16). The frame is in the header of tasks/TASK-412.yaml: the
+# template's guard is the base, the owner applies every guard change as a patch, and the message text rule
+# (Q-010) is not reopened. This slice: the subcommands for people of terraform, tofu, pulumi, kubectl, npm, pnpm,
+# yarn, and cargo are found behind options. It is protection that neither guard has today: the 19 decisions come
+# from a test of the client project that is marked as an expected failure (its own guard allows them too).
+# The planner applied the edits in memory (no guard file was written) on top of TASK-414's guard and measured
+# what the contract states. This repository has no Backlog board.
+
+id: TASK-415
+title: Find terraform, kubectl, and publish subcommands behind options in the guard
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-414]
+branch: fix/TASK-415-guard-human-verbs
+base: main
+goal: "The guard refuses the subcommands for people of terraform, tofu, pulumi, kubectl, npm, pnpm, yarn, and cargo also when options stand before them."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout. After TASK-414 origin/main's file is blob 72f6b7c: PATTERNS (209-226), program_base (1478), check_segment (1537), check_run (1572-1603)"
+    lines: 205-226
+  - path: tasks/TASK-415.guard.patch
+    why: "the guard change of this slice as a diff (index 72f6b7c..32810cc, 3 hunks, 48 insertions, 5 deletions); applied to copy b with git apply, never retyped"
+  - path: tasks/TASK-415.guard-cases.json
+    why: "the 66 commands of this slice with the guard's answer (blob 6bc04a9); copied unchanged to sdlc/tools/tests/guard_cases/TASK-415.json"
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish), rows from 237; the last row of the table is one line of 11,000 characters: never print it whole. Edits R1 and R2"
+    lines: 233-248
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-415.json
+    action: create
+    what: "a copy of tasks/TASK-415.guard-cases.json; test_guard_cases.py of TASK-412 runs it, no test code changes"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits R1 (row Infrastruktura i dane) and R2 (row Publikacja), Polish"
+  - path: changes/unreleased/TASK-415-guard-human-verbs.md
+    action: create
+    what: "changelog fragment, type Security, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
+  3.12; do not derive them again)
+  - PATTERNS (209-226) refuses `terraform apply`, `pulumi up`, `kubectl delete`, `npm publish`, `cargo publish`
+    only when the subcommand directly follows the program name. The programs take options before the
+    subcommand and have other names on Windows, so the guard of TASK-414 (blob 72f6b7c) allows: `terraform
+    -chdir=prod apply -auto-approve`, `terraform.exe apply`, `kubectl -n app drain node1`, `kubectl --context prod
+    delete pod x`, `npm --prefix sub publish`, `npm.cmd publish`, `pnpm -r publish`, `pnpm --filter app publish
+    --no-git-checks`, `cargo +nightly publish`, `yarn npm --tag beta publish`.
+  - The client project's guard allows them too: 19 decisions of its test
+    test_gaps_of_the_guard_before_ta496_stay_open, which is marked expectedFailure, name them as gaps. This
+    slice closes them for both. All 19 are in the case file.
+  - The patch: tasks/TASK-415.guard.patch, `index 72f6b7c..32810cc`, 3 hunks, 48 insertions and 5 deletions.
+    Patched blob 32810ccdbf81ebe94ae85724942ceae296e82928, 2112 lines, LF, no new line over 120 characters.
+  - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412..415 pass on Windows and
+    on Linux. On the guard of TASK-414, 33 of the 66 commands of this file fail (19 and 14).
+  - Time (CPU of one check): npm with 5000 options (15 KB) 0.08 s; yarn with 5000 times `--x npm` (40 KB)
+    0.17 s; main's guard 0.05 s and 0.14 s. The walk is one pass over the arguments.
+
+  Guard change (the owner patch; the code is the diff, this is what it holds and where it is called)
+    Three reason constants directly before the comment `# Whole-command patterns ...`: INFRASTRUCTURE =
+    "infrastructure changes run only from CI after gate approval", CLUSTER = "cluster changes need a human",
+    PUBLISHING = "publishing packages is an external commitment". The four PATTERNS entries that held these
+    texts name the constants now; their regular expressions do not change.
+    A block directly before check_segment: NODE_PLAIN, CARGO_PLAIN (options without a value), HUMAN_VERBS (per
+    program: the subcommands, its options without a value, the reason), and
+      subcommands(args: list[str], plain: set[str]) -> list[str]     the words that may be the subcommand (V2)
+      check_verbs(exe: str, args: list[str]) -> str | None           called by check_run (V1)
+    check_run: the first reason chain becomes
+      check_writes(exe, args, cwd) or check_script(exe, args) or check_config(exe, args, cwd)
+      or check_verbs(program_base(exe), args)
+    program_base is TASK-414's (npm.cmd -> npm, terraform.exe -> terraform).
+
+  Decision tables
+  V1 HUMAN_VERBS, used by check_verbs(exe, args) for exe without its Windows suffix:
+       terraform, tofu     apply, destroy      no option without a value listed     INFRASTRUCTURE
+       pulumi              up, destroy         none listed                          INFRASTRUCTURE
+       kubectl             delete, drain       none listed                          CLUSTER
+       npm, pnpm, yarn     publish             NODE_PLAIN: -s --silent -q --quiet   PUBLISHING
+                                               -d --verbose -g --global --json
+                                               -y --yes --offline -r --recursive
+       cargo               publish             CARGO_PLAIN: -q --quiet -v           PUBLISHING
+                                               --verbose --offline --locked --frozen
+     For yarn the word `npm` is left out first (`yarn npm publish` runs npm's publish). A program that is not
+     in the table: None.
+  V2 subcommands(args, plain), one pass from the left:
+       a word that starts with neither - nor +              the subcommand: returned with the words found
+                                                            before it; the walk ends
+       a word that starts with +                            an option without a value (cargo +nightly)
+       an option with = or an option in plain               takes no word
+       any other option, when the next word does not        the next word may be its value or the subcommand:
+         start with -                                       it is recorded and skipped (both readings, fail
+                                                            closed)
+     npm --prefix sub publish -> sub, publish (refused); npm --prefix=sub publish -> publish (refused);
+     npm --silent publish -> publish (refused); npm --silent run build -> run (allowed);
+     npm --some-new-flag publish -> publish (refused); npm test -- -t publish -> test (allowed);
+     terraform -chdir=infra apply -> apply (refused); terraform -chdir=infra init -> init (allowed);
+     kubectl -n app drain node1 -> app, drain (refused); kubectl -n app logs deploy/x -> app, logs (allowed);
+     kubectl get pods -l app=delete -> get (allowed); cargo -Z x publish -> x, publish (refused);
+     cargo test publish -> test (allowed); pulumi -C infra up -> infra, up (refused).
+  V3 Both readings refuse two harmless forms, on purpose: a value that is itself such a subcommand
+     (`npm --prefix publish test`, `kubectl -n delete get pods`). They are in the case file as refused.
+
+  Cases (sdlc/tools/tests/guard_cases/TASK-415.json, 66 commands; the file is the test data, read it there):
+  19 refused from the project's test (3 terraform, 2 kubectl, 14 publish; one with a backslash and a line break
+  between the option and the subcommand), 16 refused of the template (14 new: `terraform.exe -chdir=infra
+  destroy`, `tofu -chdir=x apply`, `pulumi -C infra up`, `pulumi --non-interactive destroy`, `kubectl --kubeconfig k.yaml drain n1`,
+  `npm.cmd --prefix web publish`, `pnpm.cmd -r publish`, `yarn --cwd pkg publish`, `cargo +stable -q publish`,
+  `sudo npm --prefix x publish`, `bash -c 'npm --prefix x publish'`, in PowerShell `& npm.cmd --prefix web
+  publish`, the two of V3; 2 refused before too: `npm publish`, `kubectl delete pod x`), and 31 allowed, the allowed rows of V2 and: npm run
+  build, npm install, npm ci, npm pack, npm view pkg version, npm -w pkg test, npm --prefix web run build, pnpm
+  -r run build, pnpm -r test, pnpm --filter app build, yarn install, yarn workspace app build, cargo build
+  --release, cargo test, cargo +nightly build, kubectl get pods -n app, kubectl --context dev get pods, kubectl
+  auth can-i delete pods, terraform plan -out tfplan, terraform fmt -check, terraform validate, terraform show
+  apply.tfplan, pulumi preview, tofu plan, and `git commit -m 'docs: npm --prefix sub publish'` (message text
+  in single quotes).
+  test_guard_cases.py (TASK-412) runs every file of guard_cases/; this slice adds no test code.
+
+  Edits of sdlc/REFERENCE.md (Polish; with the Edit tool)
+    R1 - in the row that starts with `| Infrastruktura i dane |` replace
+           `DROP DATABASE/SCHEMA` |
+         by
+           `DROP DATABASE/SCHEMA`; podkomendy `terraform`, `tofu`, `pulumi` i `kubectl` są znajdowane także za opcjami i w formach Windows (`terraform -chdir=infra apply`, `pulumi -C infra up`, `kubectl -n app delete pod x`, `terraform.exe apply`) |
+    R2 - in the row that starts with `| Publikacja |` replace
+           `cargo publish` |
+         by
+           `cargo publish`; `publish` jest znajdowane także za opcjami i w formach Windows (`npm --prefix web publish`, `pnpm -r publish`, `yarn --cwd pkg publish`, `yarn npm publish`, `cargo +nightly publish`, `npm.cmd publish`); słowo po opcji, której guard nie zna, liczy się jako możliwa podkomenda |
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-415 guard-human-verbs --type Security`, then
+  replace its bullet line with the Edit tool by this one line:
+    - Guard: the subcommands that only people run are found behind options and under Windows program names: `terraform` and `tofu` `apply`/`destroy`, `pulumi up`/`destroy`, `kubectl delete`/`drain`, and `publish` of `npm`, `pnpm`, `yarn`, and `cargo` (`terraform -chdir=infra apply`, `kubectl -n app drain node1`, `npm --prefix web publish`, `pnpm -r publish`, `cargo +nightly publish`, `yarn npm publish`, `npm.cmd publish`). Before, only the form with the subcommand directly after the program name was refused. Builds, tests, plans, and reads stay allowed.
+
+  Working under today's guard: it checks the text of every shell command, also text in double quotes. Never put
+  a command of the case file or another refused command into a shell command, not even as a quoted argument;
+  copy the planner's file with cp; write the commit message, the pull request body, and the Q entry with the
+  Write or Edit tool (files under .sdlc/runs/) and pass them with `git commit -F <file>` and `gh pr create
+  --body-file <file>`. A refusal is not worked around: report it.
+
+  Part 1 - the branch and its files (no guard file is touched)
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    72f6b7cb98582b1489f0581a1dd9b23556ba311b. Any other hash: stop and report blocked with the hash (the patch
+    of TASK-414 is not on main yet, or main's guard changed).
+    `git switch -c fix/TASK-415-guard-human-verbs origin/main`.
+      cp tasks/TASK-415.guard-cases.json sdlc/tools/tests/guard_cases/TASK-415.json
+    Acceptance 2, then edits R1 and R2, then the changelog fragment. Commit the three files by name (never git
+    add -A) with the message `fix(guard): find subcommands for people behind options [TASK-415]` from a file,
+    checked with `python sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.5
+    <noreply@anthropic.com>`. Push with the explicit branch name. Open a draft pull request with the same title,
+    no auto-merge. In this checkout test_every_recorded_decision now fails for 33 commands: expected until the
+    owner applies the patch.
+
+  Part 2 - the owner patch (guard_command.py is changed only in copy b, never in a checkout)
+    From the worktree root, after the commit of part 1:
+      git checkout-index -a --prefix=.sdlc/runs/TASK-415/a/
+      git checkout-index -a --prefix=.sdlc/runs/TASK-415/b/
+      git apply --directory=.sdlc/runs/TASK-415/b tasks/TASK-415.guard.patch
+    Copy a is never edited; `git status --short` shows the checkout unchanged. If git apply refuses the diff or
+    acceptance 3 prints another hash: stop and report blocked with the output; do not edit the copy by hand.
+    Run acceptance 3 to 7. Then write the owner patch from the copies (exit 1 of git diff means differences);
+    <main checkout> is the output of
+    `python -c "import sys; sys.path.insert(0, 'sdlc/tools'); import paths; print(paths.main_worktree())"`:
+      git -C .sdlc/runs/TASK-415 diff --no-index --no-prefix --output=<main checkout>/.sdlc/patches/TASK-415-guard-human-verbs.patch a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+    Acceptance 8.
+
+  The Q entry: append to <main checkout>/.sdlc/decisions-pending.md with the Edit tool, numbered one above the
+  highest `## Q-` heading of the file, in the form of Q-012:
+    ## Q-0NN — Apply the guard patch of TASK-415 (terraform, kubectl, and publish subcommands are found behind options and under Windows program names)
+    - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
+    - Blocks: the merge of the pull request of TASK-415 (branch fix/TASK-415-guard-human-verbs; its test test_every_recorded_decision fails for 33 commands until the patch is on the branch) and TASK-416, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-415-guard-human-verbs.patch` in the main checkout, `index 72f6b7c..32810cc`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-415-guard-human-verbs`, `git pull`, check that the second line of the patch reads `index 72f6b7c..32810cc`, `git apply .sdlc/patches/TASK-415-guard-human-verbs.patch` (path in the main checkout), commit `fix(guard): find subcommands for people behind options [TASK-415]`, push. B) leave the guard as it is: one option before the subcommand (`terraform -chdir=infra apply`, `npm --prefix web publish`) or the Windows name of the program (`npm.cmd publish`) passes the rules for infrastructure, clusters, and publishing.
+    - Recommendation: A. The whole-command patterns stay as they are; a second rule reads the arguments of the eight programs and takes the word after an option it does not know both as the option's value and as the subcommand. Refused although harmless: an option value that is itself such a subcommand (`npm --prefix publish test`, `kubectl -n delete get pods`).
+    - Asked: <date> · Status: open
+
+  Pull request body (sections of .github/pull_request_template.md): Ticket TASK-415, Refs TASK-412..414,
+  TASK-416, TASK-417; What and why: the first two Facts in your words, and that the guard change is the owner
+  patch of the Q entry; How to test: your results of acceptance 3 to 8; Security and privacy: what is refused
+  now (the changelog bullet) and what stays open (out_of_scope); Risks and rollback: V3 and the list "Refused
+  although harmless" of notes; rollback is a revert of the squash commit.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be 72f6b7c, else stop and report blocked. Create the branch fix/TASK-415-guard-human-verbs from origin/main."
+  - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
+  - "Edits R1 and R2 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
+  - "Commit the three files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Make copies a and b with git checkout-index; apply tasks/TASK-415.guard.patch to copy b with git apply --directory."
+  - "Run acceptance 3 to 7 on the copies."
+  - "Write the owner patch from the copies into the main checkout's .sdlc/patches/; acceptance 8."
+  - "Append the Q entry, fill the pull request body, report the commit, the blobs, the test counts; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "72f6b7cb98582b1489f0581a1dd9b23556ba311b"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-415.json"
+    expect: "6bc04a91a69035a8f9cf663f586c3954b6cb4d77 (the planner's file, unchanged)"
+  - run: "git hash-object .sdlc/runs/TASK-415/b/sdlc/tools/guard_command.py"
+    expect: "32810ccdbf81ebe94ae85724942ceae296e82928"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-415-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-415/b/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy b (patched guard): success true, 1 test, OK"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-415-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-415/a/sdlc/tools/tests -p test_guard_cases.py"
+    expect: "copy a (the guard of TASK-414): success false; the log ends with FAILED (failures=33), every one a command of TASK-415.json that the guard allows (AssertionError: unexpectedly None)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-415-guard-b -- python -B -m unittest discover -s .sdlc/runs/TASK-415/b/sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 tests, OK (several minutes)"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-415/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-415-guard-human-verbs.patch: its second line reads `index 72f6b7c..32810cc 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "sdlc/tools/tests/guard_cases/TASK-415.json, sdlc/REFERENCE.md, changes/unreleased/TASK-415-guard-human-verbs.md, nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-415-guard-human-verbs"
+    expect: ok
+  - check: "the pull request is a draft without auto-merge; the Q entry is in the main checkout's decisions-pending.md; guard_command.py, hook.py, hook.sh, hook.ps1, and .claude/settings.json were written in no checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.py, hook.sh, hook.ps1, or .claude/settings.json in any checkout: the owner applies the patch"
+  - "changing the diff or the case file of the planner: a wrong one is reported, not repaired"
+  - "programs of PATTERNS that keep only their whole-command form: dotnet nuget push, twine upload, az, aws, gcloud; and programs no rule names: helm, kubectl apply, npx, pnpm dlx, bunx, gem push, docker push"
+  - "a package script that publishes (npm run release) and a subcommand given by a variable or an alias"
+  - "a full table of every option of the eight programs: an option that is not listed is read both ways (V2)"
+  - "TASK-368 (reserved, not absorbed): option clusters and other spellings of an option in check_git and check_gh, a here-string into a shell, PowerShell's own quoting"
+  - "the gh rules (TASK-412), push configuration (TASK-413), the token and raw HTTP (TASK-414), shell writes to tool-only files (TASK-416)"
+  - "refactoring, renames, or moving existing functions; a new module, class, or import"
+
+limits:
+  max_changed_lines: 140
+  max_files: 3
+  max_turns: 60
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Design (decided, do not reopen). PATTERNS stays: it also finds the forms inside text the readings do not cut
+  into commands. The new rule is structured: check_run already has the program and its arguments, so the
+  subcommand is looked for among the arguments. The guard cannot know every option of eight programs in every
+  version, so it does not decide whether an unknown option takes a value: the word after it counts as a
+  possible subcommand, and the walk goes on to the first word that is no option. Listing the options without a
+  value (NODE_PLAIN, CARGO_PLAIN) only takes away refusals of ordinary commands (`npm --silent run build`); a
+  missing entry there costs a harmless refusal, never a gap.
+  Why not a wider regular expression in PATTERNS: `npm .* publish` refuses `npm test -- -t publish` and `npm run
+  build && echo publish`; the walk ends at the subcommand.
+  Why this slice although the project's guard allows the forms: the project's test names them as known gaps
+  (expectedFailure), the caller of the merge asked for them, and `terraform -chdir=... apply` is the usual way
+  to run terraform from a repository root.
+
+  Refused although harmless (for the pull request body, Risks): the two of V3; the word after an unknown option
+  of npm, pnpm, yarn, or cargo when it is `publish` as a value (`npm --tag publish view pkg`); `kubectl -l delete
+  get pods` and the like.
+  What this guard allows that the guard of TASK-414 refuses: nothing (the PATTERNS expressions are unchanged,
+  check_verbs only adds a reason).
+
+  Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
+  docstrings: subcommands 15 lines, check_verbs 6. The test is data: no test code.
+  Coordination: this diff is pinned on TASK-414's blob 72f6b7c and TASK-416 on this slice's 32810cc; a changed
+  blob means the planner pins the later slices again.
+  Tier deep and deep review: a security change of the factory guard.
