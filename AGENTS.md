@@ -60,7 +60,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
 ## Models: right model for the task
 
-`sdlc/models.json` gives every role a tier and every tier a model per platform (`python sdlc/tools/models.py show`). The Claude assignment follows the factory benchmark (`sdlc/bench`): Fable plans, Opus builds and reviews.
+`sdlc/models.json` gives every role a tier and every tier a model per platform (`python sdlc/tools/models.py show`). On Claude, Fable plans, Opus builds and reviews.
 - **frontier** (Claude `claude-fable-5-2`, Codex `gpt-6-astra`): thinking that shapes all later work - architecture and ADRs, module design, requirements and use cases, task specs (`solution-architect`, `business-analyst`, `task-planner`), and a root cause after two failed attempts.
 - **deep** (Claude `claude-opus-5-5` at xhigh effort): code review, security audits and threat models, risky changes (auth, migrations of existing data, concurrency, money).
 - **standard** (Claude `claude-opus-5-5`): implementing task specs, quick reviews against a spec, tests, infrastructure, UX, coordination (the orchestrator).
@@ -153,7 +153,6 @@ Use `python3` where `python` is not available. Install git hooks once per clone:
 | `.factory/` | Generated copies for Factory Droid (skills, droids, `hooks.json`) — do not edit, run `sync_adapters.py` |
 | `.github/hooks/` | Generated factory hooks for GitHub Copilot — do not edit, run `sync_adapters.py` |
 | `.github/agents/` | Generated copies of the role subagents as GitHub Copilot custom agents (`*.agent.md`, Copilot tool aliases) — do not edit, run `sync_adapters.py` |
-| `benchmark/` | End-to-end harness benchmark of the factory (GitHub Copilot, Factory Droid, Claude Code): a person runs `python benchmark/e2e.py`, steps in `benchmark/INSTRUKCJA.md`; measurements go to `benchmark/runs/` (not committed). Not part of a client project |
 | `context/` | Inbox for source material from the client and the team; read it, never edit processed files |
 | `.sdlc/` | Project runtime state: `state.json`, `flow.json` (collaboration profile), pending decisions, answers, context index, activity log `events/`; local only: `handoff.md`, `usage/` (limits, harness state). Always in the main checkout, also for subagents in worktrees |
 | `backlog/` | Task board (Backlog.md); change only through the `backlog` CLI or the dashboard |
