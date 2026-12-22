@@ -24,6 +24,9 @@ change:
   - path: sdlc/process.md
     action: modify
     what: "edits E13 to E15"
+  - path: .agents/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
   - path: changes/unreleased/TASK-438-one-item-per-session-rule.md
     action: create
     what: "changelog fragment, written by the command of the contract"
@@ -36,7 +39,7 @@ contract: |
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
   tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
   the same intent, and name it in the pull request.
 

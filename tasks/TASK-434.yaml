@@ -35,16 +35,19 @@ contract: |
   - Today complete-phase only marks the phase done, also with open tasks, and nothing enters the next phase.
   - Unfinished = every task of the phase that is not Done, with two exceptions: the phase task itself (title
     `Phase NN ...`; its pull request is opened after complete-phase), and tasks In Review outside `implementation`.
-  - The next phase is not entered when the gate of this phase is not approved, in supervised mode, when the phase is
+  - The next phase is not entered when the gate of this phase or an earlier gate is not approved, when the phase is
     earlier than the current one, and after `deployment`. In each case the phase is marked done.
-  - set-phase stays as it is; after a gate decision it enters the next phase. Running it for the phase that is already
+  - One rule for gates: blocking_gate() checks every gate before the target; set-phase and complete-phase both use it, so
+    a gate that was set back to rejected stops both.
+  - Supervised mode enters the next phase as well: it only turns the Stop hook off, and nobody else would move the phase.
+  - After a gate decision, set-phase (or complete-phase again) enters the next phase. Running it for the phase that is already
     current is harmless: no second phase.change event.
   - No `maintenance` phase: maintenance is cross-cutting in process.md, and a new phase would break the state files,
     labels, and milestones of existing projects.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
   tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
   the same intent, and name it in the pull request.
 
@@ -114,14 +117,20 @@ contract: |
               self.task(1, "Done", ["phase:implementation"])
               self.assertIn("phase -> verification", self.complete("implementation")[1])
 
-          def test_a_gate_or_supervised_mode_stops_the_move(self) -> None:
+          def test_a_gate_stops_the_move(self) -> None:
               self.run_tool("state.py", "set-phase", "ux")
-              self.assertIn("next: gate G1", self.complete("ux")[1])
+              self.assertIn("next: gate G1 is pending", self.complete("ux")[1])
               self.assertEqual((self.state()["phase"], self.state()["phases"]["ux"]["status"]), ("ux", "done"))
-              self.run_tool("state.py", "set-phase", "discovery")
-              self.run_tool("state.py", "project", "--mode", "supervised")
-              self.assertEqual(self.complete("discovery")[0], 0)
-              self.assertEqual(self.state()["phase"], "discovery")
+              self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              self.assertIn("phase -> implementation", self.complete("ux")[1])
+              self.run_tool("state.py", "gate", "G1", "rejected", "--by", "Jan")  # an earlier gate counts as well
+              self.assertIn("next: gate G1 is rejected", self.complete("implementation")[1])
+              self.assertEqual(self.state()["phase"], "implementation")
+              self.assertIn("gate G1 (after 'ux') is rejected", self.run_tool("state.py", "set-phase", "verification")[1])
+
+          def test_supervised_mode_enters_the_next_phase_too(self) -> None:
+              self.run_tool("state.py", "project", "--mode", "supervised")  # it only turns the Stop hook off
+              self.assertIn("phase -> discovery", self.complete("intake")[1])
 
 
       if __name__ == "__main__":
@@ -161,6 +170,12 @@ contract: |
                   if f"phase:{phase}" in t["labels"] and t["status"] not in finished and not PHASE_TASK.match(t["title"])]
 
 
+      def blocking_gate(state: dict, passed: int) -> str | None:
+          """The first gate after one of the first `passed` phases that is not approved; None when the way is free."""
+          return next((g for g, after in GATES.items()
+                       if PHASES.index(after) < passed and state["gates"][g]["status"] not in APPROVED), None)
+
+
       def enter(state: dict, phase: str) -> None:
           """Make `phase` the current one and log the change."""
           previous, state["phase"] = state["phase"], phase
@@ -175,9 +190,14 @@ contract: |
 
       def collaboration() -> str:
     E5 - replace
-      s["gates"][gate]["status"] not in ("approved", "approved-with-changes"):
+          target = PHASES.index(a.phase)
+          for gate, after in GATES.items():
+              if target > PHASES.index(after) and s["gates"][gate]["status"] not in ("approved", "approved-with-changes"):
+                  sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{after}') is {s['gates'][gate]['status']}")
     by
-      s["gates"][gate]["status"] not in APPROVED:
+          gate = blocking_gate(s, PHASES.index(a.phase))
+          if gate:
+              sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{GATES[gate]}') is {s['gates'][gate]['status']}")
     E6 - replace
           previous = s["phase"]
           s["phase"] = a.phase
@@ -204,14 +224,14 @@ contract: |
           s["phases"][a.phase].update(status="done", finished=now())
           save(s)
           print(f"phase {a.phase} done")
-          gate = next((g for g, after in GATES.items() if after == a.phase and s["gates"][g]["status"] not in APPROVED), None)
-          following = next(iter(PHASES[PHASES.index(a.phase) + 1:]), None)
+          passed = PHASES.index(a.phase) + 1
+          gate = blocking_gate(s, passed)
           if gate:
-              print(f"next: gate {gate} (sdlc-gate-review); a person decides")
-          elif following is None:
+              print(f"next: gate {gate} is {s['gates'][gate]['status']} (sdlc-gate-review); a person decides")
+          elif passed == len(PHASES):
               print("next: the project is released; defects and patch releases go through sdlc-maintenance")
-          elif a.phase == s["phase"] and s["mode"] != "supervised":
-              enter(s, following)
+          elif a.phase == s["phase"]:
+              enter(s, PHASES[passed])
     E8 - replace
       help="mark a reached phase done")
     by
@@ -221,7 +241,7 @@ contract: |
     E9 - replace
       Oznacza osiągniętą fazę jako `done`. Odmawia dla faz, do których projekt jeszcze nie doszedł. |
     by
-      Oznacza osiągniętą fazę jako `done` i wchodzi do następnej (zdarzenie `phase.change`). Odmawia, gdy faza ma niezakończone zadania (wypisuje je), i dla faz, do których projekt jeszcze nie doszedł. Nie wchodzi dalej, gdy faza kończy się bramką bez zatwierdzenia (wypisuje ją) i w trybie `supervised`. |
+      Oznacza osiągniętą fazę jako `done` i wchodzi do następnej (zdarzenie `phase.change`). Odmawia, gdy faza ma niezakończone zadania (wypisuje je), i dla faz, do których projekt jeszcze nie doszedł. Nie wchodzi dalej, gdy ta albo wcześniejsza bramka nie jest zatwierdzona (wypisuje ją). |
 
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-434 complete-phase-advances --type Changed --text 'state.py complete-phase refuses while the phase has unfinished tasks and enters the next phase, or names the gate that has to be approved first.'
@@ -252,4 +272,4 @@ limits:
   timeout_minutes: 45
 
 review: deep
-notes: "One helper for the unfinished tasks, one for entering a phase, shared by set-phase and complete-phase. Overlap: the pending TASK-373 also edits state.py."
+notes: "One helper each for the unfinished tasks, the gates, and entering a phase; the last two are shared by set-phase and complete-phase. Overlap: the pending TASK-373 also edits state.py."

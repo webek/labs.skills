@@ -46,13 +46,13 @@ contract: |
     later handoff is written; the next `handoff.py resume` does not print it, so the saved next step is lost.
   - Rule after this change: a task with a spec counts while it is To Do. In Progress it belongs to another session (a
     subagent or runner.py) and counts only for the caller that passes unattended=True (autopilot, TASK-436).
-  - `handoff.py next "TEXT"` is a note of kind `next`. While no session has seen it, the Stop hook lets the session end.
-    `resume` prints it, which marks it as seen, so the next session is held to the open tasks again.
+  - `handoff.py next "TEXT"` is a note of kind `next`. The Stop hook lets one session end for it
+    (take_finished marks it as used), not every later one. `resume` prints it to the next session.
   - The Stop hook still sends a session back for answers people handed over in the dashboard; only the task rule yields.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
   tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
   the same intent, and name it in the pull request.
 
@@ -62,7 +62,7 @@ contract: |
     by
         handoff.py note "TEXT"                    add a note for the next session (decisions in flight, long-running work)
         handoff.py next "TEXT"                    the work item of this session is finished; TEXT is the next step. The Stop
-                                                  hook then lets the session end
+                                                  hook then lets one session end
     E2 - replace
       def note(text: str) -> None:
           meta = load_meta()
@@ -77,9 +77,15 @@ contract: |
           save_meta(meta)
 
 
-      def item_finished() -> bool:
-          """True after `handoff.py next`, until the next session resumes or a handoff is written."""
-          return any(n.get("kind") == "next" and not n.get("seen") for n in load_meta().get("notes") or [])
+      def take_finished() -> bool:
+          """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
+          meta = load_meta()
+          fresh = [n for n in meta.get("notes") or [] if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
+          for n in fresh:
+              n["used"] = True
+          if fresh:
+              save_meta(meta)
+          return bool(fresh)
 
 
       def deliver_notes() -> list[dict]:
@@ -137,7 +143,7 @@ contract: |
       from events import duplicate_hook  # noqa: E402
     by
       from events import duplicate_hook  # noqa: E402
-      from handoff import item_finished  # noqa: E402
+      from handoff import take_finished  # noqa: E402
     E9 - replace
           """Tasks with a spec in tasks/<ID>.yaml are executed by runner.py in fresh sessions, not by this one."""
     by
@@ -159,7 +165,7 @@ contract: |
               return None
     by
           tasks = open_tasks(phase)
-          if not tasks or item_finished():
+          if not tasks or take_finished():
               return None
     E12 - replace
                              "Continue with them (AGENTS.md, autonomous mode). If a task waits
@@ -212,6 +218,7 @@ contract: |
               self.assertIn('handoff.py next', self.stop(session_id="s1"))  # a note alone does not end the session
               self.assertIn("this session may end", self.run_tool("handoff.py", "next", "dispatch TASK-002")[1])
               self.assertEqual(self.stop(session_id="s1"), "")
+              self.assertIn("block", self.stop(session_id="other"))  # it lets one session end, not every one
               out = self.run_tool("handoff.py", "resume")[1]  # the next session reads the step and owes work again
               self.assertIn("next step: dispatch TASK-002", out)
               self.assertIn("UC-007 half done", out)
@@ -261,4 +268,4 @@ limits:
   timeout_minutes: 45
 
 review: deep
-notes: "No new module or state file: kind and seen are two keys of the notes that .sdlc already holds. An old note without these keys reads as an unseen plain note. Overlap: the pending TASK-373 also edits decide() of stop_check.py; whoever comes second keeps both rules."
+notes: "No new module or state file: kind, seen, and used are keys of the notes that .sdlc already holds. An old note without these keys reads as an unseen plain note. Overlap: the pending TASK-373 also edits decide() of stop_check.py; whoever comes second keeps both rules."

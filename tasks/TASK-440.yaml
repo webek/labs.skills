@@ -14,7 +14,7 @@ goal: "The check reports a refused hosted job or a used-up Actions budget as the
 context:
   - path: sdlc/tools/ci_preflight.py
     why: "where the evidence goes in"
-    lines: 82-97
+    lines: 103-120
 
 change:
   - path: sdlc/tools/ci_preflight.py
@@ -40,7 +40,7 @@ contract: |
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
   tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
   the same intent, and name it in the pull request.
 

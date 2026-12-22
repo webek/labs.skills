@@ -41,6 +41,10 @@ contract: |
   - Verified against GitHub: a repository variable that is not set answers 404; organization-variables answers 422 for
     a user's repository; actions/permissions answers 403 or 404 without admin rights, which reads as "not known".
   - A public repository never gets a self-hosted runner: a pull request from a fork would run on the person's machine.
+  - Only a 404 means that the variable is not set. When this account may not read it, the runner is "unknown" and the test
+    run decides. No answer from GitHub, a server error, a rate limit, or an unexpected answer is the status `unknown`
+    (exit code 4), never `blocked`: the caller asks again. A missing gh and a checkout without a GitHub repository are
+    `blocked` with the commands for a person.
   - status `confirm` = usable, but not proven; TASK-441 adds the test run that proves it and the status `ready`.
     Whether hosted minutes are left is always "not known" in this spec; TASK-440 adds the evidence. decide() already
     has the rule for refused jobs, so its table is complete and tested here.
@@ -48,7 +52,7 @@ contract: |
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
   tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
   the same intent, and name it in the pull request.
 
@@ -57,7 +61,8 @@ contract: |
       #!/usr/bin/env python3
       """Can CI run for this repository, and on which runner? Asked before the factory starts work (stdlib and gh).
 
-        ci_preflight.py check [--json]    exit 1 blocked (somebody has to act first), 3 usable, not proven by a test run
+        ci_preflight.py check [--json]    exit 1 blocked (somebody has to act first), 3 usable, not proven by a test run,
+                                          4 not known (GitHub did not answer)
 
       GitHub-hosted runners are used while the variable SDLC_RUNS_ON is not set and GitHub starts jobs on them; otherwise
       the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). The tool changes no
@@ -78,20 +83,32 @@ contract: |
 
       VARIABLE = "SDLC_RUNS_ON"
       HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-")
-      EXIT = {"ready": 0, "blocked": 1, "confirm": 3}
+      EXIT = {"ready": 0, "blocked": 1, "confirm": 3, "unknown": 4}
+      CALL_SECONDS = 30  # one gh call
 
 
       class Unreachable(Exception):
-          """gh is missing, not signed in, or offline."""
+          """No answer from GitHub: offline, not signed in, a server error, or a rate limit."""
+
+
+      class NeedsPerson(Exception):
+          """Something a person has to set up first: the reason, then the commands."""
 
 
       def run_gh(args: list[str], stdin: str | None = None) -> tuple[int, str, str]:
           try:
               p = subprocess.run(["gh", *args], input=stdin, cwd=TREE, capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=30, check=False)
-          except (OSError, subprocess.TimeoutExpired) as e:
-              return 127, "", str(e)
+                                 errors="replace", timeout=CALL_SECONDS, check=False)
+          except OSError as e:
+              raise NeedsPerson(f"the GitHub CLI does not start: {e}", "install gh: https://cli.github.com",
+                                "gh auth login") from e
+          except subprocess.TimeoutExpired:
+              return 124, "", "gh did not answer in time"
           return p.returncode, p.stdout, p.stderr
+
+
+      def first_line(err: str) -> str:
+          return err.strip().splitlines()[0] if err.strip() else "gh failed"
 
 
       def api(host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
@@ -101,28 +118,36 @@ contract: |
           if code == 0:
               return 200, json.loads(out) if out.strip() else {}
           status = re.search(r"HTTP (\d{3})", err)
-          if not status:
-              raise Unreachable(err.strip().splitlines()[0] if err.strip() else "gh failed")
+          if not status or int(status[1]) >= 500 or "rate limit" in err.lower():
+              raise Unreachable(first_line(err))
           return int(status[1]), {}
 
 
       def repository() -> tuple[str, str]:
           """(host, owner/name) of this checkout."""
           code, out, err = run_gh(["repo", "view", "--json", "nameWithOwner,url"])
+          if "git remote" in err:  # gh: "no git remotes found", "none of the git remotes ... known GitHub host"
+              raise NeedsPerson("this checkout has no repository on GitHub yet",
+                                "gh repo create <owner>/<name> --private --source . --remote origin --push")
           if code != 0:
-              raise Unreachable(err.strip().splitlines()[0] if err.strip() else "gh failed")
+              raise Unreachable(first_line(err))
           data = json.loads(out)
           return data["url"].split("/")[2], data["nameWithOwner"]
 
 
       # ---------- facts ----------
 
-      def runner_label(host: str, slug: str) -> str:
-          """Value of SDLC_RUNS_ON: the repository's, else the organization's; "" when it is not set."""
+      def runner_label(host: str, slug: str) -> str | None:
+          """Value of SDLC_RUNS_ON: the repository's, else the organization's; "" when it is not set, None when this account
+          may not read it."""
           code, data = api(host, f"repos/{slug}/actions/variables/{VARIABLE}")
           if code == 200:
               return str(data.get("value", "")).strip()
-          code, data = api(host, f"repos/{slug}/actions/organization-variables?per_page=100")  # 422: a user's repository
+          if code != 404:
+              return None
+          code, data = api(host, f"repos/{slug}/actions/organization-variables?per_page=100")
+          if code not in (200, 404, 422):  # 422: a user's repository
+              return None
           shared = data.get("variables", []) if code == 200 else []
           return next((str(v.get("value", "")).strip() for v in shared if v.get("name") == VARIABLE), "")
 
@@ -145,7 +170,9 @@ contract: |
                    "label": runner_label(host, slug), "hosted": ["unused", ""]}
           code, data = api(host, f"repos/{slug}/actions/permissions")
           facts["enabled"] = data.get("enabled") if code == 200 else None  # None: not an admin of the repository
-          if is_hosted(facts["label"]):
+          if facts["label"] is None:
+              facts["hosted"] = ["unknown", f"this account may not read {VARIABLE}, so the runner is not known"]
+          elif is_hosted(facts["label"]):
               facts["hosted"] = ["unknown", "whether GitHub-hosted minutes are left is not known"]
           facts["runners"] = runners(host, slug) if facts["hosted"][0] in ("unused", "refused") else []
           return facts
@@ -153,16 +180,23 @@ contract: |
 
       # ---------- decision ----------
 
-      def is_hosted(label: str | None) -> bool:
+      def is_hosted(label: str) -> bool:
           return not label or bool(HOSTED_LABEL.match(label))
 
 
       def decision(status: str, facts: dict, reason: str, *fix: str, owner: str = "person", retry: bool = False) -> dict:
           """retry: the evidence is an old run, so a new test run may prove that the block is gone."""
           label = facts.get("label")
-          return {"status": status, "runner": "hosted" if is_hosted(label) else "self-hosted",
-                  "label": label or "ubuntu-latest", "reason": reason, "fix": list(fix),
-                  "owner": owner if status == "blocked" else "", "retry": retry, "facts": facts}
+          known = label is not None
+          return {"status": status, "runner": "unknown" if not known else "hosted" if is_hosted(label) else "self-hosted",
+                  "label": (label or "ubuntu-latest") if known else "unknown", "reason": reason, "fix": list(fix),
+                  "owner": owner if fix else "", "retry": retry, "facts": facts}
+
+
+      def not_known(e: Exception) -> dict:
+          """No decision: GitHub did not answer, or answered something this tool does not expect. Ask again later."""
+          detail = str(e) if isinstance(e, Unreachable) else f"{type(e).__name__}: {e}"
+          return decision("unknown", {}, f"GitHub cannot be asked: {detail}", "gh auth status")
 
 
       def decide_self_hosted(f: dict, setup: str) -> dict:
@@ -197,7 +231,7 @@ contract: |
               return decide_self_hosted(f, setup)
           if status != "refused":
               free = "standard GitHub-hosted runners are free for a public repository"
-              return decision("confirm", f, free if f["public"] else detail)
+              return decision("confirm", f, free if f["public"] and f["label"] is not None else detail)
           reason = f"GitHub does not start hosted jobs: {detail}"
           if f["public"]:
               return decision("blocked", f, reason, billing, retry=True)
@@ -212,8 +246,10 @@ contract: |
           try:
               host, slug = repository()
               return decide(gather(host, slug))
-          except Unreachable as e:
-              return decision("blocked", {}, f"GitHub cannot be asked: {e}", "gh auth login", "gh repo view")
+          except NeedsPerson as e:
+              return decision("blocked", {}, *e.args)
+          except Exception as e:  # noqa: BLE001 - an unexpected answer is "not known", not a crash with exit code 1
+              return not_known(e)
 
 
       def show(d: dict) -> None:
@@ -339,12 +375,21 @@ contract: |
               pre.check()
               self.assertEqual({body for _, body in self.calls}, {None})
 
+          def test_a_variable_that_may_not_be_read_is_not_an_unset_one(self) -> None:
+              for path in ("variables/SDLC_RUNS_ON", "organization-variables"):
+                  self.answers[f"repos/acme/app/actions/{path}"] = (403, {})
+                  found = pre.check()
+                  self.assertEqual((found["status"], found["runner"], found["label"]), ("confirm", "unknown", "unknown"))
+                  self.assertIn("may not read SDLC_RUNS_ON", found["reason"])
+                  del self.answers[f"repos/acme/app/actions/{path}"]
+
           def test_no_answer_from_github(self) -> None:
               self.answers["repos/acme/app"] = (404, {})
               self.assertIn("no access to acme/app on github.com (HTTP 404)", pre.check()["reason"])
-              with mock.patch.object(pre, "repository", side_effect=pre.Unreachable("no network")):
-                  found = pre.check()
-              self.assertEqual((found["status"], found["fix"]), ("blocked", ["gh auth login", "gh repo view"]))
+              for error in (pre.Unreachable("no network"), KeyError("url")):
+                  with mock.patch.object(pre, "repository", side_effect=error):
+                      found = pre.check()
+                  self.assertEqual((pre.EXIT[found["status"]], found["fix"]), (4, ["gh auth status"]))
 
 
       class ApiTests(unittest.TestCase):
@@ -357,9 +402,19 @@ contract: |
               self.assertEqual(answer(1, "", "gh: Not Found (HTTP 404)"), (404, {}))
               with self.assertRaises(pre.Unreachable):
                   answer(1, "", "error connecting to api.github.com")
-              with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("gh")), \
-                      self.assertRaises(pre.Unreachable):
-                  pre.api("github.com", "x")
+              for err in ("gh: Bad Gateway (HTTP 502)", "gh: API rate limit exceeded (HTTP 403)"):
+                  with self.assertRaises(pre.Unreachable):
+                      answer(1, "", err)
+
+          def test_what_a_person_sets_up_first(self) -> None:
+              with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("gh")):
+                  found = pre.check()
+              self.assertEqual((found["status"], found["fix"][0]), ("blocked", "install gh: https://cli.github.com"))
+              no_remote = mock.Mock(returncode=1, stdout="", stderr="no git remotes found")
+              with mock.patch.object(subprocess, "run", return_value=no_remote):
+                  found = pre.check()
+              self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
+              self.assertIn("gh repo create", found["fix"][0])
 
 
       if __name__ == "__main__":
@@ -377,7 +432,7 @@ contract: |
 
       | Komenda | Kto | Co robi |
       |---|---|---|
-      | `ci_preflight.py check [--json]` | A, C | Tylko odczyt przez `gh`: czy Actions są włączone, który runner biorą zadania (`SDLC_RUNS_ON`), czy własny runner jest online, czy GitHub uruchamia zadania na swoich runnerach. Gdy czegoś nie da się sprawdzić, mówi to wprost. Wypisuje komendy naprawcze dla człowieka. Kody: `1` zablokowane, `3` można używać, ale brak potwierdzenia przebiegiem próbnym. |
+      | `ci_preflight.py check [--json]` | A, C | Tylko odczyt przez `gh`: czy Actions są włączone, który runner biorą zadania (`SDLC_RUNS_ON`), czy własny runner jest online, czy GitHub uruchamia zadania na swoich runnerach. Gdy czegoś nie da się sprawdzić, mówi to wprost. Wypisuje komendy naprawcze dla człowieka. Kody: `1` zablokowane, `3` można używać, ale brak potwierdzenia przebiegiem próbnym, `4` nie wiadomo (GitHub nie odpowiedział; spróbuj ponownie). |
 
       ## 16. Komendy gh i git używane w procesie
 
@@ -405,7 +460,7 @@ out_of_scope:
   - "sdlc/actions-runner/check-runner.ps1: it stays the detailed check of one self-hosted runner"
 
 limits:
-  max_changed_lines: 340
+  max_changed_lines: 390
   max_files: 4
   max_turns: 60
   timeout_minutes: 45
