@@ -1,4 +1,4 @@
-# FI-3 (benchmark/runs/factory-improvements-backlog-2026-12-13.md): main must not lose CI runs.
+# FI-3 (.sdlc/archive/benchmark-reports/factory-improvements-backlog-2026-12-13.md): main must not lose CI runs.
 #
 # In one benchmark repository 67 of 100 `ci` runs were cancelled. Cause: one self-hosted runner and a concurrency group
 # per branch. GitHub keeps at most one waiting run per concurrency group and cancels the older waiting one, also with
@@ -189,4 +189,4 @@ limits:
   timeout_minutes: 30
 
 review: quick
-notes: "concurrency_errors under 30 lines, same style as runs_on_errors (two module-level regular expressions at most, no YAML library). The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand, the guard blocks that. Pushing a commit that changes .github/workflows needs the `workflow` scope on the git credential: when the push is refused for that reason, report blocked with the refusal text instead of dropping the workflow change (the new test fails without it)."
+notes: "concurrency_errors under 30 lines, same style as runs_on_errors (two module-level regular expressions at most, no YAML library). The limits count the files under `change`; the copies that sync_adapters.py writes (.github/agents, .codex/agents) are generated and extra: never edit them by hand, the guard blocks that. Pushing a commit that changes .github/workflows needs the `workflow` scope on the git credential: when the push is refused for that reason, report blocked with the refusal text instead of dropping the workflow change (the new test fails without it)."

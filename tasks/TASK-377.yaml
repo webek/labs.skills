@@ -1,4 +1,4 @@
-# FI-8 with A1, A4, A7 and A8 of benchmark/runs/factory-quality-analysis-2026-12-14.md: the engineering baseline.
+# FI-8 with A1, A4, A7 and A8 of .sdlc/archive/benchmark-reports/factory-quality-analysis-2026-12-14.md: the engineering baseline.
 #
 # The review of two applications built by this factory (different harnesses and models) found the same defects in
 # both: a user upsert on every request, a lock taken before the access check, write conditions checked outside the

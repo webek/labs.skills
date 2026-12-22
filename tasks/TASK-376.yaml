@@ -1,4 +1,4 @@
-# A3 of benchmark/runs/factory-quality-analysis-2026-12-14.md: ADRs are not enforced by anything.
+# A3 of .sdlc/archive/benchmark-reports/factory-quality-analysis-2026-12-14.md: ADRs are not enforced by anything.
 #
 # An ADR today is prose with `Status:` and `Covers:`. Nothing says what makes the decision hold in the code, so a
 # decision such as "no cross-module SQL" depends on every later session remembering it. The better benchmark
@@ -184,7 +184,7 @@ steps:
   - "trace_check.py: ATTR, MANUAL, enforcement(); the first test passes."
   - "check(): the path rule with warnings, model['warnings'], main() output; the second test passes."
   - "write_matrix(): the enforcement section; the third test passes."
-  - "adr.md, traceability.md, REFERENCE.md: the texts of contract 3 to 5; then python sdlc/tools/sync_adapters.py (the template is copied to .factory/skills and .agents/skills)."
+  - "adr.md, traceability.md, REFERENCE.md: the texts of contract 3 to 5; then python sdlc/tools/sync_adapters.py (the template is copied to .agents/skills)."
   - "Run the acceptance commands through run_capture.py."
   - "Create the changelog fragment (contract 6)."
 

@@ -1,4 +1,4 @@
-# A2 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 2 of 2: the walking skeleton delivers the
+# A2 of .sdlc/archive/benchmark-reports/factory-quality-analysis-2026-12-14.md, part 2 of 2: the walking skeleton delivers the
 # reference slice, the planner points every later spec at it, the reviewer checks against it.
 #
 # Today CP-001 is "all parts start and talk to each other with one trivial endpoint/screen". The first real endpoint,
@@ -119,4 +119,4 @@ limits:
   timeout_minutes: 20
 
 review: quick
-notes: "The template .claude/skills/sdlc-implementation/assets/reference-slice.md exists after TASK-380 and sdlc/standards/engineering-baseline.md after TASK-377; the contract quotes what is needed from both. Text only; write the passages as given, one long line per paragraph, bullet, or list item, in the style of the surrounding file. The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/skills, .agents/skills, .factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand."
+notes: "The template .claude/skills/sdlc-implementation/assets/reference-slice.md exists after TASK-380 and sdlc/standards/engineering-baseline.md after TASK-377; the contract quotes what is needed from both. Text only; write the passages as given, one long line per paragraph, bullet, or list item, in the style of the surrounding file. The limits count the files under `change`; the copies that sync_adapters.py writes (.agents/skills, .github/agents, .codex/agents) are generated and extra: never edit them by hand."

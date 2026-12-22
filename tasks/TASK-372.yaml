@@ -1,4 +1,4 @@
-# FI-2 (benchmark/runs/factory-improvements-backlog-2026-12-13.md), part 1 of 3: detection.
+# FI-2 (.sdlc/archive/benchmark-reports/factory-improvements-backlog-2026-12-13.md), part 1 of 3: detection.
 #
 # In both benchmark applications the required checks on main were only factory, secrets and sdlc/review. The jobs of
 # the project's ci.yml (build, tests, scans) were never required, so pull requests merged on red CI (13 of 30 ci runs

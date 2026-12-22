@@ -1,4 +1,4 @@
-# FI-2 (benchmark/runs/factory-improvements-backlog-2026-12-13.md), part 2 of 3: the gap is visible and a person is told.
+# FI-2 (.sdlc/archive/benchmark-reports/factory-improvements-backlog-2026-12-13.md), part 2 of 3: the gap is visible and a person is told.
 #
 # TASK-372 detects jobs of ci.yml that are not required checks (flow.ci_check_gap) and makes github_setup.py check
 # fail, so a pull request that adds a job is not auto-merged. A project that already has the gap on main (both
