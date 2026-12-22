@@ -97,7 +97,7 @@ class RunnerDryRunTests(RunnerCase):
         self.assertIn("skip TA-99: no spec", out)
 
     def test_refuses_inside_agent_session(self) -> None:
-        for var in ("CLAUDECODE", "CODEX_THREAD_ID", "FACTORY_SESSION_ID"):
+        for var in ("CLAUDECODE", "CODEX_THREAD_ID"):
             code, out = self.tool("runner.py", "run", "--tasks", "TA-7", env=self.renv(**{var: "1"}))
             self.assertNotEqual(code, 0, out)
             self.assertIn("started by a person from a terminal", out)
@@ -231,10 +231,10 @@ class RunnerUnitTests(unittest.TestCase):
             cmd, stdin = runner.build_command(cfg, "line one\nline two", "claude-sonnet-5", "", 40)
         self.assertEqual(cmd, ["C:/npm/claude.cmd", "-p", "--model", "claude-sonnet-5", "--max-turns", "40"])
         self.assertEqual(stdin, "line one\nline two")
-        with mock.patch.object(runner.autopilot, "executable", return_value="C:/bin/droid.exe"):
-            cmd, stdin = runner.build_command({**cfg, "task_command": ["droid", "exec", "-m", "{model}", "-r",
+        with mock.patch.object(runner.autopilot, "executable", return_value="C:/bin/codex.exe"):
+            cmd, stdin = runner.build_command({**cfg, "task_command": ["codex", "exec", "-m", "{model}", "-r",
                                                                       "{effort}", "{prompt}"]}, "p", "", "", 40)
-        self.assertEqual((cmd, stdin), (["C:/bin/droid.exe", "exec", "p"], None))
+        self.assertEqual((cmd, stdin), (["C:/bin/codex.exe", "exec", "p"], None))
 
     def test_model_of_the_spec_tier(self) -> None:
         self.assertEqual(runner.model_for({"models": "claude"}, "deep")[0], "claude-opus-5-5")
@@ -242,7 +242,7 @@ class RunnerUnitTests(unittest.TestCase):
         self.assertEqual(runner.model_for({"task_models": "codex"}, "light")[0], "gpt-6-luna")
         self.assertEqual(runner.model_for({}, "deep"), ("", ""))
 
-    def test_parser_codex_and_droid(self) -> None:
+    def test_parser_codex_and_claude(self) -> None:
         p = runner.StreamParser()
         for e in ({"type": "thread.started", "thread_id": "t"},
                   {"type": "item.completed", "item": {"id": "i1", "type": "command_execution"}},
@@ -253,16 +253,6 @@ class RunnerUnitTests(unittest.TestCase):
             p.feed(json.dumps(e))
         self.assertEqual(p.totals(), {"input": 100, "output": 7, "cache_read": 80, "cache_write": 0})
         self.assertEqual((p.call_count(), p.result_line()["status"]), (2, "done"))
-        d = runner.StreamParser()
-        for e in ({"type": "message", "role": "assistant", "id": "a", "text": "hi"},
-                  {"type": "tool_call", "messageId": "a", "id": "x"},
-                  {"type": "tool_call", "messageId": "b", "id": "y"},
-                  {"type": "completion", "finalText": "bye", "numTurns": 11,
-                   "usage": {"input_tokens": 140, "output_tokens": 2769, "cache_read_input_tokens": 281256,
-                             "cache_creation_input_tokens": 41204}}):
-            d.feed(json.dumps(e))
-        self.assertEqual(d.totals(), {"input": 140, "output": 2769, "cache_read": 281256, "cache_write": 41204})
-        self.assertEqual((d.call_count(), d.last_message), (11, "bye"))
         live = runner.StreamParser()
         for i in range(2):
             live.feed(json.dumps({"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": 5}}}))
@@ -308,7 +298,8 @@ class RunnerUnitTests(unittest.TestCase):
             command = " ".join(runner.template(cfg))
             self.assertIsNone(runner.autopilot.BYPASS.search(command), name)
         self.assertIn("{max_turns}", config["harnesses"]["claude"]["task_command"])
-        self.assertIn("stream-json", config["harnesses"]["factory"]["task_command"])
+        self.assertEqual(config["order"], ["claude", "codex", "copilot"])
+        self.assertEqual(set(config["harnesses"]), set(config["order"]))
 
 
 if __name__ == "__main__":

@@ -187,7 +187,7 @@ def uses_max_turns(cfg: dict) -> bool:
 # ---------- output parsing ----------
 
 class StreamParser:
-    """Tokens, cost, calls, and the last message from Claude stream-json/json, Codex --json, Droid -o json/stream-json."""
+    """Tokens, cost, calls, and the last message from Claude stream-json/json, Codex --json."""
 
     def __init__(self) -> None:
         self.tokens = dict.fromkeys(TOKENS, 0)
@@ -260,24 +260,8 @@ class StreamParser:
             if any(texts):
                 self.last_message = "\n".join(t for t in texts if t)
             return
-        if kind == "message" and event.get("role") == "assistant":  # droid stream-json
-            self.call(event.get("id"))
-            if event.get("text"):
-                self.last_message = str(event["text"])
-            return
-        if kind == "tool_call":  # droid stream-json
-            self.call(event.get("messageId") or event.get("id"))
-            return
-        if kind == "completion":  # droid stream-json final event
-            if isinstance(event.get("usage"), dict):
-                self.final_tokens = self.usage(event["usage"])
-            if isinstance(event.get("numTurns"), int):
-                self.final_calls = event["numTurns"]
-            if event.get("finalText"):
-                self.last_message = str(event["finalText"])
-            return
         if kind == "result" or ("result" in event and ("usage" in event or "session_id" in event)):
-            # claude json/stream-json result, droid -o json
+            # claude json/stream-json result
             if isinstance(event.get("usage"), dict):
                 self.final_tokens = self.usage(event["usage"])
             if isinstance(event.get("total_cost_usd"), (int, float)):

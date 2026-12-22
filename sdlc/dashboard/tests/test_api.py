@@ -259,7 +259,7 @@ def test_usage_reports_harnesses_policy_and_handoff(client, repo, monkeypatch, t
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     data = client.get("/api/usage").json()
-    assert [h["name"] for h in data["harnesses"]] == ["claude", "codex", "factory", "copilot"]
+    assert [h["name"] for h in data["harnesses"]] == ["claude", "codex", "copilot"]
     roles = {r["role"]: r for r in data["policy"]["roles"]}
     assert roles["orchestrator"]["tier"] == "standard" and roles["orchestrator"]["codex"]["model"]
     assert data["handoff"]["file"] is None
