@@ -1,0 +1,374 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 4 of 11.
+# This repository has no Backlog board.
+
+id: TASK-436
+title: "Make autopilot see pull requests as progress and as something to wait for"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-435]
+branch: feature/TASK-436-autopilot-pull-requests
+base: main
+goal: "Autopilot goes on while unstarted specs exist, waits without tokens for open pull requests, and notices rounds without progress."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "progress and the next step"
+    lines: 370-436
+  - path: sdlc/tools/stop_check.py
+    why: "task list and open_tasks()"
+    lines: 50-114
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E9"
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: create
+    what: "exists when this spec starts (TASK-435 creates it): do not write it anew, apply edits E10 to E11"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edit E12"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E13 to E14"
+  - path: changes/unreleased/TASK-436-autopilot-pull-requests.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - progress_mark() sees only the commit of the main checkout and the task list. Work in worktrees and pull requests is
+    invisible to it, so productive rounds look stalled, and only the step `tasks` is checked at all.
+  - Counting every event would make each round look productive (session.start, note), so only events of finished work
+    count: task.done, checkpoint.ready, gate.ready, decision.requested, phase.change.
+  - Order of next_step(): answers, a gate or supervised mode, tasks that can start, pull requests, tasks whose
+    dependencies are not Done, people, done. Tasks In Review count as pull requests, also with the label blocked.
+  - wait_for_review() runs in autopilot, not in an agent session: one gh call per minute, no tokens. It ends when a
+    watched pull request is merged, closed, has a failed check, or gets requested changes, and after wait_people_hours.
+    A cancelled check is no failure: a newer run replaces it. An empty answer of gh is ignored (it failed once).
+  - The status stays `waiting-people` with waiting ["pull requests"], so the dashboard needs no new state.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+        - open unblocked tasks in the phase -> continue;
+    by
+        - open unblocked tasks in the phase, also specs nobody has implemented -> continue;
+        - only pull requests are left -> wait until one of them is merged, closed, or needs a repair, then continue;
+    E2 - replace
+      CAPPED = (
+    by
+      PR_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+      PROGRESS_EVENTS = {"task.done", "checkpoint.ready", "gate.ready", "decision.requested", "phase.change"}
+      CAPPED = (
+    E3 - replace
+          "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+    by
+          "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+          "review": "Continue the factory: a pull request was merged or closed, or needs a repair. Check the pull requests "
+                    "once (sdlc-factory, Orient): move merged tasks to Done, then fix failed checks and requested changes.",
+    E4 - replace
+      def progress_mark() -> str:
+          """What a productive round changes: the commit in the main checkout and the open task list."""
+          try:
+              head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=STATE_ROOT, capture_output=True, text=True,
+                                    timeout=10, check=False).stdout.strip()
+          except (OSError, subprocess.TimeoutExpired):
+              head = ""
+          return head + "|" + str((stop_check.decide({}) or {}).get("reason", ""))
+    by
+      def output_of(*cmd: str) -> str:
+          try:
+              return subprocess.run(cmd, cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=60, check=False).stdout.strip()
+          except (OSError, subprocess.TimeoutExpired):
+              return ""
+
+
+      def my_pull_requests() -> list[dict]:
+          """The 30 newest pull requests of the signed-in account; [] when gh cannot tell."""
+          text = output_of("gh", "pr", "list", "--author", "@me", "--state", "all", "--limit", "30", "--json",
+                           "number,state,headRefOid,reviewDecision,statusCheckRollup")
+          try:
+              return json.loads(text or "[]")
+          except ValueError:
+              return []
+
+
+      def waits_for_github(pr: dict) -> bool:
+          """An open pull request that only needs time: no failed check and no requested changes."""
+          failed = any((c.get("conclusion") or c.get("state")) in PR_FAILED for c in pr.get("statusCheckRollup") or [])
+          return pr["state"] == "OPEN" and not failed and pr.get("reviewDecision") != "CHANGES_REQUESTED"
+
+
+      def wait_for_review(seconds: float, poll: float = 60) -> bool:
+          """Block until a pull request that only needed time is merged, closed, or needs a repair. True at once when there
+          is none (the next round sorts the tasks out), False when nothing changed within `seconds`."""
+          watched = {pr["number"] for pr in my_pull_requests() if waits_for_github(pr)}
+          deadline = now() + seconds
+          while watched:
+              if now() > deadline:
+                  return False
+              time.sleep(poll)
+              current = my_pull_requests()
+              if current and not watched <= {pr["number"] for pr in current if waits_for_github(pr)}:
+                  return True
+          return True
+
+
+      def progress_mark() -> str:
+          """What a productive round changes: commits, pull requests, task states, specs, the phase, and events of finished
+          work. Session starts and notes are no progress, so a round that only talks leaves the mark as it was."""
+          import events  # noqa: PLC0415
+          state = project_state()
+          done = sum(1 for e in events.read_events() if e.get("type") in PROGRESS_EVENTS)
+          return json.dumps([
+              output_of("git", "rev-parse", "HEAD"), output_of("git", "rev-parse", "origin/main"),
+              [[pr["number"], pr["state"], pr.get("headRefOid")] for pr in my_pull_requests()],
+              sorted([t["id"], t["status"], sorted(t["labels"])] for t in stop_check.read_tasks(stop_check.TREE)),
+              sorted(p.name for p in (stop_check.TREE / "tasks").glob("*.yaml")), state.get("phase"), done])
+    E5 - replace
+      def waiting_for_people() -> list[str]:
+          reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
+          try:
+              state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              return reasons
+          gate
+    by
+      def project_state() -> dict:
+          try:
+              return json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              return {}
+
+
+      def waiting_for_people() -> list[str]:
+          reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
+          state = project_state()
+          gate
+    E6 - replace
+      def next_step() -> str:
+          if questions.pending(STATE_ROOT):
+              return "answers"
+          if stop_check.decide({}):
+              return "tasks"
+          if waiting_for_people():
+              return "people"
+          return "done"
+    by
+      def dependent_specs() -> set[str]:
+          """Specs that cannot start yet: a task they depend on is not Done."""
+          import spec  # noqa: PLC0415
+          return {row["id"] for row in spec.overview() if not row["deps_done"]}
+
+
+      def next_step() -> str:
+          """What the next round is for: answers | tasks | review | people | done."""
+          if questions.pending(STATE_ROOT):
+              return "answers"
+          state = project_state()
+          waiting = waiting_for_people()
+          if not state or state.get("mode") == "supervised" or any(w in state.get("gates", {}) for w in waiting):
+              return "people" if waiting else "done"
+          phase = f"phase:{state.get('phase')}"
+          tasks = stop_check.open_tasks(state.get("phase", ""), unattended=True)
+          if tasks and {t["id"] for t in tasks} - dependent_specs():
+              return "tasks"
+          if any(phase in t["labels"] and t["status"] == "In Review" for t in stop_check.read_tasks(stop_check.TREE)):
+              return "review"
+          return "tasks" if tasks else "people" if waiting else "done"
+    E7 - replace
+      "or no new commit and the same open tasks); see
+    by
+      "or no new commit, pull request, or task state); see
+    E8 - replace
+              mark = progress_mark() if step == "tasks" else None
+    by
+              mark = None if step in ("people", "done") else progress_mark()
+    E9 - replace
+                  prompt_kind = "answers"
+              else:
+    by
+                  prompt_kind = "answers"
+              elif step == "review":
+                  write_status(state="waiting-people", round=n, harness=name, waiting=["pull requests"])
+                  print("[autopilot] waiting for checks and reviews of the open pull requests", flush=True)
+                  if not wait_for_review(limits["wait_people_hours"] * 3600):
+                      write_status(state="stopped", round=n, harness=name, reason="no pull request changed in time")
+                      print(f"[autopilot] stopped: no pull request was merged or needed a repair within "
+                            f"{limits['wait_people_hours']:g} h (gh pr list)", flush=True)
+                      sys.exit(1)
+                  prompt_kind = step
+              else:
+
+  sdlc/tools/tests/test_autopilot.py
+    E10 - replace
+      from pathlib import Path
+
+      sys.path
+    by
+      from pathlib import Path
+      from unittest import mock
+
+      sys.path
+    E11 - replace
+      if __name__ == "__main__":
+    by
+      def pr(number: int, state: str = "OPEN", conclusion: str = "", review: str = "") -> dict:
+          return {"number": number, "state": state, "headRefOid": "a1", "reviewDecision": review,
+                  "statusCheckRollup": [{"conclusion": conclusion, "status": "COMPLETED" if conclusion else "IN_PROGRESS"}]}
+
+
+      class NextStepTests(unittest.TestCase):
+          def setUp(self) -> None:
+              tmp = tempfile.TemporaryDirectory()
+              self.addCleanup(tmp.cleanup)
+              self.root = Path(tmp.name)
+              self.tasks: list[dict] = []
+              self.waiting: list[dict] = []
+              self.state = {"mode": "auto", "phase": "implementation", "phases": {}, "gates": {
+                  "G1": {"status": "approved"}, "G2": {"status": "pending"}, "G3": {"status": "pending"}}}
+              for target, name, value in (
+                      (autopilot.stop_check, "read_tasks", lambda root: self.tasks),
+                      (autopilot.stop_check, "TREE", self.root),
+                      (autopilot, "project_state", lambda: self.state),
+                      (autopilot.questions, "pending", lambda root: []),
+                      (autopilot.questions, "collect", lambda root: self.waiting),
+                      (autopilot, "dependent_specs", lambda: {"TASK-9"})):
+                  patch = mock.patch.object(target, name, value)
+                  patch.start()
+                  self.addCleanup(patch.stop)
+
+          def task(self, task_id: str, status: str, *labels: str) -> dict:
+              return {"id": task_id, "status": status, "labels": ["phase:implementation", *labels]}
+
+          def spec(self, task_id: str) -> None:
+              (self.root / "tasks").mkdir(exist_ok=True)
+              (self.root / "tasks" / f"{task_id}.yaml").write_text("id: x\n", encoding="utf-8")
+
+          def test_specs_nobody_implemented_are_work(self) -> None:
+              self.spec("TASK-1")
+              for status in ("To Do", "In Progress"):
+                  self.tasks = [self.task("TASK-1", status)]
+                  self.assertEqual(autopilot.next_step(), "tasks", status)
+
+          def test_only_pull_requests_left(self) -> None:
+              self.tasks = [self.task("TASK-1", "In Review", "blocked"), self.task("TASK-9", "To Do")]
+              self.assertEqual(autopilot.next_step(), "review")  # TASK-9 depends on TASK-1
+              self.tasks = [self.task("TASK-9", "To Do")]
+              self.assertEqual(autopilot.next_step(), "tasks")  # nothing in review: a session has to sort it out
+
+          def test_people_and_the_end(self) -> None:
+              self.assertEqual(autopilot.next_step(), "done")
+              self.waiting = [{"id": "Q-001"}]
+              self.assertEqual(autopilot.next_step(), "people")
+              self.tasks = [self.task("TASK-1", "To Do")]
+              self.assertEqual(autopilot.next_step(), "tasks")  # work that does not depend on the question goes on
+              self.state["mode"] = "supervised"
+              self.assertEqual(autopilot.next_step(), "people")
+
+          def test_a_ready_gate_waits_for_people_before_open_tasks(self) -> None:
+              self.state["phase"] = "acceptance"
+              self.tasks = [{**self.task("TASK-1", "To Do"), "labels": ["phase:acceptance"]}]
+              self.assertEqual(autopilot.next_step(), "tasks")
+              (self.root / "docs" / "gates").mkdir(parents=True)
+              (self.root / "docs" / "gates" / "G2-report.md").write_text("# G2", encoding="utf-8")
+              self.assertEqual(autopilot.next_step(), "people")
+
+          def wait(self, *answers: list[dict], seconds: float = 3600) -> tuple[bool, int]:
+              queue, sleeps = list(answers), []
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: queue.pop(0) if len(queue) > 1 else queue[0]), \
+                      mock.patch.object(autopilot.time, "sleep", sleeps.append):
+                  return autopilot.wait_for_review(seconds), len(sleeps)
+
+          def test_wait_ends_when_a_pull_request_changes(self) -> None:
+              self.assertEqual(self.wait([pr(1)], [pr(1)], [], [pr(1, "MERGED")]), (True, 3))  # []: gh failed once
+              self.assertEqual(self.wait([pr(1), pr(2)], [pr(1), pr(2, conclusion="FAILURE")]), (True, 1))
+              self.assertEqual(self.wait([pr(1)], [pr(1, review="CHANGES_REQUESTED")]), (True, 1))
+              self.assertEqual(self.wait([pr(1, "MERGED"), pr(2, conclusion="FAILURE")]), (True, 0))  # nothing to wait for
+              self.assertEqual(self.wait([pr(1, conclusion="SUCCESS")], seconds=-1), (False, 0))
+
+          def test_progress_is_more_than_a_commit(self) -> None:
+              prs, events_ = [pr(1)], [{"type": "note"}]
+              import events
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: prs), \
+                      mock.patch.object(autopilot, "output_of", lambda *cmd: "c1"), \
+                      mock.patch.object(events, "read_events", lambda: events_):
+                  marks = [autopilot.progress_mark()]
+                  events_.append({"type": "session.start"})
+                  self.assertEqual(autopilot.progress_mark(), marks[0])  # a round that only talks is no progress
+                  for change in (lambda: prs.append(pr(2)), lambda: prs[0].update(state="MERGED"),
+                                 lambda: self.tasks.append(self.task("TASK-1", "To Do")),
+                                 lambda: self.tasks[0].update(status="In Review"), lambda: self.spec("TASK-2"),
+                                 lambda: self.state.update(phase="verification"),
+                                 lambda: events_.append({"type": "task.done"})):
+                      change()
+                      marks.append(autopilot.progress_mark())
+              self.assertEqual(len(set(marks)), 8)
+
+
+      if __name__ == "__main__":
+
+  sdlc/tools/tests/test_tools.py
+    E12 - replace
+          def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
+    by
+          def test_waits_for_pull_requests_between_rounds(self) -> None:
+              import autopilot
+              for changed, expected in ((True, (0, 2)), (False, (1, 1))):
+                  with mock.patch.object(autopilot, "wait_for_review", return_value=changed) as wait:
+                      code, rounds, state, _ = self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], step="review")
+                  self.assertEqual((code, rounds), expected)
+                  wait.assert_called_with(6 * 3600)
+              self.assertEqual(state, "stopped")
+
+          def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
+
+  sdlc/GUIDE.md
+    E13 - replace
+      - pytania albo bramka → czeka na Twoje odpowiedzi (panel albo czat), potem wznawia;
+    by
+      - pytania albo bramka → czeka na Twoje odpowiedzi (panel albo czat), potem wznawia;
+      - zostały tylko otwarte pull requesty → czeka, aż któryś zostanie scalony, zamknięty albo będzie wymagał poprawki (najwyżej `wait_people_hours`), i nie zużywa w tym czasie tokenów;
+    E14 - replace
+      albo runda bez nowego commita i z tą samą listą otwartych zadań, np. przez odmowy uprawnień)
+    by
+      albo runda bez postępu: bez nowego commita, zmiany w pull requestach, zadaniach, specyfikacjach i fazie, np. przez odmowy uprawnień)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-436 autopilot-pull-requests --type Changed --text 'autopilot counts pull requests, task states, and specs as progress, waits for open pull requests without starting rounds, and continues while specs are not implemented.'
+
+  Commit message and pull request title: `feat(autopilot): wait for pull requests [TASK-436]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-436 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-436 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-436-autopilot-pull-requests"
+    expect: "ok"
+
+out_of_scope:
+  - "merging or approving pull requests: branch protection and people do that"
+  - "a new state in the dashboard"
+  - "pull requests of other accounts"
+
+limits:
+  max_changed_lines: 240
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "Methods under 30 lines; gh through one helper (output_of). spec.py and events.py are imported inside functions, like the other lazy imports of the tools."

@@ -1,0 +1,414 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 7 of 11.
+# This repository has no Backlog board.
+
+id: TASK-439
+title: "Add a read-only check that tells whether CI can run and on which runner"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-430, TASK-434]
+branch: feature/TASK-439-ci-preflight-check
+base: main
+goal: "ci_preflight.py check tells whether CI can run, on which runner, and what a person has to do when it cannot."
+
+context:
+  - path: sdlc/tools/paths.py
+    why: "TREE"
+  - path: sdlc/tools/tests/test_workflows.py
+    why: "the runs-on line that every workflow has"
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "what the variable means"
+    lines: 61-92
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: create
+    what: "exact text in the contract"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: create
+    what: "exact text in the contract"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits E1 to E2"
+  - path: changes/unreleased/TASK-439-ci-preflight-check.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The switch between GitHub-hosted and self-hosted runners exists: the variable SDLC_RUNS_ON. This tool reads it and
+    never sets it; it never registers a runner. It prints the command, and a person runs it (AGENTS.md, Never).
+  - Verified against GitHub: a repository variable that is not set answers 404; organization-variables answers 422 for
+    a user's repository; actions/permissions answers 403 or 404 without admin rights, which reads as "not known".
+  - A public repository never gets a self-hosted runner: a pull request from a fork would run on the person's machine.
+  - status `confirm` = usable, but not proven; TASK-441 adds the test run that proves it and the status `ready`.
+    Whether hosted minutes are left is always "not known" in this spec; TASK-440 adds the evidence. decide() already
+    has the rule for refused jobs, so its table is complete and tested here.
+  - github_setup.gh() is not reused: it ends the program on an error, and here a 404 is an answer.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/ci_preflight.py
+    Create the file with exactly this text
+      #!/usr/bin/env python3
+      """Can CI run for this repository, and on which runner? Asked before the factory starts work (stdlib and gh).
+
+        ci_preflight.py check [--json]    exit 1 blocked (somebody has to act first), 3 usable, not proven by a test run
+
+      GitHub-hosted runners are used while the variable SDLC_RUNS_ON is not set and GitHub starts jobs on them; otherwise
+      the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). The tool changes no
+      setting: registering a runner and setting the variable are human actions, so it prints their commands. Whether hosted
+      minutes are left is not in any API for every account, and the tool says so when it cannot know.
+      """
+      from __future__ import annotations
+
+      import argparse
+      import json
+      import re
+      import subprocess
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, str(Path(__file__).resolve().parent))
+      from paths import TREE  # noqa: E402
+
+      VARIABLE = "SDLC_RUNS_ON"
+      HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-")
+      EXIT = {"ready": 0, "blocked": 1, "confirm": 3}
+
+
+      class Unreachable(Exception):
+          """gh is missing, not signed in, or offline."""
+
+
+      def run_gh(args: list[str], stdin: str | None = None) -> tuple[int, str, str]:
+          try:
+              p = subprocess.run(["gh", *args], input=stdin, cwd=TREE, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=30, check=False)
+          except (OSError, subprocess.TimeoutExpired) as e:
+              return 127, "", str(e)
+          return p.returncode, p.stdout, p.stderr
+
+
+      def api(host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+          """(HTTP status, answer) of a GitHub API call: GET, or POST with a body. Unreachable: no HTTP answer."""
+          post = ["--method", "POST", "--input", "-"] if body is not None else []
+          code, out, err = run_gh(["api", "--hostname", host, path, *post], json.dumps(body) if post else None)
+          if code == 0:
+              return 200, json.loads(out) if out.strip() else {}
+          status = re.search(r"HTTP (\d{3})", err)
+          if not status:
+              raise Unreachable(err.strip().splitlines()[0] if err.strip() else "gh failed")
+          return int(status[1]), {}
+
+
+      def repository() -> tuple[str, str]:
+          """(host, owner/name) of this checkout."""
+          code, out, err = run_gh(["repo", "view", "--json", "nameWithOwner,url"])
+          if code != 0:
+              raise Unreachable(err.strip().splitlines()[0] if err.strip() else "gh failed")
+          data = json.loads(out)
+          return data["url"].split("/")[2], data["nameWithOwner"]
+
+
+      # ---------- facts ----------
+
+      def runner_label(host: str, slug: str) -> str:
+          """Value of SDLC_RUNS_ON: the repository's, else the organization's; "" when it is not set."""
+          code, data = api(host, f"repos/{slug}/actions/variables/{VARIABLE}")
+          if code == 200:
+              return str(data.get("value", "")).strip()
+          code, data = api(host, f"repos/{slug}/actions/organization-variables?per_page=100")  # 422: a user's repository
+          shared = data.get("variables", []) if code == 200 else []
+          return next((str(v.get("value", "")).strip() for v in shared if v.get("name") == VARIABLE), "")
+
+
+      def runners(host: str, slug: str) -> list[dict] | None:
+          """Self-hosted runners of the repository and its organization; None when neither list may be read."""
+          scopes = (f"repos/{slug}", f"orgs/{slug.split('/')[0]}")
+          answers = [api(host, f"{scope}/actions/runners?per_page=100") for scope in scopes]
+          read = [data for code, data in answers if code == 200]
+          return [r for data in read for r in data.get("runners", [])] if read else None
+
+
+      def gather(host: str, slug: str) -> dict:
+          """Everything decide() needs, read from GitHub."""
+          code, repo = api(host, f"repos/{slug}")
+          if code != 200:
+              raise Unreachable(f"no access to {slug} on {host} (HTTP {code})")
+          org = repo["owner"]["type"] == "Organization"
+          facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
+                   "label": runner_label(host, slug), "hosted": ["unused", ""]}
+          code, data = api(host, f"repos/{slug}/actions/permissions")
+          facts["enabled"] = data.get("enabled") if code == 200 else None  # None: not an admin of the repository
+          if is_hosted(facts["label"]):
+              facts["hosted"] = ["unknown", "whether GitHub-hosted minutes are left is not known"]
+          facts["runners"] = runners(host, slug) if facts["hosted"][0] in ("unused", "refused") else []
+          return facts
+
+
+      # ---------- decision ----------
+
+      def is_hosted(label: str | None) -> bool:
+          return not label or bool(HOSTED_LABEL.match(label))
+
+
+      def decision(status: str, facts: dict, reason: str, *fix: str, owner: str = "person", retry: bool = False) -> dict:
+          """retry: the evidence is an old run, so a new test run may prove that the block is gone."""
+          label = facts.get("label")
+          return {"status": status, "runner": "hosted" if is_hosted(label) else "self-hosted",
+                  "label": label or "ubuntu-latest", "reason": reason, "fix": list(fix),
+                  "owner": owner if status == "blocked" else "", "retry": retry, "facts": facts}
+
+
+      def decide_self_hosted(f: dict, setup: str) -> dict:
+          """The variable names a label of a self-hosted runner: one that carries it has to be online."""
+          if f["public"]:
+              return decision("blocked", f, "a self-hosted runner must not serve a public repository",
+                              f"gh variable delete {VARIABLE} -R {f['host']}/{f['repo']}")
+          if f["runners"] is None:
+              return decision("confirm", f, "this account may not list the self-hosted runners")
+          serving = [r for r in f["runners"] if f["label"] in [x["name"] for x in r.get("labels", [])]]
+          online = [r["name"] for r in serving if r["status"] == "online"]
+          if online:
+              return decision("confirm", f, f"the self-hosted runner {online[0]} is online")
+          if serving:
+              return decision("blocked", f, f"the self-hosted runner {serving[0]['name']} is offline",
+                              f"{setup.split(' -Repo')[0]} -KeepAliveOnly")
+          labels = "" if f["label"] == "self-hosted" else f" -Labels ubuntu-latest,{f['label']}"
+          return decision("blocked", f, f"no self-hosted runner has the label {f['label']}", setup + labels)
+
+
+      def decide(f: dict) -> dict:
+          """Which runner takes the jobs, or what a person has to do first. status: confirm (usable) | blocked."""
+          owner, name = f["repo"].split("/")
+          setup = f".\\sdlc\\actions-runner\\setup-runner.ps1 -GhHost {f['host']} -Org {owner} -Repo {name}"
+          use_local = f"gh variable set {VARIABLE} --body self-hosted -R {f['host']}/{f['repo']}"
+          billing = f"https://{f['host']}/" + (f"organizations/{owner}/settings/billing" if f["org"] else "settings/billing")
+          if f["enabled"] is False:
+              return decision("blocked", f, "GitHub Actions is switched off for the repository",
+                              f"https://{f['host']}/{f['repo']}/settings/actions")
+          status, detail = f["hosted"]
+          if status == "unused":
+              return decide_self_hosted(f, setup)
+          if status != "refused":
+              free = "standard GitHub-hosted runners are free for a public repository"
+              return decision("confirm", f, free if f["public"] else detail)
+          reason = f"GitHub does not start hosted jobs: {detail}"
+          if f["public"]:
+              return decision("blocked", f, reason, billing, retry=True)
+          online = any(r["status"] == "online" for r in f["runners"] or [])
+          return decision("blocked", f, reason, *([] if online else [setup]), use_local,
+                          f"or restore the hosted runners: {billing}", retry=True)
+
+
+      # ---------- commands ----------
+
+      def check() -> dict:
+          try:
+              host, slug = repository()
+              return decide(gather(host, slug))
+          except Unreachable as e:
+              return decision("blocked", {}, f"GitHub cannot be asked: {e}", "gh auth login", "gh repo view")
+
+
+      def show(d: dict) -> None:
+          print(f"CI preflight: {d['status'].upper()} ({d['runner']} runner, label {d['label']}): {d['reason']}")
+          for line in d["fix"]:
+              print(f"  {d['owner']}: {line}")
+
+
+      def main() -> None:
+          if hasattr(sys.stdout, "reconfigure"):
+              sys.stdout.reconfigure(encoding="utf-8")
+          p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+          sub = p.add_subparsers(dest="cmd", required=True)
+          sp = sub.add_parser("check")
+          sp.add_argument("--json", action="store_true")
+          args = p.parse_args()
+          found = check()
+          print(json.dumps(found, ensure_ascii=False, indent=1)) if args.json else show(found)
+          sys.exit(EXIT[found["status"]])
+
+
+      if __name__ == "__main__":
+          main()
+
+  sdlc/tools/tests/test_ci_preflight.py
+    Create the file with exactly this text
+      """Preflight of the CI runners (sdlc/tools/ci_preflight.py). GitHub is never called: gh answers come from a table."""
+      from __future__ import annotations
+
+      import subprocess
+      import sys
+      import unittest
+      from pathlib import Path
+      from unittest import mock
+
+      sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+      import ci_preflight as pre  # noqa: E402
+
+      FACTS = {"host": "github.com", "repo": "acme/app", "public": False, "org": True, "label": "", "enabled": True,
+               "hosted": ["unknown", "not known"], "runners": []}
+      SETUP = ".\\sdlc\\actions-runner\\setup-runner.ps1 -GhHost github.com -Org acme"
+      USE_LOCAL = "gh variable set SDLC_RUNS_ON --body self-hosted -R github.com/acme/app"
+
+
+      def runner(status: str, *labels: str) -> dict:
+          return {"name": "pc-wsl", "status": status, "labels": [{"name": n} for n in ("self-hosted", *labels)]}
+
+
+      class DecideTests(unittest.TestCase):
+          def decide(self, **facts: object) -> tuple[str, str, list[str]]:
+              found = pre.decide({**FACTS, **facts})
+              return found["status"], found["runner"], found["fix"]
+
+          def test_github_hosted(self) -> None:
+              self.assertEqual(self.decide(), ("confirm", "hosted", []))
+              self.assertEqual(self.decide(enabled=None, label="ubuntu-24.04"), ("confirm", "hosted", []))  # not an admin
+              self.assertEqual(self.decide(enabled=False),
+                               ("blocked", "hosted", ["https://github.com/acme/app/settings/actions"]))
+
+          def test_refused_hosted_jobs_lead_to_the_local_runner(self) -> None:
+              refused = ["refused", "spending limit"]
+              billing = "https://github.com/organizations/acme/settings/billing"
+              restore = f"or restore the hosted runners: {billing}"
+              self.assertEqual(self.decide(hosted=refused), ("blocked", "hosted", [f"{SETUP} -Repo app", USE_LOCAL, restore]))
+              self.assertEqual(self.decide(hosted=refused, runners=[runner("offline")])[2][0], f"{SETUP} -Repo app")
+              self.assertEqual(self.decide(hosted=refused, runners=[runner("online")])[2], [USE_LOCAL, restore])
+              self.assertEqual(self.decide(hosted=refused, public=True)[2], [billing])  # never a local runner
+              self.assertEqual(self.decide(hosted=refused, public=True, org=False)[2],
+                               ["https://github.com/settings/billing"])
+              self.assertTrue(pre.decide({**FACTS, "hosted": refused})["retry"])
+
+          def test_self_hosted(self) -> None:
+              local = {"hosted": ["unused", ""], "label": "self-hosted"}
+              self.assertEqual(self.decide(**local, runners=[runner("offline"), runner("online")]),
+                               ("confirm", "self-hosted", []))
+              self.assertEqual(self.decide(**local, runners=None)[0], "confirm")  # the test run gives the proof
+              self.assertEqual(self.decide(**local, runners=[runner("offline")])[2], [f"{SETUP} -KeepAliveOnly"])
+              self.assertEqual(self.decide(**local)[2], [f"{SETUP} -Repo app"])
+              self.assertEqual(self.decide(**{**local, "label": "ci"}, runners=[runner("online")])[2],
+                               [f"{SETUP} -Repo app -Labels ubuntu-latest,ci"])
+              self.assertEqual(self.decide(**local, public=True, runners=[runner("online")]),
+                               ("blocked", "self-hosted", ["gh variable delete SDLC_RUNS_ON -R github.com/acme/app"]))
+
+
+      class GitHubCase(unittest.TestCase):
+          """`self.answers`: path (without the query) -> answer or (HTTP status, answer); a missing path is a 404."""
+
+          def setUp(self) -> None:
+              self.answers: dict = {
+                  "repos/acme/app": {"visibility": "private", "default_branch": "main", "owner": {"type": "Organization"}},
+                  "repos/acme/app/actions/permissions": {"enabled": True}}
+              self.calls: list[tuple[str, dict | None]] = []
+              for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app"))):
+                  patch = mock.patch.object(pre, name, value)
+                  patch.start()
+                  self.addCleanup(patch.stop)
+
+          def api(self, host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+              self.calls.append((path, body))
+              answer = self.answers.get(path.split("?")[0], (404, {}))
+              if callable(answer):
+                  answer = answer()
+              return answer if isinstance(answer, tuple) else (200, answer)
+
+
+      class CheckTests(GitHubCase):
+          def test_label_of_the_repository_wins_over_the_organization(self) -> None:
+              shared = {"variables": [{"name": "OTHER", "value": "x"}, {"name": "SDLC_RUNS_ON", "value": "self-hosted"}]}
+              self.answers["repos/acme/app/actions/organization-variables"] = shared
+              self.answers["orgs/acme/actions/runners"] = {"runners": [runner("online")]}
+              found = pre.check()
+              self.assertEqual((found["status"], found["label"]), ("confirm", "self-hosted"))
+              self.answers["repos/acme/app/actions/variables/SDLC_RUNS_ON"] = {"value": "ubuntu-latest"}
+              self.assertEqual(pre.check()["runner"], "hosted")
+
+          def test_a_user_repository_without_rights(self) -> None:
+              self.answers["repos/acme/app"]["owner"]["type"] = "User"
+              self.answers["repos/acme/app/actions/permissions"] = (403, {})
+              self.answers["repos/acme/app/actions/organization-variables"] = (422, {})
+              self.assertEqual(pre.check()["status"], "confirm")
+
+          def test_only_reads(self) -> None:
+              pre.check()
+              self.assertEqual({body for _, body in self.calls}, {None})
+
+          def test_no_answer_from_github(self) -> None:
+              self.answers["repos/acme/app"] = (404, {})
+              self.assertIn("no access to acme/app on github.com (HTTP 404)", pre.check()["reason"])
+              with mock.patch.object(pre, "repository", side_effect=pre.Unreachable("no network")):
+                  found = pre.check()
+              self.assertEqual((found["status"], found["fix"]), ("blocked", ["gh auth login", "gh repo view"]))
+
+
+      class ApiTests(unittest.TestCase):
+          def test_http_status_and_missing_answers(self) -> None:
+              def answer(code: int, out: str, err: str) -> object:
+                  with mock.patch.object(subprocess, "run", return_value=mock.Mock(returncode=code, stdout=out, stderr=err)):
+                      return pre.api("github.com", "x")
+              self.assertEqual(answer(0, '{"a": 1}', ""), (200, {"a": 1}))
+              self.assertEqual(answer(0, "", ""), (200, {}))  # 204
+              self.assertEqual(answer(1, "", "gh: Not Found (HTTP 404)"), (404, {}))
+              with self.assertRaises(pre.Unreachable):
+                  answer(1, "", "error connecting to api.github.com")
+              with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("gh")), \
+                      self.assertRaises(pre.Unreachable):
+                  pre.api("github.com", "x")
+
+
+      if __name__ == "__main__":
+          unittest.main()
+
+  sdlc/REFERENCE.md
+    E1 - replace
+      Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykietą przejmuje ich zadania bez zmian w plikach. Standard
+    by
+      Wszystkie zadania linuksowe mają `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`; zmienna `SDLC_RUNS_ON=self-hosted` przenosi je na własny runner bez zmian w plikach. Standard
+    E2 - replace
+      ## 16. Komendy gh i git używane w procesie
+    by
+      ### Czy CI może działać: `ci_preflight.py`
+
+      | Komenda | Kto | Co robi |
+      |---|---|---|
+      | `ci_preflight.py check [--json]` | A, C | Tylko odczyt przez `gh`: czy Actions są włączone, który runner biorą zadania (`SDLC_RUNS_ON`), czy własny runner jest online, czy GitHub uruchamia zadania na swoich runnerach. Gdy czegoś nie da się sprawdzić, mówi to wprost. Wypisuje komendy naprawcze dla człowieka. Kody: `1` zablokowane, `3` można używać, ale brak potwierdzenia przebiegiem próbnym. |
+
+      ## 16. Komendy gh i git używane w procesie
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-439 ci-preflight-check --type Added --text 'python sdlc/tools/ci_preflight.py check tells whether GitHub Actions can run for the repository, on which runner, and which command a person runs when it cannot.'
+
+  Commit message and pull request title: `feat(ci): add the ci preflight check [TASK-439]`
+
+steps:
+  - "Apply the contract in order with the Edit tool; create new files with the Write tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-439 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true"
+  - run: "python sdlc/tools/ci_preflight.py check"
+    expect: "exit code 3 and a line that starts with CI preflight: CONFIRM (this repository is public: hosted runners)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-439-ci-preflight-check"
+    expect: "ok"
+
+out_of_scope:
+  - "evidence that GitHub refuses hosted jobs: TASK-440"
+  - "the test run and the saved result: TASK-441"
+  - "autopilot and the skill: TASK-442, TASK-443"
+  - "sdlc/actions-runner/check-runner.ps1: it stays the detailed check of one self-hosted runner"
+
+limits:
+  max_changed_lines: 340
+  max_files: 4
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "Two new files with exact text, so more than 200 changed lines and still quick to review: decide() is pure, everything that talks to GitHub is above it. Overlap: the pending self-test specs TASK-386 and TASK-387 check the Actions switch and the runner; they can call this tool."

@@ -1,0 +1,283 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 5 of 11.
+# This repository has no Backlog board.
+
+id: TASK-437
+title: "Start every autopilot round in a fresh session and cross phase boundaries"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-434, TASK-436]
+branch: feature/TASK-437-autopilot-fresh-sessions
+base: main
+goal: "Every round takes one work item in a fresh session, and autopilot crosses phase boundaries until the project is released."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "prompts and session variables"
+    lines: 94-120
+  - path: sdlc/tools/autopilot.py
+    why: "the next step and the loop"
+    lines: 470-648
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E17"
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: create
+    what: "exists when this spec starts (TASK-435 creates it): do not write it anew, apply edits E18 to E19"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E20 to E23"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edit E24"
+  - path: changes/unreleased/TASK-437-autopilot-fresh-sessions.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Today each round resumes the session of the round before, so the context grows until it is compacted, and
+    next_step() returns done as soon as the current phase has no open task.
+  - A session is resumed in two cases only: --resume in round 1, and the round after a usage limit on the same harness.
+  - done = the phase deployment is done and G3 is approved, or there is no .sdlc/state.json yet (intake needs a person),
+    or supervised mode without a question. In a phase without open tasks the step is `phase`.
+  - blocked = every open task has the label blocked or needs-decision and there is no question to wait for: autopilot
+    stops with exit code 1 and names the tasks, because a wait would never end.
+  - SDLC_AUTOPILOT=1 tells the session that nobody can type /clear. It is also in SESSION_ENV, so a session that
+    autopilot started cannot start autopilot.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+        - nothing left -> stop.
+    by
+        - no open task in the phase -> a round completes the phase and enters the next one;
+        - only tasks that wait for a person are left, or the last phase is done and G3 approved -> stop.
+    E2 - replace
+      prefers comes first), so work returns to the preferred one as soon as its limit resets. A harness that takes over starts a fresh session with the handoff; the same
+      harness in consecutive rounds resumes its session. When
+    by
+      prefers comes first), so work returns to the preferred one as soon as its limit resets. Every round is a fresh
+      session that reads .sdlc/handoff.md and takes one work item (SDLC_AUTOPILOT=1 tells it so); only a session that a
+      usage limit interrupted is resumed, by the same harness. When
+    E3 - replace
+                     "SDLC_INTENT_CHILD")
+    by
+                     "SDLC_INTENT_CHILD", "SDLC_AUTOPILOT")
+    E4 - replace
+          "limit": "Your usage limit has reset. Read .sdlc/handoff.md if another harness worked meanwhile, then "
+                   "continue the factory where it stopped.",
+    by
+          "limit": "Your usage limit has reset. Continue the interrupted work item.",
+          "error": "The previous round ended with an error; .sdlc/handoff.md has its last message. Check how far its work "
+                   "item got, then continue it.",
+    E5 - replace
+          "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+    by
+          "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+          "phase": "Continue the factory: the current phase has no open task. Check its Definition of Done in "
+                   "sdlc/process.md. When something is missing, plan it as tasks. Otherwise run `python sdlc/tools/state.py "
+                   "complete-phase <phase>`: it enters the next phase, whose tasks you plan, or names the gate whose package "
+                   "you prepare.",
+    E6 - replace
+      def inside_agent_session() -> bool:
+    by
+      ONE_ITEM = ("Take one work item. When it is finished, save the next step with `python sdlc/tools/handoff.py next "
+                  "\"<step>\"` and end the turn: autopilot starts the next item in a fresh session.")
+
+
+      def inside_agent_session() -> bool:
+    E7 - replace
+      env={**os.environ, **env, "SDLC_INTENT": "off"}, start_new_session
+    by
+      env={**os.environ, **env, "SDLC_INTENT": "off", "SDLC_AUTOPILOT": "1"},
+                                   start_new_session
+    E8 - replace
+          """What the next round is for: answers | tasks | review | people | done."""
+    by
+          """What the next round is for: answers | tasks | review | people | blocked | phase | done."""
+    E9 - replace
+          return "tasks" if tasks else "people" if waiting else "done"
+    by
+          if tasks or waiting:
+              return "tasks" if tasks else "people"
+          if held_tasks(state):
+              return "blocked"
+          released = (state.get("phases", {}).get("deployment", {}).get("status") == "done"
+                      and str(state.get("gates", {}).get("G3", {}).get("status", "")).startswith("approved"))
+          return "done" if released else "phase"
+    E10 - replace
+      def next_step() -> str:
+    by
+      def held_tasks(state: dict) -> list[str]:
+          """Open tasks of the phase that wait for a person (label blocked or needs-decision)."""
+          return [t["id"] for t in stop_check.read_tasks(stop_check.TREE) if f"phase:{state.get('phase')}" in t["labels"]
+                  and t["status"] in stop_check.OPEN and stop_check.WAITING_LABELS & set(t["labels"])]
+
+
+      def round_prompt(kind: str, start: str, resumed: bool) -> str:
+          """The skill call of the harness, the reason of this round, and the one-item rule; a resumed session has them."""
+          return RESUME[kind] if resumed else "\n\n".join(part for part in (start, RESUME[kind], ONE_ITEM) if part)
+
+
+      def next_step() -> str:
+    E11 - replace
+          previous = a.from_harness  # harness that worked last (for the takeover prompt)
+    by
+          previous = a.from_harness  # harness that worked last (for the takeover prompt)
+          interrupted = a.resume  # the session the person names, or the one a usage limit stopped; all others start fresh
+    E12 - replace
+              session = None if takeover else (a.resume if n == 1 and a.resume else s.get("session"))
+              if prompt_kind
+    by
+              session, interrupted = None if takeover else interrupted, None
+              if prompt_kind
+    E13 - replace
+                  prompt = RESUME[prompt_kind]
+    by
+                  prompt = round_prompt(prompt_kind, cfg.get("start_prompt", ""), bool(session))
+    E14 - replace
+                      prev=previous, reason=note_reason or "round finished", name=name)).strip()
+    by
+                      prev=previous, reason=note_reason or "round finished", name=name) + "\n\n" + ONE_ITEM).strip()
+    E15 - replace
+              if limited or result["is_error"]:
+                  prompt_kind = "limit"
+                  continue
+    by
+              if limited or result["is_error"]:
+                  prompt_kind = "limit" if limited else "error"
+                  interrupted = s.get("session") if limited else None
+                  continue
+    E16 - replace
+              mark = None if step in ("people", "done") else progress_mark()
+    by
+              mark = None if step in ("people", "blocked", "done") else progress_mark()
+    E17 - replace
+              if step == "people":
+    by
+              if step == "blocked":
+                  held = ", ".join(held_tasks(project_state()))
+                  write_status(state="stopped", round=n, harness=name, reason=f"only blocked tasks are left: {held}")
+                  print(f"[autopilot] stopped: only tasks that wait for a person are left: {held}; resolve them, remove the "
+                        "label blocked or needs-decision, and start autopilot again", flush=True)
+                  sys.exit(1)
+              if step == "people":
+
+  sdlc/tools/tests/test_autopilot.py
+    E18 - replace
+          def test_people_and_the_end(self) -> None:
+              self.assertEqual(autopilot.next_step(), "done")
+    by
+          def test_the_phase_boundary(self) -> None:
+              self.assertEqual(autopilot.next_step(), "phase")
+              self.tasks = [self.task("TASK-1", "To Do", "blocked"), self.task("TASK-2", "Done")]
+              self.assertEqual(autopilot.next_step(), "blocked")
+              self.assertEqual(autopilot.held_tasks(self.state), ["TASK-1"])
+              self.tasks = []
+              self.state.update(phase="deployment", phases={"deployment": {"status": "done"}})
+              self.assertEqual(autopilot.next_step(), "phase")  # G3 is not approved
+              self.state["gates"]["G3"]["status"] = "approved-with-changes"
+              self.assertEqual(autopilot.next_step(), "done")
+              self.state = {}
+              self.assertEqual(autopilot.next_step(), "done")  # no project yet: intake needs a person
+
+          def test_people_before_the_end(self) -> None:
+    E19 - replace
+      def pr(number
+    by
+      class RoundPromptTests(unittest.TestCase):
+          def test_fresh_and_resumed_prompts(self) -> None:
+              fresh = autopilot.round_prompt("phase", "/sdlc-factory continue", False)
+              self.assertTrue(fresh.startswith("/sdlc-factory continue\n\nContinue the factory: the current phase has no"))
+              self.assertTrue(fresh.endswith(autopilot.ONE_ITEM))
+              self.assertEqual(autopilot.round_prompt("limit", "/sdlc-factory continue", True), autopilot.RESUME["limit"])
+
+          def test_the_session_knows_that_autopilot_started_it(self) -> None:
+              out = autopilot.run_round([sys.executable, "-c", "import os; print(os.environ['SDLC_AUTOPILOT'])"], {}, 60)[0]
+              self.assertEqual(out.strip(), "1")
+              self.assertIn("SDLC_AUTOPILOT", autopilot.SESSION_ENV)  # and cannot start autopilot itself
+
+
+      def pr(number
+
+  sdlc/tools/tests/test_tools.py
+    E20 - replace
+          def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
+    by
+          def test_every_round_is_a_fresh_session(self) -> None:
+              ok = {"is_error": False, "result": "done"}
+              limit = {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
+              self.run_autopilot([ok, ok, ok], ["a", "b", "c"], resume=True)
+              self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "x", "x"])
+              self.assertIn("Take one work item", self.rounds[1][-1])
+              with mock.patch("autopilot.pick", lambda config, state, allowed: ("claude", None)):  # the limit is over
+                  self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)
+              self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "s1", "x"])  # only the interrupted one is resumed
+              self.assertIn("Continue the interrupted work item", self.rounds[1][-1])
+
+          def test_stops_when_only_blocked_tasks_are_left(self) -> None:
+              self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
+
+          def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
+    E21 - replace
+      wait_code: int = 0, billing: bool = False, max_errors: int = 99) ->
+    by
+      wait_code: int = 0, billing: bool = False, max_errors: int = 99, resume: bool = False) ->
+    E22 - replace
+                  "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go"}}}))
+    by
+                  "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go",
+                  **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})}}}))
+    E23 - replace
+              queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+    by
+              queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+              self.rounds = rounds
+
+  sdlc/GUIDE.md
+    E24 - replace
+      - pytania albo bramka → czeka
+    by
+      - są zadania albo specyfikacje → nowa runda w świeżej sesji bierze jedną sprawę (wznawiana jest tylko sesja przerwana przez limit użycia);
+      - faza nie ma otwartych zadań → runda sprawdza Definition of Done, zamyka fazę i wchodzi do następnej;
+      - zostały tylko zadania z etykietą `blocked` albo `needs-decision` → zatrzymuje się i wypisuje je;
+      - pytania albo bramka → czeka
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-437 autopilot-fresh-sessions --type Changed --text 'autopilot starts every round in a fresh session with one work item, completes a phase and enters the next one, and stops with the task IDs when only blocked tasks are left.'
+
+  Commit message and pull request title: `feat(autopilot): fresh session per round [TASK-437]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-437 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-437 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-437-autopilot-fresh-sessions"
+    expect: "ok"
+
+out_of_scope:
+  - "the rule texts for agents: TASK-438"
+  - "runner.py: it already starts one session per spec"
+  - "choosing the work item in autopilot: the orchestrator skill does that"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "round_prompt() is the only place that builds a prompt after round 1, except for the takeover text."

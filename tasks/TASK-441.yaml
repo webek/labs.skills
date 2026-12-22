@@ -1,0 +1,425 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 9 of 11.
+# This repository has no Backlog board.
+
+id: TASK-441
+title: "Prove the CI runner with one test run whose result counts for 24 hours"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-440]
+branch: feature/TASK-441-ci-preflight-test-run
+base: main
+goal: "ci_preflight.py confirm proves with one bounded workflow run that a runner takes the jobs, and check trusts it for 24 hours."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "facts, decision, and commands"
+    lines: 131-218
+  - path: .github/workflows/sdlc-checks.yml
+    why: "the runs-on line and the action versions"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    why: "the table of answers"
+    lines: 59-160
+
+change:
+  - path: .github/workflows/ci-preflight.yml
+    action: create
+    what: "exact text in the contract"
+  - path: sdlc/tools/ci_preflight.py
+    action: create
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E1 to E10"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: create
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E11 to E15"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits E16 to E17"
+  - path: changes/unreleased/TASK-441-ci-preflight-test-run.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The command waits by itself, polling every 10 seconds, and ends after --timeout (540 seconds fit into one foreground
+    command of an agent session). A run that is not finished by then is cancelled, so it does not wait in the queue.
+  - return_run_details makes the dispatch answer with the run ID; a server that does not know it answers 422, and then
+    the newest workflow_dispatch run since the start is taken.
+  - A saved green run counts for the same repository and label. check still reads the variable, the runner, and the runs
+    since then, so an offline runner or a refused job shows at once. When GitHub is not reachable, a green run counts.
+  - retry: a refusal comes from an old run, so confirm tries again; a person may have restored the budget meanwhile.
+  - .sdlc/usage/ is ignored by git. The workflow must be on the default branch before GitHub can start it: before the
+    merge, check says BLOCKED with the owner `agent`. Run confirm once after the merge and name the result in the PR.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8769b29) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  .github/workflows/ci-preflight.yml
+    Create the file with exactly this text
+      # Proves that a runner takes the jobs of this repository. Started by `python sdlc/tools/ci_preflight.py confirm`
+      # before the factory starts work; it has no other trigger and is no required check.
+      name: ci-preflight
+      on:
+        workflow_dispatch:
+
+      permissions:
+        contents: read
+
+      jobs:
+        preflight:
+          runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
+          timeout-minutes: 5
+          steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-python@v7
+              with:
+                python-version: "3.12"
+            - run: python sdlc/tools/ci_preflight.py --help
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+        ci_preflight.py check [--json]    exit 1 blocked (somebody has to act first), 3 usable, not proven by a test run
+    by
+        ci_preflight.py check [--json]           exit 0 ready, 1 blocked (somebody has to act first), 3 test run needed
+        ci_preflight.py confirm [--timeout 540]  one run of .github/workflows/ci-preflight.yml, waits for it: 0 green, 1 not
+    E2 - replace
+      start for a billing reason, a used-up Actions budget of the organization) and says so when it cannot know.
+    by
+      start for a billing reason, a used-up Actions budget of the organization) and says so when it cannot know; the test
+      run then gives the proof. A green test run counts for 24 hours (SDLC_CI_PREFLIGHT_HOURS); it is saved in
+      .sdlc/usage/ci-preflight.json. `check` is read-only; `confirm` starts one workflow run and cancels it at the timeout.
+    E3 - replace
+      import json
+      import re
+      import subprocess
+      import sys
+    by
+      import json
+      import os
+      import re
+      import subprocess
+      import sys
+      import time
+    E4 - replace
+      from paths import TREE
+    by
+      from paths import SDLC_DIR, TREE
+    E5 - replace
+      VARIABLE = "SDLC_RUNS_ON"
+    by
+      VARIABLE = "SDLC_RUNS_ON"
+      WORKFLOW = "ci-preflight.yml"
+      RESULT = SDLC_DIR / "usage" / "ci-preflight.json"
+    E6 - replace
+          facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
+    by
+          facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
+                   "branch": repo["default_branch"],
+                   "workflow": api(host, f"repos/{slug}/actions/workflows/{WORKFLOW}")[1].get("state") == "active",
+    E7 - replace
+          status, detail = f["hosted"]
+    by
+          if not f["workflow"]:
+              return decision("blocked", f, f"{WORKFLOW} is missing or disabled on the branch {f['branch']}",
+                              f"merge .github/workflows/{WORKFLOW} to {f['branch']}", owner="agent")
+          status, detail = f["hosted"]
+    E8 - replace
+      # ---------- commands ----------
+
+      def check() -> dict:
+          try:
+              host, slug = repository()
+              return decide(gather(host, slug, stamp(utcnow() - dt.timedelta(hours=MAX_AGE_HOURS))))
+          except Unreachable as e:
+              return decision("blocked", {}, f"GitHub cannot be asked: {e}", "gh auth login", "gh repo view")
+    by
+      # ---------- the test run ----------
+
+      def load_result() -> dict:
+          try:
+              data = json.loads(RESULT.read_text(encoding="utf-8"))
+              return data if isinstance(data, dict) else {}
+          except (OSError, ValueError):
+              return {}
+
+
+      def oldest() -> str:
+          """Runs before this time do not count."""
+          try:
+              hours = float(os.environ.get("SDLC_CI_PREFLIGHT_HOURS") or MAX_AGE_HOURS)
+          except ValueError:
+              hours = MAX_AGE_HOURS
+          return stamp(utcnow() - dt.timedelta(hours=hours))
+
+
+      def dispatch(host: str, slug: str, branch: str) -> int:
+          """Start the test workflow and return the ID of its run."""
+          since, path = stamp(utcnow()), f"repos/{slug}/actions/workflows/{WORKFLOW}"
+          code, data = api(host, f"{path}/dispatches", {"ref": branch, "return_run_details": True})
+          if code == 422:  # an older GitHub Enterprise Server does not know return_run_details
+              code, data = api(host, f"{path}/dispatches", {"ref": branch})
+          if code != 200:
+              raise Unreachable(f"GitHub did not start {WORKFLOW} (HTTP {code})")
+          for _ in range(6):
+              if data.get("workflow_run_id"):
+                  return data["workflow_run_id"]
+              time.sleep(5)
+              runs = api(host, f"{path}/runs?event=workflow_dispatch&created=%3E%3D{since}")[1].get("workflow_runs") or [{}]
+              data = {"workflow_run_id": runs[0].get("id")}
+          raise Unreachable(f"GitHub lists no run of {WORKFLOW}")
+
+
+      def watch(host: str, slug: str, run_id: int, timeout: float) -> dict:
+          """The finished run; after `timeout` seconds it is cancelled and its conclusion says how far it came."""
+          deadline, run = time.monotonic() + timeout, {}
+          while time.monotonic() < deadline:
+              try:
+                  run = api(host, f"repos/{slug}/actions/runs/{run_id}")[1]
+              except Unreachable:
+                  pass  # a short network failure: ask again until the deadline
+              if run.get("status") == "completed":
+                  return run
+              time.sleep(10)
+          api(host, f"repos/{slug}/actions/runs/{run_id}/cancel", {})
+          return {**run, "conclusion": "timeout" if run.get("status") == "in_progress" else "never started"}
+
+
+      # ---------- commands ----------
+
+      def check() -> dict:
+          """The decision; ready when a green test run on the same label still counts."""
+          saved = load_result()
+          green = saved.get("conclusion") == "success" and str(saved.get("at")) > oldest()
+          try:
+              host, slug = repository()
+              green = green and saved.get("repo") == slug
+              found = decide(gather(host, slug, saved["at"] if green else oldest()))
+          except Unreachable as e:
+              if green:
+                  return decision("ready", saved, f"GitHub is not reachable ({e}); the run of {saved['at']} still counts")
+              return decision("blocked", {}, f"GitHub cannot be asked: {e}", "gh auth login", "gh repo view")
+          if found["status"] == "confirm" and green and saved.get("label") == found["label"]:
+              return {**found, "status": "ready", "reason": f"the test run of {saved['at']} was green on {saved['runner']}"}
+          return found
+
+
+      def confirm(timeout: float = 540, found: dict | None = None) -> dict:
+          """Prove the decision with one test run. Status ready or blocked. A refusal seen in an old run (retry) is tried
+          again, because a person may have restored the budget since then."""
+          found = found or check()
+          f = found["facts"]
+          if (found["status"] == "blocked" and not found["retry"]) or "host" not in f:  # no host: GitHub is not reachable
+              return found
+          host, slug = f["host"], f["repo"]
+          try:
+              run_id = dispatch(host, slug, f["branch"])
+              run = watch(host, slug, run_id, timeout)
+              job = (api(host, f"repos/{slug}/actions/runs/{run_id}/jobs")[1].get("jobs") or [{}])[0]
+              why = refusal(host, slug, job)
+          except Unreachable as e:
+              return decision("blocked", f, str(e), f"https://{host}/{slug}/actions/workflows/{WORKFLOW}")
+          saved = {"repo": slug, "label": found["label"], "conclusion": run["conclusion"], "at": stamp(utcnow()),
+                   "runner": job.get("runner_name") or "?", "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
+          RESULT.parent.mkdir(parents=True, exist_ok=True)
+          RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+          if saved["conclusion"] == "success":
+              return decision("ready", f, f"the test run was green on {saved['runner']}: {saved['url']}")
+          if why:  # the newest evidence: check now names the billing reason and the way to the other runner
+              return decide({**f, "hosted": ["refused", why], "runners": runners(host, slug)})
+          owner, name = slug.split("/")
+          look = f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"
+          return decision("blocked", f, f"the test run ended with: {saved['conclusion']}", saved["url"],
+                          *([look] if found["runner"] == "self-hosted" else []))
+
+
+      def ensure() -> dict:
+          """check, and the test run when one is needed: what autopilot asks before a round."""
+          found = check()
+          return found if found["status"] == "ready" else confirm(found=found)
+    E9 - replace
+              print(f"  {d['owner']}: {line}")
+    by
+              print(f"  {d['owner']}: {line}")
+          if d["status"] == "confirm" or d["retry"]:
+              print("  then: python sdlc/tools/ci_preflight.py confirm")
+    E10 - replace
+          args = p.parse_args()
+          found = check()
+          print(json.dumps(found, ensure_ascii=False, indent=1)) if args.json else show(found)
+    by
+          sp = sub.add_parser("confirm")
+          sp.add_argument("--timeout", type=float, default=540, help="seconds to wait for the test run (default 540)")
+          sp.set_defaults(json=False)
+          args = p.parse_args()
+          found = check() if args.cmd == "check" else confirm(args.timeout)
+          print(json.dumps(found, ensure_ascii=False, indent=1)) if args.json else show(found)
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E11 - replace
+      import subprocess
+      import sys
+      import unittest
+    by
+      import json
+      import subprocess
+      import sys
+      import tempfile
+      import unittest
+    E12 - replace
+               "hosted": ["unknown", "not known"], "runners": []}
+    by
+               "hosted": ["unknown", "not known"], "runners": [], "branch": "main", "workflow": True}
+    E13 - replace
+                               ("blocked", "hosted", ["https://github.com/acme/app/settings/actions"]))
+    by
+                               ("blocked", "hosted", ["https://github.com/acme/app/settings/actions"]))
+              self.assertEqual(pre.decide({**FACTS, "workflow": False})["owner"], "agent")  # merges the workflow first
+    E14 - replace
+                  "repos/acme/app/actions/permissions": {"enabled": True}}
+              self.calls: list[tuple[str, dict | None]] = []
+              for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app"))):
+    by
+                  "repos/acme/app/actions/permissions": {"enabled": True},
+                  "repos/acme/app/actions/workflows/ci-preflight.yml": {"state": "active"}}
+              self.calls: list[tuple[str, dict | None]] = []
+              tmp = tempfile.TemporaryDirectory()
+              self.addCleanup(tmp.cleanup)
+              for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app")),
+                                  ("RESULT", Path(tmp.name) / "usage" / "ci-preflight.json")):
+    E15 - replace
+      class ApiTests(
+    by
+      class ConfirmTests(GitHubCase):
+          RUN = "repos/acme/app/actions/runs/7"
+          DISPATCH = "repos/acme/app/actions/workflows/ci-preflight.yml/dispatches"
+
+          def setUp(self) -> None:
+              super().setUp()
+              self.answers[self.DISPATCH] = {"workflow_run_id": 7}
+              self.finish("success")
+              sleep = mock.patch.object(pre.time, "sleep")
+              sleep.start()
+              self.addCleanup(sleep.stop)
+
+          def finish(self, conclusion: str, /, **job: object) -> None:
+              self.answers[self.RUN] = {"status": "completed", "conclusion": conclusion}
+              self.answers[f"{self.RUN}/jobs"] = {
+                  "jobs": [{"id": 9, "runner_name": "GitHub Actions 1", "steps": [{}], **job}]}
+
+          def save(self, hours_ago: float, **change: str) -> None:
+              at = pre.stamp(pre.utcnow() - pre.dt.timedelta(hours=hours_ago))
+              pre.RESULT.parent.mkdir(exist_ok=True)
+              pre.RESULT.write_text(json.dumps({"repo": "acme/app", "label": "ubuntu-latest", "conclusion": "success",
+                                                "runner": "r1", "at": at, **change}), encoding="utf-8")
+
+          def test_a_green_run_makes_the_next_check_ready(self) -> None:
+              self.assertEqual(pre.check()["status"], "confirm")
+              self.assertEqual(pre.confirm()["status"], "ready")
+              self.assertIn((self.DISPATCH, {"ref": "main", "return_run_details": True}), self.calls)
+              saved = json.loads(pre.RESULT.read_text(encoding="utf-8"))
+              self.assertEqual({k: saved[k] for k in ("repo", "label", "conclusion", "runner", "url")}, {
+                  "repo": "acme/app", "label": "ubuntu-latest", "conclusion": "success", "runner": "GitHub Actions 1",
+                  "url": "https://github.com/acme/app/actions/runs/7"})
+              self.assertEqual(pre.check()["status"], "ready")
+
+          def test_when_a_saved_run_counts(self) -> None:
+              for args, status in (((23, {}), "ready"), ((25, {}), "confirm"), ((1, {"conclusion": "failure"}), "confirm"),
+                                   ((1, {"repo": "acme/other"}), "confirm"), ((1, {"label": "self-hosted"}), "confirm")):
+                  self.save(args[0], **args[1])
+                  self.assertEqual(pre.check()["status"], status, args)
+              self.save(2)
+              with mock.patch.dict(pre.os.environ, {"SDLC_CI_PREFLIGHT_HOURS": "1"}):
+                  self.assertEqual(pre.check()["status"], "confirm")
+
+          def test_github_not_reachable(self) -> None:
+              with mock.patch.object(pre, "repository", side_effect=pre.Unreachable("no network")):
+                  self.assertEqual(pre.confirm()["status"], "blocked")
+                  self.save(1)
+                  self.assertEqual(pre.check()["status"], "ready")
+                  self.assertEqual(pre.confirm()["status"], "ready")
+              self.assertEqual(self.calls, [])
+
+          def test_a_run_that_never_starts_is_cancelled(self) -> None:
+              for state, conclusion in (("queued", "never started"), ("in_progress", "timeout")):
+                  self.answers[self.RUN] = {"status": state, "conclusion": None}
+                  found = pre.confirm(timeout=0.01)
+                  self.assertEqual(found["status"], "blocked")
+                  self.assertIn(conclusion, found["reason"])
+                  self.assertIn((f"{self.RUN}/cancel", {}), self.calls)
+
+          def test_a_refused_run_names_the_way_to_the_local_runner(self) -> None:
+              self.finish("failure", conclusion="failure", steps=[])
+              self.answers["repos/acme/app/check-runs/9/annotations"] = [{"message": "your spending limit was reached"}]
+              found = pre.confirm()
+              self.assertEqual(found["status"], "blocked")
+              self.assertEqual(found["fix"][:2], [f"{SETUP} -Repo app", USE_LOCAL])
+
+          def test_ensure_runs_only_when_it_has_to(self) -> None:
+              self.save(1)
+              self.assertEqual(pre.ensure()["status"], "ready")
+              self.assertNotIn(self.DISPATCH, [path for path, _ in self.calls])
+              refused = pre.decide({**FACTS, "hosted": ["refused", "spending limit"]})
+              with mock.patch.object(pre, "check", return_value=refused):  # a person may have restored the budget
+                  self.assertEqual(pre.ensure()["status"], "ready")
+              self.answers["repos/acme/app/actions/permissions"] = {"enabled": False}
+              self.calls.clear()
+              self.assertEqual(pre.ensure()["status"], "blocked")
+              self.assertNotIn(self.DISPATCH, [path for path, _ in self.calls])
+
+          def test_dispatch_on_an_older_server(self) -> None:
+              answers = iter([(422, {}), (200, {})])
+              self.answers[self.DISPATCH] = lambda: next(answers)
+              self.answers["repos/acme/app/actions/workflows/ci-preflight.yml/runs"] = {"workflow_runs": [{"id": 7}]}
+              self.assertEqual(pre.confirm()["status"], "ready")
+              self.answers[self.DISPATCH] = (403, {})
+              self.assertIn("did not start ci-preflight.yml (HTTP 403)", pre.confirm()["reason"])
+
+
+      class ApiTests(
+
+  sdlc/REFERENCE.md
+    E16 - replace
+      Kody: `1` zablokowane, `3` można używać, ale brak potwierdzenia przebiegiem próbnym. |
+    by
+      Kody: `0` gotowe, `1` zablokowane, `3` potrzebny przebieg próbny. Zielony przebieg liczy się 24 h (`SDLC_CI_PREFLIGHT_HOURS`). |
+      | `ci_preflight.py confirm [--timeout 540]` | A, C | Uruchamia raz `ci-preflight.yml`, czeka na wynik (po czasie anuluje przebieg) i zapisuje go w `.sdlc/usage/ci-preflight.json`. Kody: `0` zielony, `1` nie; wtedy wypisuje, co ma zrobić człowiek. Nie rejestruje runnera i nie zmienia `SDLC_RUNS_ON`. |
+    E17 - replace
+      | `backport.yml` | scalenie PR
+    by
+      | `ci-preflight.yml` | `ci_preflight.py confirm` | dowód, że runner bierze zadania repozytorium; nie jest wymaganym checkiem |
+      | `backport.yml` | scalenie PR
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-441 ci-preflight-test-run --type Added --text 'python sdlc/tools/ci_preflight.py confirm starts one test workflow, waits at most 9 minutes, and saves the result; a green run counts for 24 hours.'
+
+  Commit message and pull request title: `feat(ci): prove the runner with a test run [TASK-441]`
+
+steps:
+  - "Apply the contract in order with the Edit tool; create new files with the Write tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-441 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-441 -- python -m unittest discover -s sdlc/tools/tests -p test_workflows.py"
+    expect: "success true"
+  - run: "python sdlc/tools/ci_preflight.py check"
+    expect: "before the merge: exit code 1, ci-preflight.yml is missing or disabled on the branch main"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-441-ci-preflight-test-run"
+    expect: "ok"
+
+out_of_scope:
+  - "a schedule or another trigger for the workflow"
+  - "making it a required check"
+  - "starting it from autopilot: TASK-442"
+
+limits:
+  max_changed_lines: 300
+  max_files: 5
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "More than 200 changed lines because the test table is long; the tool grows by about 115 lines. No waiting loop in an agent session: one command with a deadline."
