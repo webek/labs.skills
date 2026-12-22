@@ -6,8 +6,8 @@ orchestrator session reached 966k. The fix is many small tasks, each described p
 developer only executes it, and each run in a **fresh headless session** with a short brief.
 
 Who does what (`sdlc/models.json`): the `task-planner` (frontier tier, Fable) writes the specs; the developer
-(standard tier, Opus) implements them; reviewers run on Opus. The factory benchmark (`sdlc/bench`) showed that
-the plan, not the implementer, decides how simple the code ends up, so the effort goes into the spec.
+(standard tier, Opus) implements them; reviewers run on Opus. The plan, not the
+implementer, decides how simple the code ends up, so the effort goes into the spec.
 
 - A **task spec** is one YAML file per Backlog task: `tasks/<BACKLOG-ID>.yaml` (for example `tasks/TASK-345.yaml`),
   linked to the Backlog task by `id`. Template: [`tasks/_template.yaml`](../../tasks/_template.yaml).
