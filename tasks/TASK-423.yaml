@@ -1,0 +1,244 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 5 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-423
+title: "Stop generating the Factory Droid adapters"
+covers: []
+role: developer
+depends_on: [TASK-419]
+branch: feature/TASK-423-remove-droid-adapters
+base: main
+goal: "sync_adapters.py generates files for GitHub Copilot and OpenAI Codex only; those files stay byte for byte the same."
+
+context:
+  - path: sdlc/tools/sync_adapters.py
+    why: "docstring and constants"
+    lines: 1-120
+  - path: sdlc/tools/sync_adapters.py
+    why: "hook_files"
+    lines: 155-202
+  - path: sdlc/tools/sync_adapters.py
+    why: "expected_files and existing_files"
+    lines: 264-352
+  - path: sdlc/tools/tests/test_tools.py
+    why: "the guard chain test"
+    lines: 826-868
+  - path: sdlc/tools/tests/test_tools.py
+    why: "SyncAdaptersTests"
+    lines: 1897-2016
+
+change:
+  - path: sdlc/tools/sync_adapters.py
+    action: modify
+    what: "edits E1 to E16"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E17 to E28"
+  - path: changes/unreleased/TASK-423-remove-droid-adapters.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The guard refuses `git rm .factory` and `git rm sdlc/tools/hook.py` for agents. Both stay in the tree in this pull
+    request, unused; the owner deletes them in TASK-426. Do not delete them, also not through a script or through
+    sync_adapters.py, and do not add a clean-up of .factory/ to sync_adapters.py.
+  - After the edits --check says nothing about the leftover .factory/, because existing_files() no longer lists it.
+  - An agent with an unknown tool still fails the sync: the Copilot block reports `no Copilot mapping for tool`.
+  - CLAUDE_MODEL_ALIASES, GENERATED_NOTE: the first is used only by the droid block and goes; the second stays (Copilot).
+  - The guard tests that only assert guard patterns (.factory paths, droid.cmd, droid.exe, hook.py as a guarded path, the
+    tool names Execute, Create, and ApplyPatch, FACTORY_PROJECT_DIR) stay as they are: the guard keeps the patterns.
+  - test_guard_chains_block_push_with_stdlib_modules_planted_next_to_the_guard keeps the hook.sh and hook.ps1 chains and
+    its cases: `npm test` -> exit 0; `git push origin main` with a planted json.py or subprocess.py next to the guard ->
+    exit 2 for each chain; hook.sh events writes one event file.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/tools/sync_adapters.py
+    E1 - delete
+        .factory/skills/<name>/...  .factory/droids/<name>.md     read by Factory Droid.
+    E2 - replace
+        .factory/hooks.json  .github/hooks/sdlc.json              the factory hooks of .claude/settings.json
+          (guard, decisions, Stop, activity log) for Factory Droid and GitHub Copilot. Hooks that a
+          subagent declares
+    by
+        .github/hooks/sdlc.json                                   the factory hooks of .claude/settings.json
+          (guard, decisions, Stop, activity log) for GitHub Copilot. Hooks that a subagent declares
+    E3 - delete
+      SKILLS_DST = ROOT / ".factory" / "skills"
+      DROIDS_DST = ROOT / ".factory" / "droids"
+    E4 - delete whole lines: the comment and the constants DROID_TOOL_MAP, DROID_SKIP_TOOLS, CLAUDE_MODEL_ALIASES. From the line that holds
+      # Factory Droid uses Claude-style tool names
+    through the line before the one that holds
+      # GitHub Copilot custom agents use short tool aliases
+    E5 - replace
+      # Hooks: .claude/settings.json is the source. Factory Droid reads .factory/hooks.json (same event names,
+      # its own tool names, FACTORY_PROJECT_DIR; docs.factory.com hooks reference) and runs hook commands with
+      # cmd.exe on Windows, so its hooks call sdlc/tools/hook.py through Python instead of sh hook.sh. GitHub Copilot reads
+    by
+      # Hooks: .claude/settings.json is the source. GitHub Copilot reads
+    E6 - replace
+      (github, factory, codex)
+    by
+      (github, codex)
+    E7 - delete
+      FACTORY_HOOKS_DST = ROOT / ".factory" / "hooks.json"
+    E8 - delete
+      FACTORY_EVENTS = {"PreToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "SubagentStop"}
+    E9 - delete whole lines: FACTORY_MATCHER and the functions factory_matcher and factory_hook_command (two blank lines stay before claude_hook_command). From the line that holds
+      FACTORY_MATCHER = {"Bash"
+    through the line before the one that holds
+      def claude_hook_command(args: str)
+    E10 - replace
+      """Factory and Copilot hook configs generated
+    by
+      """Copilot and Codex hook configs generated
+    E11 - delete
+          factory: dict[str, list] = {}
+    E12 - delete whole lines: the `if event in FACTORY_EVENTS:` block of hook_files. From the line that holds
+      if event in FACTORY_EVENTS:
+    through the line before the one that holds
+      if event in COPILOT_EVENTS:
+    E13 - replace
+          return {FACTORY_HOOKS_DST: dump(factory), COPILOT_HOOKS_DST: dump({"version": 1, "hooks": copilot}),
+                  CODEX_HOOKS_DST
+    by
+          return {COPILOT_HOOKS_DST: dump({"version": 1, "hooks": copilot}),
+                  CODEX_HOOKS_DST
+    E14 - delete
+                  files[SKILLS_DST / src.relative_to(SKILLS_SRC)] = data
+    E15 - delete whole lines: the droid block of expected_files (droid_tools, the model alias mapping, droid_lines, the DROIDS_DST entry). From the line that holds
+      droid_tools: list[str] = []
+    through the line before the one that holds
+      copilot_tools: list[str] = []
+    E16 - replace
+      for base in (SKILLS_DST, DROIDS_DST, COPILOT_AGENTS_DST,
+    by
+      for base in (COPILOT_AGENTS_DST,
+
+  sdlc/tools/tests/test_tools.py
+    E17 - replace
+              self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
+              (self.root / ".git").mkdir()
+              tools = self.root / "sdlc" / "tools"
+              factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
+              chains: dict = {"hook.py": [sys.executable, "-P", str(tools / "hook.py"), "guard"],
+                              "factory": factory["PreToolUse"][0]["hooks"][0]["command"]}
+              sh = shutil.which("sh")
+    by
+              (self.root / ".git").mkdir()
+              tools = self.root / "sdlc" / "tools"
+              chains: dict[str, list[str]] = {}
+              sh = shutil.which("sh")
+    E18 - replace
+                                        "guard"]
+              env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
+              env.pop("CLAUDE_PROJECT_DIR", None)
+
+              def run(cmd, payload: dict, run_env: dict = env) -> subprocess.CompletedProcess:
+                  return subprocess.run(cmd, shell=isinstance(cmd, str), input=json.dumps(payload), cwd=self.root,
+                                        env=run_env, capture_output=True, text=True, timeout=120)
+    by
+                                        "guard"]
+              if not chains:
+                  self.skipTest("no sh and no PowerShell on this machine")
+              env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)}
+
+              def run(cmd: list[str], payload: dict) -> subprocess.CompletedProcess:
+                  return subprocess.run(cmd, input=json.dumps(payload), cwd=self.root, env=env, capture_output=True,
+                                        text=True, timeout=120)
+    E19 - replace
+                  p = run(cmd, {"tool_name": "Execute", "tool_input": {"command": "npm test"}})
+                  self.assertEqual(p.returncode, 0, f"{name}: {p.stderr}")
+              push = {"tool_name": "Execute", "tool_input"
+    by
+                  p = run(cmd, {"tool_name": "Bash", "tool_input": {"command": "npm test"}})
+                  self.assertEqual(p.returncode, 0, f"{name}: {p.stderr}")
+              push = {"tool_name": "Bash", "tool_input"
+    E20 - replace
+              run([sys.executable, "-P", str(tools / "hook.py"), "events"],
+                  {"hook_event_name": "SessionStart", "session_id": "s-1", "source": "startup"})
+              self.assertEqual(len(list((self.root / ".sdlc" / "events").glob("*.jsonl"))), 1)
+              if sh:
+    by
+              if sh:
+                  run([sh, str(tools / "hook.sh"), "events"],
+                      {"hook_event_name": "SessionStart", "session_id": "s-1", "source": "startup"})
+                  self.assertEqual(len(list((self.root / ".sdlc" / "events").glob("*.jsonl"))), 1)
+    E21 - replace
+      # hook.sh, hook.ps1, and hook.py refuse on every exit but 0 and 2
+    by
+      # hook.sh and hook.ps1 refuse on every exit but 0 and 2
+    E22 - delete whole lines: the five droid lines of test_generates_and_detects_drift. From the line that holds
+      droid = (self.root / ".factory" / "droids"
+    through the line before the one that holds
+      copilot_agent = (self.root / ".github" / "agents"
+    E23 - delete whole lines: the tests test_factory_hook_commands_run_in_the_platform_shell, test_factory_guard_ignores_planted_python_in_project (with its skipUnless decorator), test_factory_guard_blocks_push_with_stdlib_modules_planted_in_cwd, and test_hook_py_fails_closed_like_hook_sh. From the line that holds
+      def test_factory_hook_commands_run_in_the_platform_shell(self)
+    through the line before the one that holds
+      def test_rejects_bad_frontmatter(self)
+    E24 - replace
+      def test_hooks_for_factory_and_copilot(self)
+    by
+      def test_hooks_for_copilot(self)
+    E25 - delete whole lines: the factory part of test_hooks_for_copilot. From the line that holds
+      factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
+    through the line before the one that holds
+      copilot = json.loads((self.root / ".github" / "hooks" / "sdlc.json")
+    E26 - replace
+              self.assertIn("Stop", copilot["hooks"])
+              for event, hooks
+    by
+              self.assertIn("Stop", copilot["hooks"])
+              self.assertFalse((self.root / ".factory").exists())  # Factory Droid is no longer a target
+              for event, hooks
+    E27 - delete whole lines: the test test_droid_hook_commands_label_their_events. From the line that holds
+      def test_droid_hook_commands_label_their_events(self)
+    through the line before the one that holds
+      def test_reader_merges_old_aliases_and_counts_malformed_lines(self)
+    E28 - replace
+      (".claude/skills/sdlc-factory/SKILL.md", ".factory/skills/sdlc-factory/SKILL.md",
+                           ".agents/skills/sdlc-factory/SKILL.md", "AGENTS.md")
+    by
+      (".claude/skills/sdlc-factory/SKILL.md", ".agents/skills/sdlc-factory/SKILL.md", "AGENTS.md")
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-423 remove-droid-adapters --type Removed --text '`sync_adapters.py` no longer generates Factory Droid files (`.factory/`); the GitHub Copilot and OpenAI Codex files are unchanged.'
+
+  Commit message and pull request title: `chore(adapters): stop generating factory droid files [TASK-423]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py: it prints `adapters synced: 0 written, 0 removed`. Anything else is a mistake in an edit."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git status --short .github .codex .agents .factory sdlc/tools/hook.py"
+    expect: "no output: no generated file changed"
+  - run: "python sdlc/tools/run_capture.py --id unit-tools-TASK-423 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py"
+    expect: "success true (the whole file; 10 minutes or more on Windows)"
+  - run: "git grep -n -i -E 'droid|[.]factory|FACTORY_' -- sdlc/tools/sync_adapters.py"
+    expect: "no output, exit code 1"
+  - run: "git grep -n 'hook[.]py' -- sdlc/tools/tests/test_tools.py"
+    expect: "one line: the list of guarded paths in test_guard_files_and_planted_programs"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-423-remove-droid-adapters"
+    expect: "ok"
+
+out_of_scope:
+  - "deleting .factory/ and sdlc/tools/hook.py: TASK-426"
+  - "the harness names in EventsTests, PresenceTests, and HandoffTests: TASK-424"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1, and .claude/settings.json: human-only; their .factory and droid patterns stay and are harmless"
+
+limits:
+  max_changed_lines: 300
+  max_files: 6
+  max_turns: 50
+  timeout_minutes: 60
+
+review: deep
+notes: "Removal only: no new abstraction, function, or option. Deep review because the file also generates the hooks of Copilot and Codex: the reviewer confirms that their generated files are unchanged. Most of the changed lines are deletions."

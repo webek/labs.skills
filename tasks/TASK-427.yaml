@@ -1,0 +1,119 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 9 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-427
+title: "Remove Factory Droid from the dashboard choices"
+covers: []
+role: developer
+depends_on: [TASK-424]
+branch: feature/TASK-427-remove-droid-dashboard
+base: main
+goal: "The dashboard offers Claude Code, Codex, or Copilot as the preferred harness; old switches still show the name Factory Droid."
+
+change:
+  - path: sdlc/dashboard/web/src/api/types.ts
+    action: modify
+    what: "edit E1"
+  - path: sdlc/dashboard/web/src/views/Live.tsx
+    action: modify
+    what: "edit E2: the options of the select"
+  - path: sdlc/dashboard/web/src/components/Harness.tsx
+    action: modify
+    what: "edit E3: one comment; the label stays"
+  - path: sdlc/dashboard/server/routes/events.py
+    action: modify
+    what: "edit E4 (docstring)"
+  - path: sdlc/dashboard/DESIGN.md
+    action: modify
+    what: "edits E5 to E8 (Polish)"
+  - path: changes/unreleased/TASK-427-remove-droid-dashboard.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The label `factory: "Factory Droid"` in Harness.tsx, the colour .harness-factory in styles.css, and Harness.test.tsx stay:
+    the panel renders old event logs with them.
+  - The server refuses `droid` and `factory` as a preference since TASK-424; test_live.py covers it.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/dashboard/web/src/api/types.ts
+    E1 - replace
+      "claude-code" | "codex" | "factory" | "copilot"
+    by
+      "claude-code" | "codex" | "copilot"
+
+  sdlc/dashboard/web/src/views/Live.tsx
+    E2 - replace
+      ["claude-code", "codex", "factory", "copilot"]
+    by
+      ["claude-code", "codex", "copilot"]
+
+  sdlc/dashboard/web/src/components/Harness.tsx
+    E3 - replace
+      const LABELS: Record<string, string> =
+    by
+      // `factory` is retired: its label stays so that old event logs still render.
+      const LABELS: Record<string, string> =
+
+  sdlc/dashboard/server/routes/events.py
+    E4 - replace
+      (manual switches, Droid, Codex, Copilot)
+    by
+      (manual switches, Codex, Copilot)
+
+  sdlc/dashboard/DESIGN.md
+    E5 - replace
+      (Claude Code, Codex, Factory Droid, Copilot albo automatycznie
+    by
+      (Claude Code, Codex, Copilot albo automatycznie
+    E6 - replace
+      (np. Claude Code → Factory Droid → Claude Code z datą
+    by
+      (np. Claude Code → Codex → Claude Code z datą
+    E7 - replace
+      (`claude-code`, `factory`, `codex`, `copilot`); aliasy (`claude`, `factory-droid`, `droid`, `codex-cli`, `github-copilot`)
+    by
+      (`claude-code`, `codex`, `copilot`); aliasy (`claude`, `codex-cli`, `github-copilot`)
+    E8 - replace
+      więc stare wpisy też się scalają. Droida rozpoznaje `SDLC_PLATFORM` z komend hooków (`sync_adapters.py`), a w powłoce komend agenta `FACTORY_SESSION_ID`.
+    by
+      więc stare wpisy też się scalają. Wpisy wycofanego narzędzia Factory Droid (`factory`) są nadal pokazywane, ale nie można go już wybrać.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-427 remove-droid-dashboard --type Removed --text 'The dashboard no longer offers Factory Droid as the preferred harness; past switches still show its name.'
+
+  Commit message and pull request title: `chore(dashboard): remove factory droid from the choices [TASK-427]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id ui-TASK-427 -- npm --prefix sdlc/dashboard/web test"
+    expect: "success true (npm --prefix sdlc/dashboard/web ci first)"
+  - run: "python sdlc/tools/run_capture.py --id ui-build-TASK-427 -- npm --prefix sdlc/dashboard/web run build"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-427 -- python -m pytest sdlc/dashboard/tests -q"
+    expect: "success true"
+  - run: "git grep -n -i -E 'droid|\"factory\"' -- sdlc/dashboard/web/src/api/types.ts sdlc/dashboard/web/src/views/Live.tsx sdlc/dashboard/server"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-427-remove-droid-dashboard"
+    expect: "ok"
+
+out_of_scope:
+  - "styles.css, Harness.test.tsx, and test_api.py: they cover old logs"
+  - "any other UI change"
+
+limits:
+  max_changed_lines: 30
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Removal only: no new abstraction, function, or option. "

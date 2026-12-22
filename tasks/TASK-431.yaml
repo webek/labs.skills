@@ -1,0 +1,221 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 13 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-431
+title: "Drop the benchmark from the pending specs"
+covers: []
+role: developer
+tier: light
+depends_on: []
+branch: feature/TASK-431-pending-specs-benchmark
+base: main
+goal: "The two benchmark-only specs are deleted and no pending spec or plan points to the removed benchmark folder."
+
+change:
+  - path: tasks/TASK-322.yaml
+    action: delete
+    what: "benchmark-only, never implemented"
+  - path: tasks/TASK-323.yaml
+    action: delete
+    what: "benchmark-only, never implemented"
+  - path: tasks/HOSTING-MODES.md
+    action: modify
+    what: "the edits listed under its name (Polish)"
+  - path: tasks
+    action: modify
+    what: "the one-line edits of the contract in ten pending specs: TASK-372, 373, 374, 375, 376, 377, 378, 379, 380, 381"
+  - path: changes/unreleased/TASK-431-pending-specs-benchmark.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - None of these specs is implemented (git log on origin/main). No spec depends on TASK-322 except TASK-323.
+  - Copies of the cited reports are in the owner's checkout in .sdlc/archive/benchmark-reports/ (local, not tracked).
+  - The first comment line of each spec holds the report path; the file name after the folder stays.
+  - Seven of the specs also list generated copies in .factory/, which no longer exist after TASK-426.
+  - Sentences such as `in both benchmark applications` are the history of a finding and stay.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  tasks/TASK-372.yaml
+    E1 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-373.yaml
+    E2 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-374.yaml
+    E3 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-375.yaml
+    E4 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-376.yaml
+    E5 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-377.yaml
+    E6 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-378.yaml
+    E7 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-379.yaml
+    E8 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-380.yaml
+    E9 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-381.yaml
+    E10 - replace
+      benchmark/runs/
+    by
+      .sdlc/archive/benchmark-reports/
+
+  tasks/TASK-374.yaml
+    E11 - replace
+      (.factory/droids, .github/agents
+    by
+      (.github/agents
+
+  tasks/TASK-379.yaml
+    E12 - replace
+      (.factory/droids, .github/agents
+    by
+      (.github/agents
+
+  tasks/TASK-375.yaml
+    E13 - replace
+      (.factory/skills, .agents/skills, .factory/droids, .github/agents
+    by
+      (.agents/skills, .github/agents
+
+  tasks/TASK-378.yaml
+    E14 - replace
+      (.factory/skills, .agents/skills, .factory/droids, .github/agents
+    by
+      (.agents/skills, .github/agents
+
+  tasks/TASK-381.yaml
+    E15 - replace
+      (.factory/skills, .agents/skills, .factory/droids, .github/agents
+    by
+      (.agents/skills, .github/agents
+
+  tasks/TASK-376.yaml
+    E16 - replace
+      copied to .factory/skills and .agents/skills)
+    by
+      copied to .agents/skills)
+
+  tasks/TASK-380.yaml
+    E17 - replace
+      copied to .factory/skills and .agents/skills)
+    by
+      copied to .agents/skills)
+
+  tasks/HOSTING-MODES.md
+    E18 - replace
+      (TASK-307 … TASK-323)
+    by
+      (TASK-307 … TASK-321)
+    E19 - replace
+      (GitHub Copilot CLI, Factory Droid, Claude Code)
+    by
+      (GitHub Copilot CLI, OpenAI Codex, Claude Code)
+    E20 - replace
+      Benchmark ([benchmark/](../benchmark/)) i każdy projekt fabryki zakładają dziś
+    by
+      Każdy projekt fabryki zakłada dziś
+    E21 - replace
+      (`.sdlc/flow.json`, a w benchmarku `run --mode`)
+    by
+      (`.sdlc/flow.json`)
+    E22 - replace
+      3. Na maszynach benchmarku będzie
+    by
+      3. Na maszynach uruchamiających checki lokalnie będzie
+    E23 - replace
+      wszystkich 17 zadań
+    by
+      wszystkich 15 zadań
+    E24 - delete whole lines: the rows of TASK-322 and TASK-323 (one empty line stays before the next paragraph). From the line that holds
+      | TASK-322 | benchmark:
+    through the line before the one that holds
+      Po scaleniu 307 równolegle
+    E25 - replace
+      311, 316 i 322 obok
+    by
+      311 i 316 obok
+    E26 - replace
+      ```powershell
+      droid
+      ```
+    by
+      ```powershell
+      codex
+      ```
+    E27 - delete whole lines: the last four lines: the bullets `- Wyniki benchmarku…` and `- Plany TASK-322 i TASK-323…`. From the line that holds
+      - Wyniki benchmarku są porównywalne
+    through the end of the file
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-431 pending-specs-benchmark --type Removed --text 'The two unimplemented benchmark specs are deleted, and the pending plans no longer refer to the benchmark.'
+
+  Commit message and pull request title: `docs(tasks): drop the benchmark from the pending specs [TASK-431]`
+
+steps:
+  - "git rm -q tasks/TASK-322.yaml tasks/TASK-323.yaml"
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git grep -n -E 'benchmark/|TASK-32[23]|[.]factory' -- tasks/HOSTING-MODES.md tasks/TASK-372.yaml tasks/TASK-373.yaml tasks/TASK-374.yaml tasks/TASK-375.yaml tasks/TASK-376.yaml tasks/TASK-377.yaml tasks/TASK-378.yaml tasks/TASK-379.yaml tasks/TASK-380.yaml tasks/TASK-381.yaml"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/run_capture.py --id specs-TASK-431 -- python sdlc/tools/spec.py validate TASK-372 TASK-373 TASK-374 TASK-375 TASK-376 TASK-377 TASK-378 TASK-379 TASK-380 TASK-381"
+    expect: "success true (warnings are allowed)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-431-pending-specs-benchmark"
+    expect: "ok"
+
+out_of_scope:
+  - "the content of the pending plans"
+  - "finished specs that name the benchmark (TASK-301 to TASK-371): history"
+  - "the other pending specs that name Droid: TASK-432"
+
+limits:
+  max_changed_lines: 60
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "The ten specs count as one change entry (tasks): the edits are one or two exact fragments per file, all listed, so the reviewer checks them against the contract. This is no size violation."

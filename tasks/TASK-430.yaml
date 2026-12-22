@@ -1,0 +1,201 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 12 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-430
+title: "Remove Factory Droid from the guide and the reference"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-420, TASK-424, TASK-426]
+branch: feature/TASK-430-remove-droid-guide
+base: main
+goal: "The guide and the reference no longer describe Factory Droid; only facts on the guard or old logs still name it."
+
+change:
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E1 to E15 (Polish)"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits E16 to E33 (Polish)"
+  - path: changes/unreleased/TASK-430-remove-droid-guide.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Some lines of REFERENCE.md are thousands of characters long: never print them whole, search with grep -o.
+  - The guard still protects .factory/, droid.cmd, and hook.py and still reads the tool name Execute. The guard rows `Pliki
+    tylko dla narzędzi`, `Podłożone programy`, `Konfiguracja harnessów i guard`, and the paragraph `Guard sprawdza komendy,
+    nie tekst` therefore stay byte for byte; TASK-412..416 (pending) also edit that table by exact text.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/GUIDE.md
+    E1 - replace
+      Claude Code, GitHub Copilot i Factory Droid (ten sam proces
+    by
+      Claude Code, GitHub Copilot i OpenAI Codex (ten sam proces
+    E2 - replace
+      - **Hooki** działają w Claude Code, Factory i Copilot:
+    by
+      - **Hooki** działają w Claude Code, Codex i Copilot:
+    E3 - replace
+      agent chmurowy) lub Factory `droid`
+    by
+      agent chmurowy) lub OpenAI Codex (`codex`)
+    E4 - replace
+      W Copilot i Factory: `Użyj skilla
+    by
+      W Copilot i Codex: `Użyj skilla
+    E5 - replace
+      | Factory | `droid`, ta sama wiadomość co w Copilot | jw. |
+    by
+      | Codex | `codex`, ta sama wiadomość co w Copilot | jw. |
+    E6 - replace
+      Claude Code → Codex → Factory → Copilot
+    by
+      Claude Code → Codex → Copilot
+    E7 - replace
+      (`claude -p`, `codex exec`, `droid exec`, `copilot -p`)
+    by
+      (`claude -p`, `codex exec`, `copilot -p`)
+    E8 - replace
+      albo pasować do wzorca `search` danego narzędzia; dla Factory jest to CLI `droid.exe` dołączone do aplikacji desktopowej (`%LOCALAPPDATA%\Factory\app-*\resources\bin`), więc osobna instalacja CLI nie jest potrzebna (przy kilku wersjach aplikacji wygrywa najwyższa `app-X.Y.Z`).
+    by
+      albo pasować do opcjonalnego wzorca `search` danego narzędzia (przy kilku wersjach aplikacji wygrywa najwyższa `app-X.Y.Z`).
+    E9 - replace
+      żeby agent nie mógł podłożyć np. `droid.cmd`
+    by
+      żeby agent nie mógł podłożyć np. `codex.cmd`
+    E10 - replace
+      `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*` albo `FACTORY_SESSION_ID`)
+    by
+      `CLAUDE_CODE_ENTRYPOINT` albo `CODEX_*`)
+    E11 - delete
+      Droid `--auto high` (przy `--auto medium` Droid nie może wykonać `git push`, więc nie wypchnąłby gałęzi roboczej ani nie otworzył PR; strażnik nadal blokuje gałęzie chronione i działania zastrzeżone dla ludzi),
+    E12 - replace
+      1. **Hooki agentów** (Claude Code, Factory, Copilot):
+    by
+      1. **Hooki agentów** (Claude Code, Codex, Copilot):
+    E13 - replace
+      Generuje `.factory/` (skille, droidy, `hooks.json`) i `.github/agents/`, `.github/hooks/` dla Copilota.
+    by
+      Generuje `.agents/skills/` i `.codex/` dla Codeksa oraz `.github/agents/` i `.github/hooks/` dla Copilota.
+    E14 - replace
+      nie przechodzą do Copilota ani Factory;
+    by
+      nie przechodzą do Copilota ani Codeksa;
+    E15 - replace
+      aliasy modeli (`opus`) w Factory stają się `inherit`; pełne identyfikatory (`claude-opus-5-5`) przechodzą bez zmian.
+    by
+      modele Codeksa pochodzą z `sdlc/models.json`; kopie dla Copilota nie mają pola `model`.
+
+  sdlc/REFERENCE.md
+    E16 - replace
+      (Claude Code, Factory Droid, Codex, Copilot) pracuje teraz
+    by
+      (Claude Code, Codex, Copilot) pracuje teraz
+    E17 - replace
+      Czyta payload hooka (Claude Code, Factory, Copilot)
+    by
+      Czyta payload hooka (Claude Code, Codex, Copilot)
+    E18 - replace
+      `claude` → `claude-code`; `factory-droid`, `droid` → `factory`; `codex-cli`
+    by
+      `claude` → `claude-code`; `codex-cli`
+    E19 - replace
+      `github-copilot` → `copilot`. Czytnik pomija
+    by
+      `github-copilot` → `copilot`. Stare wpisy wycofanego narzędzia Factory Droid (`factory`, `droid`) nadal się wyświetlają. Czytnik pomija
+    E20 - replace
+      `.factory/skills/`, `.factory/droids/`, `.factory/hooks.json` (Factory Droid), `.github/agents/*.agent.md` i `.github/hooks/sdlc.json` (GitHub Copilot).
+    by
+      `.agents/skills/`, `.codex/` (OpenAI Codex), `.github/agents/*.agent.md` i `.github/hooks/sdlc.json` (GitHub Copilot).
+    E21 - replace
+      kiedy ostatnio sprawdzono Claude Code, GitHub Copilot i Factory Droid względem
+    by
+      kiedy ostatnio sprawdzono Claude Code, GitHub Copilot i OpenAI Codex względem
+    E22 - replace
+      claude-code\|github-copilot\|factory-droid
+    by
+      claude-code\|github-copilot\|openai-codex
+    E23 - delete
+      | Factory Droid | `.factory/hooks.json` | generowany przez `sync_adapters.py` |
+    E24 - replace
+      (one long passage) from
+        (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rod
+      through its end
+        xe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera; każdy interpreter startuje
+    by
+      (Git Bash, Linux, macOS) albo `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu; każdy interpreter startuje
+    E25 - replace
+      a hooki wygenerowane do `.github/hooks/sdlc.json`, `.factory/hooks.json` i `.codex/hooks.json` ustawiają własną wartość (`github`, `factory`, `codex`)
+    by
+      a hooki wygenerowane do `.github/hooks/sdlc.json` i `.codex/hooks.json` ustawiają własną wartość (`github`, `codex`)
+    E26 - replace
+      gdy `SDLC_PLATFORM=copilot` ustawiono dla całego procesu, jak robi to benchmark.
+    by
+      gdy `SDLC_PLATFORM=copilot` ustawiono dla całego procesu.
+    E27 - replace
+      tak czytają ją Claude Code, Codex i Factory Droid.
+    by
+      tak czytają ją Claude Code i Codex.
+    E28 - delete whole lines: the PowerShell example line that calls hook.py. From the line that holds
+      python sdlc/tools/hook.py guard; $LASTEXITCODE
+    through the line before the one that holds
+      ```
+    E29 - replace
+      Claude Code i Factory pokazują agentowi potwierdzenie zapisu.
+    by
+      Claude Code i Codex pokazują agentowi potwierdzenie zapisu.
+    E30 - replace
+      | `.factory/`, `.github/agents/`, `.github/hooks/` | `sync_adapters.py` |
+    by
+      | `.agents/skills/`, `.codex/`, `.github/agents/`, `.github/hooks/` | `sync_adapters.py` |
+    E31 - delete whole lines: the rows of FACTORY_PROJECT_DIR and FACTORY_SESSION_ID. From the line that holds
+      | `FACTORY_PROJECT_DIR` | Factory Droid |
+    through the line before the one that holds
+      | `SDLC_PLATFORM` |
+    E32 - replace
+      | `SDLC_PLATFORM` | hooki Factory, Copilota i Codexa,
+    by
+      | `SDLC_PLATFORM` | hooki Copilota i Codexa,
+    E33 - replace
+      (`claude-code`, `factory`, `codex`, `copilot`); ma pierwszeństwo
+    by
+      (`claude-code`, `codex`, `copilot`); ma pierwszeństwo
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-430 remove-droid-guide --type Removed --text 'The guide and the reference no longer describe Factory Droid; the guard rules that protect its files are still listed.'
+
+  Commit message and pull request title: `docs(guide): remove factory droid [TASK-430]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git grep -n -i -E 'factory droid|[.]factory|`droid|droid exec|FACTORY_(SESSION|PROJECT)|benchmark|hook[.]py' -- sdlc/GUIDE.md"
+    expect: "no output, exit code 1"
+  - run: "git grep -c -i -E 'factory droid|[.]factory|droid[.]cmd|droidzie|FACTORY_(SESSION|PROJECT)|benchmark|hook[.]py' -- sdlc/REFERENCE.md"
+    expect: "sdlc/REFERENCE.md:5 (the note about old log entries, the three guard rows, the guard paragraph)"
+  - check: "git diff --word-diff shows no change in the three guard rows and the guard paragraph"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-430-remove-droid-guide"
+    expect: "ok"
+
+out_of_scope:
+  - "the guard rows of REFERENCE.md"
+  - "rewording that the edits do not name"
+
+limits:
+  max_changed_lines: 80
+  max_files: 6
+  max_turns: 45
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only, Polish; one long line stays one long line. Use the Edit tool with the short fragments."

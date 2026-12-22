@@ -1,0 +1,94 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 8 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-426
+title: "Delete .factory and hook.py (the owner runs the deletion)"
+covers: []
+role: developer
+depends_on: [TASK-423]
+branch: feature/TASK-426-delete-factory-folder
+base: main
+goal: "The generated folder .factory/ and the launcher sdlc/tools/hook.py are gone from the repository; the owner deletes both on this branch."
+
+context:
+  - path: sdlc/tools/trace_check.py
+    why: "SKIP_DIRS"
+    lines: 35-38
+
+change:
+  - path: .factory
+    action: delete
+    what: "OWNER ONLY: the whole generated folder (54 files)"
+  - path: sdlc/tools/hook.py
+    action: delete
+    what: "OWNER ONLY: the launcher of the droid hooks"
+  - path: sdlc/tools/trace_check.py
+    action: modify
+    what: "edit E1: SKIP_DIRS"
+  - path: changes/unreleased/TASK-426-delete-factory-folder.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The guard refuses these two deletions for every agent (exit 2: hooks, hook switches, and permissions of the agent
+    harnesses and the factory guard are changed by people). The refusal is the rule, not an obstacle: no other command,
+    script, or tool may do it instead.
+  - After TASK-423 nothing generates, reads, or tests the two paths. The guard patterns that name them stay.
+  - trace_check.py skips .factory/ because the folder held copies of skill assets; the entry goes with the folder.
+
+  Owner part (a person, in their own terminal, after the draft pull request is open)
+    git fetch origin
+    git switch feature/TASK-426-delete-factory-folder
+    git rm -r -q .factory sdlc/tools/hook.py
+    git commit -m "chore(adapters): delete .factory and hook.py [TASK-426]"
+    git push
+  Then the owner or the orchestrator marks the pull request ready.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/tools/trace_check.py
+    E1 - replace
+      ".claude", ".factory", ".sdlc"
+    by
+      ".claude", ".sdlc"
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-426 delete-factory-folder --type Removed --text 'The generated Factory Droid folder `.factory/` and its hook launcher `sdlc/tools/hook.py` are deleted.'
+
+  Commit message and pull request title: `chore(adapters): delete .factory and hook.py [TASK-426]`
+
+steps:
+  - "Edit E1; create the changelog fragment; commit both by name; push; open a draft pull request without auto-merge."
+  - "Put the owner part of the contract into the pull request body and into a Q-### entry of .sdlc/decisions-pending.md in the main checkout."
+  - "Report status blocked with the note `owner deletes .factory and hook.py`. Do not try the deletion yourself."
+  - "After the owner's commit a reviewer (or the orchestrator) runs the acceptance commands on the branch."
+
+acceptance:
+  - run: "git ls-files .factory sdlc/tools/hook.py"
+    expect: "after the owner's commit: no output"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-426 -- python -m unittest discover -s sdlc/tools/tests"
+    expect: "success true, 0 failures and 0 errors (the whole tool suite, as CI runs it; 10 minutes or more on Windows). test_brace_lists_are_written_out_as_bash_does_within_limits measures time and can fail on a loaded machine: run it alone again before you call it a failure"
+  - run: "git grep -n '[.]factory' -- sdlc/tools ':!sdlc/tools/guard_command.py' ':!sdlc/tools/tests/test_tools.py'"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-426-delete-factory-folder"
+    expect: "ok"
+
+out_of_scope:
+  - "a change of the guard so that agents could delete these paths"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1, and .claude/settings.json: human-only; their .factory and droid patterns stay and are harmless"
+  - "documentation: TASK-429 and TASK-430"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 20
+  timeout_minutes: 30
+
+review: quick
+notes: "The limits count hand edits: the deleted folder is one change entry whatever its size. The agent part is one word in one line plus the fragment."

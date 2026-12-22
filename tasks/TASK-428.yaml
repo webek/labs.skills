@@ -1,0 +1,124 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 10 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-428
+title: "Remove Factory Droid from the skills"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-423, TASK-425]
+branch: feature/TASK-428-remove-droid-skills
+base: main
+goal: "The skills name Claude Code, OpenAI Codex, and GitHub Copilot as platforms; the platform update skill audits these three."
+
+change:
+  - path: .claude/skills/sdlc-platform-update/SKILL.md
+    action: modify
+    what: "edits E1 to E9"
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "edit E10"
+  - path: .claude/skills/sdlc-gate-review/SKILL.md
+    action: modify
+    what: "edit E11"
+  - path: changes/unreleased/TASK-428-remove-droid-skills.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Codex takes the place of Droid: its hooks record sessions and human decisions too (CODEX_EVENTS in sync_adapters.py), and
+    platform_watch.py knows openai-codex.
+  - The generated copies are .agents/skills/<name>/SKILL.md; sync_adapters.py writes three of them.
+  - TASK-416 (pending) edits sdlc-platform-update/SKILL.md by exact text. Its anchors must survive: `backlog/`. This is a
+    manual, human-supervised pass:`, `sdlc/tools/sync_adapters.py`, `AGENTS.md`, `CLAUDE.md`. Never`, and `hook.ps1`) is
+    changed by a`. The edits here keep them.
+  - The front matter description stays one line of at most 1024 characters.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  .claude/skills/sdlc-platform-update/SKILL.md
+    E1 - replace
+      Claude Code, GitHub Copilot, and Factory Droid integration
+    by
+      Claude Code, GitHub Copilot, and OpenAI Codex integration
+    E2 - replace
+      `DROID_TOOL_MAP`, `COPILOT_TOOL_MAP`, generated paths
+    by
+      `COPILOT_TOOL_MAP`, `CODEX_MATCHER`, generated paths
+    E3 - replace
+      | Factory Droid | Droid config and `AGENTS.md` usage, skills format, supported model names |
+    by
+      | OpenAI Codex | `AGENTS.md` discovery and size limit, skills (`.agents/skills`), custom agents (`.codex/agents/*.toml` fields), hooks (`.codex/hooks.json`), `codex exec` flags, supported model IDs |
+    E4 - replace
+      and `docs.factory.com` (custom droids, skills; Factory accepts `model: inherit` or a full model ID, so `sync_adapters.py` maps Claude aliases to `inherit`).
+    by
+      and `learn.chatgpt.com/docs` (Codex: `AGENTS.md`, skills, custom agents, hooks, models).
+    E5 - replace
+      for subagents/droids/custom agents
+    by
+      for subagents/custom agents
+    E6 - replace
+      the generated `.factory/hooks.json` and `.github/hooks/sdlc.json`
+    by
+      the generated `.github/hooks/sdlc.json` and `.codex/hooks.json`
+    E7 - replace
+      hand-edit `.factory/` or `.github/agents/` — both are generated.
+    by
+      hand-edit `.github/agents/`, `.agents/`, or `.codex/` — all are generated.
+    E8 - replace
+      `sdlc/tools/guard_command.py`, `hook.py`, `hook.sh`
+    by
+      `sdlc/tools/guard_command.py`, `hook.sh`
+    E9 - replace
+      <claude-code|github-copilot|factory-droid>
+    by
+      <claude-code|github-copilot|openai-codex>
+
+  .claude/skills/sdlc-factory/SKILL.md
+    E10 - replace
+      the hooks of Claude Code, Factory Droid, and GitHub Copilot record it
+    by
+      the hooks of Claude Code, OpenAI Codex, and GitHub Copilot record it
+
+  .claude/skills/sdlc-gate-review/SKILL.md
+    E11 - replace
+      (Claude Code, Factory Droid, GitHub Copilot)
+    by
+      (Claude Code, OpenAI Codex, GitHub Copilot)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-428 remove-droid-skills --type Removed --text 'The skills no longer name Factory Droid; `sdlc-platform-update` audits Claude Code, GitHub Copilot, and OpenAI Codex.'
+
+  Commit message and pull request title: `docs(skills): remove factory droid [TASK-428]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py: 3 written, 0 removed; add the three copies."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -n -i -E 'Factory Droid|DROID_|droids|[.]factory|factory-droid|hook[.]py' -- .claude .agents .codex .github/agents"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/run_capture.py --id unit-tools-TASK-428 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k HandoffTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-428-remove-droid-skills"
+    expect: "ok"
+
+out_of_scope:
+  - "Android in the UX skills: unrelated"
+  - "any other wording of the skills"
+
+limits:
+  max_changed_lines: 40
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only. The generated copies are extra and do not count in the limits; never edit them by hand (the guard blocks it)."

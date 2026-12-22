@@ -1,0 +1,155 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 3 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-421
+title: "Remove the Factory Droid harness from the configuration and the runner"
+covers: []
+role: developer
+depends_on: [TASK-419]
+branch: feature/TASK-421-remove-droid-harness
+base: main
+goal: "The shipped harnesses are claude, codex, copilot; the runner parses no droid output."
+
+context:
+  - path: sdlc/tools/runner.py
+    why: "StreamParser.feed"
+    lines: 225-300
+  - path: sdlc/tools/tests/test_runner.py
+    why: "the runner unit tests"
+    lines: 225-312
+  - path: sdlc/harnesses.json
+    why: "the harness blocks"
+    lines: 1-46
+
+change:
+  - path: sdlc/harnesses.json
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/runner.py
+    action: modify
+    what: "edits E5 to E7"
+  - path: sdlc/tools/tests/test_runner.py
+    action: modify
+    what: "edits E8 to E13"
+  - path: sdlc/dashboard/tests/test_api.py
+    action: modify
+    what: "edit E14: the harness list of /api/usage"
+  - path: changes/unreleased/TASK-421-remove-droid-harness.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The branch `result` of StreamParser.feed stays: Claude uses it. `message`, `tool_call`, and `completion` events come
+    only from droid stream-json.
+  - autopilot's output kind json-result stays (Claude), and so does the generic lookup through `search` globs.
+  - test_runner.py no longer sets FACTORY_SESSION_ID here, because TASK-424 removes the variable from autopilot.SESSION_ENV.
+  - test_shipped_task_commands (E13) now proves the shipped order: order == [claude, codex, copilot] and the harness
+    names are exactly these three.
+  - The other `factory` and `droid` values in test_api.py are old log events; they stay (the label is still rendered).
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/harnesses.json
+    E1 - replace
+      ; Factory: the droid CLI bundled with the desktop app on Windows)
+    by
+      )
+    E2 - delete
+      Droid --auto high (medium blocks git push, so Droid could not push work branches or open PRs; the factory guard still blocks protected branches and human-only actions),
+    E3 - replace
+      "order": ["claude", "codex", "factory", "copilot"]
+    by
+      "order": ["claude", "codex", "copilot"]
+    E4 - delete whole lines: the whole "factory" block. From the line that holds
+      "factory": {
+    through the line before the one that holds
+      "copilot": {
+
+  sdlc/tools/runner.py
+    E5 - replace
+      Codex --json, Droid -o json/stream-json.
+    by
+      Codex --json.
+    E6 - delete whole lines: the three droid stream-json branches of `StreamParser.feed` (`message`, `tool_call`, `completion`). From the line that holds
+      if kind == "message" and event.get("role") == "assistant":  # droid stream-json
+    through the line before the one that holds
+      if kind == "result" or ("result" in event
+    E7 - replace
+      # claude json/stream-json result, droid -o json
+    by
+      # claude json/stream-json result
+
+  sdlc/tools/tests/test_runner.py
+    E8 - replace
+      ("CLAUDECODE", "CODEX_THREAD_ID", "FACTORY_SESSION_ID")
+    by
+      ("CLAUDECODE", "CODEX_THREAD_ID")
+    E9 - replace (2 times)
+      C:/bin/droid.exe
+    by
+      C:/bin/codex.exe
+    E10 - replace
+      "task_command": ["droid", "exec"
+    by
+      "task_command": ["codex", "exec"
+    E11 - replace
+      def test_parser_codex_and_droid(self)
+    by
+      def test_parser_codex_and_claude(self)
+    E12 - delete whole lines: the droid part of the test (the parser `d` and its assertions). From the line that holds
+      d = runner.StreamParser()
+    through the line before the one that holds
+      live = runner.StreamParser()
+    E13 - replace
+              self.assertIn("stream-json", config["harnesses"]["factory"]["task_command"])
+    by
+              self.assertEqual(config["order"], ["claude", "codex", "copilot"])
+              self.assertEqual(set(config["harnesses"]), set(config["order"]))
+
+  sdlc/dashboard/tests/test_api.py
+    E14 - replace
+      ["claude", "codex", "factory", "copilot"]
+    by
+      ["claude", "codex", "copilot"]
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-421 remove-droid-harness --type Removed --text 'The Factory Droid harness is removed from `sdlc/harnesses.json` and `runner.py`; the harness order is Claude Code, Codex, Copilot.'
+
+  Commit message and pull request title: `chore(runner): remove the factory droid harness [TASK-421]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Check that sdlc/harnesses.json is still valid JSON (the block before copilot ends with a comma)."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-runner-TASK-421 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit-tools-TASK-421 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests -k HandoffTests -k PresenceTests"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-421 -- python -m pytest sdlc/dashboard/tests -q -k 'harness or preferred or usage'"
+    expect: "success true (needs pip install -r sdlc/dashboard/requirements-dev.txt)"
+  - run: "python sdlc/tools/autopilot.py harnesses"
+    expect: "lists claude, codex, and copilot, no factory"
+  - run: "git grep -n -i -E 'droid|\"factory\"|FACTORY_SESSION' -- sdlc/harnesses.json sdlc/tools/runner.py sdlc/tools/tests/test_runner.py"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-421-remove-droid-harness"
+    expect: "ok"
+
+out_of_scope:
+  - "events.py, presence.py, autopilot.py: TASK-424"
+  - "a change of the commands of claude, codex, or copilot"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1, and .claude/settings.json: human-only; their .factory and droid patterns stay and are harmless"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: "Removal only: no new abstraction, function, or option. feed() only gets shorter. Depends on TASK-419 because test_bench_e2e.py checks the droid harness."
