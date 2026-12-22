@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Intent check of a human prompt: a light model classifies it, rules take over when no model answers (stdlib).
 
-  intent.py classify [--platform claude-code|factory|codex] [--json]   prompt on stdin; prints the context block
+  intent.py classify [--platform claude-code|codex] [--json]   prompt on stdin; prints the context block
   intent.py show                                                       effective configuration
 
 Used by the UserPromptSubmit hook (human_input.py). Configuration: sdlc/intent.json. The model call goes
@@ -35,17 +35,16 @@ INTENTS = ("decision", "new-requirement", "change-request", "bug-report", "quest
            "status", "unclear")
 SCOPES = ("small", "medium", "large")
 DEFAULTS = {"enabled": True, "timeout_seconds": 15, "min_chars": 25, "confidence_threshold": 0.75,
-            "harness": "auto", "model": None, "effort": "low", "platforms": ["claude-code", "factory", "codex"],
+            "harness": "auto", "model": None, "effort": "low", "platforms": ["claude-code", "codex"],
             "command": None, "skip_patterns": []}
-PLATFORM_HARNESS = {"claude-code": "claude", "factory": "factory", "codex": "codex"}
+PLATFORM_HARNESS = {"claude-code": "claude", "codex": "codex"}
 PROMPT_LIMIT = 3000  # keeps the classifier input under ~1.5k tokens together with the instructions
 BLOCK_LIMIT = 900
 ID_RE = re.compile(r"\b(?:REQ|NFR|UC|ADR|CP|Q|CR|BUG|MTS|TC|TASK|TA|G)-?\d{1,4}\b")
 # Session variables of the parent harness: Claude Code refuses to start inside another session, and none of
 # them may make the child look like the interactive session.
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
-              "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID",
-              "FACTORY_PROJECT_DIR", "SDLC_PLATFORM")
+              "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_PLATFORM")
 SYSTEM = "You are a strict intent classifier. Reply with one JSON object only."
 INSTRUCTIONS = """Classify the user's message to an AI software factory agent. Reply with ONE JSON object only (no prose, no code fence):
 {"intent":"decision|new-requirement|change-request|bug-report|question|instruction|feedback|status|unclear","summary":"one sentence, in the message's language","confidence":0.0,"ambiguities":["max 4, short"],"questions":[{"q":"clarifying question in the message's language","options":["2-4 short choices"]}],"affects":["IDs like UC-003, REQ-012, Q-004"],"scope":"small|medium|large"}
@@ -170,8 +169,7 @@ def find_executable(name: str) -> str | None:
     cfg = harness_config(name)
     if cfg and not cfg.get("enabled", True):
         return None
-    cfg = {**cfg, "command": cfg.get("command") or [{"claude": "claude", "factory": "droid", "codex": "codex"}
-                                                     .get(name, name)]}
+    cfg = {**cfg, "command": cfg.get("command") or [name]}
     try:
         import autopilot  # same lookup as autopilot: PATH with PATHEXT, search globs, never the repository
         return autopilot.executable(cfg)
@@ -193,11 +191,6 @@ def build_command(harness: str, cfg: dict, workdir: str) -> tuple[list[str], str
                 "--system-prompt", SYSTEM]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
-        return argv, "json-result"
-    if harness == "factory":
-        argv = [exe, "exec", "-o", "json", "--cwd", workdir, "--only-tools", "Read"]
-        argv += ["-m", model] if model else []
-        argv += ["-r", effort] if effort else []
         return argv, "json-result"
     if harness == "codex":
         argv = [exe, "exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-C", workdir]
