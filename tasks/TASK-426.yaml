@@ -5,7 +5,7 @@ id: TASK-426
 title: "Delete .factory and hook.py (the owner runs the deletion)"
 covers: []
 role: developer
-depends_on: [TASK-423]
+depends_on: [TASK-422, TASK-423]
 branch: feature/TASK-426-delete-factory-folder
 base: main
 goal: "The generated folder .factory/ and the launcher sdlc/tools/hook.py are gone from the repository; the owner deletes both on this branch."

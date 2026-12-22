@@ -5,7 +5,7 @@ id: TASK-419
 title: "Remove the benchmark code"
 covers: []
 role: developer
-depends_on: []
+depends_on: [TASK-420]
 branch: feature/TASK-419-remove-benchmarks
 base: main
 goal: "The repository holds no benchmark code: benchmark/, sdlc/bench/, and their two test files are deleted."
