@@ -1,4 +1,4 @@
-# A2 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 1 of 2: specs must point at the reference slice.
+# A2 of .sdlc/archive/benchmark-reports/factory-quality-analysis-2026-12-14.md, part 1 of 2: specs must point at the reference slice.
 #
 # Developer sessions see only their spec and its `context` files. Without an example in `context` every session
 # invents the endpoint, the test and the screen again: one benchmark application had the same 401 block copied into
@@ -184,7 +184,7 @@ steps:
   - "Write the test of contract 2; cases a, b, e and h fail."
   - "spec.py: the constants, reference_patterns, reference_gaps, the call in check(); the test passes."
   - "Create the asset from contract 3 (remove the four leading spaces, leave the markers out)."
-  - "task-spec.md: contract 4; then python sdlc/tools/sync_adapters.py (the asset is copied to .factory/skills and .agents/skills)."
+  - "task-spec.md: contract 4; then python sdlc/tools/sync_adapters.py (the asset is copied to .agents/skills)."
   - "Run the acceptance commands through run_capture.py."
   - "Create the changelog fragment (contract 5)."
 

@@ -1,4 +1,4 @@
-# FI-8 / A1, A4, A7, A8 of benchmark/runs/factory-quality-analysis-2026-12-14.md, part 2: the architecture phase must
+# FI-8 / A1, A4, A7, A8 of .sdlc/archive/benchmark-reports/factory-quality-analysis-2026-12-14.md, part 2: the architecture phase must
 # produce the engineering baseline.
 #
 # TASK-377 wrote sdlc/standards/engineering-baseline.md (five mandatory decisions) and TASK-376 made `Enforced by:` a
@@ -140,4 +140,4 @@ limits:
   timeout_minutes: 20
 
 review: quick
-notes: "sdlc/standards/engineering-baseline.md exists after TASK-377 (its section names and the five decision titles are quoted in the contract; open it only to confirm a title). Text only; write the passages as given, one long line per bullet, in the style of the surrounding file. The agent file's front matter stays byte for byte. The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/skills, .agents/skills, .factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand."
+notes: "sdlc/standards/engineering-baseline.md exists after TASK-377 (its section names and the five decision titles are quoted in the contract; open it only to confirm a title). Text only; write the passages as given, one long line per bullet, in the style of the surrounding file. The agent file's front matter stays byte for byte. The limits count the files under `change`; the copies that sync_adapters.py writes (.agents/skills, .github/agents, .codex/agents) are generated and extra: never edit them by hand."

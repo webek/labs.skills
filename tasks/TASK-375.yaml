@@ -1,4 +1,4 @@
-# FI-2 part 3 of 3 and the stop-the-line rule (I6) of benchmark/runs/factory-quality-analysis-2026-12-14.md.
+# FI-2 part 3 of 3 and the stop-the-line rule (I6) of .sdlc/archive/benchmark-reports/factory-quality-analysis-2026-12-14.md.
 #
 # TASK-372 makes github_setup.py check fail while a ci.yml job is not a required check, TASK-373 shows the gap in the
 # status and the Stop hook, TASK-374 fixes the concurrency rule. The skills still say the old thing: the walking
@@ -137,4 +137,4 @@ limits:
   timeout_minutes: 30
 
 review: quick
-notes: "Text only; write the passages as given, in the style of the surrounding file (one long line per paragraph or bullet). The limits count the files under `change`; the copies that sync_adapters.py writes (.factory/skills, .agents/skills, .factory/droids, .github/agents, .codex/agents) are generated and extra: never edit them by hand. Do not run the commands the texts name for people (flow.py set, github_setup.py apply)."
+notes: "Text only; write the passages as given, in the style of the surrounding file (one long line per paragraph or bullet). The limits count the files under `change`; the copies that sync_adapters.py writes (.agents/skills, .github/agents, .codex/agents) are generated and extra: never edit them by hand. Do not run the commands the texts name for people (flow.py set, github_setup.py apply)."

@@ -1,16 +1,16 @@
-# Tryby pracy fabryki bez GitHub Actions i bez GitHuba (TASK-307 … TASK-323)
+# Tryby pracy fabryki bez GitHub Actions i bez GitHuba (TASK-307 … TASK-321)
 
-Plan gotowy do realizacji w innym narzędziu (GitHub Copilot CLI, Factory Droid, Claude Code). Tu nic nie jest
+Plan gotowy do realizacji w innym narzędziu (GitHub Copilot CLI, OpenAI Codex, Claude Code). Tu nic nie jest
 zaimplementowane; są tylko specyfikacje zadań w tym katalogu.
 
 ## Po co
 
-Benchmark ([benchmark/](../benchmark/)) i każdy projekt fabryki zakładają dziś GitHuba z Actions i rulesetami:
+Każdy projekt fabryki zakłada dziś GitHuba z Actions i rulesetami:
 agenci otwierają PR-y przez `gh`, a scala GitHub, gdy wymagane checki są zielone. Bez dostępu do GitHuba, z
 wyłączonymi Actions albo na prywatnym repo w darmowym planie (brak rulesetów, więc `github_setup.py check` nie
 przechodzi i agenci nie włączają auto-merge) nic się nie scala i przebieg staje.
 
-Po tych zadaniach tryb wybiera się przy starcie (`.sdlc/flow.json`, a w benchmarku `run --mode`):
+Po tych zadaniach tryb wybiera się przy starcie (`.sdlc/flow.json`):
 
 | Tryb | `forge` | `checks` | Checki | Kto scala |
 |---|---|---|---|---|
@@ -25,8 +25,8 @@ Domyślny tryb działa po każdym zadaniu tak samo jak dziś.
 1. Zmianę guarda (TASK-315) nakłada człowiek według kroków niżej; agent przygotowuje łatkę.
 2. Siedem narzędzi PR (`pr.py`, `pr_gate.py`, `pr_checks.py`, `pr_sync.py`, `forge_local.py`, `forge_github.py`,
    `ci_local.py`) po TASK-315 może zmieniać tylko człowiek, tak jak guard.
-3. Na maszynach benchmarku będzie zainstalowany gitleaks 8.18+ (check `secrets` w trybach z lokalnymi checkami).
-4. Realizacja wszystkich 17 zadań po kolei, każde w świeżej sesji, każde z przeglądem i osobnym PR-em.
+3. Na maszynach uruchamiających checki lokalnie będzie zainstalowany gitleaks 8.18+ (check `secrets` w trybach z lokalnymi checkami).
+4. Realizacja wszystkich 15 zadań po kolei, każde w świeżej sesji, każde z przeglądem i osobnym PR-em.
 
 ## Kolejność
 
@@ -47,10 +47,8 @@ Domyślny tryb działa po każdym zadaniu tak samo jak dziś.
 | TASK-319 | pozostałe standardy, REFERENCE, retrospektywa | 315, 318 | quick |
 | TASK-320 | role recenzentów, devops, audytora; skille factory i implementation | 319 | deep |
 | TASK-321 | skille faz: co działa bez Actions i bez GitHuba | 320 | quick |
-| TASK-322 | benchmark: `run --mode`, `check --mode` | 307 | quick |
-| TASK-323 | benchmark: `score`, `status`, raport w każdym trybie | 313, 322 | quick |
 
-Po scaleniu 307 równolegle mogą iść 311, 316 i 322 obok łańcucha 308–310. Łańcuch 317–321 musi iść po kolei
+Po scaleniu 307 równolegle mogą iść 311 i 316 obok łańcucha 308–310. Łańcuch 317–321 musi iść po kolei
 (każde zadanie regeneruje kopie adapterów).
 
 ## Jak uruchomić jedno zadanie w innym narzędziu
@@ -91,7 +89,7 @@ copilot
 albo
 
 ```powershell
-droid
+codex
 ```
 
 i wpisz jako pierwszą wiadomość (podmień numer zadania):
@@ -170,7 +168,3 @@ Guard nie pozwala agentom zmieniać `sdlc/tools/guard_command.py` ani `sdlc/hook
   `sdlc-checks.yml` nie ma kroku `changelog.py check`. `ci_local.py` odwzorowuje workflow, więc lokalnie fragmentu też
   nikt nie wymusi. Jeśli dodasz krok do workflow, test zgodności (TASK-311) wymusi to samo lokalnie.
 - `forge: local` działa tylko z profilem `solo` (lokalny magazyn nie ma wiarygodnego zapisu zgody innej osoby).
-- Wyniki benchmarku są porównywalne tylko między przebiegami w tym samym trybie.
-- Plany TASK-322 i TASK-323 odświeżone 2026-12-04 po TASK-324 i TASK-325: nowe zakresy linii w `e2e.py`, a w trybie
-  `github-local-checks` `run` nie wymaga rulesetów ani praw admina (wystarczą prawa push) i nie zakłada konfiguracji
-  GitHuba; krok administratora działa tylko w trybie `github`. Budżet, checkpointy i `probe` zostają bez zmian.
