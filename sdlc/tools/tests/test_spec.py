@@ -19,8 +19,8 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "sdlc" / "tools"))
 
 SESSION_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
-                "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID",
-                "FACTORY_PROJECT_DIR", "COPILOT_SESSION_ID")
+                "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
+                "COPILOT_SESSION_ID")
 
 GOOD_SPEC = """\
 id: {id}

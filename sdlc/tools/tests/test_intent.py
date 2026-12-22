@@ -98,7 +98,7 @@ class ClassifyTests(IntentTestCase):
     def test_garbage_and_error_fall_back_to_rules(self) -> None:
         for mode in ("garbage", "error"):
             os.environ["FAKE_MODE"] = mode
-            result = intent.classify("The login screen crashes with an error when I tap the button", "factory",
+            result = intent.classify("The login screen crashes with an error when I tap the button", "codex",
                                      self.cfg())
             self.assertEqual(result["source"], "rules", mode)
             self.assertEqual(result["intent"], "bug-report", mode)

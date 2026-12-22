@@ -108,7 +108,7 @@ class EvaluateTests(unittest.TestCase):
 
     def test_generated_agent_copies_are_exempt_like_their_md_originals(self) -> None:
         for path in (".claude/agents/developer.md", ".codex/agents/developer.toml",
-                     ".factory/droids/developer.md", ".github/agents/developer.agent.md"):
+                     ".github/agents/developer.agent.md"):
             with self.subTest(path):
                 self.assertTrue(changelog.is_exempt(path))
         self.assertFalse(changelog.is_exempt(".codex/hooks.json"))
