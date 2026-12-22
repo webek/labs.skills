@@ -1,0 +1,127 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 2 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-420
+title: "Drop the benchmark references from the model policy texts"
+covers: []
+role: developer
+tier: light
+depends_on: []
+branch: feature/TASK-420-drop-benchmark-prose
+base: main
+goal: "The model policy texts keep their conclusion (Fable plans, Opus builds and reviews) without naming the removed benchmark."
+
+change:
+  - path: AGENTS.md
+    action: modify
+    what: "edits E1, E2: model rationale and the benchmark/ table row"
+  - path: sdlc/models.json
+    action: modify
+    what: "edits E3 to E5: only the two $comment texts"
+  - path: sdlc/standards/task-spec.md
+    action: modify
+    what: "edit E6"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edit E7 (Polish)"
+  - path: .claude/agents/task-planner.md
+    action: modify
+    what: "edit E8, then sync_adapters.py"
+  - path: changes/unreleased/TASK-420-drop-benchmark-prose.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The generated copies of task-planner.md are .github/agents/task-planner.agent.md and .codex/agents/task-planner.toml
+    (and .factory/droids/task-planner.md while that folder exists). sync_adapters.py writes them; commit what it writes.
+  - models.json: only comment text changes; no tier, model, role, or threshold.
+  - `5. Benchmark performance under load` in project-manager-backlog.md is an unrelated example and stays.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  AGENTS.md
+    E1 - replace
+      The Claude assignment follows the factory benchmark (`sdlc/bench`): Fable plans, Opus builds and reviews.
+    by
+      On Claude, Fable plans, Opus builds and reviews.
+    E2 - delete whole lines: the table row of `benchmark/`. From the line that holds
+      | `benchmark/` |
+    through the line before the one that holds
+      | `context/` |
+
+  sdlc/models.json
+    E3 - replace
+      (Codex, Factory, Copilot copies)
+    by
+      (Codex and Copilot copies)
+    E4 - replace
+      (one long passage) from
+        Evidence for the Claude assignment: sdlc/bench (StayEngine, 3 repetitions per variant, Nov 2026): with Fable p
+      through its end
+         Fable as reviewer cost +24% with no gain; Sonnet as coder was 40% cheaper but produced the most complex code.
+    by
+       On Claude, Fable plans, Opus builds and reviews: a precise plan gives the simplest code, Fable as reviewer adds cost without a gain, and Sonnet as coder produces more complex code.
+    E5 - replace
+      (frontier -> deep: Opus 5.5; in the benchmark Opus planning passed every hidden test too, at somewhat more complex code)
+    by
+      (frontier -> deep: Opus 5.5, whose plans work too, at somewhat more complex code)
+
+  sdlc/standards/task-spec.md
+    E6 - replace
+      reviewers run on Opus. The factory benchmark (`sdlc/bench`) showed that
+      the plan, not the implementer, decides how simple the code ends up, so the effort goes into the spec.
+    by
+      reviewers run on Opus. The plan, not the
+      implementer, decides how simple the code ends up, so the effort goes into the spec.
+
+  sdlc/GUIDE.md
+    E7 - replace
+      Przydział dla Claude wynika z benchmarku fabryki (`sdlc/bench`): Fable planuje, Opus pisze kod i robi review.
+    by
+      W Claude Fable planuje, a Opus pisze kod i robi review.
+
+  .claude/agents/task-planner.md
+    E8 - replace
+      Measured on this factory's benchmark (`sdlc/bench`): a precise plan from you
+    by
+      A precise plan from you
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-420 drop-benchmark-prose --type Changed --text 'The model policy texts (`AGENTS.md`, `sdlc/models.json`, the guide, the task spec standard, the planner role) no longer cite the removed benchmark; the policy is unchanged.'
+
+  Commit message and pull request title: `docs(models): drop the benchmark references [TASK-420]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py; add the generated copies it wrote."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git grep -n -i -E 'sdlc/bench|benchmark' -- AGENTS.md sdlc/models.json sdlc/standards/task-spec.md sdlc/GUIDE.md .claude/agents/task-planner.md .github/agents/task-planner.agent.md .codex/agents/task-planner.toml"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/models.py check"
+    expect: "agents follow sdlc/models.json"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-420 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k ModelsTests -k CodexAdapterTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-420-drop-benchmark-prose"
+    expect: "ok"
+
+out_of_scope:
+  - "any change of a tier, model, or role"
+  - "Factory Droid text in the same files, except the word Factory in the models.json comment (E3): TASK-429 and TASK-430"
+  - "the word benchmark in sdlc/REFERENCE.md: TASK-430"
+
+limits:
+  max_changed_lines: 40
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only; one long line stays one long line. Generated adapter copies are extra and do not count in the limits; never edit them by hand (the guard blocks it)."

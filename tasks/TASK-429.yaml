@@ -1,0 +1,158 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 11 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-429
+title: "Remove Factory Droid from AGENTS.md, README.md, and the standards"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-420, TASK-424, TASK-426]
+branch: feature/TASK-429-remove-droid-rules
+base: main
+goal: "AGENTS.md, README.md, process.md, and the standards no longer name Factory Droid as a platform."
+
+change:
+  - path: AGENTS.md
+    action: modify
+    what: "edits E1 to E8"
+  - path: README.md
+    action: modify
+    what: "edits E9 to E13 (Polish)"
+  - path: sdlc/process.md
+    action: modify
+    what: "edit E14"
+  - path: sdlc/standards/backlog.md
+    action: modify
+    what: "edits E15 to E18"
+  - path: sdlc/standards/git.md
+    action: modify
+    what: "edit E19"
+  - path: changes/unreleased/TASK-429-remove-droid-rules.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - `Zabezpieczenia na trzech platformach` in README.md stays: Claude Code, Copilot, and Codex are three.
+  - The line of the benchmark/ folder in AGENTS.md went with TASK-420.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  AGENTS.md
+    E1 - replace
+      (Claude Code, OpenAI Codex, GitHub Copilot, Factory Droid)
+    by
+      (Claude Code, OpenAI Codex, GitHub Copilot)
+    E2 - replace
+      Claude Code, Codex, Factory Droid, and Copilot can work
+    by
+      Claude Code, Codex, and Copilot can work
+    E3 - replace
+      <claude-code|codex|factory|copilot>
+    by
+      <claude-code|codex|copilot>
+    E4 - replace
+       Factory Droid (`.factory/hooks.json`), and GitHub Copilot (`.github/hooks/sdlc.json`)
+    by
+       and GitHub Copilot (`.github/hooks/sdlc.json`)
+    E5 - replace
+      # regenerate .factory/ and .github/agents/ from .claude/
+    by
+      # regenerate .agents/, .codex/, and .github/ copies from .claude/
+    E6 - replace
+      (Claude/Copilot/Factory)
+    by
+      (Claude/Copilot/Codex)
+    E7 - replace
+      Claude Code / GitHub Copilot / Factory Droid integration
+    by
+      Claude Code / GitHub Copilot / OpenAI Codex integration
+    E8 - delete whole lines: the table row of `.factory/`. From the line that holds
+      | `.factory/` | Generated copies for Factory Droid
+    through the line before the one that holds
+      | `.github/hooks/` |
+
+  README.md
+    E9 - replace
+      Działa z Claude Code, GitHub Copilot i Factory Droid.
+    by
+      Działa z Claude Code, GitHub Copilot i OpenAI Codex.
+    E10 - replace
+      (`claude`, `copilot` albo `droid`)
+    by
+      (`claude`, `copilot` albo `codex`)
+    E11 - replace
+      (W Copilot i Factory:
+    by
+      (W Copilot i Codex:
+    E12 - replace
+      czy pliki dla Copilota i Factory są aktualne
+    by
+      czy pliki dla Copilota i Codeksa są aktualne
+    E13 - replace
+      bo `.factory/`, `.github/agents/` i `.github/hooks/` są generowane
+    by
+      bo `.agents/skills/`, `.codex/`, `.github/agents/` i `.github/hooks/` są generowane
+
+  sdlc/process.md
+    E14 - replace
+      in Claude Code, Factory Droid, and GitHub Copilot;
+    by
+      in Claude Code, OpenAI Codex, and GitHub Copilot;
+
+  sdlc/standards/backlog.md
+    E15 - replace (2 times)
+      (Claude Code, Factory Droid, GitHub Copilot)
+    by
+      (Claude Code, OpenAI Codex, GitHub Copilot)
+    E16 - replace
+      `SubagentStart`/`SubagentStop` in Claude Code, paired by agent ID; `SubagentStop` in Factory Droid and Copilot)
+    by
+      `SubagentStart`/`SubagentStop` in Claude Code and Codex, paired by agent ID; `SubagentStop` in Copilot)
+    E17 - replace
+      (`claude-code`, `factory`, `codex`, `copilot`; aliases such as `droid` and `factory-droid` are merged)
+    by
+      (`claude-code`, `codex`, `copilot`; aliases such as `claude` and `openai-codex` are merged, and old `factory` entries of the retired Factory Droid still render)
+    E18 - replace
+      (`SDLC_PLATFORM`, then `FACTORY_SESSION_ID`/`FACTORY_PROJECT_DIR`, `CLAUDECODE`, `CODEX_THREAD_ID`)
+    by
+      (`SDLC_PLATFORM`, then `CLAUDECODE`, `CODEX_THREAD_ID`)
+
+  sdlc/standards/git.md
+    E19 - replace
+      (Claude Code, Factory Droid, GitHub Copilot)
+    by
+      (Claude Code, OpenAI Codex, GitHub Copilot)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-429 remove-droid-rules --type Removed --text '`AGENTS.md`, `README.md`, the process, and the standards no longer name Factory Droid.'
+
+  Commit message and pull request title: `docs(rules): remove factory droid [TASK-429]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git grep -n -i -E 'droid|[.]factory|FACTORY_|[|]factory[|]|i Factory' -- AGENTS.md CLAUDE.md README.md sdlc/process.md sdlc/standards"
+    expect: "one line: sdlc/standards/backlog.md, the note about old entries of the retired Factory Droid"
+  - run: "python sdlc/tools/run_capture.py --id unit-tools-TASK-429 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k HandoffTests"
+    expect: "success true (one test reads AGENTS.md)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-429-remove-droid-rules"
+    expect: "ok"
+
+out_of_scope:
+  - "sdlc/GUIDE.md and sdlc/REFERENCE.md: TASK-430"
+  - "rewording that the edits do not name"
+
+limits:
+  max_changed_lines: 50
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Text only; one long line stays one long line."

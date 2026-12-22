@@ -1,0 +1,303 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 6 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-424
+title: "Retire Factory Droid as a harness that can work on the factory"
+covers: []
+role: developer
+depends_on: [TASK-421, TASK-423]
+branch: feature/TASK-424-retire-droid-platform
+base: main
+goal: "No tool detects, claims, or prefers Factory Droid any more, while old events logged as factory or droid still render."
+
+context:
+  - path: sdlc/tools/events.py
+    why: "names, aliases, detection"
+    lines: 60-100
+  - path: sdlc/tools/events.py
+    why: "harness_activity"
+    lines: 345-381
+  - path: sdlc/tools/tests/test_tools.py
+    why: "EventsTests"
+    lines: 2330-2415
+  - path: sdlc/tools/tests/test_tools.py
+    why: "PresenceTests"
+    lines: 2584-2622
+  - path: sdlc/tools/tests/test_tools.py
+    why: "HandoffTests"
+    lines: 3025-3106
+
+change:
+  - path: sdlc/tools/events.py
+    action: modify
+    what: "edits E1 to E5"
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edits E6 to E8"
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E9 to E14"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E15 to E36"
+  - path: sdlc/dashboard/tests/test_live.py
+    action: modify
+    what: "edits E37, E38"
+  - path: changes/unreleased/TASK-424-retire-droid-platform.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - HARNESSES = harnesses that can work (claude-code, codex, copilot). HARNESS_LABELS and PLATFORM_ALIASES keep `factory`:
+    harness_activity() selects events by HARNESS_LABELS, so old segments and switches still render with the label
+    Factory Droid.
+  - presence.py validates against events.HARNESSES, so `claim --by droid`, `use droid`, `use factory`, and POST
+    /api/presence/preferred {"harness": "droid"} are refused (exit code not 0; HTTP 400) without a change of its code.
+    A stored preference `factory` reads as none (preferred() returns None).
+  - FACTORY_SESSION_ID alone is detected as `unknown`; SDLC_PLATFORM=droid is still normalised to `factory`.
+  - test_reader_merges_old_aliases_and_counts_malformed_lines, test_harness_activity_shows_who_works_and_the_switches, and
+    the droid cases of sdlc/dashboard/tests/test_api.py stay unchanged and must pass: they prove the old logs.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/tools/events.py
+    E1 - replace
+      (Claude Code, Factory Droid, and
+                                          Copilot's Claude-compatible format; never fails)
+    by
+      (Claude Code, Codex, and
+                                          Copilot's Claude-compatible format; never fails)
+    E2 - replace
+      # One name per agent harness. Sessions logged the same harness as `factory`, `factory-droid`, `droid`, or `unknown`.
+      HARNESSES = ("claude-code", "codex", "factory", "copilot")
+    by
+      # The harnesses that can work on the factory. Factory Droid (`factory`) is retired: its label and aliases below stay
+      # only so that old event logs still render.
+      HARNESSES = ("claude-code", "codex", "copilot")
+    E3 - replace
+      (hook commands and autopilot set it). A Droid
+          Execute shell has FACTORY_SESSION_ID but no FACTORY_PROJECT_DIR (that one exists only inside hooks)."""
+    by
+      (hook commands and autopilot set it)."""
+    E4 - delete
+          if env.get("FACTORY_PROJECT_DIR") or env.get("FACTORY_SESSION_ID"):
+              return "factory"
+    E5 - replace
+              if platform not in HARNESSES or e.get("type") in BOOKKEEPING:
+    by
+              if platform not in HARNESS_LABELS or e.get("type") in BOOKKEEPING:
+
+  sdlc/tools/presence.py
+    E6 - replace
+      null | "claude-code" | "codex" | "factory" | "copilot"
+    by
+      null | "claude-code" | "codex" | "copilot"
+    E7 - replace
+      ("CLAUDE_CODE_SESSION_ID", "FACTORY_SESSION_ID", "CODEX_THREAD_ID",
+    by
+      ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+    E8 - replace
+      (claude-code, codex, factory, copilot)
+    by
+      (claude-code, codex, copilot)
+
+  sdlc/tools/autopilot.py
+    E9 - replace
+      (Claude Code, Codex, Factory Droid, Copilot; edit the commands
+    by
+      (Claude Code, Codex, Copilot; edit the commands
+    E10 - replace
+      (CLAUDECODE, CODEX_*, FACTORY_SESSION_ID)
+    by
+      (CLAUDECODE, CODEX_*)
+    E11 - replace
+      droid.cmd cannot run
+    by
+      codex.cmd cannot run
+    E12 - replace
+      "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID", "SDLC_RUNNER_TASK"
+    by
+      "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_RUNNER_TASK"
+    E13 - replace
+      "search" globs (for example the droid CLI bundled with
+          the Factory desktop app).
+    by
+      "search" globs (for example a CLI bundled with
+          a desktop app).
+    E14 - replace
+      # Claude Code -p --output-format json, droid exec -o json
+    by
+      # Claude Code -p --output-format json
+
+  sdlc/tools/tests/test_tools.py
+    E15 - replace
+      env=self.env(SDLC_PLATFORM="factory"))
+    by
+      env=self.env(SDLC_PLATFORM="codex"))
+    E16 - replace
+      ("CLAUDE", "SDLC_", "FACTORY_", "CODEX_", "AI_AGENT", "COPILOT")
+    by
+      ("CLAUDE", "SDLC_", "CODEX_", "AI_AGENT", "COPILOT")
+    E17 - replace
+      def test_detects_every_harness_and_merges_droid_aliases(self)
+    by
+      def test_detects_every_harness_and_reads_retired_droid_aliases(self)
+    E18 - replace
+              self.assertEqual(self.logged_platform(FACTORY_SESSION_ID="s-1"), "factory")  # Droid Execute shell
+              self.assertEqual(self.logged_platform(FACTORY_PROJECT_DIR=str(self.root)), "factory")  # Droid hooks
+    by
+              self.assertEqual(self.logged_platform(FACTORY_SESSION_ID="s-1"), "unknown")  # Droid is no longer detected
+    E19 - replace
+              self.assertEqual(self.logged_platform(SDLC_PLATFORM="droid"), "factory")
+              self.assertEqual(self.logged_platform(SDLC_PLATFORM="Factory-Droid", CLAUDECODE="1"), "factory")
+              code, out = self.run_tool("events.py", "emit", "--type", "note", "--platform", "factory-droid",
+                                        env=self.bare_env())
+              self.assertEqual(json.loads(out)["platform"], "factory")
+              import events
+    by
+              self.assertEqual(self.logged_platform(SDLC_PLATFORM="GitHub-Copilot", CLAUDECODE="1"), "copilot")
+              import events
+              self.assertEqual({events.normalize_platform(n) for n in ("factory", "factory-droid", "droid")}, {"factory"})
+    E20 - replace
+      "claim", "--by", "droid", "--session", "s-1", "--task", "TASK-007")
+    by
+      "claim", "--by", "codex-cli", "--session", "s-1", "--task", "TASK-007")
+    E21 - replace
+      [("factory", "s-1", "TASK-007", "cli")])
+              self.assertNotEqual(self.presence("claim", "--by", "nobody")[0], 0)
+    by
+      [("codex", "s-1", "TASK-007", "cli")])
+              for name in ("nobody", "droid"):  # droid: an alias of old logs, not a harness that can work
+                  self.assertNotEqual(self.presence("claim", "--by", name)[0], 0, name)
+                  self.assertNotEqual(self.presence("use", name)[0], 0, name)
+    E22 - replace
+      env = EventsTests.bare_env(SDLC_PLATFORM="factory")
+    by
+      env = EventsTests.bare_env(SDLC_PLATFORM="codex")
+    E23 - replace
+      "session_id": "droid-session-1"
+    by
+      "session_id": "codex-session-1"
+    E24 - replace
+      [("factory", "droid-sessio")]
+    by
+      [("codex", "codex-sessio")]
+    E25 - replace
+      {"factory", "claude-code"})
+              self.run_tool("events.py", "hook"
+    by
+      {"codex", "claude-code"})
+              self.run_tool("events.py", "hook"
+    E26 - replace
+      env={**env, "FACTORY_SESSION_ID": "s-1"})  # a Droid shell
+    by
+      env={**env, "CODEX_THREAD_ID": "s-1"})  # a Codex shell
+    E27 - replace
+              self.assertIn("taken by factory", out)
+              self.assertEqual(self.meta()["taken_by"], "factory")
+    by
+              self.assertIn("taken by codex", out)
+              self.assertEqual(self.meta()["taken_by"], "codex")
+    E28 - replace
+      [("factory", "handoff taken by factory")]
+    by
+      [("codex", "handoff taken by codex")]
+    E29 - replace
+      [("factory", "s-1", "handoff")]
+    by
+      [("codex", "s-1", "handoff")]
+    E30 - replace
+              self.run_tool("handoff.py", "resume", env={**env, "CLAUDECODE": "1"})
+              self.assertEqual(self.meta()["taken_by"], "factory")
+              self.run_tool("handoff.py", "taken", "--by", "droid", env=env)
+              self.assertEqual(self.meta()["taken_by"], "factory")
+    by
+              self.run_tool("handoff.py", "resume", env={**env, "CLAUDECODE": "1"})
+              self.assertEqual(self.meta()["taken_by"], "codex")
+              self.run_tool("handoff.py", "taken", "--by", "openai-codex", env=env)
+              self.assertEqual(self.meta()["taken_by"], "codex")
+    E31 - replace
+      "session_id": "s-droid", "source": "resume"
+    by
+      "session_id": "s-codex", "source": "resume"
+    E32 - replace
+      env={**env, "SDLC_PLATFORM": "factory"})
+              self.assertIsNone
+    by
+      env={**env, "SDLC_PLATFORM": "codex"})
+              self.assertIsNone
+    E33 - replace
+      "harness.switch", "--platform", "factory",
+                            "--note", "claude -> factory: usage limit"
+    by
+      "harness.switch", "--platform", "codex",
+                            "--note", "claude -> codex: usage limit"
+    E34 - replace
+      "resume", "--by", "factory", env=env)  # the takeover prompt
+              self.assertEqual(self.meta()["taken_by"], "factory")
+    by
+      "resume", "--by", "codex", env=env)  # the takeover prompt
+              self.assertEqual(self.meta()["taken_by"], "codex")
+    E35 - replace
+      windows_command(["C:/bin/droid.exe", "a\nb"]), ["C:/bin/droid.exe", "a\nb"])
+    by
+      windows_command(["C:/bin/codex.exe", "a\nb"]), ["C:/bin/codex.exe", "a\nb"])
+    E36 - replace
+      "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "FACTORY_SESSION_ID"):
+    by
+      "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
+
+  sdlc/dashboard/tests/test_live.py
+    E37 - replace
+      json={"harness": "droid"}).json() == {"preferred": "factory"}
+    by
+      json={"harness": "openai-codex"}).json() == {"preferred": "codex"}
+    E38 - replace
+      ["preferred"] == "factory"
+    by
+      ["preferred"] == "codex"
+          assert client.post("/api/presence/preferred", json={"harness": "droid"}).status_code == 400  # retired
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-424 retire-droid-platform --type Removed --text 'Factory Droid is retired as a harness: it is no longer detected and cannot be claimed or preferred; events it logged in the past still render.'
+
+  Commit message and pull request title: `chore(events): retire the factory droid harness [TASK-424]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-tools-TASK-424 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k EventsTests -k PresenceTests -k HandoffTests -k AutopilotTests -k ModelFallbackTests"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit-runner-TASK-424 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-424 -- python -m pytest sdlc/dashboard/tests -q"
+    expect: "success true (needs pip install -r sdlc/dashboard/requirements-dev.txt)"
+  - run: "python sdlc/tools/presence.py use droid"
+    expect: "exit code 1, error: unknown harness 'droid'; use one of claude-code, codex, copilot"
+  - run: "git grep -n -i -E 'droid|FACTORY_(SESSION|PROJECT)|\"factory\"' -- sdlc/tools/presence.py sdlc/tools/autopilot.py"
+    expect: "no output, exit code 1"
+  - run: "git grep -n -i 'droid' -- sdlc/tools/events.py"
+    expect: "4 lines: the comment above HARNESSES, HARNESS_LABELS, and two lines of PLATFORM_ALIASES"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-424-retire-droid-platform"
+    expect: "ok"
+
+out_of_scope:
+  - "removing the aliases or the label from events.py"
+  - "rewriting old event logs"
+  - "the dashboard UI: TASK-427"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1, and .claude/settings.json: human-only; their .factory and droid patterns stay and are harmless"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: quick
+notes: "Removal only: no new abstraction, function, or option. No RETIRED constant: HARNESS_LABELS already is the list of names a log may hold. The two files of tests follow the same pattern: codex takes the place of factory."

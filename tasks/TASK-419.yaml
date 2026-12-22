@@ -1,0 +1,91 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 1 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-419
+title: "Remove the benchmark code"
+covers: []
+role: developer
+depends_on: [TASK-420]
+branch: feature/TASK-419-remove-benchmarks
+base: main
+goal: "The repository holds no benchmark code: benchmark/, sdlc/bench/, and their two test files are deleted."
+
+context:
+  - path: .gitignore
+    why: "the two benchmark lines"
+    lines: 15-25
+
+change:
+  - path: benchmark
+    action: delete
+    what: "the whole folder (9 tracked files)"
+  - path: sdlc/bench
+    action: delete
+    what: "the whole folder (18 tracked files)"
+  - path: sdlc/tools/tests/test_bench.py
+    action: delete
+    what: "tests of sdlc/bench"
+  - path: sdlc/tools/tests/test_bench_e2e.py
+    action: delete
+    what: "tests of benchmark/e2e.py"
+  - path: .gitignore
+    action: modify
+    what: "edit E1: the two benchmark lines go"
+  - path: changes/unreleased/TASK-419-remove-benchmarks.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - benchmark/e2e.py imports sdlc/bench/bench.py, and both test files load that code at import time. All four go in one
+    commit; any part alone breaks `unittest discover`.
+  - No CI workflow step, no other tool, and no other test names this code (git grep on main 2a8feba).
+  - benchmark/runs/ is not tracked. In a fresh worktree it does not exist; in the owner's main checkout it holds local
+    measurements that the orchestrator deletes after the merge. Do not touch the main checkout.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  .gitignore
+    E1 - delete
+      # benchmark measurements (benchmark/README.md)
+      benchmark/runs/
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-419 remove-benchmarks --type Removed --text 'The benchmark code is removed: `benchmark/` (end-to-end harness benchmark), `sdlc/bench/` (model benchmark), and their tests.'
+
+  Commit message and pull request title: `chore(bench): remove the benchmark code [TASK-419]`
+
+steps:
+  - "git rm -r -q benchmark sdlc/bench sdlc/tools/tests/test_bench.py sdlc/tools/tests/test_bench_e2e.py"
+  - "Edit E1 in .gitignore."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git ls-files benchmark sdlc/bench sdlc/tools/tests/test_bench.py sdlc/tools/tests/test_bench_e2e.py"
+    expect: "no output"
+  - run: "git grep -n -i -E 'sdlc/bench|benchmark/|test_bench' -- .github .gitignore sdlc/tools sdlc/dashboard sdlc/hooks sdlc/eval sdlc/actions-runner"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-419 -- python -m unittest discover -s sdlc/tools/tests"
+    expect: "success true, 0 failures and 0 errors (the whole tool suite, as CI runs it; 10 minutes or more on Windows). test_brace_lists_are_written_out_as_bash_does_within_limits measures time and can fail on a loaded machine: run it alone again before you call it a failure"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-419-remove-benchmarks"
+    expect: "ok"
+
+out_of_scope:
+  - "prose that names the benchmark (AGENTS.md, models.json, GUIDE.md, task-spec.md, task-planner.md): TASK-420"
+  - "tasks/TASK-322.yaml, TASK-323.yaml, HOSTING-MODES.md: TASK-431"
+  - "sdlc/eval/ and sdlc/actions-runner/ stay"
+  - "finished specs in tasks/ and fragments in changes/: they are history"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 20
+  timeout_minutes: 30
+
+review: quick
+notes: "Removal only: no new abstraction, function, or option. The limits count hand edits: each deleted folder is one change entry whatever its size, so the deleted lines are no size violation. No replacement for the benchmark."

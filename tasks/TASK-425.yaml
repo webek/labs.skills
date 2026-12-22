@@ -1,0 +1,121 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 7 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-425
+title: "Remove Factory Droid from the platform watch and the tool help texts"
+covers: []
+role: developer
+depends_on: []
+branch: feature/TASK-425-remove-droid-tool-texts
+base: main
+goal: "platform_watch.py tracks Claude Code, OpenAI Codex, and GitHub Copilot; no help text of the small tools names Factory Droid."
+
+context:
+  - path: sdlc/tools/platform_watch.py
+    why: "docstring and PLATFORMS"
+    lines: 1-25
+
+change:
+  - path: sdlc/tools/platform_watch.py
+    action: modify
+    what: "edits E1, E2"
+  - path: sdlc/platform-watch.json
+    action: modify
+    what: "edit E3: the entry goes"
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edits E4 to E6"
+  - path: sdlc/tools/models.py
+    action: modify
+    what: "edit E7 (docstring)"
+  - path: sdlc/tools/usage.py
+    action: modify
+    what: "edit E8 (docstring)"
+  - path: changes/unreleased/TASK-425-remove-droid-tool-texts.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - PLATFORMS is the only behaviour that changes: `platform_watch.py touch factory-droid` exits 2 (argparse choices), as for
+    any unknown name.
+  - The word factory for this project (software factory) stays everywhere.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/tools/platform_watch.py
+    E1 - replace
+      github-copilot | factory-droid
+    by
+      github-copilot
+    E2 - replace
+      "github-copilot", "factory-droid")
+    by
+      "github-copilot")
+
+  sdlc/platform-watch.json
+    E3 - delete whole lines: the whole "factory-droid" entry. From the line that holds
+      "factory-droid": {
+    through the line before the one that holds
+      "github-copilot": {
+
+  sdlc/tools/handoff.py
+    E4 - replace
+      (Claude Code, Codex, Factory Droid, Copilot)
+    by
+      (Claude Code, Codex, Copilot)
+    E5 - replace
+      (claude -> claude-code, droid -> factory)
+    by
+      (claude -> claude-code, openai-codex -> codex)
+    E6 - replace
+      claude-code|codex|factory|copilot
+    by
+      claude-code|codex|copilot
+
+  sdlc/tools/models.py
+    E7 - replace
+      Codex and Factory files are generated
+    by
+      Codex files are generated
+
+  sdlc/tools/usage.py
+    E8 - replace
+      Factory and Copilot do not write such files, so their sessions are not counted.
+    by
+      Copilot does not write such files, so its sessions are not counted.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-425 remove-droid-tool-texts --type Removed --text '`platform_watch.py` no longer tracks Factory Droid, and the help texts of `handoff.py`, `models.py`, and `usage.py` no longer name it.'
+
+  Commit message and pull request title: `chore(tools): drop factory droid from platform watch [TASK-425]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/platform_watch.py status"
+    expect: "three lines: claude-code, openai-codex, github-copilot"
+  - run: "python sdlc/tools/run_capture.py --id unit-tools-TASK-425 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PlatformWatchTests -k HandoffTests -k UsageTests -k ModelsTests"
+    expect: "success true"
+  - run: "git grep -n -i -E 'droid|codex[|]factory|Factory files|Factory and Copilot' -- sdlc/tools/platform_watch.py sdlc/platform-watch.json sdlc/tools/handoff.py sdlc/tools/models.py sdlc/tools/usage.py"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-425-remove-droid-tool-texts"
+    expect: "ok"
+
+out_of_scope:
+  - "the dates and notes of the other platforms"
+  - "SKIP_DIRS of trace_check.py: TASK-426"
+
+limits:
+  max_changed_lines: 40
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Removal only: no new abstraction, function, or option. "

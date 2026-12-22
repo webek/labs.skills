@@ -1,0 +1,148 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 4 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-422
+title: "Remove Factory Droid from the intent check"
+covers: []
+role: developer
+depends_on: []
+branch: feature/TASK-422-remove-droid-intent
+base: main
+goal: "The intent check runs through the Claude or Codex CLI only and has no Factory Droid branch."
+
+context:
+  - path: sdlc/tools/intent.py
+    why: "DEFAULTS, PLATFORM_HARNESS, PARENT_ENV"
+    lines: 30-50
+  - path: sdlc/tools/intent.py
+    why: "find_executable and build_command"
+    lines: 160-212
+
+change:
+  - path: sdlc/intent.json
+    action: modify
+    what: "edits E1 to E3"
+  - path: sdlc/tools/intent.py
+    action: modify
+    what: "edits E4 to E9"
+  - path: sdlc/tools/tests/test_intent.py
+    action: modify
+    what: "edit E10"
+  - path: sdlc/tools/tests/test_spec.py
+    action: modify
+    what: "edit E11: session variables"
+  - path: sdlc/tools/tests/test_changelog.py
+    action: modify
+    what: "edit E12: generated copies that exist"
+  - path: changes/unreleased/TASK-422-remove-droid-intent.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - find_executable: the program name equals the harness name for claude and codex, so the mapping becomes `[name]`.
+  - Output kind json-result stays for Claude.
+  - An unknown platform keeps today's behaviour: test_missing_cli_falls_back_to_rules covers it.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  sdlc/intent.json
+    E1 - replace
+      (Claude Code -> claude, Factory Droid -> droid, Codex -> codex)
+    by
+      (Claude Code -> claude, Codex -> codex)
+    E2 - replace
+      output parsed as Claude/Droid JSON,
+    by
+      output parsed as Claude JSON,
+    E3 - replace
+      ["claude-code", "factory", "codex"]
+    by
+      ["claude-code", "codex"]
+
+  sdlc/tools/intent.py
+    E4 - replace
+      [--platform claude-code|factory|codex]
+    by
+      [--platform claude-code|codex]
+    E5 - replace
+      ["claude-code", "factory", "codex"]
+    by
+      ["claude-code", "codex"]
+    E6 - replace
+      {"claude-code": "claude", "factory": "factory", "codex": "codex"}
+    by
+      {"claude-code": "claude", "codex": "codex"}
+    E7 - replace
+      "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID",
+                    "FACTORY_PROJECT_DIR", "SDLC_PLATFORM")
+    by
+      "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_PLATFORM")
+    E8 - replace
+      cfg.get("command") or [{"claude": "claude", "factory": "droid", "codex": "codex"}
+                                                           .get(name, name)]}
+    by
+      cfg.get("command") or [name]}
+    E9 - delete whole lines: the `factory` branch of `build_command`. From the line that holds
+      if harness == "factory":
+    through the line before the one that holds
+      if harness == "codex":
+
+  sdlc/tools/tests/test_intent.py
+    E10 - replace
+      when I tap the button", "factory",
+    by
+      when I tap the button", "codex",
+
+  sdlc/tools/tests/test_spec.py
+    E11 - replace
+      "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID",
+                      "FACTORY_PROJECT_DIR", "COPILOT_SESSION_ID")
+    by
+      "CODEX_SANDBOX_NETWORK_DISABLED",
+                      "COPILOT_SESSION_ID")
+
+  sdlc/tools/tests/test_changelog.py
+    E12 - replace
+                           ".factory/droids/developer.md", ".github/agents/developer.agent.md"):
+    by
+                           ".github/agents/developer.agent.md"):
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-422 remove-droid-intent --type Removed --text 'The intent check no longer supports Factory Droid; it runs through the Claude or Codex CLI.'
+
+  Commit message and pull request title: `chore(intent): remove factory droid [TASK-422]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-intent-TASK-422 -- python -m unittest discover -s sdlc/tools/tests -p test_intent.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit-spec-TASK-422 -- python -m unittest discover -s sdlc/tools/tests -p test_spec.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit-changelog-TASK-422 -- python -m unittest discover -s sdlc/tools/tests -p test_changelog.py"
+    expect: "success true"
+  - run: "python sdlc/tools/intent.py show"
+    expect: "platforms claude-code and codex"
+  - run: "git grep -n -i -E 'droid|\"factory\"|FACTORY_(SESSION|PROJECT)' -- sdlc/intent.json sdlc/tools/intent.py sdlc/tools/tests/test_intent.py sdlc/tools/tests/test_spec.py sdlc/tools/tests/test_changelog.py"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-422-remove-droid-intent"
+    expect: "ok"
+
+out_of_scope:
+  - "timeouts, thresholds, prompts, and skip patterns of the intent check"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1, and .claude/settings.json: human-only; their .factory and droid patterns stay and are harmless"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: quick
+notes: "Removal only: no new abstraction, function, or option. "

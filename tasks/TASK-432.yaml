@@ -1,0 +1,228 @@
+# Removal of the benchmarks and of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22), spec 14 of 14.
+# Claude Code, GitHub Copilot, and OpenAI Codex stay. This repository has no Backlog board.
+
+id: TASK-432
+title: "Drop Factory Droid from the pending specs"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-423]
+branch: feature/TASK-432-pending-specs-droid
+base: main
+goal: "No pending spec asks for Factory Droid files or behaviour, so each of them can run after the removal."
+
+change:
+  - path: tasks
+    action: modify
+    what: "the exact edits of the contract in nine pending specs: TASK-317, 320, 321, 388, 390, 392, 402, 408, 416; and in LEGACY-ANALYSIS.md"
+  - path: changes/unreleased/TASK-432-pending-specs-droid.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - None of these specs is implemented (git log on origin/main).
+  - TASK-416 lists a .factory copy with action modify: without the edit its validation fails once TASK-426 has deleted the
+    folder. TASK-388 would build checks for the droid hook files.
+  - `"factory"` in TASK-309, 311, 312, 372, 373, 382 is the CI job name and stays.
+  - hook.py in TASK-412 to TASK-417 stands in lists of files that an agent must not write; that stays true.
+  - tasks/TASK-417.GUARD-HANDOVER.md is pinned by its blob in TASK-417.yaml and stays (the planner re-pins it with that batch).
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
+  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
+
+  tasks/TASK-317.yaml
+    E1 - replace
+      under .factory/, .github/agents/,
+    by
+      under .github/agents/,
+
+  tasks/TASK-320.yaml
+    E2 - replace
+      (.factory/, .github/agents/, .codex/, .agents/)
+    by
+      (.github/agents/, .codex/, .agents/)
+
+  tasks/TASK-321.yaml
+    E3 - replace
+      (.factory/, .codex/, .agents/)
+    by
+      (.codex/, .agents/)
+
+  tasks/TASK-388.yaml
+    E4 - replace
+                         "factory": ".factory/hooks.json", "copilot":
+    by
+                         "copilot":
+    E5 - delete whole lines: the "factory" entry of SETTINGS. From the line that holds
+      "factory": [("root", ".factory/settings.json")
+    through the line before the one that holds
+      "copilot": [("root"
+    E6 - replace
+      SWITCHES = ("disableAllHooks", "hooksDisabled")
+    by
+      SWITCHES = ("disableAllHooks",)
+    E7 - replace
+      <claude-code|codex|factory|copilot>
+    by
+      <claude-code|codex|copilot>
+    E8 - delete whole lines: the two lines of the factory case of test_hooks_switched_off. From the line that holds
+      factory: root/.factory/hooks.json "{}"
+    through the line before the one that holds
+      copilot: root/.github/hooks/sdlc.json "{}" -> None
+    E9 - replace (2 times)
+      .factory/skills/sdlc-factory/SKILL.md
+    by
+      .agents/skills/sdlc-factory/SKILL.md
+    E10 - replace
+      platform "factory" -> with "claude"
+    by
+      platform "copilot" -> with "claude"
+    E11 - replace
+      wyłącznik `disableAllHooks` lub `hooksDisabled`, Codex
+    by
+      wyłącznik `disableAllHooks`, Codex
+    E12 - replace
+      no `disableAllHooks`/`hooksDisabled` switch
+    by
+      no `disableAllHooks` switch
+
+  tasks/TASK-390.yaml
+    E13 - replace
+      to .factory/skills and .agents/skills (281-286)
+    by
+      to .agents/skills
+    E14 - replace
+      ".factory/skills/sdlc-architecture/assets/toolchain.json and .agents/skills/sdlc-architecture/assets/toolchain.json exist and equal the source"
+    by
+      ".agents/skills/sdlc-architecture/assets/toolchain.json exists and equals the source"
+    E15 - replace
+      copies under .factory/ and .agents/ are
+    by
+      copies under .agents/ are
+
+  tasks/TASK-392.yaml
+    E16 - replace
+      the four harnesses give SessionStart
+    by
+      the harnesses give SessionStart
+    E17 - replace
+      # generated .factory/hooks.json, .github/hooks/sdlc.json,
+    by
+      # generated .github/hooks/sdlc.json,
+    E18 - replace
+      # hook.sh/hook.py/hook.ps1 ->
+    by
+      # hook.sh/hook.ps1 ->
+    E19 - replace
+      on all four platforms at once
+    by
+      on all platforms at once
+    E20 - replace
+      (Claude Code, Factory Droid, and"
+    by
+      (Claude Code, Codex, and"
+    E21 - replace
+      ".factory/skills/sdlc-factory/SKILL.md and .agents/skills/sdlc-factory/SKILL.md carry the
+    by
+      ".agents/skills/sdlc-factory/SKILL.md carries the
+    E22 - replace
+      hook.sh, hook.py, hook.ps1, .claude/settings.json, .factory/hooks.json,
+    by
+      hook.sh, hook.ps1, .claude/settings.json,
+    E23 - replace
+      hook path of all four harnesses
+    by
+      hook path of all harnesses
+    E24 - replace
+      copies under .factory/ and .agents/ come
+    by
+      copies under .agents/ come
+
+  tasks/TASK-402.yaml
+    E25 - replace
+      "codex" | "factory" | "copilot"
+    by
+      "codex" | "copilot"
+
+  tasks/TASK-416.yaml
+    E26 - delete whole lines: the change entry of the `.factory` copy (three lines; the empty line before `contract:` stays). From the line that holds
+      - path: .factory/skills/sdlc-platform-update/SKILL.md
+    through the line before the one that holds
+      contract: |
+    E27 - replace
+      (for example `DROID_TOOL_MAP`, `COPILOT_TOOL_MAP`, generated paths)
+    by
+      (for example `COPILOT_TOOL_MAP`, `CODEX_MATCHER`, generated paths)
+    E28 - replace (2 times)
+      ommit the six files by name
+    by
+      ommit the five files by name
+    E29 - replace
+      the six files of change, nothing else
+    by
+      the five files of change, nothing else
+
+  tasks/LEGACY-ANALYSIS.md
+    E30 - replace
+      Claude Code, GitHub Copilot, Factory Droid i Codex
+    by
+      Claude Code, GitHub Copilot i Codex
+
+  tasks/TASK-408.yaml
+    E31 - replace
+      # in Claude Code, Codex, Copilot and Factory Droid, and the guide
+    by
+      # in Claude Code, Codex and Copilot, and the guide
+    E32 - delete
+        - path: .factory/skills/sdlc-legacy-analysis/SKILL.md
+          action: create
+          what: "generated by sync_adapters.py (do not write by hand)"
+    E33 - replace
+      in Claude Code, Codex, GitHub Copilot and Factory Droid.
+    by
+      in Claude Code, Codex and GitHub Copilot.
+    E34 - replace
+      Claude Code, Codex, Copilot i Factory Droid.
+    by
+      Claude Code, Codex i Copilot.
+    E35 - replace
+      (Claude Code, Codex, GitHub Copilot, Factory Droid)
+    by
+      (Claude Code, Codex, GitHub Copilot)
+    E36 - replace
+      only the six paths of change
+    by
+      only the five paths of change
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-432 pending-specs-droid --type Removed --text 'The pending specs no longer ask for Factory Droid files.'
+
+  Commit message and pull request title: `docs(tasks): drop factory droid from the pending specs [TASK-432]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git grep -n -i -E 'factory droid|[.]factory/(skills|droids|hooks|settings)|under [.]factory|copies [(][.]factory|codex[|]factory|\"factory\": ' -- tasks/TASK-317.yaml tasks/TASK-320.yaml tasks/TASK-321.yaml tasks/TASK-388.yaml tasks/TASK-390.yaml tasks/TASK-392.yaml tasks/TASK-402.yaml tasks/TASK-408.yaml tasks/TASK-416.yaml tasks/LEGACY-ANALYSIS.md"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/run_capture.py --id specs-TASK-432 -- python sdlc/tools/spec.py validate TASK-317 TASK-320 TASK-321 TASK-388 TASK-390 TASK-392 TASK-402 TASK-408 TASK-416"
+    expect: "success true (warnings are allowed)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-432-pending-specs-droid"
+    expect: "ok"
+
+out_of_scope:
+  - "guard patches, guard case files, and blob pins of TASK-412 to TASK-417"
+  - "line numbers in pending specs that the removal shifts: they are checked when a spec is dispatched"
+
+limits:
+  max_changed_lines: 70
+  max_files: 6
+  max_turns: 45
+  timeout_minutes: 30
+
+review: quick
+notes: "The nine specs and LEGACY-ANALYSIS.md count as one change entry (tasks): exact short fragments, all listed. This is no size violation."
