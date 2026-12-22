@@ -17,7 +17,7 @@ Sources, all written by Claude Code itself:
   - OpenAI Codex session files ~/.codex/sessions/**/rollout-*.jsonl whose working directory is this project:
     model, tokens per turn, and the plan's rate_limits (primary/secondary window) when Codex reports them.
 Cost is an estimate at API list prices (Claude models only); on a subscription it shows the value of the work,
-not a bill. Factory and Copilot do not write such files, so their sessions are not counted.
+not a bill. Copilot does not write such files, so its sessions are not counted.
 """
 from __future__ import annotations
 

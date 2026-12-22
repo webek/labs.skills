@@ -11,7 +11,7 @@
 Tiers, strongest first: frontier (thinking that shapes later work: architecture, requirements, task specs),
 deep (hard judgement: reviews, security, risky changes), standard (implementation from a precise spec), light
 (low-risk text work), fast (mechanical lookups). Roles get a default tier; the orchestrator moves a single delegation up or down a tier when the task
-is harder or simpler than usual (sdlc-factory, section 4). Codex and Factory files are generated from the
+is harder or simpler than usual (sdlc-factory, section 4). Codex files are generated from the
 same policy by sync_adapters.py.
 
 Fallback: a tier may name a weaker "fallback" tier (frontier -> deep). While its model is unavailable, its roles
