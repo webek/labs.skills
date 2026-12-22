@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hand the factory over between agent harnesses (Claude Code, Codex, Factory Droid, Copilot) (stdlib only).
+"""Hand the factory over between agent harnesses (Claude Code, Codex, Copilot) (stdlib only).
 
   handoff.py write --from claude [--reason "usage limit until 15:40"] [--last-message-file F]
                                             write .sdlc/handoff.md for whoever continues
@@ -34,7 +34,7 @@ MAX_NOTES = 10
 
 
 def platform_name(name: str | None = None) -> str:
-    """Canonical harness name (claude -> claude-code, droid -> factory); the current harness when not given."""
+    """Canonical harness name (claude -> claude-code, openai-codex -> codex); the current harness when not given."""
     import events  # noqa: PLC0415
     return events.normalize_platform(name) if name else events.detect_platform()
 
@@ -259,7 +259,7 @@ def cmd_show(_: argparse.Namespace) -> None:
 def cmd_taken(a: argparse.Namespace) -> None:
     by = platform_name(a.by)
     if by == "unknown":
-        sys.exit("error: this harness is not recognised; pass --by claude-code|codex|factory|copilot")
+        sys.exit("error: this harness is not recognised; pass --by claude-code|codex|copilot")
     changed = load_meta().get("taken_by") != by
     taken(by)
     claim_presence(by)
