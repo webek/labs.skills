@@ -121,12 +121,12 @@ Zdarzenia trafiają do `.sdlc/events/<RRRR-MM>.jsonl`, po jednej linii JSON. Pli
 |---|---|---|
 | `events.py emit --type <typ> [--role <rola>] [--task TASK-012] [--ids UC-007,REQ-002] [--note "..."] [--phase] [--by] [--session] [--agent] [--platform]` | A | Dopisuje zdarzenie. Faza i platforma uzupełniają się same. |
 | `events.py tail [-n 20] [--since <ISO czas>] [--type <typ>]` | C | Pokazuje ostatnie zdarzenia. |
-| `events.py harness` | C | Pokazuje, które narzędzie agentów (Claude Code, Factory Droid, Codex, Copilot) pracuje teraz albo pracowało ostatnio, oraz oś przełączeń między nimi. Nie wymaga autopilota. |
-| `events.py hook` | H | Czyta payload hooka (Claude Code, Factory, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Nigdy nie kończy się błędem. |
+| `events.py harness` | C | Pokazuje, które narzędzie agentów (Claude Code, Codex, Copilot) pracuje teraz albo pracowało ostatnio, oraz oś przełączeń między nimi. Nie wymaga autopilota. |
+| `events.py hook` | H | Czyta payload hooka (Claude Code, Codex, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Nigdy nie kończy się błędem. |
 
 Typy: `session.start`, `session.end`, `phase.change`, `subagent.start`, `subagent.end`, `task.start`, `task.done`, `task.created`, `task.updated`, `gate.ready`, `gate.decided`, `decision.requested`, `decision.answered`, `checkpoint.ready`, `checkpoint.reviewed`, `artifact.written`, `feedback.created`, `feedback.updated`, `feedback.fixed`, `context.added`, `usage.limit`, `usage.resumed`, `harness.switch`, `handoff.written`, `note`.
 
-Nazwy platform są ujednolicone przy zapisie i odczycie: `claude` → `claude-code`; `factory-droid`, `droid` → `factory`; `codex-cli` → `codex`; `github-copilot` → `copilot`. Czytnik pomija linie, które nie są obiektem JSON (np. urwany zapis współbieżny), i je zlicza; panel pokazuje tę liczbę.
+Nazwy platform są ujednolicone przy zapisie i odczycie: `claude` → `claude-code`; `codex-cli` → `codex`; `github-copilot` → `copilot`. Stare wpisy wycofanego narzędzia Factory Droid (`factory`, `droid`) nadal się wyświetlają. Czytnik pomija linie, które nie są obiektem JSON (np. urwany zapis współbieżny), i je zlicza; panel pokazuje tę liczbę.
 
 ## 7. Tablica zadań: `backlog_setup.py` i CLI `backlog`
 
@@ -171,7 +171,7 @@ ID w nazwach i tytułach: ID fabryki (`UC-012`, `BUG-031`, `TASK-021`…) oraz, 
 
 | Komenda | Kto | Co robi |
 |---|---|---|
-| `sync_adapters.py` | C (rozwój fabryki) | Generuje pliki z `.claude/`: `.factory/skills/`, `.factory/droids/`, `.factory/hooks.json` (Factory Droid), `.github/agents/*.agent.md` i `.github/hooks/sdlc.json` (GitHub Copilot). Usuwa nieaktualne. |
+| `sync_adapters.py` | C (rozwój fabryki) | Generuje pliki z `.claude/`: `.agents/skills/`, `.codex/` (OpenAI Codex), `.github/agents/*.agent.md` i `.github/hooks/sdlc.json` (GitHub Copilot). Usuwa nieaktualne. |
 | `sync_adapters.py --check` | CI, H (`pre-push`) | `1`, gdy pliki generowane są nieaktualne; podaje, które. |
 
 Sprawdza też źródła: nazwa skilla = nazwa folderu, opis 1–1024 znaki, nazwa agenta = nazwa pliku, znane nazwy narzędzi.
@@ -189,8 +189,8 @@ Sprawdza też źródła: nazwa skilla = nazwa folderu, opis 1–1024 znaki, nazw
 
 | Komenda | Kto | Co robi |
 |---|---|---|
-| `platform_watch.py status [--max-age-days 90] [--strict]` | C | Pokazuje, kiedy ostatnio sprawdzono Claude Code, GitHub Copilot i Factory Droid względem ich dokumentacji. `--strict`: `1`, gdy coś jest przeterminowane. |
-| `platform_watch.py touch claude-code\|github-copilot\|factory-droid [--note "..."]` | A (skill `sdlc-platform-update`) | Zapisuje datę przeglądu w `sdlc/platform-watch.json`. |
+| `platform_watch.py status [--max-age-days 90] [--strict]` | C | Pokazuje, kiedy ostatnio sprawdzono Claude Code, GitHub Copilot i OpenAI Codex względem ich dokumentacji. `--strict`: `1`, gdy coś jest przeterminowane. |
+| `platform_watch.py touch claude-code\|github-copilot\|openai-codex [--note "..."]` | A (skill `sdlc-platform-update`) | Zapisuje datę przeglądu w `sdlc/platform-watch.json`. |
 
 ## 12. Ewaluacja fabryki: `eval_check.py`
 
@@ -203,11 +203,11 @@ Sprawdza też źródła: nazwa skilla = nazwa folderu, opis 1–1024 znaki, nazw
 | Platforma | Plik | Źródło |
 |---|---|---|
 | Claude Code | `.claude/settings.json` | edytowany ręcznie (przez człowieka) |
-| Factory Droid | `.factory/hooks.json` | generowany przez `sync_adapters.py` |
+| OpenAI Codex | `.codex/hooks.json` | generowany przez `sync_adapters.py` |
 | GitHub Copilot (CLI, agent chmurowy) | `.github/hooks/sdlc.json` | generowany przez `sync_adapters.py` |
 | git (każde narzędzie) | `sdlc/hooks/commit-msg`, `sdlc/hooks/pre-push` | `git config core.hooksPath sdlc/hooks` |
 
-Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rodzaj>` (Factory Droid: na Windows uruchamia komendy hooków przez `cmd.exe`, gdzie nie ma `sh`, więc wygenerowana komenda startuje `hook.py` przez `python`, `python3` albo `py -3`, a gdy żaden nie działa, guard kończy się kodem 2; komenda zaczyna się od `set NoDefaultCurrentDirectoryInExePath=1`, więc `cmd.exe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera; każdy interpreter startuje z opcją `-P` (Python 3.11+), więc moduł podłożony w bieżącym folderze, np. `subprocess.py`, nie zastąpi biblioteki standardowej):
+Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux, macOS) albo `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu). Oba uruchamiają każdy interpreter z opcją `-P` (Python 3.11+), więc moduł podłożony w bieżącym folderze, np. `subprocess.py`, nie zastąpi biblioteki standardowej. Rodzaje hooków:
 
 | Rodzaj | Zdarzenie | Skrypt | Gdy brak Pythona albo błąd |
 |---|---|---|---|
@@ -218,7 +218,7 @@ Wszystkie hooki platform wołają `sdlc/tools/hook.sh <rodzaj>` (Git Bash, Linux
 
 Komendy hooków w `.claude/settings.json` i we frontmatterze ról w `.claude/agents/` to jedna linia, która działa w `sh` i w PowerShellu (`claude_hook_command` w `sync_adapters.py`). `sh` (Claude Code w Git Bashu, na Linuksie i macOS) uruchamia `hook.sh`, a resztę linii czyta jako komentarz; PowerShell pomija część dla `sh` jako komentarz blokowy `<# … #>` i uruchamia `hook.ps1`. PowerShella używają GitHub Copilot CLI na Windows, który oprócz `.github/hooks/sdlc.json` uruchamia też hooki z `.claude/settings.json` (w swoim logu „repo settings”; na Linuksie i macOS w `bash`), oraz Claude Code na Windows bez Git Basha. `sync_adapters.py --check` zgłasza hook w `.claude/settings.json` w innej postaci.
 
-Obie części komendy ustawiają `SDLC_HOOK_SOURCE=claude`, a hooki wygenerowane do `.github/hooks/sdlc.json`, `.factory/hooks.json` i `.codex/hooks.json` ustawiają własną wartość (`github`, `factory`, `codex`), więc odziedziczona wartość `claude`, np. wyeksportowana w powłoce, żadnej z tych kopii nie wycisza. Każdy hook działa we własnym procesie (Claude Code: sprawdzone; Copilot: dokumentacja nie mówi tego wprost, ale daje każdemu hookowi własne `env`, `cwd` i limit czasu), więc `$env:SDLC_HOOK_SOURCE` z części dla PowerShella nie przechodzi na następny hook. Copilot wysyła pole `timestamp` w ładunku każdego zdarzenia, którego używają hooki fabryki, a Claude Code nie wysyła go nigdy i zawsze wysyła `transcript_path`. Hook z `.claude/settings.json`, który dostaje `timestamp` bez `transcript_path`, uruchomił więc Copilot: `events.py`, `human_input.py`, `stop_check.py` i `model_route.py` niczego wtedy nie zapisują ani nie wypisują (`events.duplicate_hook`), bo to samo zdarzenie obsługuje hook z `.github/hooks/sdlc.json` (`SDLC_PLATFORM=copilot`). Pod Copilotem jest więc jedno zgłoszenie obecności i jeden start sesji w dzienniku, jeden zapis decyzji wpisanej przez człowieka, jedno sprawdzenie Stop i żadnego sprawdzania intencji przez Claude CLI. Wyjątkiem jest `SubagentStop`, w którym Copilot wysyła też `transcript_path`: ta kopia działa, a `events.py` zapisuje zdarzenie najwyżej raz. Guard nigdy nie jest wyciszany: pod Copilotem decyduje w obu źródłach, tak samo; powód odmowy na stdout wypisuje kopia z `.github/hooks/sdlc.json`, a kopia z `.claude/settings.json` tylko wtedy, gdy `SDLC_PLATFORM=copilot` ustawiono dla całego procesu, jak robi to benchmark.
+Obie części komendy ustawiają `SDLC_HOOK_SOURCE=claude`, a hooki wygenerowane do `.github/hooks/sdlc.json` i `.codex/hooks.json` ustawiają własną wartość (`github`, `codex`), więc odziedziczona wartość `claude`, np. wyeksportowana w powłoce, żadnej z tych kopii nie wycisza. Każdy hook działa we własnym procesie (Claude Code: sprawdzone; Copilot: dokumentacja nie mówi tego wprost, ale daje każdemu hookowi własne `env`, `cwd` i limit czasu), więc `$env:SDLC_HOOK_SOURCE` z części dla PowerShella nie przechodzi na następny hook. Copilot wysyła pole `timestamp` w ładunku każdego zdarzenia, którego używają hooki fabryki, a Claude Code nie wysyła go nigdy i zawsze wysyła `transcript_path`. Hook z `.claude/settings.json`, który dostaje `timestamp` bez `transcript_path`, uruchomił więc Copilot: `events.py`, `human_input.py`, `stop_check.py` i `model_route.py` niczego wtedy nie zapisują ani nie wypisują (`events.duplicate_hook`), bo to samo zdarzenie obsługuje hook z `.github/hooks/sdlc.json` (`SDLC_PLATFORM=copilot`). Pod Copilotem jest więc jedno zgłoszenie obecności i jeden start sesji w dzienniku, jeden zapis decyzji wpisanej przez człowieka, jedno sprawdzenie Stop i żadnego sprawdzania intencji przez Claude CLI. Wyjątkiem jest `SubagentStop`, w którym Copilot wysyła też `transcript_path`: ta kopia działa, a `events.py` zapisuje zdarzenie najwyżej raz. Guard nigdy nie jest wyciszany: pod Copilotem decyduje w obu źródłach, tak samo; powód odmowy na stdout wypisuje kopia z `.github/hooks/sdlc.json`, a kopia z `.claude/settings.json` tylko wtedy, gdy `SDLC_PLATFORM=copilot` ustawiono dla całego procesu.
 
 Guard zawodzi w stronę blokady. W `sh` komenda kończy się kodem 0 tylko wtedy, gdy `hook.sh` przepuścił wywołanie, a w każdym innym przypadku kodem 2, także gdy brakuje `hook.sh` albo katalogu repozytorium (`sh` zwraca wtedy 127, który Claude Code uznałby za błąd nieblokujący). W PowerShellu komenda przekazuje kod `hook.ps1`, a gdy `hook.ps1` się nie uruchomił, kończy się kodem 1: Copilot odmawia wtedy wywołania, a Claude Code bez Git Basha uznaje każdy kod hooka `PreToolUse` inny niż 0 i 2 za błąd, który blokuje wywołanie. Pozostałe hooki nigdy nie blokują.
 
@@ -228,7 +228,7 @@ Router modeli (`route`) działa tylko w `sh`: `hook.ps1` nie zna tego rodzaju i 
 
 Komenda hooka nie chroni się przed profilem PowerShella: profil może podmienić każde polecenie z tej linii, także nazwę z modułem, jak `Microsoft.PowerShell.Management\Join-Path`, bo może załadować własny moduł o tej samej nazwie (sprawdzone w PowerShellu 7.6 i 5.1). Obie platformy startują PowerShella bez profilu: Claude Code z `-NoProfile` (sprawdzone), Copilot CLI z domyślnym `-NoProfile` w `powershellFlags` (według dokumentacji Copilota dla jego PowerShella; dla hooków nie sprawdzone). Nie usuwaj `-NoProfile` z `powershellFlags`.
 
-Odmowa guarda to kod wyjścia 2 i powód na stderr (`Blocked by factory guard: …`): tak czytają ją Claude Code, Codex i Factory Droid. GitHub Copilot pokazuje agentowi tylko decyzję, którą hook `preToolUse` wypisze na stdout, więc gdy `SDLC_PLATFORM=copilot` (ustawia to `.github/hooks/sdlc.json`), `guard_command.py`, a przy braku Pythona 3.11+ albo błędzie guarda także `hook.sh` i `hook.ps1`, wypisują ten sam powód również tam, jako jeden obiekt JSON `{"permissionDecision": "deny", "permissionDecisionReason": "…"}`; kod 2 i stderr zostają bez zmian. Dozwolone wywołanie nie wypisuje nic.
+Odmowa guarda to kod wyjścia 2 i powód na stderr (`Blocked by factory guard: …`): tak czytają ją Claude Code i Codex. GitHub Copilot pokazuje agentowi tylko decyzję, którą hook `preToolUse` wypisze na stdout, więc gdy `SDLC_PLATFORM=copilot` (ustawia to `.github/hooks/sdlc.json`), `guard_command.py`, a przy braku Pythona 3.11+ albo błędzie guarda także `hook.sh` i `hook.ps1`, wypisują ten sam powód również tam, jako jeden obiekt JSON `{"permissionDecision": "deny", "permissionDecisionReason": "…"}`; kod 2 i stderr zostają bez zmian. Dozwolone wywołanie nie wypisuje nic.
 
 ### Co blokuje guard
 
@@ -264,7 +264,6 @@ echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | sh
 
 ```powershell
 '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | pwsh -NoProfile -File sdlc/tools/hook.ps1 guard; $LASTEXITCODE   # 2
-'{"tool_name":"Execute","tool_input":{"command":"git push origin main"}}' | python sdlc/tools/hook.py guard; $LASTEXITCODE   # 2 (Factory Droid)
 ```
 
 ### Hook `Stop` (`stop_check.py`)
@@ -281,7 +280,7 @@ Rozpoznaje w wiadomości człowieka:
 | `CP-004 accepted` / `CP-004 rejected: co nie działa` | `state.py checkpoint set` + plik decyzji |
 | `Q-003: A, uwagi` | plik decyzji `context/team/<data>-decision-Q-003.md` |
 
-Claude Code i Factory pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
+Claude Code i Codex pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
 
 ### Hooki gita
 
@@ -398,7 +397,7 @@ Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie
 | `sdlc/platform-watch.json` | `platform_watch.py` | daty przeglądów platform |
 | `.claude/skills/`, `.claude/agents/` | C | skille faz i role (źródło dla wszystkich platform) |
 | `.claude/settings.json` | C | hooki, uprawnienia, zmienne Claude Code (źródło hooków dla wszystkich platform) |
-| `.factory/`, `.github/agents/`, `.github/hooks/` | `sync_adapters.py` | **generowane** |
+| `.agents/skills/`, `.codex/`, `.github/agents/`, `.github/hooks/` | `sync_adapters.py` | **generowane** |
 | `.github/workflows/`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/dependabot.yml` | C, A (DevOps przez PR) | CI/CD i szablony |
 | `.github/CODEOWNERS` | `github_setup.py codeowners` | team |
 | `context/` | C, panel | materiały; przetworzonych plików nie zmieniamy |
@@ -414,8 +413,6 @@ Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie
 |---|---|---|
 | `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | `.claude/settings.json` | subagenci nie uruchamiają kolejnych subagentów |
 | `CLAUDE_PROJECT_DIR` | Claude Code | katalog projektu w hookach |
-| `FACTORY_PROJECT_DIR` | Factory Droid | katalog projektu w hookach |
-| `FACTORY_SESSION_ID` | Factory Droid | ustawiona także w powłoce komend agenta (`Execute`); `events.py` rozpoznaje po niej Droida |
-| `SDLC_PLATFORM` | hooki Factory, Copilota i Codexa, autopilot, profil powłoki | etykieta platformy w dzienniku (`claude-code`, `factory`, `codex`, `copilot`); ma pierwszeństwo przed wykrywaniem |
+| `SDLC_PLATFORM` | hooki Copilota i Codexa, autopilot, profil powłoki | etykieta platformy w dzienniku (`claude-code`, `codex`, `copilot`); ma pierwszeństwo przed wykrywaniem |
 | `SDLC_DASHBOARD_TOKEN`, `SDLC_DASHBOARD_DEV_ORIGIN` | ustawia `dashboard.py` | token sesji panelu i adres Vite w trybie dev (nie ustawiaj ręcznie) |
 | `DASHBOARD_API` | `dashboard.py dev` | adres API dla Vite |

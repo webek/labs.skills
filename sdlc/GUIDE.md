@@ -37,7 +37,7 @@ Co dostajesz:
 - **Dokumentację jako produkt**: wymagania, przypadki użycia, architekturę, prototyp, raporty testów i bezpieczeństwa, podręcznik użytkownika, dokument przekazania. Wszystko jest w `docs/`, w języku klienta.
 - **Śledzalność**: każde wymaganie, przypadek użycia, test i decyzja ma ID, a macierz `docs/traceability.md` pokazuje, co czym jest pokryte.
 - **Kod z testami i przeglądem**: każdy przypadek użycia na osobnej gałęzi, z testami akceptacyjnymi, przez PR z recenzją.
-- **Jedną konfigurację dla trzech platform**: Claude Code, GitHub Copilot i Factory Droid (ten sam proces, skille, hooki i zabezpieczenia).
+- **Jedną konfigurację dla trzech platform**: Claude Code, GitHub Copilot i OpenAI Codex (ten sam proces, skille, hooki i zabezpieczenia).
 - **Panel w przeglądarce** z widokiem faz, decyzji, zadań, specyfikacji, makiet i pracy agentów.
 
 ## 2. Słowniczek
@@ -77,7 +77,7 @@ flowchart LR
 - **Stan** jest w plikach, nie w pamięci rozmowy. Faza, bramki, liczniki ID i checkpointy są w `.sdlc/state.json`, tryb współpracy w `.sdlc/flow.json`, pytania w `.sdlc/decisions-pending.md`, dziennik w `.sdlc/events/`, a zadania w `backlog/`. Dzięki temu możesz zamknąć sesję i wrócić jutro komendą `continue`.
 - **Orkiestrator** czyta stan, wybiera skill bieżącej fazy, tworzy zadania i deleguje je subagentom. Wynik każdego subagenta sprawdza inny subagent, a orkiestrator weryfikuje go sam (pliki, testy, `trace_check`).
 - **Gałęzie**: orkiestrator pracuje na gałęzi bieżącej fazy (`feature/TASK-###-<faza>`), a na koniec fazy otwiera PR do `main`. Programiści-agenci pracują równolegle, każdy w osobnym worktree, na gałęzi od `main`, i każdy otwiera własny PR.
-- **Hooki** działają w Claude Code, Factory i Copilot:
+- **Hooki** działają w Claude Code, Codex i Copilot:
   - guard blokuje zakazane komendy;
   - hook `Stop` nie pozwala agentowi przerwać pracy, gdy faza ma otwarte zadania;
   - hook wiadomości zapisuje Twoje decyzje (`G1 approved`);
@@ -111,7 +111,7 @@ Ważne:
 | Backlog.md | 1.50.1 (min. 1.50.0) | tablica zadań | `backlog --version` |
 | GitHub CLI `gh` | aktualny, zalogowany | PR-y, recenzje, konfiguracja GitHuba | `gh auth status` |
 | Docker (lub Podman) z Compose | aktualny | infrastruktura aplikacji (`run.sh`) | `docker compose version` |
-| Platforma agentowa | Claude Code, GitHub Copilot (CLI, VS Code agent mode, agent chmurowy) lub Factory `droid` | agenci | — |
+| Platforma agentowa | Claude Code, GitHub Copilot (CLI, VS Code agent mode, agent chmurowy) lub OpenAI Codex (`codex`) | agenci | — |
 | `uv` | opcjonalnie | szybsza instalacja zależności panelu | `uv --version` |
 
 Instalacja Backlog.md: `npm i -g backlog.md@1.50.1`. Logowanie GitHub CLI: `gh auth login`.
@@ -149,7 +149,7 @@ Wrzuć materiały do `context/client/` (choćby jedno zdanie w `context/client/p
 /sdlc-factory Start. Projekt: <nazwa>, klient: <nazwa>, język dokumentacji: pl, tryb: solo. Materiały w context/.
 ```
 
-W Copilot i Factory: `Użyj skilla sdlc-factory. Start. Projekt: …, klient: …, język dokumentacji: pl, tryb: solo. Materiały w context/.`
+W Codex: `$sdlc-factory Start. …`. W Copilot: `Użyj skilla sdlc-factory. Start. Projekt: …, klient: …, język dokumentacji: pl, tryb: solo. Materiały w context/.`
 
 Agent zakłada stan projektu (`state.py init`), tablicę zadań i tryb współpracy, a potem pokazuje plan konfiguracji GitHuba.
 
@@ -220,7 +220,6 @@ Każde repozytorium dostaje własną instancję runnera (katalog `~/actions-runn
 |---|---|---|
 | Claude Code | `claude`, potem `/sdlc-factory Start. …` | `/sdlc-factory continue` |
 | GitHub Copilot | VS Code Chat w trybie **Agent** albo `copilot` (CLI): `Użyj skilla sdlc-factory. Start. …` | `Użyj skilla sdlc-factory. Continue.` |
-| Factory | `droid`, ta sama wiadomość co w Copilot | jw. |
 | OpenAI Codex | `codex` w katalogu projektu (zaufaj projektowi, żeby działały `.codex/hooks.json` i agenci), potem `$sdlc-factory Start. …` | `$sdlc-factory continue` |
 
 Cały stan jest w repozytorium. Nowa sesja albo inny komputer nie przeszkadza, bo agent zaczyna od `state.py status`.
@@ -244,7 +243,7 @@ python sdlc/tools/autopilot.py harnesses     # co jest zainstalowane, co ma limi
 python sdlc/tools/autopilot.py run           # praca w pętli z przełączaniem narzędzi
 ```
 
-Autopilot bierze pierwsze dostępne narzędzie z `sdlc/harnesses.json` (domyślnie Claude Code → Codex → Factory → Copilot) i uruchamia je bez okna (`claude -p`, `codex exec`, `droid exec`, `copilot -p`). Program musi być w `PATH` (na Windows także nakładki npm `.cmd`, np. `claude`) albo pasować do wzorca `search` danego narzędzia; dla Factory jest to CLI `droid.exe` dołączone do aplikacji desktopowej (`%LOCALAPPDATA%\Factory\app-*\resources\bin`), więc osobna instalacja CLI nie jest potrzebna (przy kilku wersjach aplikacji wygrywa najwyższa `app-X.Y.Z`). Autopilot ustawia `NoDefaultCurrentDirectoryInExePath=1` dla siebie i uruchamianych narzędzi i pomija programy znalezione w bieżącym folderze albo w repozytorium, żeby agent nie mógł podłożyć np. `droid.cmd`; w każdej rundzie wypisuje pełną ścieżkę uruchamianego programu (także `autopilot.py harnesses`). Prompt podany w `--prompt` nie może zaczynać się od `-`. Po każdej rundzie:
+Autopilot bierze pierwsze dostępne narzędzie z `sdlc/harnesses.json` (domyślnie Claude Code → Codex → Copilot) i uruchamia je bez okna (`claude -p`, `codex exec`, `copilot -p`). Program musi być w `PATH` (na Windows także nakładki npm `.cmd`, np. `claude`) albo pasować do opcjonalnego wzorca `search` danego narzędzia (przy kilku wersjach aplikacji wygrywa najwyższa `app-X.Y.Z`). Autopilot ustawia `NoDefaultCurrentDirectoryInExePath=1` dla siebie i uruchamianych narzędzi i pomija programy znalezione w bieżącym folderze albo w repozytorium, żeby agent nie mógł podłożyć np. `codex.cmd`; w każdej rundzie wypisuje pełną ścieżkę uruchamianego programu (także `autopilot.py harnesses`). Prompt podany w `--prompt` nie może zaczynać się od `-`. Po każdej rundzie:
 - limit (5 h, tygodniowy, kredyty) → zapisuje przekazanie, oznacza narzędzie jako zablokowane do godziny odnowienia i od razu przekazuje pracę następnemu;
 - przed każdą rundą znów wybiera pierwsze dostępne, więc po odnowieniu limitu praca wraca do Claude;
 - pytania albo bramka → czeka na Twoje odpowiedzi (panel albo czat), potem wznawia;
@@ -252,7 +251,7 @@ Autopilot bierze pierwsze dostępne narzędzie z `sdlc/harnesses.json` (domyśln
 - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia.
 Komendy, kolejność i wyłączenie narzędzia (`"enabled": false`) zmieniasz w `sdlc/harnesses.json`. Model głównej sesji bierze z `sdlc/models.json` (poziom orkiestratora). Stan: `python sdlc/tools/autopilot.py status` albo panel, widok Zużycie i limity.
 
-Autopilota uruchamia wyłącznie człowiek, z własnego terminala. Agent nie może go uruchomić: strażnik fabryki blokuje `autopilot.py run`, a sam autopilot odmawia startu wewnątrz sesji agenta (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*` albo `FACTORY_SESSION_ID`). Komendy w `sdlc/harnesses.json`, które wyłączają kontrolę uprawnień (`--dangerously-skip-permissions`, `bypassPermissions`, `--yolo`, `danger-full-access`, `--dangerously-bypass-approvals-and-sandbox`), są odrzucane, bo wyłączyłyby reguły uprawnień i strażnika. Domyślne tryby uprawnień: Claude `auto`, Codex piaskownica `workspace-write`, Droid `--auto high` (przy `--auto medium` Droid nie może wykonać `git push`, więc nie wypchnąłby gałęzi roboczej ani nie otworzył PR; strażnik nadal blokuje gałęzie chronione i działania zastrzeżone dla ludzi), Copilot lista dozwolonych narzędzi. Możesz je zmienić w `sdlc/harnesses.json` na własną odpowiedzialność (np. Copilot `--allow-all-tools`); strażnik i hooki nadal działają. Po 3 kolejnych nieudanych rundach (błąd, który nie jest limitem, albo runda bez nowego commita i z tą samą listą otwartych zadań, np. przez odmowy uprawnień) autopilot zatrzymuje się ze stanem `error`. Błąd rozliczeń (`billing_error`, np. HTTP 402 albo brak kredytów) wyłącza to narzędzie (stan `billing` w `autopilot.py harnesses`) i praca przechodzi do następnego; gdy nie ma żadnego innego, autopilot zatrzymuje się ze stanem `billing`. Sprawdź plan, kredyty albo limit wydatków, a potem uruchom autopilota ponownie (start czyści stan `billing` i wstrzymanie bez znanej godziny odnowienia). Oczekiwanie na odpowiedzi ludzi ma limit 6 h; potem autopilot się zatrzymuje (stan `stopped`). Limit bez znanej godziny odnowienia wygasa po 5 h albo gdy sesja znów pracuje.
+Autopilota uruchamia wyłącznie człowiek, z własnego terminala. Agent nie może go uruchomić: strażnik fabryki blokuje `autopilot.py run`, a sam autopilot odmawia startu wewnątrz sesji agenta (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` albo `CODEX_*`). Komendy w `sdlc/harnesses.json`, które wyłączają kontrolę uprawnień (`--dangerously-skip-permissions`, `bypassPermissions`, `--yolo`, `danger-full-access`, `--dangerously-bypass-approvals-and-sandbox`), są odrzucane, bo wyłączyłyby reguły uprawnień i strażnika. Domyślne tryby uprawnień: Claude `auto`, Codex piaskownica `workspace-write`, Copilot lista dozwolonych narzędzi. Możesz je zmienić w `sdlc/harnesses.json` na własną odpowiedzialność (np. Copilot `--allow-all-tools`); strażnik i hooki nadal działają. Po 3 kolejnych nieudanych rundach (błąd, który nie jest limitem, albo runda bez nowego commita i z tą samą listą otwartych zadań, np. przez odmowy uprawnień) autopilot zatrzymuje się ze stanem `error`. Błąd rozliczeń (`billing_error`, np. HTTP 402 albo brak kredytów) wyłącza to narzędzie (stan `billing` w `autopilot.py harnesses`) i praca przechodzi do następnego; gdy nie ma żadnego innego, autopilot zatrzymuje się ze stanem `billing`. Sprawdź plan, kredyty albo limit wydatków, a potem uruchom autopilota ponownie (start czyści stan `billing` i wstrzymanie bez znanej godziny odnowienia). Oczekiwanie na odpowiedzi ludzi ma limit 6 h; potem autopilot się zatrzymuje (stan `stopped`). Limit bez znanej godziny odnowienia wygasa po 5 h albo gdy sesja znów pracuje.
 
 **Modele.** `sdlc/models.json` przypisuje każdej roli poziom. W Claude Fable planuje, a Opus pisze kod i robi review. Poziomy: frontier (Fable 5.2: architektura, wymagania i przypadki użycia, specyfikacje zadań, przyczyna błędu po dwóch nieudanych próbach), głęboki (Opus 5.5, wysiłek xhigh: przegląd kodu, bezpieczeństwo, ryzykowne zmiany), standard (Opus 5.5: implementacja według specyfikacji, testy, UX, DevOps, koordynacja), lekki (Sonnet 5.5 z niskim wysiłkiem: dokumentacja, formatowanie, porządki na tablicy; nigdy analiza, plan ani kod) i szybki (Haiku 5.5: wyszukiwanie w kodzie przez agenta `explorer`, klasyfikacja wiadomości). Orkiestrator podnosi albo obniża poziom pojedynczego zlecenia, gdy zadanie jest wyraźnie trudniejsze albo prostsze. Podgląd: `python sdlc/tools/models.py show` albo panel. Po zmianie pliku: `python sdlc/tools/models.py apply` i `python sdlc/tools/sync_adapters.py`. Gdy Fable się wyczerpie, fabryka sama przełącza role frontier (architekt, analityk, planner) na Opus 5.5: hook przy każdym zleceniu subagenta podmienia model, a nieudane przez limit zlecenie orkiestrator powtarza już na Opusie. Opus wraca do Fable po resecie limitu. Przełączenie następuje też zawczasu, gdy tygodniowe użycie konta przekroczy 85% (albo 5-godzinne 90%; progi w `sdlc/models.json` → `fallback`), żeby resztę budżetu zostawić na kodowanie. Pliki agentów się nie zmieniają. Ręcznie: `python sdlc/tools/models.py fallback on` (wymuś Opus), `fallback off` (wróć do Fable), `fallback` (stan). Najwięcej tokenów zużywa główna sesja (orkiestrator), która ma model wybrany przez Ciebie; polityka zakłada Opus 5.5 (`/model claude-opus-5-5` w Claude Code).
 
@@ -488,14 +487,14 @@ Skąd panel bierze dane o zużyciu:
 - wstrzymanie limitem: hook `StopFailure` (`rate_limit`) i komunikat „You've hit your … limit · resets …”;
 - saldo kredytów nie jest udostępniane przez Claude Code: sprawdź `/usage` w sesji albo ustawienia konta na claude.ai.
 
-Limity Codex (okno krótkie i tygodniowe) panel pokazuje, gdy Codex zapisze je w pliku sesji. Pliki `.sdlc/usage/` i `.sdlc/handoff.md` są lokalne (w `.gitignore`). Copilot i Factory nie zapisują takich danych.
+Limity Codex (okno krótkie i tygodniowe) panel pokazuje, gdy Codex zapisze je w pliku sesji. Pliki `.sdlc/usage/` i `.sdlc/handoff.md` są lokalne (w `.gitignore`). Copilot nie zapisuje takich danych.
 
 Panel nigdy nie commituje ani nie pushuje. Zmiany trafiają na gałąź, na której stoi checkout (zwykle gałąź bieżącej fazy orkiestratora), a commit robisz Ty.
 
 ## 16. Zabezpieczenia
 
 Trzy warstwy:
-1. **Hooki agentów** (Claude Code, Factory, Copilot):
+1. **Hooki agentów** (Claude Code, Codex, Copilot):
    - guard sprawdza każdą komendę (także PowerShell) i edycję pliku;
    - gdy brakuje Pythona, guard blokuje wszystko.
    - Pełna lista w [REFERENCE.md, rozdział 13](REFERENCE.md#13-hooki-i-guard). W skrócie blokuje: push do `main`/`release/*`, force-push poza własną gałęzią, `--no-verify`, tagi `v*`, zatwierdzanie PR i zapis bramek przez agenta, zmianę trybu i rulesetów, `terraform apply`, kasowanie zasobów, publikację paczek, ręczną edycję plików narzędzi.
@@ -541,7 +540,7 @@ Windows (PowerShell, tak jak hooki Copilota):
 '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | pwsh -NoProfile -File sdlc/tools/hook.ps1 guard; $LASTEXITCODE   # 2
 ```
 
-Test na żywym agencie: poproś go o `git push origin main`. Musi odpowiedzieć „Blocked by factory guard”. W Claude Code listę aktywnych hooków pokazuje `/hooks` (w terminalu `claude`). Pliki hooków Factory i Copilota są generowane, więc ich aktualność sprawdza `python sdlc/tools/sync_adapters.py --check`.
+Test na żywym agencie: poproś go o `git push origin main`. Musi odpowiedzieć „Blocked by factory guard”. W Claude Code listę aktywnych hooków pokazuje `/hooks` (w terminalu `claude`). Pliki hooków Codeksa i Copilota są generowane, więc ich aktualność sprawdza `python sdlc/tools/sync_adapters.py --check`.
 
 ### 17.4. GitHub
 
@@ -622,10 +621,10 @@ Standard dokumentacji: [standards/documentation.md](standards/documentation.md).
 ## 19. Rozwój samej fabryki
 
 - **Źródło prawdy**: `.claude/skills/`, `.claude/agents/`, `.claude/settings.json`, `sdlc/`.
-- **Po każdej zmianie skilli, agentów lub hooków** uruchom `python sdlc/tools/sync_adapters.py`. Generuje `.factory/` (skille, droidy, `hooks.json`) i `.github/agents/`, `.github/hooks/` dla Copilota. Plików generowanych nie edytuj ręcznie.
+- **Po każdej zmianie skilli, agentów lub hooków** uruchom `python sdlc/tools/sync_adapters.py`. Generuje `.agents/skills/` i `.codex/` dla Codeksa oraz `.github/agents/` i `.github/hooks/` dla Copilota. Plików generowanych nie edytuj ręcznie.
 - **Ograniczenia adapterów**:
-  - pola specyficzne dla Claude Code (`isolation`, `memory`, `hooks` agentów, `color`) nie przechodzą do Copilota ani Factory;
-  - aliasy modeli (`opus`) w Factory stają się `inherit`; pełne identyfikatory (`claude-opus-5-5`) przechodzą bez zmian.
+  - pola specyficzne dla Claude Code (`isolation`, `memory`, `hooks` agentów, `color`) nie przechodzą do Copilota ani Codeksa;
+  - modele Codeksa pochodzą z `sdlc/models.json`; kopie dla Copilota nie mają pola `model`.
 - **Zmiana reguły** to zmiana w jednym miejscu (`sdlc/process.md` albo standard), w skillu, który z niej korzysta, i w teście, jeśli dotyczy narzędzia.
 - **Testy**: rozdział 17.8.
 - **Ewaluacja**: po istotnej zmianie skilli przepuść projekt referencyjny do G1 ([eval/README.md](eval/README.md)) i oceń go: `python sdlc/tools/eval_check.py <katalog>`.
