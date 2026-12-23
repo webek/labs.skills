@@ -38,12 +38,14 @@ codex.cmd cannot run instead of the real program.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import glob
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -72,6 +74,7 @@ MAX_ERRORS = 2  # per harness: rounds that fail (not a limit) before it is put o
 LIMITS = {"max_failed_rounds": 3,  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
           "round_timeout_minutes": 180,  # a round that runs longer is killed and counts as failed
           "wait_people_hours": 6}  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
+MAX_LIMIT = 10_000  # upper bound of each value
 CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again).
@@ -130,13 +133,15 @@ def load_config() -> dict:
 
 
 def round_limits(config: dict) -> dict:
-    """LIMITS with the values of the "autopilot" object; ValueError for an unknown key or a value that is not > 0."""
-    own = config.get("autopilot") or {}
+    """LIMITS with the values of the "autopilot" object; ValueError for an unknown key or a wrong value."""
+    own = config.get("autopilot", {})
+    if not isinstance(own, dict):
+        raise ValueError(f"{CONFIG.name}: autopilot must be an object")
     for key, value in own.items():
         if key not in LIMITS:
             raise ValueError(f"{CONFIG.name}: autopilot.{key} is unknown; use {', '.join(LIMITS)}")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-            raise ValueError(f"{CONFIG.name}: autopilot.{key} must be a number above 0")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= MAX_LIMIT:
+            raise ValueError(f"{CONFIG.name}: autopilot.{key} must be a number above 0, at most {MAX_LIMIT}")
     return {**LIMITS, **own}
 
 
@@ -379,6 +384,19 @@ def progress_mark() -> str:
     return head + "|" + str((stop_check.decide({}) or {}).get("reason", ""))
 
 
+def stop_on_signals() -> None:
+    """A closed terminal (SIGHUP) or SIGTERM ends autopilot like Ctrl+C, so run_round() ends the harness, which gets
+    neither in its own session. A signal that is ignored stays ignored (nohup)."""
+    def stop(*_: object) -> None:
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)  # a second one must not interrupt the clean-up
+        raise KeyboardInterrupt
+    signals = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
+    for sig in signals:
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, stop)
+
+
 def file_text(f: IO[bytes]) -> str:
     f.seek(0)
     return f.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
@@ -396,11 +414,12 @@ def run_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]
             return "", str(e), 127
         try:
             code = p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException as e:  # the time limit, Ctrl+C, a closed terminal
             kill_tree(p)
-            return "", f"autopilot ended the round after {timeout / 60:g} min (round_timeout_minutes)", 124
-        except KeyboardInterrupt:
-            kill_tree(p)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(timeout=10)  # really gone before the next round starts
+            if isinstance(e, subprocess.TimeoutExpired):
+                return "", "autopilot ended the round: it ran longer than round_timeout_minutes", 124
             raise
         return file_text(out), file_text(err), code
 
@@ -452,6 +471,7 @@ def cmd_run(a: argparse.Namespace) -> None:
     config = load_config()
     limits = round_limits(config)
     if not a.dry_run:
+        stop_on_signals()
         cleared = usage.clear_stale_pauses()  # a person (re)starting autopilot is the signal they were handled
         if cleared:
             print(f"[autopilot] cleared earlier state: {', '.join(cleared)}", flush=True)
@@ -569,7 +589,7 @@ def cmd_run(a: argparse.Namespace) -> None:
             write_status(state="waiting-people", round=n, harness=name, waiting=waiting_for_people())
             print(f"[autopilot] waiting for people: {', '.join(waiting_for_people())}", flush=True)
             waited = subprocess.run([sys.executable, str(Path(__file__).with_name("questions.py")), "wait",
-                                     "--timeout", str(int(limits["wait_people_hours"] * 3600))], check=False)
+                                     "--timeout", str(limits["wait_people_hours"] * 3600)], check=False)
             if waited.returncode == 3:  # timed out: do not wait forever; a person starts autopilot again
                 write_status(state="stopped", round=n, harness=name, reason="no answers before the wait timeout")
                 print(f"[autopilot] stopped: no answers within {limits['wait_people_hours']:g} h", flush=True)

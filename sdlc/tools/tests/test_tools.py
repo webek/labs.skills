@@ -3181,14 +3181,16 @@ class AutopilotTests(ToolTestCase):
         self.assertNotIn("started by a person", self.run_tool("autopilot.py", "run", "--dry-run", env=env)[1])
 
     def run_autopilot(self, results: list[dict], marks: list[str], step: str = "tasks", harness: str = "claude",
+                      limits: dict | None = None,
                       wait_code: int = 0, billing: bool = False, max_errors: int = 99) -> tuple[int, int, str, list]:
         """Run cmd_run in-process with fake rounds. Returns (exit code, rounds run, final status state, wait calls)."""
         import autopilot
-        config = self.write("one.json", json.dumps({"order": [harness], "harnesses": {harness: {
+        config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
             "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go"}}}))
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
 
         def fake_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
+            self.timeout = timeout
             rounds.append(cmd)
             r = queue.pop(0) if queue else {"result": "ok", "session_id": "s1"}
             return json.dumps({"type": "result", "session_id": "s1", **r}), "", 1 if r.get("is_error") else 0
@@ -3215,11 +3217,13 @@ class AutopilotTests(ToolTestCase):
                 mock.patch.object(autopilot.usage, "clear_stale_pauses", lambda: []), \
                 mock.patch.object(autopilot.usage, "limits",
                                   lambda: {"paused": None, "billing": {"since": "x"} if billing else None}), \
+                mock.patch.object(autopilot, "stop_on_signals") as signals, \
                 mock.patch.object(autopilot.time, "sleep", lambda s: None):
             try:
                 autopilot.cmd_run(args)
             except SystemExit as e:
                 code = e.code
+        signals.assert_called_once_with()
         state = json.loads(status.read_text(encoding="utf-8"))["state"] if status.exists() else ""
         return code, len(rounds), state, waits
 
@@ -3236,6 +3240,15 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(self.run_autopilot([error, error, ok, error, error, ok], distinct)[:2], (0, 6))
         # a harness that fails twice is put on a cooldown: autopilot waits instead of retrying at once
         self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[1], 2)
+
+    def test_the_configured_limits_reach_the_loop(self) -> None:
+        own = {"max_failed_rounds": 1, "round_timeout_minutes": 2, "wait_people_hours": 0.0001}
+        error, ok = {"is_error": True, "result": "API Error: 500"}, {"is_error": False, "result": "done"}
+        self.assertEqual(self.run_autopilot([error] * 3, [], limits=own)[:3], (1, 1, "error"))
+        self.assertEqual(self.timeout, 120)
+        self.assertEqual(self.run_autopilot([ok] * 3, ["same"] * 3, limits=own)[:3], (1, 2, "error"))  # stalled
+        waits = self.run_autopilot([ok], ["a"], step="people", limits=own)[3]
+        self.assertAlmostEqual(float(waits[0][-1]), 0.36)  # not 0: that waits without a limit
 
     def test_limit_rounds_do_not_count_as_failures(self) -> None:
         limit = {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
