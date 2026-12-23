@@ -50,7 +50,7 @@ contract: |
     E4 - replace
       W Copilot i Factory: `Użyj skilla
     by
-      W Copilot: `Użyj skilla
+      W Codex: `$sdlc-factory Start. …`. W Copilot: `Użyj skilla
     E5 - delete whole lines: the table row of Factory (the row of OpenAI Codex below it stays). From the line that holds
       | Factory | `droid`, ta sama wiadomość co w Copilot | jw. |
     through the line before the one that holds
