@@ -3,7 +3,9 @@
 
   handoff.py write --from claude [--reason "usage limit until 15:40"] [--last-message-file F]
                                             write .sdlc/handoff.md for whoever continues
-  handoff.py note "TEXT"                    add a note for the next harness (decisions in flight, next step)
+  handoff.py note "TEXT"                    add a note for the next session (decisions in flight, long-running work)
+  handoff.py next "TEXT"                    the work item of this session is finished; TEXT is the next step. The Stop
+                                            hook then lets one session end
   handoff.py show                           print the current handoff
   handoff.py resume [--by codex]            first step of every start or resume: print the handoff and, when
                                             nobody took it yet, mark it taken by this harness (detected)
@@ -130,7 +132,7 @@ def render(source: str, reason: str, message: str, meta: dict) -> str:
              "knew. When you have read it: `python sdlc/tools/handoff.py resume` (marks it taken by your harness).", ""]
     notes = meta.get("notes") or []
     if notes:
-        lines += ["## Notes from the previous agent", ""] + [f"- {n['ts'][:16]} · {n['text']}" for n in notes] + [""]
+        lines += ["## Notes from the previous agent", ""] + [note_line(n) for n in notes] + [""]
     if message.strip():
         text = message.strip()
         if len(text) > MAX_MESSAGE:
@@ -176,11 +178,37 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
     return HANDOFF
 
 
-def note(text: str) -> None:
+def note(text: str, kind: str = "note") -> None:
     meta = load_meta()
-    meta.setdefault("notes", []).append({"ts": now(), "text": text.strip()[:500]})
+    meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": text.strip()[:500]})
     meta["notes"] = meta["notes"][-MAX_NOTES:]
     save_meta(meta)
+
+
+def take_finished() -> bool:
+    """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
+    meta = load_meta()
+    fresh = [n for n in meta.get("notes") or [] if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
+    for n in fresh:
+        n["used"] = True
+    if fresh:
+        save_meta(meta)
+    return bool(fresh)
+
+
+def deliver_notes() -> list[dict]:
+    """Notes saved since the last handoff file, for `resume`. A note is delivered twice, so a session that dies
+    right after its start loses nothing."""
+    meta = load_meta()
+    notes = meta.get("notes") or []
+    if notes:
+        meta["notes"] = [{**n, "seen": True} for n in notes if not n.get("seen")]
+        save_meta(meta)
+    return notes
+
+
+def note_line(n: dict) -> str:
+    return f"- {n['ts'][:16]} · " + ("next step: " if n.get("kind") == "next" else "") + n["text"]
 
 
 def taken(by: str) -> dict:
@@ -248,8 +276,8 @@ def cmd_write(a: argparse.Namespace) -> None:
 
 
 def cmd_note(a: argparse.Namespace) -> None:
-    note(a.text)
-    print("note saved for the next handoff")
+    note(a.text, a.cmd)
+    print("next step saved; this session may end" if a.cmd == "next" else "note saved for the next session")
 
 
 def cmd_show(_: argparse.Namespace) -> None:
@@ -271,6 +299,9 @@ def cmd_taken(a: argparse.Namespace) -> None:
 def cmd_resume(a: argparse.Namespace) -> None:
     by = platform_name(a.by)
     print(HANDOFF.read_text(encoding="utf-8") if HANDOFF.exists() else "no handoff yet")
+    notes = deliver_notes()
+    if notes:
+        print("\n".join(["", "## Notes saved after this handoff", ""] + [note_line(n) for n in notes]))
     claim_presence(by)
     if take_if_open(by):
         print(f"\n[handoff marked taken by {by}]")
@@ -289,9 +320,10 @@ def main() -> None:
     sp.add_argument("--session")
     sp.add_argument("--last-message-file")
     sp.set_defaults(fn=cmd_write)
-    sp = sub.add_parser("note")
-    sp.add_argument("text")
-    sp.set_defaults(fn=cmd_note)
+    for name in ("note", "next"):
+        sp = sub.add_parser(name)
+        sp.add_argument("text")
+        sp.set_defaults(fn=cmd_note)
     sub.add_parser("show").set_defaults(fn=cmd_show)
     sp = sub.add_parser("taken")
     sp.add_argument("--by", help="harness name (default: detected from the environment)")

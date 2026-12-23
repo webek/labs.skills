@@ -11,7 +11,9 @@ It never blocks when:
   - there is no project state, or the project mode is `supervised` (state.py project --mode);
   - the current phase ends with a gate whose package is ready and waits for a human;
   - nothing open remains (tasks waiting for a person carry the `blocked` label);
-  - the open tasks have a spec in tasks/<ID>.yaml (runner.py executes them in fresh sessions);
+  - the open tasks have a spec in tasks/<ID>.yaml and are In Progress (runner.py or a subagent executes them); a
+    spec that is still To Do counts as open work;
+  - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session;
   - it already sent this session back MAX_CONTINUATIONS times (a fresh session is cheaper than a long one;
     counted per session_id or sessionId, not applied when the payload has neither);
   - the session is a runner task session (SDLC_RUNNER_TASK).
@@ -30,6 +32,7 @@ from backlog_setup import GATE_AFTER, read_tasks  # noqa: E402
 from questions import ID, pending  # noqa: E402
 from paths import SDLC_DIR, TREE  # noqa: E402
 from events import duplicate_hook  # noqa: E402
+from handoff import take_finished  # noqa: E402
 
 OPEN = {"To Do", "In Progress"}
 WAITING_LABELS = {"blocked", "needs-decision"}
@@ -40,13 +43,16 @@ COUNTER = SDLC_DIR / "usage" / "stop-continuations.json"
 
 
 def has_spec(task_id: str) -> bool:
-    """Tasks with a spec in tasks/<ID>.yaml are executed by runner.py in fresh sessions, not by this one."""
+    """Tasks with a spec in tasks/<ID>.yaml are executed in fresh sessions (runner.py or a subagent)."""
     return (TREE / "tasks" / f"{task_id}.yaml").exists()
 
 
-def open_tasks(phase: str) -> list[dict]:
+def open_tasks(phase: str, unattended: bool = False) -> list[dict]:
+    """Unblocked work of the phase. A spec that is In Progress is somebody else's run and does not keep this
+    session; unattended (autopilot) it counts, because nobody looks after a run that died."""
     return [t for t in read_tasks(TREE) if f"phase:{phase}" in t["labels"] and t["status"] in OPEN
-            and not WAITING_LABELS & set(t["labels"]) and not has_spec(t["id"])]
+            and not WAITING_LABELS & set(t["labels"])
+            and (unattended or t["status"] == "To Do" or not has_spec(t["id"]))]
 
 
 def continuations(session: str) -> int:
@@ -90,7 +96,7 @@ def decide(payload: dict) -> dict | None:
             and (TREE / "docs" / "gates" / f"{gate}-report.md").exists():
         return None
     tasks = open_tasks(phase)
-    if not tasks:
+    if not tasks or take_finished():
         return None
     session = str(payload.get("session_id") or payload.get("sessionId") or "")[:36]
     # Without a session id every session would share one counter, so the cap would stop unrelated sessions.
@@ -99,7 +105,9 @@ def decide(payload: dict) -> dict | None:
     listed = ", ".join(f"{t['id']} ({t['status']})" for t in tasks[:8]) + (" …" if len(tasks) > 8 else "")
     return {"decision": "block",
             "reason": (f"Phase '{phase}' still has {len(tasks)} open task(s) without the 'blocked' label: {listed}. "
-                       "Continue with them (AGENTS.md, autonomous mode). If a task waits for a person, label it "
+                       "Finish the current work item (AGENTS.md, Operating mode). When it is finished, save the next "
+                       "step with `python sdlc/tools/handoff.py next \"<step>\"` and end the turn: a fresh session "
+                       "takes it. If a task waits for a person, label it "
                        "'blocked' with a note; if it needs a one-way-door decision, record a Q-### and label it "
                        "'needs-decision'.")}
 
