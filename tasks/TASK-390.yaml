@@ -24,7 +24,7 @@ context:
     why: "rule 'Only prerequisites: ...' (line 23): one sentence is added"
     lines: 20-24
   - path: sdlc/tools/sync_adapters.py
-    why: "copies every file of a skill folder, .json included, to .factory/skills and .agents/skills (281-286)"
+    why: "copies every file of a skill folder, .json included, to .agents/skills"
     lines: 278-287
 
 change:
@@ -104,7 +104,7 @@ acceptance:
     expect: OK
   - run: python sdlc/tools/changelog.py check
     expect: exit 0
-  - check: ".factory/skills/sdlc-architecture/assets/toolchain.json and .agents/skills/sdlc-architecture/assets/toolchain.json exist and equal the source"
+  - check: ".agents/skills/sdlc-architecture/assets/toolchain.json exists and equals the source"
 
 out_of_scope:
   - "tool code and tests of the group toolchain (TASK-389)"
@@ -119,4 +119,4 @@ limits:
   timeout_minutes: 20
 
 review: quick
-notes: "Text only. The generated copies under .factory/ and .agents/ are written by sync_adapters.py and are not counted in max_files; never edit them by hand (guard). Write the sub-bullet as one line, like the other steps of the skill. If TASK-378 has merged, the Definition-of-Done bullet starts differently: change only its end."
+notes: "Text only. The generated copies under .agents/ are written by sync_adapters.py and are not counted in max_files; never edit them by hand (guard). Write the sub-bullet as one line, like the other steps of the skill. If TASK-378 has merged, the Definition-of-Done bullet starts differently: change only its end."

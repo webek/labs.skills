@@ -105,7 +105,7 @@ contract: |
    F6. Checkpoint step 4 gets the sentence
        Forge `local`: no issue; the entry in `checkpoints.md` and the dashboard are the notice, and feedback arrives in the chat (`CP-### accepted`).
 
-  Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies (.factory/, .github/agents/, .codex/, .agents/).
+  Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies (.github/agents/, .codex/, .agents/).
 
 steps:
   - "Edit the two reviewer role files (A, B)."

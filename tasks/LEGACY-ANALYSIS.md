@@ -6,7 +6,7 @@ Projekt, nic z niego nie jest jeszcze zaimplementowane. Wymagania właściciela 
 2. Wykrywa błędy, w tym logiczne, ryzyka, miejsca do poprawy i problemy z wydajnością.
 3. Sprawdza bezpieczeństwo na trzech poziomach: konstrukcje języka, moduły, cała aplikacja.
 4. Rekomenduje: naprawić, zmodernizować czy przepisać, i do jakiego języka.
-5. Przebieg jest taki sam w Claude Code, GitHub Copilot, Factory Droid i Codex.
+5. Przebieg jest taki sam w Claude Code, GitHub Copilot i Codex.
 
 Etap 2 (poza tym planem): testy zgodności ze starym programem i przepisywanie przez obecne fazy fabryki.
 
