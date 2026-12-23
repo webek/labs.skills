@@ -1,6 +1,6 @@
 ---
 name: sdlc-platform-update
-description: Manually-run maintenance skill that checks this factory's Claude Code, GitHub Copilot, and Factory Droid integration (agents, skills, adapters, tool and model names, hooks) against each platform's current official documentation and model lineup, applies safe updates, and flags anything that needs a human decision. Use when the user asks to update, refresh, audit, or modernize the factory, check for new platform features or models, or says things like "sprawdz najnowsze praktyki", "zaktualizuj skille i agentow", "is this still current". Not an SDLC phase; run it against the factory template repository itself, not a client project.
+description: Manually-run maintenance skill that checks this factory's Claude Code, GitHub Copilot, and OpenAI Codex integration (agents, skills, adapters, tool and model names, hooks) against each platform's current official documentation and model lineup, applies safe updates, and flags anything that needs a human decision. Use when the user asks to update, refresh, audit, or modernize the factory, check for new platform features or models, or says things like "sprawdz najnowsze praktyki", "zaktualizuj skille i agentow", "is this still current". Not an SDLC phase; run it against the factory template repository itself, not a client project.
 ---
 
 # Platform currency maintenance
@@ -16,7 +16,7 @@ Read the current state before changing anything:
 - `AGENTS.md`, `CLAUDE.md`, and the repository layout table in `AGENTS.md`.
 - Every `.claude/agents/<name>.md`: `name`, `description`, `tools`, `model`.
 - Every `.claude/skills/<name>/SKILL.md`: `name` matches the folder, `description` length.
-- `sdlc/tools/sync_adapters.py`: `DROID_TOOL_MAP`, `COPILOT_TOOL_MAP`, generated paths.
+- `sdlc/tools/sync_adapters.py`: `COPILOT_TOOL_MAP`, `CODEX_MATCHER`, generated paths.
 - `sdlc/tools/guard_command.py`: the `RULES` list (one-way-door guards).
 - `.github/workflows/sdlc-checks.yml`, `sdlc/hooks/`.
 - `python sdlc/tools/platform_watch.py status` — age since each platform was last reviewed and
@@ -31,15 +31,15 @@ these docs change often. Minimum per platform:
 |---|---|
 | Claude Code | subagent file format (`.claude/agents/*.md` frontmatter fields, valid `model` values), Agent Skills (`SKILL.md` frontmatter, progressive disclosure), hooks (`.claude/settings.json`), currently supported model names/aliases |
 | GitHub Copilot | Custom agents configuration (`.github/agents/*.agent.md` frontmatter, tool aliases, `target`/`disable-model-invocation`/`mcp-servers` fields), Agent Skills (`.github/skills`, `.claude/skills`, `.agents/skills`), supported models page |
-| Factory Droid | Droid config and `AGENTS.md` usage, skills format, supported model names |
+| OpenAI Codex | `AGENTS.md` discovery and size limit, skills (`.agents/skills`), custom agents (`.codex/agents/*.toml` fields), hooks (`.codex/hooks.json`), `codex exec` flags, supported model IDs |
 
 Start from `code.claude.com/docs` (Claude Code: sub-agents, skills, hooks, settings), `docs.github.com/en/copilot` (Custom agents
-configuration, Add agent skills, Supported models), and `docs.factory.com` (custom droids, skills; Factory accepts `model: inherit` or a full model ID, so `sync_adapters.py` maps Claude aliases to `inherit`). If a
+configuration, Add agent skills, Supported models), and `learn.chatgpt.com/docs` (Codex: `AGENTS.md`, skills, custom agents, hooks, models). If a
 page moved, web-search for its current location rather than guessing the URL.
 
 Compare field by field, not only what the factory already uses:
-- List every frontmatter field the docs define for subagents/droids/custom agents and for skills, and for each say "used", "not needed (why)", or "adopt". Fields added since the last pass (e.g. `isolation`, `memory`, `hooks`, `effort`, `disallowedTools`) are where the factory falls behind.
-- For each platform list every hook event, its payload format (field and tool names), and how it blocks (exit code, JSON decision); check `.claude/settings.json`, the generated `.factory/hooks.json` and `.github/hooks/sdlc.json` (`sync_adapters.py` → `hook_files`), `sdlc/tools/hook.sh`, `hook.ps1`, and the tool names in `guard_command.py` against it (matchers for all shell tools, e.g. `Bash|PowerShell`; how a non-zero exit is treated; which shell runs hooks on Windows).
+- List every frontmatter field the docs define for subagents/custom agents and for skills, and for each say "used", "not needed (why)", or "adopt". Fields added since the last pass (e.g. `isolation`, `memory`, `hooks`, `effort`, `disallowedTools`) are where the factory falls behind.
+- For each platform list every hook event, its payload format (field and tool names), and how it blocks (exit code, JSON decision); check `.claude/settings.json`, the generated `.github/hooks/sdlc.json` and `.codex/hooks.json` (`sync_adapters.py` → `hook_files`), `sdlc/tools/hook.sh`, `hook.ps1`, and the tool names in `guard_command.py` against it (matchers for all shell tools, e.g. `Bash|PowerShell`; how a non-zero exit is treated; which shell runs hooks on Windows).
 - Re-check every factual statement about the platform in `CLAUDE.md`, `AGENTS.md`, and `sdlc/GUIDE.md` (e.g. whether subagents can start subagents, and the setting that limits it).
 
 ## 3. Compare and classify every difference found
@@ -58,8 +58,8 @@ Compare field by field, not only what the factory already uses:
 
 - Edit only the canonical sources: `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
   `sdlc/tools/sync_adapters.py`, `AGENTS.md`, `CLAUDE.md`. Never
-  hand-edit `.factory/` or `.github/agents/` — both are generated.
-- The guard itself (`sdlc/tools/guard_command.py`, `hook.py`, `hook.sh`, `hook.ps1`) is changed by a
+  hand-edit `.github/agents/`, `.agents/`, or `.codex/` — all are generated.
+- The guard itself (`sdlc/tools/guard_command.py`, `hook.sh`, `hook.ps1`) is changed by a
   person: the guard blocks agents from editing it. Put the proposed change (diff and tests) in your
   final report for the person supervising the pass.
 - `python sdlc/tools/sync_adapters.py` then `python sdlc/tools/sync_adapters.py --check`.
@@ -73,7 +73,7 @@ Compare field by field, not only what the factory already uses:
 For every platform you actually reviewed in step 2, even if nothing changed:
 
 ```bash
-python sdlc/tools/platform_watch.py touch <claude-code|github-copilot|factory-droid> \
+python sdlc/tools/platform_watch.py touch <claude-code|github-copilot|openai-codex> \
   --note "<one line: what you checked and whether anything changed>"
 ```
 

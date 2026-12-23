@@ -15,7 +15,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 1. Run `python sdlc/tools/state.py status` and `python sdlc/tools/flow.py show`.
    - No state file → go to **Intake**.
    - Otherwise read the open tasks of the current phase (`backlog task list --labels phase:<phase> --plain`) and `.sdlc/decisions-pending.md`, then continue the current phase. Task board rules: [sdlc/standards/backlog.md](../../../sdlc/standards/backlog.md).
-   - `python sdlc/tools/events.py emit --type session.start --role orchestrator` (skip it: the hooks of Claude Code, Factory Droid, and GitHub Copilot record it; emit it only on a platform without hooks).
+   - `python sdlc/tools/events.py emit --type session.start --role orchestrator` (skip it: the hooks of Claude Code, OpenAI Codex, and GitHub Copilot record it; emit it only on a platform without hooks).
 2. Check for human input that arrived since the last run and record it before doing anything else:
    - Gate decision. A chat message such as `G1 approved` is recorded by the `UserPromptSubmit` hook (Claude Code and Factory show "Factory recorded human decisions"; Copilot records it silently, so check `state.py status`); a decision made in the dashboard is recorded too. A decision file `context/team/<date>-decision-G1.md` without a recorded state is not enough: ask the human to record it in the dashboard or with `state.py gate` in their own terminal; you never run `state.py gate … approved`. Then follow the outcome in `sdlc-gate-review`.
    - Checkpoint feedback (GitHub issues labelled `type:checkpoint`, or the chat) → `state.py checkpoint set CP-### --status accepted|rejected --notes ...`; rejected → add `BUG-###`/`CR-###` to the task list.
