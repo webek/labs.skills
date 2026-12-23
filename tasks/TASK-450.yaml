@@ -1,0 +1,116 @@
+# Working rules for agents after the guidance on Claude Opus 5.6 (owner decision 2026-12-23), spec 2 of 2.
+# This repository has no Backlog board.
+
+id: TASK-450
+title: "Limit how often a developer repeats checks"
+covers: []
+role: developer
+tier: light
+depends_on: []
+branch: feature/TASK-450-run-checks-once
+base: main
+goal: "The three developer roles run each check once, unless the spec asks for more or the change is risky."
+
+context:
+  - path: .claude/agents/developer.md
+    lines: 11-29
+    why: "edits E1 to E3"
+  - path: .claude/agents/backend-developer.md
+    lines: 11-24
+    why: "edit E4"
+  - path: .claude/agents/mobile-developer.md
+    lines: 11-24
+    why: "edit E5"
+
+change:
+  - path: .claude/agents/developer.md
+    action: modify
+    what: "edits E1 to E3, then sync_adapters.py (writes .codex/agents/developer.toml, .github/agents/developer.agent.md)"
+  - path: .claude/agents/backend-developer.md
+    action: modify
+    what: "edit E4, then sync_adapters.py (writes .codex/agents/backend-developer.toml, .github/agents/backend-developer.agent.md)"
+  - path: .claude/agents/mobile-developer.md
+    action: modify
+    what: "edit E5, then sync_adapters.py (writes .codex/agents/mobile-developer.toml, .github/agents/mobile-developer.agent.md)"
+  - path: changes/unreleased/TASK-450-run-checks-once.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The rule stands in the three role files with the same words, and nowhere else: a developer session reads its role
+    text and its spec, not quality.md.
+  - `spec.py brief` cuts a role text at 2048 bytes. The bodies of backend-developer.md and mobile-developer.md stay below
+    that with these edits, so do not lengthen the texts. developer.md is longer and only its first bullets reach the
+    brief: the rule goes into the first bullet, and "Tests first" moves up behind it so that it stays in the brief.
+  - backend-developer.md and mobile-developer.md already say that anything outside `change` goes to the final report.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment occurs
+  once in its file on main (41bdac8). Find a place by its text, not by a line number. When a fragment does not match,
+  main has moved: apply the same intent, and name it in the pull request.
+
+  .claude/agents/developer.md
+    E1 - delete the whole line (E2 puts it back higher up)
+      - Tests first for business rules: one acceptance test per Gherkin scenario, tagged with the UC ID; unit tests for every BR boundary; integration tests against real dependencies in containers. Rules: `sdlc/standards/quality.md`.
+    E2 - replace
+      and pass its `acceptance` commands.
+    by
+      and pass its `acceptance` commands. Test what you changed once while you work and run `acceptance` once at the end; repeat a passed check only after its code changed. Do not benchmark or compare old with new unless the spec asks: CI and the reviewer check too. Exception: a `review: deep` spec (risky change) or a bug hard to reproduce is checked as much as needed. List other work you notice in the report and leave it alone.
+      - Tests first for business rules: one acceptance test per Gherkin scenario, tagged with the UC ID; unit tests for every BR boundary; integration tests against real dependencies in containers. Rules: `sdlc/standards/quality.md`.
+    E3 - replace
+      - Before opening the PR run `./run.sh lint` and `./run.sh test` through
+    by
+      - Before opening the PR run `./run.sh lint` and `./run.sh test` once, through
+
+  .claude/agents/backend-developer.md
+    E4 - replace
+      read the JSON file it prints, not the console. Never weaken or delete a test.
+    by
+      read the JSON file it prints, not the console. Never weaken or delete a test. Test what you changed once while you work and run `acceptance` once at the end; repeat a passed check only after its code changed. Do not benchmark or compare old with new unless the spec asks: CI and the reviewer check too. Exception: a `review: deep` spec (risky change) or a bug hard to reproduce is checked as much as needed.
+
+  .claude/agents/mobile-developer.md
+    E5 - replace
+      read the JSON file it prints, not the console. Never weaken or delete a test.
+    by
+      read the JSON file it prints, not the console. Never weaken or delete a test. Test what you changed once while you work and run `acceptance` once at the end; repeat a passed check only after its code changed. Do not benchmark or compare old with new unless the spec asks: CI and the reviewer check too. Exception: a `review: deep` spec (risky change) or a bug hard to reproduce is checked as much as needed.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-450 run-checks-once --type Changed --text 'The developer roles run each check once and repeat it only after a change; risky changes and bugs that are hard to reproduce are still checked as much as needed.'
+
+  Commit message and pull request title: `docs(agents): run each check once [TASK-450]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool; the front matter stays."
+  - "Run python sdlc/tools/sync_adapters.py and add the six copies it writes; never edit a copy by hand."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -c -F 'repeat a passed check only after its code changed' -- AGENTS.md sdlc .claude .agents .codex .github"
+    expect: "9 lines, each with count 1: developer, backend-developer, and mobile-developer under .claude/agents, .codex/agents, and .github/agents"
+  - run: "git grep -c -F 'Tests first for business rules' -- .claude/agents/developer.md .claude/agents/backend-developer.md"
+    expect: "2 lines, each with count 1"
+  - run: "python -c \"import sys; sys.path.insert(0, 'sdlc/tools'); import spec; print([('hard to reproduce' in b, 'shortened' in b, 'Tests first' in b) for b in map(spec.role_body, ('developer', 'backend-developer', 'mobile-developer'))])\""
+    expect: "[(True, True, True), (True, False, True), (True, False, False)]: the rule reaches every brief, and only developer.md is shortened, as before"
+  - run: "python sdlc/tools/models.py check"
+    expect: "agents follow sdlc/models.json"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-450 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k CodexAdapterTests -k ModelsTests"
+    expect: "success true (the tests that read the role files and their copies)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-450-run-checks-once"
+    expect: "ok"
+
+out_of_scope:
+  - "what a reviewer runs: quality.md and the reviewer roles stay as they are"
+  - "the execution rules in sdlc/tools/spec.py (code)"
+  - "roles that rarely execute a spec (devops-engineer, qa-engineer)"
+
+limits:
+  max_changed_lines: 40
+  max_files: 10
+  max_turns: 25
+  timeout_minutes: 30
+
+review: deep
+notes: "Text only; one long line stays one long line. Ten files in the diff: four edited and six generated copies, which is why max_files is above 6; a split per role would only repeat the same sentence in three pull requests. Deep review because these lines change how every developer session behaves: check that tests are still written with the code, that every acceptance command still runs, and that run_capture.py stays the only way to run them. TASK-317 and TASK-375 edit other bullets of the same role files: any order works, but never in parallel with this one."

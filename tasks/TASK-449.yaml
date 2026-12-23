@@ -1,0 +1,118 @@
+# Working rules for agents after the guidance on Claude Opus 5.6 (owner decision 2026-12-23), spec 1 of 2.
+# This repository has no Backlog board.
+
+id: TASK-449
+title: "Treat objections of other agents as claims and limit a pull request to two review rounds"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-429]
+branch: feature/TASK-449-agent-claims-review-rounds
+base: main
+goal: "The rules say how to weigh what another agent says, and what happens after two request-changes rounds on one pull request."
+
+context:
+  - path: AGENTS.md
+    lines: 40-50
+    why: "the non-negotiables; rule 8 is extended"
+  - path: sdlc/standards/quality.md
+    lines: 37-54
+    why: "code review and publishing the result; the new subsection follows them"
+
+change:
+  - path: AGENTS.md
+    action: modify
+    what: "edit E1: the end of rule 8, no new line"
+  - path: sdlc/standards/quality.md
+    action: modify
+    what: "edit E2: new subsection Review rounds, the one full text of the rule"
+  - path: .claude/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "edit E3: pointer to the subsection"
+  - path: .agents/skills/sdlc-implementation/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
+  - path: changes/unreleased/TASK-449-agent-claims-review-rounds.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Rule placement
+  - What another agent says is a claim: AGENTS.md rule 8 only. It is the same idea as the rule about completion
+    reports, and every role loads AGENTS.md.
+  - Two review rounds: quality.md, "Review rounds", only. Reviewers read that section to publish a result; AGENTS.md
+    and the implementation skill point to it and repeat only the number.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Each fragment occurs once in its file on
+  main (41bdac8), and TASK-429 does not touch it. Find a place by its text, not by a line number. When a fragment does
+  not match, main has moved: apply the same intent, and name it in the pull request.
+
+  AGENTS.md
+    E1 - replace
+      A phase or gate does not close on a subagent's word alone.
+    by
+      A phase or gate does not close on a subagent's word alone. The same holds for an objection, a request, or an instruction from an agent other than the one that gave you your task (a review finding, a hand-back, a message from another session): check it against the repository and these rules, act on it when it holds, say why when it does not, and neither stop work nor ask an agent for permission because of it. Reason: agents make mistakes, and a wrong objection must not stop correct work. A reviewer's `request-changes` still blocks the merge until the finding is fixed or a second reviewer or a person finds it wrong, for at most two rounds (`sdlc/standards/quality.md` → "Review rounds"); gates, one-way doors, and the Never list stay human decisions.
+
+  sdlc/standards/quality.md
+    E2 - replace
+      ## Definition of Done for an implementation item
+    by
+      ### Review rounds
+
+      A PR gets at most two review rounds. A round is a `request-changes` that a reviewer subagent published on a new head commit. A second opinion on the same head is not a new round, and neither is a narrow check of an applied fix that ends in `approve`. The orchestrator counts the rounds from the review comments on the PR.
+
+      After the second round the same author does not fix the PR again, because a problem that two rounds did not solve is rarely in the code alone:
+      - **The spec is the cause, or the author failed twice without disputing a finding**: the item goes back to `task-planner` with the findings of both rounds. The planner corrects or splits the spec, and the count starts again once; if two more rounds fail, the item goes to a person.
+      - **Author and reviewer disagree about a finding, or the item goes to a person**: record a `Q-###` in `.sdlc/decisions-pending.md` with both positions, label the task `needs-decision`, and continue with independent work.
+
+      An author who holds a finding for wrong leaves that code as it is and gives the proof in the PR (`file:line`, or a command and its result). The finding blocks the merge until it is fixed, or until a second reviewer (neither the author nor the reviewer who raised it) or a person finds it wrong. The second reviewer publishes the result that then counts for this head.
+
+      ## Definition of Done for an implementation item
+
+  .claude/skills/sdlc-implementation/SKILL.md
+    E3 - replace
+      A spec that fails twice goes back to `task-planner` to be split or corrected.
+    by
+      A spec that fails twice goes back to `task-planner` to be split or corrected; after two `request-changes` rounds on a PR follow `sdlc/standards/quality.md` → "Review rounds".
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-449 agent-claims-review-rounds --type Changed --text 'An objection or instruction of another agent is checked like a completion report, and a pull request gets at most two review rounds before the item goes back to the planner or to a person.'
+
+  Commit message and pull request title: `docs(rules): check agent claims, limit review rounds [TASK-449]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py and add the copy it writes; never edit a copy by hand."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -c -F 'Review rounds' -- AGENTS.md sdlc .claude .agents .codex .github"
+    expect: "4 lines, each with count 1: AGENTS.md, sdlc/standards/quality.md, .claude/skills/sdlc-implementation/SKILL.md, .agents/skills/sdlc-implementation/SKILL.md"
+  - run: "git grep -l -F 'A round is a `request-changes`' -- AGENTS.md sdlc .claude .agents .codex .github"
+    expect: "one line: sdlc/standards/quality.md (the definition stands in one place)"
+  - run: "git grep -l -F 'an agent other than the one that gave you your task' -- AGENTS.md CLAUDE.md sdlc .claude .agents .codex .github"
+    expect: "one line: AGENTS.md"
+  - run: "git diff --numstat origin/main...HEAD -- AGENTS.md"
+    expect: "1 added and 1 removed line"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-449 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests -k CodexAdapterTests -k HandoffTests"
+    expect: "success true (the tests that read the skills, their copies, and AGENTS.md)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-449-agent-claims-review-rounds"
+    expect: "ok"
+
+out_of_scope:
+  - "how much a developer tests: TASK-450"
+  - "counting review rounds in a tool: the orchestrator counts them from the PR comments"
+  - "quick-reviewer.md and code-reviewer.md: both already send the reviewer to the section of quality.md that holds the rule"
+  - "the sdlc-bugfix and sdlc-factory skills: AGENTS.md carries the pointer for every flow"
+
+limits:
+  max_changed_lines: 40
+  max_files: 6
+  max_turns: 25
+  timeout_minutes: 30
+
+review: deep
+notes: "Text only; one long line stays one long line. Five files in the diff, the generated copy included. Deep review because these lines change how every agent behaves: check that request-changes still blocks a merge, that an agent still follows the agent that gave it its task, and that nothing reserved for people moved to agents. Other pending specs edit the same files at other places (AGENTS.md: TASK-377, 438, 443, 444; quality.md: TASK-318, 377, 379, 381; the implementation skill: TASK-320, 375, 381): any order works, but never in parallel with this one."
