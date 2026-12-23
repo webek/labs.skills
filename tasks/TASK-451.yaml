@@ -45,8 +45,9 @@ contract: |
   Facts
   - Defect: decide() returns on stop_hook_active before take_finished(). That is the flow its own message asks for (sent
     back, `handoff.py next`, stop), so the note stays unused and lets another session end that finished nothing.
-  - Rule: every stop that ends a session spends a fresh `next` note, also at a gate and without open tasks: there the
-    person often goes on in the same session (`G1 approved`), and its next stop would use the old note.
+  - Rule: a stop that ends the main session spends a fresh `next` note, also at a gate and without open tasks: there the
+    person often goes on in the same session (`G1 approved`), and its next stop would use the old note. The table has the
+    exceptions. A duplicate hook call under Copilot never reaches decide(); the other call of the pair spends the note.
     Path of decide(), in this order              ends    spends the note
       SDLC_RUNNER_TASK is set                    yes     no: the note belongs to the session of the orchestrator
       stop_hook_active                           yes     yes
@@ -64,7 +65,7 @@ contract: |
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to main (fff66d9) with pull request 124 (ff9418c), before and after TASK-434 to TASK-437, and ran the tests there.
+  them to main (c1e6ac4), before and after TASK-434 to TASK-437, and ran the tests there.
   Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent,
   and name it in the pull request.
 
@@ -72,8 +73,9 @@ contract: |
     E1 - replace
         - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session;
     by
-        - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session. Every
-          stop that ends a session spends that note, so one note never ends two sessions;
+        - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session. The
+          stop that ends the session spends that note, so one note never ends two sessions. A runner session, supervised
+          mode, a missing state.json, and a duplicate hook call (events.duplicate_hook) end without spending it;
     E2 - replace
           if payload.get("stop_hook_active") or os.environ.get("SDLC_RUNNER_TASK"):
               return None  # a runner session owns one task and ends when it is done
@@ -217,7 +219,7 @@ contract: |
     E14 - replace
       hook `Stop` widzi otwarte zadania fazy; oznacz czekające etykietą `blocked` albo ustaw
     by
-      hook `Stop` widzi otwarte zadania fazy. Gdy bieżąca sprawa jest skończona, agent zapisuje następny krok (`python sdlc/tools/handoff.py next "<krok>"`) i kończy turę; zadania czekające na człowieka oznacz etykietą `blocked`; hook wyłącza
+      hook `Stop` widzi otwarte zadania fazy. Gdy bieżąca sprawa jest skończona, agent zapisuje następny krok (`python sdlc/tools/handoff.py next "<krok>"`) i kończy turę; zadania czekające na człowieka oznacz etykietą `blocked`; hook wyłączysz poleceniem
 
   sdlc/REFERENCE.md
     E15 - replace
@@ -255,4 +257,4 @@ limits:
   timeout_minutes: 45
 
 review: deep
-notes: "No new abstraction; decide() stays the only place that spends a note. Overlap: TASK-373 inserts its check directly before `phase = state.get(...)`, so before the line that spends the note, which is right: that check sends the session back. TASK-434 and TASK-373 edit other text of REFERENCE.md, TASK-435 to TASK-437 other lines of GUIDE.md; any order works, but never run two of them in parallel. The tests of the Stop hook need a session without SDLC_RUNNER_TASK, as before this change."
+notes: "No new abstraction; decide() stays the only place that spends a note. Overlap: TASK-373 inserts its check directly before `phase = state.get(...)`, so before the line that spends the note, which is right: that check sends the session back. TASK-434 and TASK-373 edit other text of REFERENCE.md, TASK-435 to TASK-437 other lines of GUIDE.md; any order works, but never run two of them in parallel. Until TASK-452 lands, the tests of the Stop hook fail when SDLC_RUNNER_TASK is set in the session that runs them, as before this change."
