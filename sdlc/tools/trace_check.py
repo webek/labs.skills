@@ -33,7 +33,7 @@ ID_REF = re.compile(r"\b(?:REQ|NFR|UC|ADR|RISK|MTS|CR|FB)-\d{3,4}\b")
 UC_IN_TEST = re.compile(r"UC[-_]?(\d{3})(?!\d)|(?<![A-Za-z])uc[-_]?(\d{3})(?!\d)")
 IMPLEMENTED = {"In Review", "Done"}
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv", "venv", "__pycache__",
-             "docs", "sdlc", ".claude", ".factory", ".sdlc", ".github", "coverage", ".next", "target",
+             "docs", "sdlc", ".claude", ".sdlc", ".github", "coverage", ".next", "target",
              "context", "backlog"}
 TEST_DIR_NAMES = {"test", "tests", "__tests__", "e2e", "spec", "specs", "acceptance", "integration"}
 TEST_FILE = re.compile(r"(\.test\.|\.spec\.|Tests?\.cs$|^test_.*\.py$|_test\.py$|_test\.go$|\.feature$|Test\.java$|Test\.kt$)")
