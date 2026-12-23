@@ -60,7 +60,7 @@ contract: |
     E2 - replace
       `blocked` (needs a decision → `Q-###`).
     by
-      `blocked` (needs a decision → `Q-###`). Minor findings alone give `approve`: they stay in the PR comment and do not use up a round. A review lists at most five minor findings, the most useful first, and says how many more it left out, because each one costs the author work.
+      `blocked` (needs a decision → `Q-###`). Minor findings alone give `approve`: they stay in the PR comment and do not use up a round. A review lists at most five minor findings, the most useful first, and says how many more it left out, because each one costs the author work. The orchestrator lists the minor findings of an approved PR as follow-ups in the task's final summary and makes a task of any that needs a change.
     E3 - replace
       ## Definition of Done for an implementation item
     by
