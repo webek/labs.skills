@@ -1,6 +1,6 @@
 # Software Factory (labs.skills)
 
-Szablon repozytorium, w którym agenci AI prowadzą projekt klienta od pomysłu albo istniejącej dokumentacji do przetestowanej, udokumentowanej i wdrożonej aplikacji. Działa z Claude Code, GitHub Copilot i Factory Droid. Cały czas trzyma się jednego procesu SDLC i jednego standardu pracy z gitem.
+Szablon repozytorium, w którym agenci AI prowadzą projekt klienta od pomysłu albo istniejącej dokumentacji do przetestowanej, udokumentowanej i wdrożonej aplikacji. Działa z Claude Code, GitHub Copilot i OpenAI Codex. Cały czas trzyma się jednego procesu SDLC i jednego standardu pracy z gitem.
 
 ## Co jest w środku
 
@@ -27,13 +27,13 @@ git config core.hooksPath sdlc/hooks
 python sdlc/tools/dashboard.py doctor
 ```
 
-Wrzuć materiały do `context/client/`, uruchom agenta (`claude`, `copilot` albo `droid`) i napisz:
+Wrzuć materiały do `context/client/`, uruchom agenta (`claude`, `copilot` albo `codex`) i napisz:
 
 ```text
 /sdlc-factory Start. Projekt: <nazwa>, klient: <nazwa>, język dokumentacji: pl, tryb: solo. Materiały w context/.
 ```
 
-(W Copilot i Factory: `Użyj skilla sdlc-factory. Start. …`.) Potem, jako admin repozytorium, raz ustaw GitHuba pod wybrany tryb:
+(W Codex: `$sdlc-factory Start. …`; w Copilot: `Użyj skilla sdlc-factory. Start. …`.) Potem, jako admin repozytorium, raz ustaw GitHuba pod wybrany tryb:
 
 ```bash
 python sdlc/tools/github_setup.py plan      # podgląd
@@ -61,7 +61,7 @@ Tryb **team** wymaga dodatkowo zespołów w organizacji i `python sdlc/tools/flo
 ```bash
 python -m unittest discover -s sdlc/tools/tests -v     # testy narzędzi
 python sdlc/tools/sync_adapters.py                     # po zmianie skilli, agentów lub hooków
-python sdlc/tools/sync_adapters.py --check             # czy pliki dla Copilota i Factory są aktualne
+python sdlc/tools/sync_adapters.py --check             # czy pliki dla Copilota i Codeksa są aktualne
 ```
 
-Edytujesz tylko `.claude/` i `sdlc/`, bo `.factory/`, `.github/agents/` i `.github/hooks/` są generowane. Zasady: [sdlc/GUIDE.md, rozdział 19](sdlc/GUIDE.md#19-rozwój-samej-fabryki).
+Edytujesz tylko `.claude/` i `sdlc/`, bo `.agents/skills/`, `.codex/`, `.github/agents/` i `.github/hooks/` są generowane. Zasady: [sdlc/GUIDE.md, rozdział 19](sdlc/GUIDE.md#19-rozwój-samej-fabryki).

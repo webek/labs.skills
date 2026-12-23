@@ -1,6 +1,6 @@
 # Git and GitHub standard
 
-Identical in every project. One branch model and one release path; the collaboration profile only decides who approves. Enforced locally by `sdlc/hooks/` and the factory guard hook (Claude Code, Factory Droid, GitHub Copilot), and on GitHub by the rulesets and environments that `sdlc/tools/github_setup.py` applies (CI: `.github/workflows/sdlc-checks.yml`).
+Identical in every project. One branch model and one release path; the collaboration profile only decides who approves. Enforced locally by `sdlc/hooks/` and the factory guard hook (Claude Code, OpenAI Codex, GitHub Copilot), and on GitHub by the rulesets and environments that `sdlc/tools/github_setup.py` applies (CI: `.github/workflows/sdlc-checks.yml`).
 
 ## Collaboration profiles
 

@@ -68,7 +68,7 @@ A checkpoint marks a slice a human can run and check, without stopping work. Use
 
 ## Continuation rules (for the orchestrator)
 
-- A text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them. The `Stop` hook enforces this in Claude Code, Factory Droid, and GitHub Copilot; tasks that wait for a person carry `blocked` (or `needs-decision` with a `Q-###`).
+- A text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them. The `Stop` hook enforces this in Claude Code, OpenAI Codex, and GitHub Copilot; tasks that wait for a person carry `blocked` (or `needs-decision` with a `Q-###`).
 - If background work (subagent, long command) is still running, wait for its result before marking anything done.
 - After three automatic continuations on the same item without progress, record a blocker in `.sdlc/state.json`, label the task `blocked`, and move to the next independent item.
 - `state.py project --mode supervised` turns off the forced continuation for a project where a person wants to steer each step.
