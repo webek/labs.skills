@@ -41,13 +41,27 @@ Two levels: `quick-reviewer` (diff against the task spec, every PR with `review:
 
 Correctness against the UC and its business rules · tests cover every acceptance scenario · security (input validation, authz on every endpoint, no secrets, safe queries) · personal data handling matches data-inventory · errors handled and logged without personal data · docs updated · naming and structure match the architecture · no dead code or TODO without an ID.
 
-Review result is one of: `approve`, `request-changes` (list of concrete findings with file:line), `blocked` (needs a decision → `Q-###`).
+Review result is one of: `approve`, `request-changes` (list of concrete findings with file:line), `blocked` (needs a decision → `Q-###`). Minor findings alone give `approve`: they stay in the PR comment and do not use up a round. A review lists at most five minor findings, the most useful first, and says how many more it left out, because each one costs the author work. The orchestrator lists the minor findings of an approved PR as follow-ups in the task's final summary and makes a task of any that needs a change.
 
 Publishing the result (the author and the reviewer subagent use the same GitHub account, and GitHub does not let an account approve its own PR):
 1. Comment on the PR: `gh pr comment <n> --body-file <review.md>` with the result and the findings.
 2. Commit status on the PR head: `gh api repos/{owner}/{repo}/statuses/<head-sha> -f state=<success|failure> -f context=sdlc/review -f description="<approve|request-changes|blocked>: <one line>"`.
 
 `sdlc/review` is a required check in the `solo` profile; in the `team` profile a person approves the PR as well (`sdlc/standards/git.md`).
+
+### Review rounds
+
+A task gets at most two review rounds, counted across PRs that replace each other. A round is a `request-changes` that a reviewer subagent published on a new head commit. Neither a second opinion on a disputed finding nor a narrow check of an applied fix that ends in `approve` is a new round. The orchestrator counts the rounds from the review comments on the PRs.
+
+After the second round no further rework session runs on the task until the planner or a person has decided, because a problem that two rounds did not solve is rarely in the code alone:
+- **No finding is in dispute** (the spec is the cause, or the rework failed twice): the item goes back to `task-planner` with the findings of both rounds. The planner corrects or splits the spec, and the count starts again, once. When the corrected spec also reaches two rounds, the item goes to a person.
+- **A finding is still in dispute, or the item goes to a person**: record a `Q-###` in `.sdlc/decisions-pending.md` with the findings and both positions, label the task `needs-decision`, and continue with independent work.
+
+Disputed findings, in any round: an author who considers a finding wrong leaves that code as it is and gives the proof in the PR (`file:line`, or a command and its result). The orchestrator then asks one second reviewer, once per finding: `code-reviewer` in a new session, never the session that raised the finding.
+- It finds the finding wrong: the finding is dropped, and the second reviewer publishes the result for this head from the findings that remain open.
+- It upholds the finding: the author fixes it. If the author still disputes it, record the `Q-###` at once; do not ask a third reviewer.
+
+A disputed finding blocks the merge like any other. Only a fix, the second reviewer, or a person removes it.
 
 ## Definition of Done for an implementation item
 

@@ -104,7 +104,7 @@ Return: list of files changed, IDs created or touched, open questions, anything 
 - Developers work in their own worktrees from `origin/main` and open their own PRs; documentation roles work in your checkout on the phase branch and must not switch branches.
 - Report activity for the dashboard: `events.py emit --type subagent.start --role <role> --task TASK-### --ids <IDs>` before delegating and `--type subagent.end` after the result (Claude Code hooks record both automatically; emit them yourself on other platforms).
 - Run independent items in parallel (e.g. several UCs, several modules). Keep items that touch the same files sequential.
-- After each deliverable, send it to a different subagent for review (code-reviewer, security-auditor, technical-writer, qa-engineer, or business-analyst for docs). Apply `request-changes` findings through the author, then re-review.
+- After each deliverable, send it to a different subagent for review (code-reviewer, security-auditor, technical-writer, qa-engineer, or business-analyst for docs). Apply `request-changes` findings through the author, then re-review; for disputed findings and after two rounds on a task follow `sdlc/standards/quality.md` → "Review rounds".
 - Verify claims yourself where cheap: open the files, run the tests, run `trace_check.py`, check the PR exists and its checks (`gh pr checks <n>`).
 
 ## 5. Stops and progress
@@ -115,7 +115,7 @@ Return: list of files changed, IDs created or touched, open questions, anything 
 - Usage limits: an interactive Claude Code session waits for a 5-hour limit to reset and continues by itself. The dashboard (view Usage & limits) and `python sdlc/tools/usage.py limits` show the 5-hour and weekly windows. For unattended runs, including weekly limits, the human runs `python sdlc/tools/autopilot.py run`. Never work around a limit (other accounts, API keys).
 - A one-way-door question blocks only the items that depend on it: record `Q-###`, add a blocker, label the tasks `needs-decision`, continue with everything else, and ask all pending questions together at the next natural stop or when nothing else can proceed.
 - Status notes go in the same message as the next tool call. Never end a turn just to report progress; the `Stop` hook sends you back while unblocked tasks are open.
-- After three attempts at the same item without progress, label it `blocked`, record a blocker, and move on.
+- After three attempts at the same item without progress, label it `blocked`, record a blocker, and move on. An item that reviewers sent back follows `sdlc/standards/quality.md` → "Review rounds" instead.
 
 ## 6. Finishing
 
