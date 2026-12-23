@@ -24,7 +24,10 @@ Human-only: a person starts autopilot from a terminal. It refuses to run inside 
 (CLAUDECODE, CODEX_*), and the factory guard blocks `autopilot.py run` for agents.
 Harness commands that turn permission checks off (--dangerously-skip-permissions, bypassPermissions, --yolo,
 danger-full-access, ...) are refused, so the factory guard and the permission rules stay in force. Autopilot
-stops after 3 failed or stalled rounds in a row. A billing error takes that harness out until autopilot is
+stops after max_failed_rounds failed or stalled rounds in a row, ends a round that runs longer than
+round_timeout_minutes, and waits wait_people_hours for people (sdlc/harnesses.json, "autopilot"). A round that ends
+at its own turn or budget limit (--max-turns, --max-budget-usd in the command) is not a failure.
+A billing error takes that harness out until autopilot is
 started again and work continues with another harness; with none left, autopilot stops. A person may widen
 the permissions of a harness in sdlc/harnesses.json (for example Copilot --allow-all-tools) on their own
 responsibility. A program missing from PATH is also looked up through the harness's "search" globs (highest
@@ -43,8 +46,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+from typing import IO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff  # noqa: E402
@@ -63,8 +68,11 @@ CMD_LIMIT = 8191  # longest command line cmd.exe accepts
 DEFAULT_COOLDOWN = 30 * 60
 ERROR_COOLDOWN = 15 * 60
 MAX_ERRORS = 2  # per harness: rounds that fail (not a limit) before it is put on a cooldown
-MAX_ERROR_ROUNDS = 3  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
-WAIT_PEOPLE_SECONDS = 6 * 3600  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
+# Defaults of the "autopilot" object in sdlc/harnesses.json.
+LIMITS = {"max_failed_rounds": 3,  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
+          "round_timeout_minutes": 180,  # a round that runs longer is killed and counts as failed
+          "wait_people_hours": 6}  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
+CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again).
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
@@ -119,6 +127,17 @@ def load_config() -> dict:
                 raise ValueError(f"{CONFIG.name}: harness {name!r} {key} turns permission checks off "
                                  f"({BYPASS.search(command)[0]!r}); that is not allowed")
     return data
+
+
+def round_limits(config: dict) -> dict:
+    """LIMITS with the values of the "autopilot" object; ValueError for an unknown key or a value that is not > 0."""
+    own = config.get("autopilot") or {}
+    for key, value in own.items():
+        if key not in LIMITS:
+            raise ValueError(f"{CONFIG.name}: autopilot.{key} is unknown; use {', '.join(LIMITS)}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise ValueError(f"{CONFIG.name}: autopilot.{key} must be a number above 0")
+    return {**LIMITS, **own}
 
 
 def load_state() -> dict:
@@ -283,9 +302,11 @@ def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
             except ValueError:
                 continue
             if isinstance(data, dict) and ("result" in data or "session_id" in data):
+                subtype = str(data.get("subtype", ""))
                 result.update(text=str(data.get("result") or ""), session=data.get("session_id"),
-                              is_error=bool(data.get("is_error")) or code != 0
-                              or str(data.get("subtype", "")).startswith("error"))
+                              is_error=bool(data.get("is_error")) or code != 0 or subtype.startswith("error"))
+                if subtype in CAPPED:  # the next round continues from the handoff; no progress still counts as a stall
+                    result.update(text=result["text"] or f"round ended at its own limit ({subtype})", is_error=False)
                 break
         else:
             result["text"] = stdout[-4000:]
@@ -358,13 +379,30 @@ def progress_mark() -> str:
     return head + "|" + str((stop_check.decide({}) or {}).get("reason", ""))
 
 
-def run_round(cmd: list[str], env: dict) -> tuple[str, str, int]:
-    try:
-        p = subprocess.run(windows_command(cmd), cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", env={**os.environ, **env, "SDLC_INTENT": "off"}, check=False)
-    except (OSError, ValueError) as e:
-        return "", str(e), 127
-    return p.stdout, p.stderr, p.returncode
+def file_text(f: IO[bytes]) -> str:
+    f.seek(0)
+    return f.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def run_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
+    """(stdout, stderr, exit code) of one headless session; 127 when it cannot start, 124 when it ran too long.
+    The output goes to files: a background child of the harness can hold a pipe open long after the harness ended."""
+    from runner import kill_tree  # noqa: PLC0415 - runner imports autopilot
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            p = subprocess.Popen(windows_command(cmd), cwd=STATE_ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                 env={**os.environ, **env, "SDLC_INTENT": "off"}, start_new_session=os.name != "nt")
+        except (OSError, ValueError) as e:
+            return "", str(e), 127
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            return "", f"autopilot ended the round after {timeout / 60:g} min (round_timeout_minutes)", 124
+        except KeyboardInterrupt:
+            kill_tree(p)
+            raise
+        return file_text(out), file_text(err), code
 
 
 def waiting_for_people() -> list[str]:
@@ -392,8 +430,8 @@ def next_step() -> str:
 
 # ---------- commands ----------
 
-def stop_after_failures(failures: int, n: int, name: str, s: dict) -> None:
-    if failures < MAX_ERROR_ROUNDS:
+def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict) -> None:
+    if failures < allowed:
         return
     write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures)
     usage.emit("note", role="orchestrator", platform=name,
@@ -412,6 +450,7 @@ def cmd_run(a: argparse.Namespace) -> None:
     if a.prompt and a.prompt.lstrip().startswith("-"):
         sys.exit("error: --prompt must not start with '-' (the harness would read it as an option)")
     config = load_config()
+    limits = round_limits(config)
     if not a.dry_run:
         cleared = usage.clear_stale_pauses()  # a person (re)starting autopilot is the signal they were handled
         if cleared:
@@ -465,7 +504,7 @@ def cmd_run(a: argparse.Namespace) -> None:
         if takeover:
             usage.emit("harness.switch", role="orchestrator", platform=name,
                        note=f"{previous} -> {name}: {note_reason or 'preferred harness available'}"[:200])
-        stdout, stderr, code = run_round(cmd, cfg.get("env") or {})
+        stdout, stderr, code = run_round(cmd, cfg.get("env") or {}, limits["round_timeout_minutes"] * 60)
         result = parse_output(cfg.get("output", "text"), stdout, stderr, code)
         s.update(session=result["session"] or session, last_run=usage.iso(usage.utcnow()),
                  rounds=s.get("rounds", 0) + 1)
@@ -510,7 +549,7 @@ def cmd_run(a: argparse.Namespace) -> None:
             failures = 0
         elif result["is_error"]:
             failures += 1
-        stop_after_failures(failures, n, name, s)
+        stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
         if limited or result["is_error"]:
             prompt_kind = "limit"
             continue
@@ -521,7 +560,7 @@ def cmd_run(a: argparse.Namespace) -> None:
         stalled = mark is not None and mark == last_mark
         last_mark = mark
         failures = failures + 1 if stalled else 0
-        stop_after_failures(failures, n, name, s)
+        stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
         if step == "done":
             write_status(state="done", round=n, harness=name, session=s.get("session"))
             print("[autopilot] nothing left to do")
@@ -530,10 +569,10 @@ def cmd_run(a: argparse.Namespace) -> None:
             write_status(state="waiting-people", round=n, harness=name, waiting=waiting_for_people())
             print(f"[autopilot] waiting for people: {', '.join(waiting_for_people())}", flush=True)
             waited = subprocess.run([sys.executable, str(Path(__file__).with_name("questions.py")), "wait",
-                                     "--timeout", str(WAIT_PEOPLE_SECONDS)], check=False)
+                                     "--timeout", str(int(limits["wait_people_hours"] * 3600))], check=False)
             if waited.returncode == 3:  # timed out: do not wait forever; a person starts autopilot again
                 write_status(state="stopped", round=n, harness=name, reason="no answers before the wait timeout")
-                print(f"[autopilot] stopped: no answers within {WAIT_PEOPLE_SECONDS // 3600} h", flush=True)
+                print(f"[autopilot] stopped: no answers within {limits['wait_people_hours']:g} h", flush=True)
                 sys.exit(1)
             prompt_kind = "answers"
         else:

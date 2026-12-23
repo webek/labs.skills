@@ -3150,7 +3150,7 @@ class AutopilotTests(ToolTestCase):
             self.assertEqual(autopilot.windows_command(["C:/npm/x.cmd", "hi!x!"]), '"C:/npm/x.cmd" "hi.x."')
             with self.assertRaises(ValueError):
                 autopilot.windows_command(["C:/npm/x.cmd", "a" * 9000])
-            self.assertEqual(autopilot.run_round(["C:/npm/x.cmd", "a" * 9000], {})[2], 127)
+            self.assertEqual(autopilot.run_round(["C:/npm/x.cmd", "a" * 9000], {}, 60)[2], 127)
         with mock.patch.object(autopilot.os, "name", "posix"):
             self.assertEqual(autopilot.windows_command(cmd), cmd)
 
@@ -3188,7 +3188,7 @@ class AutopilotTests(ToolTestCase):
             "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go"}}}))
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
 
-        def fake_round(cmd: list[str], env: dict) -> tuple[str, str, int]:
+        def fake_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
             rounds.append(cmd)
             r = queue.pop(0) if queue else {"result": "ok", "session_id": "s1"}
             return json.dumps({"type": "result", "session_id": "s1", **r}), "", 1 if r.get("is_error") else 0
@@ -3255,7 +3255,7 @@ class AutopilotTests(ToolTestCase):
         code, rounds, state, waits = self.run_autopilot([ok, ok], ["a", "b"], step="people")
         self.assertEqual((code, rounds), (0, 2))
         self.assertTrue(waits and all("wait" in w and "--timeout" in w for w in waits), waits)
-        self.assertEqual(waits[0][waits[0].index("--timeout") + 1], str(autopilot.WAIT_PEOPLE_SECONDS))
+        self.assertEqual(waits[0][waits[0].index("--timeout") + 1], str(autopilot.LIMITS["wait_people_hours"] * 3600))
         # no answers before the timeout (questions.py wait exits 3): stop instead of waiting forever
         code, rounds, state, _ = self.run_autopilot([ok, ok], ["a", "b"], step="people", wait_code=3)
         self.assertEqual((code, rounds, state), (1, 1, "stopped"))
