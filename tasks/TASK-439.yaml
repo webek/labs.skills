@@ -43,8 +43,9 @@ contract: |
   - A public repository never gets a self-hosted runner: a pull request from a fork would run on the person's machine.
   - Only a 404 means that the variable is not set. When this account may not read it, the runner is "unknown" and the test
     run decides. No answer from GitHub, a server error, a rate limit, or an unexpected answer is the status `unknown`
-    (exit code 4), never `blocked`: the caller asks again. A missing gh and a checkout without a GitHub repository are
-    `blocked` with the commands for a person.
+    (exit code 4), never `blocked`: the caller asks again. What a person has to set up is `blocked` with the command:
+    gh missing, gh not signed in (its exit code 4, or a remote on a host it does not know), no access to the repository
+    (HTTP 401, 403, 404), no remote at all. Only the last one gets the advice gh repo create.
   - status `confirm` = usable, but not proven; TASK-441 adds the test run that proves it and the status `ready`.
     Whether hosted minutes are left is always "not known" in this spec; TASK-440 adds the evidence. decide() already
     has the rule for refused jobs, so its table is complete and tested here.
@@ -88,11 +89,22 @@ contract: |
 
 
       class Unreachable(Exception):
-          """No answer from GitHub: offline, not signed in, a server error, or a rate limit."""
+          """No answer from GitHub: offline, a server error, or a rate limit."""
 
 
       class NeedsPerson(Exception):
           """Something a person has to set up first: the reason, then the commands."""
+
+
+      def origin_host() -> str:
+          """Host in the address of the remote origin, for the commands a person gets."""
+          try:
+              p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=TREE, capture_output=True, text=True,
+                                 timeout=CALL_SECONDS, check=False)
+          except (OSError, subprocess.TimeoutExpired):
+              return "<host>"
+          host = re.match(r"(?:\w+://)?(?:[^@/]+@)?([\w.-]+)[:/]", p.stdout)
+          return host[1] if host else "<host>"
 
 
       def run_gh(args: list[str], stdin: str | None = None) -> tuple[int, str, str]:
@@ -104,6 +116,8 @@ contract: |
                                 "gh auth login") from e
           except subprocess.TimeoutExpired:
               return 124, "", "gh did not answer in time"
+          if p.returncode == 4:  # gh's exit code for "not signed in"
+              raise NeedsPerson("the GitHub CLI is not signed in", f"gh auth login --hostname {origin_host()}")
           return p.returncode, p.stdout, p.stderr
 
 
@@ -126,7 +140,10 @@ contract: |
       def repository() -> tuple[str, str]:
           """(host, owner/name) of this checkout."""
           code, out, err = run_gh(["repo", "view", "--json", "nameWithOwner,url"])
-          if "git remote" in err:  # gh: "no git remotes found", "none of the git remotes ... known GitHub host"
+          if "none of the git remotes" in err:  # "... point to a known GitHub host": gh does not know the host of origin
+              host = origin_host()
+              raise NeedsPerson(f"the GitHub CLI is not signed in to {host}", f"gh auth login --hostname {host}")
+          if "no git remotes found" in err:
               raise NeedsPerson("this checkout has no repository on GitHub yet",
                                 "gh repo create <owner>/<name> --private --source . --remote origin --push")
           if code != 0:
@@ -164,7 +181,8 @@ contract: |
           """Everything decide() needs, read from GitHub."""
           code, repo = api(host, f"repos/{slug}")
           if code != 200:
-              raise Unreachable(f"no access to {slug} on {host} (HTTP {code})")
+              raise NeedsPerson(f"no access to {slug} on {host} (HTTP {code})", f"gh auth login --hostname {host}",
+                                f"or add the missing rights: gh auth refresh --hostname {host} --scopes repo,workflow")
           org = repo["owner"]["type"] == "Organization"
           facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
                    "label": runner_label(host, slug), "hosted": ["unused", ""]}
@@ -384,8 +402,12 @@ contract: |
                   del self.answers[f"repos/acme/app/actions/{path}"]
 
           def test_no_answer_from_github(self) -> None:
-              self.answers["repos/acme/app"] = (404, {})
-              self.assertIn("no access to acme/app on github.com (HTTP 404)", pre.check()["reason"])
+              for status in (401, 403, 404):
+                  self.answers["repos/acme/app"] = (status, {})
+                  found = pre.check()
+                  self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
+                  self.assertEqual(found["reason"], f"no access to acme/app on github.com (HTTP {status})")
+                  self.assertEqual(found["fix"][0], "gh auth login --hostname github.com")
               for error in (pre.Unreachable("no network"), KeyError("url")):
                   with mock.patch.object(pre, "repository", side_effect=error):
                       found = pre.check()
@@ -410,11 +432,19 @@ contract: |
               with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("gh")):
                   found = pre.check()
               self.assertEqual((found["status"], found["fix"][0]), ("blocked", "install gh: https://cli.github.com"))
-              no_remote = mock.Mock(returncode=1, stdout="", stderr="no git remotes found")
-              with mock.patch.object(subprocess, "run", return_value=no_remote):
-                  found = pre.check()
-              self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
-              self.assertIn("gh repo create", found["fix"][0])
+              unknown_host = "none of the git remotes configured for this repository point to a known GitHub host."
+              for code, err, fix in ((1, "no git remotes found", "gh repo create <owner>/<name> --private --source . "
+                                      "--remote origin --push"),
+                                     (1, unknown_host, "gh auth login --hostname ghe.acme.com"),
+                                     (4, "please run:  gh auth login", "gh auth login --hostname ghe.acme.com")):
+                  for url in ("git@ghe.acme.com:acme/app.git", "https://jan@ghe.acme.com/acme/app"):
+                      def run(cmd: list[str], **_: object) -> mock.Mock:
+                          if cmd[0] == "git":
+                              return mock.Mock(returncode=0, stdout=url + "\n", stderr="")
+                          return mock.Mock(returncode=code, stdout="", stderr=err)
+                      with mock.patch.object(subprocess, "run", run):
+                          found = pre.check()
+                      self.assertEqual((found["status"], found["owner"], found["fix"]), ("blocked", "person", [fix]))
 
 
       if __name__ == "__main__":
@@ -460,7 +490,7 @@ out_of_scope:
   - "sdlc/actions-runner/check-runner.ps1: it stays the detailed check of one self-hosted runner"
 
 limits:
-  max_changed_lines: 390
+  max_changed_lines: 400
   max_files: 4
   max_turns: 60
   timeout_minutes: 45

@@ -47,7 +47,8 @@ contract: |
   - Counting every event would make each round look productive (session.start, note), so only events of finished work
     count: task.done, checkpoint.ready, gate.ready, decision.requested, phase.change.
   - Order of next_step(): answers, a gate or supervised mode, tasks that can start (no open dependency, not running
-    in runner.py), pull requests, people, the remaining tasks, done. Tasks In Review count as pull requests, also with the label blocked.
+    in runner.py), pull requests, people, the remaining tasks, done. Tasks In Review count as pull
+    requests, also with the label blocked, but not with needs-decision: their question leads to people.
   - wait_for_review() runs in autopilot, not in an agent session: one gh call per minute, no tokens. It returns at
     once when a pull request needs a round, and ends when a watched one is merged, closed, fails a check, or gets requested
     changes, and after wait_people_hours.
@@ -118,14 +119,17 @@ contract: |
 
 
       def in_review(state: dict) -> list[str]:
+          """Tasks of the phase whose pull request is open; one that needs a decision waits for a person instead."""
           phase = f"phase:{state.get('phase')}"
           return [t["id"] for t in stop_check.read_tasks(stop_check.TREE)
-                  if phase in t["labels"] and t["status"] == "In Review"]
+                  if phase in t["labels"] and t["status"] == "In Review" and "needs-decision" not in t["labels"]]
 
 
       def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> bool:
           """Block while the pull requests of `tasks` (their ID is in the branch name) only need time. True when one was
           merged or closed or needs a round, also when none is open; False when nothing changed within `seconds`."""
+          if not tasks:  # the task left In Review in the meantime
+              return True
           branch = re.compile("|".join(rf"{re.escape(t)}(?!\d)" for t in tasks), re.I)
           deadline, watched = now() + seconds, None
           while True:
@@ -290,6 +294,14 @@ contract: |
               self.waiting = [{"id": "Q-001"}]
               self.assertEqual(autopilot.next_step(), "people")  # the answer comes first
 
+          def test_a_pull_request_that_needs_a_decision_waits_for_people(self) -> None:
+              self.tasks = [self.task("TASK-1", "In Review", "needs-decision")]
+              self.waiting = [{"id": "Q-001"}]
+              self.assertEqual(autopilot.next_step(), "people")
+              self.tasks.append(self.task("TASK-2", "In Review"))
+              self.assertEqual(autopilot.next_step(), "review")
+              self.assertEqual(autopilot.in_review(self.state), ["TASK-2"])
+
           def test_people_and_the_end(self) -> None:
               self.assertEqual(autopilot.next_step(), "done")
               self.waiting = [{"id": "Q-001"}]
@@ -320,6 +332,10 @@ contract: |
               self.assertEqual(self.wait([pr(1, "MERGED"), pr(2, conclusion="FAILURE")]), (True, 0))  # nothing to wait for
               self.assertEqual(self.wait([pr(1, conclusion="SUCCESS")], seconds=-1), (False, 0))
               self.assertEqual(self.wait([pr(1), pr(12, conclusion="FAILURE")], seconds=-1), (False, 0))  # TASK-12: not ours
+
+          def test_no_task_in_review_ends_the_wait(self) -> None:
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: [pr(1)]):
+                  self.assertTrue(autopilot.wait_for_review([], -1))
 
           def test_a_pull_request_without_a_review_needs_a_round(self) -> None:
               for review in ("", "PENDING", "FAILURE"):  # solo: a required check; team: the subagent reviews first as well
@@ -405,7 +421,7 @@ out_of_scope:
   - "pull requests of other accounts"
 
 limits:
-  max_changed_lines: 260
+  max_changed_lines: 280
   max_files: 6
   max_turns: 60
   timeout_minutes: 45

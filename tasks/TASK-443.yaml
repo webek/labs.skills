@@ -123,7 +123,7 @@ acceptance:
   - run: "git grep -c -F 'The only exception is `python sdlc/tools/ci_preflight.py confirm`' -- AGENTS.md"
     expect: "AGENTS.md:1"
   - run: "python sdlc/tools/ci_preflight.py confirm"
-    expect: "exit code 0 and a line that starts with CI preflight: READY (needs TASK-441 on main)"
+    expect: "exit code 0 and a line that starts with CI preflight: READY (needs TASK-441 on main). Run it with a command timeout of 10 minutes (600000 ms): it takes up to 8, and when the harness kills it, the test run is not cancelled"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-443-ci-preflight-rules"
     expect: "ok"
 

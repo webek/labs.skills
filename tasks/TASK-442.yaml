@@ -14,7 +14,7 @@ goal: "Autopilot starts no round while a person has to repair CI; a repair that 
 context:
   - path: sdlc/tools/autopilot.py
     why: "the loop"
-    lines: 554-709
+    lines: 558-713
 
 change:
   - path: sdlc/tools/autopilot.py
@@ -182,7 +182,7 @@ contract: |
     E15 - replace
       Workflowy fabryki i CI aplikacji mają `runs-on: ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), zadania przejmuje własny runner w WSL2 na komputerze z Windows, zarejestrowany z etykietą `ubuntu-latest`; plików workflowów nie zmieniasz.
     by
-      Zanim fabryka zacznie pracę, sprawdza, czy CI może działać: `python sdlc/tools/ci_preflight.py check` (stan) i `confirm` (przebieg próbny na GitHubie, najwyżej 8 minut). Domyślnie zadania biorą runnery GitHuba. Gdy GitHub ich nie uruchamia (np. wyczerpany limit albo budżet GitHub Actions), narzędzie wypisuje komendy, które przenoszą CI na Twój komputer; uruchamiasz je Ty, bo rejestracja runnera i zmienna `SDLC_RUNS_ON` to decyzje człowieka. Do zielonego przebiegu próbnego fabryka nie wychodzi z fazy `intake`, a autopilot nie zaczyna rundy.
+      Zanim fabryka zacznie pracę, sprawdza, czy CI może działać: `python sdlc/tools/ci_preflight.py check` (stan) i `confirm` (przebieg próbny na GitHubie, najwyżej 8 minut). Domyślnie zadania biorą runnery GitHuba. Gdy GitHub ich nie uruchamia (np. wyczerpany limit albo budżet GitHub Actions), narzędzie wypisuje komendy, które przenoszą CI na Twój komputer; uruchamiasz je Ty, bo rejestracja runnera i zmienna `SDLC_RUNS_ON` to decyzje człowieka. Do zielonego przebiegu próbnego fabryka nie wychodzi z fazy `intake`. Autopilot nie zaczyna rundy, dopóki coś musi zrobić człowiek.
 
       Własny runner działa w WSL2 na komputerze z Windows. Zadania kieruje do niego zmienna repozytorium: `gh variable set SDLC_RUNS_ON --body self-hosted -R <org>/<repozytorium>` (powrót do runnerów GitHuba: `gh variable delete SDLC_RUNS_ON -R <org>/<repozytorium>`); plików workflowów nie zmieniasz. Tylko dla repozytoriów prywatnych.
     E16 - replace

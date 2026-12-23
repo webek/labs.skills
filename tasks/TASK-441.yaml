@@ -14,12 +14,12 @@ goal: "ci_preflight.py confirm proves with one bounded workflow run that a runne
 context:
   - path: sdlc/tools/ci_preflight.py
     why: "facts, decision, and commands"
-    lines: 152-250
+    lines: 168-267
   - path: .github/workflows/sdlc-checks.yml
     why: "the runs-on line and the action versions"
   - path: sdlc/tools/tests/test_ci_preflight.py
     why: "the table of answers"
-    lines: 59-169
+    lines: 59-173
 
 change:
   - path: .github/workflows/ci-preflight.yml
@@ -50,7 +50,7 @@ contract: |
     since then, so an offline runner or a refused job shows at once. When GitHub is not reachable, a green run counts.
   - retry: a refusal comes from an old run, so confirm tries again; a person may have restored the budget meanwhile.
   - .sdlc/usage/ is ignored by git. The workflow must be on the default branch before GitHub can start it: before the
-    merge, check says BLOCKED with the owner `agent`. The first real run is an acceptance
+    merge, check says BLOCKED with the owner `agent`. A disabled workflow has the owner `person`: no merge enables it. The first real run is an acceptance
     command of TASK-443, which starts after this merge; it is not part of this pull request.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
@@ -140,21 +140,24 @@ contract: |
 
       def run_gh(
     E9 - replace
-      timeout=CALL_SECONDS, check=False)
+      errors="replace", timeout=CALL_SECONDS, check=False)
     by
-      timeout=max(1.0, min(CALL_SECONDS, left())), check=False)
+      errors="replace", timeout=max(1.0, min(CALL_SECONDS, left())), check=False)
     E10 - replace
           facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
     by
           facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
                    "branch": repo["default_branch"],
-                   "workflow": api(host, f"repos/{slug}/actions/workflows/{WORKFLOW}")[1].get("state") == "active",
+                   "workflow": api(host, f"repos/{slug}/actions/workflows/{WORKFLOW}")[1].get("state", ""),
     E11 - replace
           status, detail = f["hosted"]
     by
           if not f["workflow"]:
-              return decision("blocked", f, f"{WORKFLOW} is missing or disabled on the branch {f['branch']}",
+              return decision("blocked", f, f"{WORKFLOW} is missing on the branch {f['branch']}",
                               f"merge .github/workflows/{WORKFLOW} to {f['branch']}", owner="agent")
+          if f["workflow"] != "active":  # a merge does not enable it
+              return decision("blocked", f, f"{WORKFLOW} is disabled ({f['workflow']})",
+                              f"gh workflow enable {WORKFLOW} -R {f['host']}/{f['repo']}")
           status, detail = f["hosted"]
     E12 - replace
       # ---------- commands ----------
@@ -334,12 +337,15 @@ contract: |
     E17 - replace
                "hosted": ["unknown", "not known"], "runners": []}
     by
-               "hosted": ["unknown", "not known"], "runners": [], "branch": "main", "workflow": True}
+               "hosted": ["unknown", "not known"], "runners": [], "branch": "main", "workflow": "active"}
     E18 - replace
                                ("blocked", "hosted", ["https://github.com/acme/app/settings/actions"]))
     by
                                ("blocked", "hosted", ["https://github.com/acme/app/settings/actions"]))
-              self.assertEqual(pre.decide({**FACTS, "workflow": False})["owner"], "agent")  # merges the workflow first
+              self.assertEqual(pre.decide({**FACTS, "workflow": ""})["owner"], "agent")  # merges the workflow first
+              disabled = pre.decide({**FACTS, "workflow": "disabled_manually"})
+              self.assertEqual((disabled["status"], disabled["owner"], disabled["fix"]),
+                               ("blocked", "person", ["gh workflow enable ci-preflight.yml -R github.com/acme/app"]))
     E19 - replace
                   "repos/acme/app/actions/permissions": {"enabled": True}}
               self.calls: list[tuple[str, dict | None]] = []
@@ -501,7 +507,7 @@ acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-441 -- python -m unittest discover -s sdlc/tools/tests -p test_workflows.py"
     expect: "success true"
   - run: "python sdlc/tools/ci_preflight.py check"
-    expect: "before the merge: exit code 1, ci-preflight.yml is missing or disabled on the branch main"
+    expect: "before the merge: exit code 1, ci-preflight.yml is missing on the branch main"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-441-ci-preflight-test-run"
     expect: "ok"
 

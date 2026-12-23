@@ -14,7 +14,7 @@ goal: "The check reports a refused hosted job or a used-up Actions budget as the
 context:
   - path: sdlc/tools/ci_preflight.py
     why: "where the evidence goes in"
-    lines: 103-120
+    lines: 119-137
 
 change:
   - path: sdlc/tools/ci_preflight.py
@@ -63,7 +63,7 @@ contract: |
       REFUSED = re.compile(r"payments have failed|spending limit|billing|budget", re.I)  # annotation of a job never started
       EXIT = {
     E4 - replace
-      def run_gh(
+      def origin_host(
     by
       def utcnow() -> dt.datetime:
           return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -73,7 +73,7 @@ contract: |
           return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-      def run_gh(
+      def origin_host(
     E5 - replace
       def gather(host: str, slug: str) -> dict:
     by

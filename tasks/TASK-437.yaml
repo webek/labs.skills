@@ -17,7 +17,7 @@ context:
     lines: 96-124
   - path: sdlc/tools/autopilot.py
     why: "the next step and the loop"
-    lines: 493-670
+    lines: 496-673
 
 change:
   - path: sdlc/tools/autopilot.py
@@ -44,7 +44,7 @@ contract: |
   - done = the phase deployment is done and G3 is approved, or there is no .sdlc/state.json yet (intake needs a person),
     or supervised mode without a question. In a phase without open tasks the step is `phase`.
   - blocked = tasks with the label blocked or needs-decision are left, besides them only specs that cannot start, and
-    there is no question to wait for: autopilot stops with exit code 1 and names the tasks, because a wait would never end.
+    there is no question to wait for (a task In Review counts here with needs-decision only): autopilot stops with exit code 1 and names the tasks, because a wait would never end.
   - Round 1 gets the one-item sentence too, except when the person gives --prompt.
   - SDLC_AUTOPILOT=1 tells the session that nobody can type /clear. It is also in SESSION_ENV, so a session that
     autopilot started cannot start autopilot.
@@ -120,9 +120,10 @@ contract: |
       def next_step() -> str:
     by
       def held_tasks(state: dict) -> list[str]:
-          """Open tasks of the phase that wait for a person (label blocked or needs-decision)."""
+          """Tasks of the phase that wait for a person: label needs-decision, or an open task with the label blocked."""
           return [t["id"] for t in stop_check.read_tasks(stop_check.TREE) if f"phase:{state.get('phase')}" in t["labels"]
-                  and t["status"] in stop_check.OPEN and stop_check.WAITING_LABELS & set(t["labels"])]
+                  and (t["status"] in stop_check.OPEN and stop_check.WAITING_LABELS & set(t["labels"])
+                       or t["status"] == "In Review" and "needs-decision" in t["labels"])]
 
 
       def round_prompt(kind: str, start: str, resumed: bool) -> str:
@@ -192,6 +193,8 @@ contract: |
               self.assertEqual(autopilot.next_step(), "blocked")
               self.tasks.append(self.task("TASK-3", "To Do"))
               self.assertEqual(autopilot.next_step(), "tasks")
+              self.tasks = [self.task("TASK-1", "In Review", "needs-decision")]  # and no open question to wait for
+              self.assertEqual(autopilot.next_step(), "blocked")
               self.tasks = []
               self.state.update(phase="deployment", phases={"deployment": {"status": "done"}})
               self.assertEqual(autopilot.next_step(), "phase")  # G3 is not approved
