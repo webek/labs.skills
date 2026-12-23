@@ -1,0 +1,127 @@
+# Findings of the review of TASK-424 (2026-12-23), spec 2 of 2.
+# This repository has no Backlog board.
+
+id: TASK-447
+title: "Refuse autopilot and the runner also inside a Copilot session"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-430, TASK-446]
+branch: feature/TASK-447-copilot-session-markers
+base: main
+goal: "autopilot.py run and runner.py run recognise a session of GitHub Copilot, or of any agent that sets AI_AGENT, as an agent session."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "SESSION_ENV and inside_agent_session"
+    lines: 82-147
+  - path: sdlc/tools/runner.py
+    why: "reads the same list"
+    lines: 585-589
+  - path: sdlc/tools/tests/test_spec.py
+    why: "SESSION_VARS: what the tests remove to look like a terminal of a person"
+    lines: 21-24
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edit E1"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edit E2"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edit E3"
+  - path: sdlc/tools/tests/test_spec.py
+    action: modify
+    what: "edit E4"
+  - path: changes/unreleased/TASK-447-copilot-session-markers.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - A person starts both programs. The list SESSION_ENV had no marker of Copilot, although presence.py reads
+    COPILOT_SESSION_ID and events.py reads AI_AGENT. runner.py uses the same list and needs no edit.
+  - Any value of AI_AGENT counts: only agents set it, and some put a name with a version into it. A person whose
+    terminal has it set gets the refusal with the name of the variable and can unset it.
+  - test_spec.py removes the markers for the runner tests; without AI_AGENT there, six runner tests fail when an agent
+    runs them.
+  - The new test asks inside_agent_session() in the process and starts nothing. Never test this by starting
+    autopilot.py run or runner.py run with the markers removed: that is the start the refusal exists for.
+  - The edits fit before and after TASK-435 to TASK-437 and TASK-442, which also edit autopilot.py; do not run them in
+    parallel with this spec. TASK-437 adds SDLC_AUTOPILOT to the same list.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of the branch of TASK-424 (pull request 115) with the edits of TASK-428 to TASK-430, TASK-433 to
+  TASK-445, and of the specs before this one, and ran the tests there. Find a place by its text, not by a line number. When a fragment
+  does not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+      # start autopilot or the runner again).
+      SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
+                     "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+    by
+      # start autopilot or the runner again). AI_AGENT: any value, some harnesses put their name and version into it.
+      SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
+                     "CODEX_SANDBOX_NETWORK_DISABLED", "COPILOT_SESSION_ID", "AI_AGENT", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+
+  sdlc/tools/tests/test_tools.py
+    E2 - replace
+          def test_refuses_inside_agent_session(self) -> None:
+              for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
+    by
+          def test_markers_of_an_agent_session(self) -> None:
+              """autopilot.py run and runner.py run both ask inside_agent_session(); nothing is started here."""
+              import autopilot
+              for env, inside in (({}, False), ({"COPILOT_SESSION_ID": "s-1"}, True), ({"AI_AGENT": "copilot"}, True),
+                                  ({"AI_AGENT": "some-agent_1-2"}, True), ({"CODEX_THREAD_ID": "t-1"}, True)):
+                  with mock.patch.dict(os.environ, env, clear=True):
+                      self.assertEqual(autopilot.inside_agent_session(), inside, env)
+
+          def test_refuses_inside_agent_session(self) -> None:
+              for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
+
+  sdlc/GUIDE.md
+    E3 - replace
+      (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` albo `CODEX_*`)
+    by
+      (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*`, `COPILOT_SESSION_ID` albo `AI_AGENT`)
+
+  sdlc/tools/tests/test_spec.py
+    E4 - replace
+                      "COPILOT_SESSION_ID")
+    by
+                      "COPILOT_SESSION_ID", "AI_AGENT")
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-447 copilot-session-markers --type Security --text 'autopilot.py run and runner.py run refuse to start inside a GitHub Copilot session (COPILOT_SESSION_ID) and inside any session that sets AI_AGENT.'
+
+  Commit message and pull request title: `fix(autopilot): refuse copilot sessions [TASK-447]`
+
+steps:
+  - "Apply the contract in order with the Edit tool."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-447 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k test_markers_of_an_agent_session -k test_refuses_inside_agent_session"
+    expect: "success true, 2 tests"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-447 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-447-copilot-session-markers"
+    expect: "ok"
+
+out_of_scope:
+  - "sdlc/tools/guard_command.py: a file of the owner"
+  - "sdlc/tools/runner.py"
+
+limits:
+  max_changed_lines: 60
+  max_files: 5
+  max_turns: 30
+  timeout_minutes: 30
+
+review: deep
+notes: "Whether every version of Copilot sets these variables was not checked in a real Copilot shell; they are the ones the factory already reads. Owner option, not part of this spec: the guard refuses autopilot.py run but has no rule for runner.py run. In sdlc/tools/guard_command.py, directly before the line `if name == \"autopilot.py\" and positional == \"run\" ...`, a person can add `if name == \"runner.py\" and positional == \"run\" and \"--dry-run\" not in rest:` with the body `return \"the runner is started by a person from a terminal, never by an agent\"`."
