@@ -5,7 +5,7 @@
   autopilot.py harnesses                      which harnesses are installed, limited, or ready
   autopilot.py status                         what autopilot is doing now
 
-Harnesses and their order: sdlc/harnesses.json (Claude Code, Codex, Factory Droid, Copilot; edit the commands
+Harnesses and their order: sdlc/harnesses.json (Claude Code, Codex, Copilot; edit the commands
 for your setup). Models: sdlc/models.json, tier of the orchestrator. Each round runs one harness headless in
 this repository, then:
   - usage limit (5-hour, weekly, quota, credits)  -> mark that harness limited until its reset, write
@@ -21,7 +21,7 @@ earliest reset. Interactive Claude Code sessions wait for a 5-hour reset by them
 unattended runs, weekly limits, and switching between subscriptions.
 
 Human-only: a person starts autopilot from a terminal. It refuses to run inside an agent session
-(CLAUDECODE, CODEX_*, FACTORY_SESSION_ID), and the factory guard blocks `autopilot.py run` for agents.
+(CLAUDECODE, CODEX_*), and the factory guard blocks `autopilot.py run` for agents.
 Harness commands that turn permission checks off (--dangerously-skip-permissions, bypassPermissions, --yolo,
 danger-full-access, ...) are refused, so the factory guard and the permission rules stay in force. Autopilot
 stops after 3 failed or stalled rounds in a row. A billing error takes that harness out until autopilot is
@@ -30,7 +30,7 @@ the permissions of a harness in sdlc/harnesses.json (for example Copilot --allow
 responsibility. A program missing from PATH is also looked up through the harness's "search" globs (highest
 app version). Programs are never taken from the current folder or the repository: autopilot sets
 NoDefaultCurrentDirectoryInExePath for itself and the harnesses (and their hooks), so a planted python.cmd or
-droid.cmd cannot run instead of the real program.
+codex.cmd cannot run instead of the real program.
 """
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ WAIT_PEOPLE_SECONDS = 6 * 3600  # questions.py wait --timeout; no answer by then
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again).
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
-               "CODEX_SANDBOX_NETWORK_DISABLED", "FACTORY_SESSION_ID", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+               "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
                "SDLC_INTENT_CHILD")
 # Flags and values that switch a harness's permission checks off. The factory guard (hooks) and the permission
 # rules must stay in force, so autopilot refuses to run a command that contains one.
@@ -160,8 +160,8 @@ def version_key(path: str) -> tuple:
 
 def executable(cfg: dict) -> str | None:
     """Full path of the harness program: an absolute path as given, on PATH (with PATHEXT, so npm .cmd shims
-    count), or the highest-version match of the harness's "search" globs (for example the droid CLI bundled with
-    the Factory desktop app). Matches inside the current folder or the repository are ignored."""
+    count), or the highest-version match of the harness's "search" globs (for example a CLI bundled with
+    a desktop app). Matches inside the current folder or the repository are ignored."""
     exe = (cfg.get("command") or [""])[0]
     if not exe:
         return None
@@ -276,7 +276,7 @@ def windows_command(cmd: list[str]) -> list[str] | str:
 
 def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
     result = {"text": "", "session": None, "is_error": code != 0}
-    if kind == "json-result":  # Claude Code -p --output-format json, droid exec -o json
+    if kind == "json-result":  # Claude Code -p --output-format json
         for line in reversed(stdout.strip().splitlines()):
             try:
                 data = json.loads(line)

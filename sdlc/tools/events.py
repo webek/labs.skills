@@ -3,7 +3,7 @@
 
   events.py emit --type task.start --role developer --task TASK-12 --ids UC-007
   events.py tail [-n 20] [--since 2026-10-01T00:00:00+00:00] [--type gate.ready]
-  events.py hook                    read a hook payload from stdin (Claude Code, Factory Droid, and
+  events.py hook                    read a hook payload from stdin (Claude Code, Codex, and
                                     Copilot's Claude-compatible format; never fails)
   events.py harness                 which harness works now or worked last, and the harness switches
   events.py compact [--dry-run]     drop orphan or repeated subagent.end and repeated limit/handoff/switch
@@ -62,8 +62,9 @@ def current_phase() -> str:
         return ""
 
 
-# One name per agent harness. Sessions logged the same harness as `factory`, `factory-droid`, `droid`, or `unknown`.
-HARNESSES = ("claude-code", "codex", "factory", "copilot")
+# The harnesses that can work on the factory. Factory Droid (`factory`) is retired: its label and aliases below stay
+# only so that old event logs still render.
+HARNESSES = ("claude-code", "codex", "copilot")
 HARNESS_LABELS = {"claude-code": "Claude Code", "codex": "Codex", "factory": "Factory Droid", "copilot": "Copilot"}
 # sessions open and close, and harnesses check in, without doing work
 BOOKKEEPING = ("session.start", "session.end", "presence.claim", "presence.release", "harness.preferred")
@@ -83,13 +84,10 @@ def normalize_platform(name: object) -> str:
 
 
 def detect_platform() -> str:
-    """The harness of the current process. SDLC_PLATFORM wins (hook commands and autopilot set it). A Droid
-    Execute shell has FACTORY_SESSION_ID but no FACTORY_PROJECT_DIR (that one exists only inside hooks)."""
+    """The harness of the current process. SDLC_PLATFORM wins (hook commands and autopilot set it)."""
     env = os.environ
     if env.get("SDLC_PLATFORM"):
         return normalize_platform(env["SDLC_PLATFORM"])
-    if env.get("FACTORY_PROJECT_DIR") or env.get("FACTORY_SESSION_ID"):
-        return "factory"
     if env.get("CLAUDECODE") or env.get("CLAUDE_PROJECT_DIR") or env.get("CLAUDE_CODE_SESSION_ID"):
         return "claude-code"
     if env.get("CODEX_THREAD_ID") or env.get("CODEX_SANDBOX"):
@@ -356,7 +354,7 @@ def harness_activity(events: list[dict], handoff: dict | None = None, now: dt.da
     segments: list[dict] = []
     for e in events:
         platform = e.get("platform", "")
-        if platform not in HARNESSES or e.get("type") in BOOKKEEPING:
+        if platform not in HARNESS_LABELS or e.get("type") in BOOKKEEPING:
             continue
         ts = e.get("ts", "")
         if segments and segments[-1]["platform"] == platform:
