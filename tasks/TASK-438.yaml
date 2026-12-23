@@ -35,6 +35,8 @@ contract: |
   Facts
   - The rules contradict each other today: "do not end a turn" (Operating mode) against "one work item per session"
     (Token budget). The code of TASK-433, 434, and 437 already follows the one rule that these texts now state.
+  - `handoff.py next` exits 1 in a runner session (TASK-451). Nothing in the environment tells a subagent from the main
+    session, so for subagents E1 is the only rule.
   - .sdlc/decisions-pending.md grows without a limit; `questions.py list` prints only the open questions.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
@@ -49,7 +51,7 @@ contract: |
     by
       Work continuously until the current phase's Definition of Done is met, then start the next phase.
 
-      The work is continuous, a session is not: one session finishes one work item. When the item is finished, run `python sdlc/tools/handoff.py next "<next step>"` and end the turn; the `Stop` hook then lets the session end. In an interactive session ask the person for `/clear` and "continue". Under autopilot (`SDLC_AUTOPILOT` set) and the runner the next item starts in a fresh session by itself, so ask for nothing.
+      The work is continuous, a session is not: one session finishes one work item. When the item is finished, run `python sdlc/tools/handoff.py next "<next step>"` and end the turn; the `Stop` hook then lets the session end. In an interactive session ask the person for `/clear` and "continue". Under autopilot (`SDLC_AUTOPILOT` set) and the runner the next item starts in a fresh session by itself, so ask for nothing. Only the main session runs `handoff.py next`: a subagent reports to its caller and a runner session ends with its JSON line. Both share `.sdlc/` with the main session, so their note would end it too early.
     E2 - replace
       Do not end a turn in any of these ways while work is still owed:
     by
