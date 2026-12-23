@@ -268,7 +268,7 @@ echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | sh
 
 ### Hook `Stop` (`stop_check.py`)
 
-Gdy agent chce zakończyć turę, a bieżąca faza ma zadania `To Do` lub `In Progress` bez etykiety `blocked` ani `needs-decision`, hook każe mu kontynuować i podaje listę zadań. Nie blokuje, gdy: kontynuacja już wynika z tego hooka (`stop_hook_active`), nie ma stanu projektu, tryb to `supervised`, albo bramka fazy czeka na decyzję z gotowym raportem.
+Gdy agent chce zakończyć turę, a bieżąca faza ma zadania `To Do` lub `In Progress` bez etykiety `blocked` ani `needs-decision`, hook każe mu kontynuować i podaje listę zadań. Nie blokuje, gdy: kontynuacja już wynika z tego hooka (`stop_hook_active`), nie ma stanu projektu, tryb to `supervised`, sesja skończyła swoją sprawę i zapisała następny krok (`handoff.py next`; jeden zapis kończy jedną sesję), albo bramka fazy czeka na decyzję z gotowym raportem.
 
 ### Hook wiadomości (`human_input.py`)
 

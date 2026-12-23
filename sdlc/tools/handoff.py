@@ -5,7 +5,7 @@
                                             write .sdlc/handoff.md for whoever continues
   handoff.py note "TEXT"                    add a note for the next session (decisions in flight, long-running work)
   handoff.py next "TEXT"                    the work item of this session is finished; TEXT is the next step. The Stop
-                                            hook then lets one session end
+                                            hook then lets one session end. Refused in a runner session
   handoff.py show                           print the current handoff
   handoff.py resume [--by codex]            first step of every start or resume: print the handoff and, when
                                             nobody took it yet, mark it taken by this harness (detected)
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -180,7 +181,7 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
 
 def note(text: str, kind: str = "note") -> None:
     meta = load_meta()
-    meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": text.strip()[:500]})
+    meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
     meta["notes"] = meta["notes"][-MAX_NOTES:]
     save_meta(meta)
 
@@ -208,7 +209,8 @@ def deliver_notes() -> list[dict]:
 
 
 def note_line(n: dict) -> str:
-    return f"- {n['ts'][:16]} · " + ("next step: " if n.get("kind") == "next" else "") + n["text"]
+    return (f"- {n['ts'][:16]} · " + ("next step: " if n.get("kind") == "next" else "") + n["text"]
+            + (" (an earlier session has read this)" if n.get("seen") else ""))
 
 
 def taken(by: str) -> dict:
@@ -275,7 +277,15 @@ def cmd_write(a: argparse.Namespace) -> None:
     print(f"handoff written: {path.relative_to(STATE_ROOT).as_posix()}")
 
 
+def some_text(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("the text is empty")
+    return value
+
+
 def cmd_note(a: argparse.Namespace) -> None:
+    if a.cmd == "next" and os.environ.get("SDLC_RUNNER_TASK"):
+        sys.exit("error: a runner session ends by itself; put the next step in the notes of its final JSON line")
     note(a.text, a.cmd)
     print("next step saved; this session may end" if a.cmd == "next" else "note saved for the next session")
 
@@ -322,7 +332,7 @@ def main() -> None:
     sp.set_defaults(fn=cmd_write)
     for name in ("note", "next"):
         sp = sub.add_parser(name)
-        sp.add_argument("text")
+        sp.add_argument("text", type=some_text)
         sp.set_defaults(fn=cmd_note)
     sub.add_parser("show").set_defaults(fn=cmd_show)
     sp = sub.add_parser("taken")

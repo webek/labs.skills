@@ -13,7 +13,9 @@ It never blocks when:
   - nothing open remains (tasks waiting for a person carry the `blocked` label);
   - the open tasks have a spec in tasks/<ID>.yaml and are In Progress (runner.py or a subagent executes them); a
     spec that is still To Do counts as open work;
-  - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session;
+  - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session. The
+    stop that ends the session spends that note, so one note never ends two sessions. A runner session, supervised
+    mode, a missing state.json, and a duplicate hook call (events.duplicate_hook) end without spending it;
   - it already sent this session back MAX_CONTINUATIONS times (a fresh session is cheaper than a long one;
     counted per session_id or sessionId, not applied when the payload has neither);
   - the session is a runner task session (SDLC_RUNNER_TASK).
@@ -74,8 +76,11 @@ def continuations(session: str) -> int:
 
 
 def decide(payload: dict) -> dict | None:
-    if payload.get("stop_hook_active") or os.environ.get("SDLC_RUNNER_TASK"):
-        return None  # a runner session owns one task and ends when it is done
+    if os.environ.get("SDLC_RUNNER_TASK"):
+        return None  # a runner session owns one task and ends when it is done; the note is not its own
+    if payload.get("stop_hook_active"):
+        take_finished()  # sent back, saved its next step, ends now
+        return None
     try:
         state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -91,12 +96,13 @@ def decide(payload: dict) -> dict | None:
                            "orchestrator's Orient step; IQ-n.m: record it in docs/00-discovery/interview.md), then "
                            "`python sdlc/tools/questions.py applied <IDs>` and continue.")}
     phase = state.get("phase", "")
+    finished = take_finished()  # also spent when the session ends at a gate or without open tasks
     gate = GATE_AFTER.get(phase)
     if gate and state.get("gates", {}).get(gate, {}).get("status") == "pending" \
             and (TREE / "docs" / "gates" / f"{gate}-report.md").exists():
         return None
     tasks = open_tasks(phase)
-    if not tasks or take_finished():
+    if not tasks or finished:
         return None
     session = str(payload.get("session_id") or payload.get("sessionId") or "")[:36]
     # Without a session id every session would share one counter, so the cap would stop unrelated sessions.

@@ -234,6 +234,7 @@ Hook `Stop` odsyła agenta do pracy, dopóki bieżąca faza ma otwarte zadania b
 - na wywiadzie;
 - na bramce;
 - na pytaniu `Q-###`;
+- po jednej skończonej sprawie, gdy zapisał następny krok (`python sdlc/tools/handoff.py next "<krok>"`); jeden zapis kończy jedną sesję, a następna zaczyna od tego kroku;
 - na brakującym dostępie (np. brak zainstalowanego CLI).
 
 **Limity użycia i przejmowanie pracy.** Gdy skończy się limit sesji (5 h), interaktywna sesja Claude Code czeka i po odnowieniu sama wznawia zadanie (ustawienie `autoContinueAtUsageLimit`, domyślnie włączone; okno musi zostać otwarte). Jednocześnie hook `StopFailure` zapisuje `.sdlc/handoff.md`, więc możesz od razu uruchomić inne narzędzie (np. `codex`), które przeczyta przekazanie (`python sdlc/tools/handoff.py resume` — pierwszy krok każdego startu) i pracuje dalej. Panel (Przegląd, nagłówek, „Zużycie i limity") pokazuje, które narzędzie pracuje teraz albo pracowało ostatnio, oraz oś przełączeń między nimi — także bez autopilota. Automatycznie, bez nadzoru i także po limicie tygodniowym:
@@ -640,7 +641,7 @@ Standard dokumentacji: [standards/documentation.md](standards/documentation.md).
 | Objaw | Przyczyna i rozwiązanie |
 |---|---|
 | Agent zatrzymuje się bez powodu | napisz `continue`; sprawdź `state.py status` (blokery) i `backlog task list --plain` |
-| Agent nie chce się zatrzymać | hook `Stop` widzi otwarte zadania fazy; oznacz czekające etykietą `blocked` albo ustaw `state.py project --mode supervised` |
+| Agent nie chce się zatrzymać | hook `Stop` widzi otwarte zadania fazy. Gdy bieżąca sprawa jest skończona, agent zapisuje następny krok (`python sdlc/tools/handoff.py next "<krok>"`) i kończy turę; zadania czekające na człowieka oznacz etykietą `blocked`; hook wyłączysz poleceniem `state.py project --mode supervised` |
 | „Blocked by factory guard: …” | komunikat podaje regułę; to czynność dla człowieka (zatwierdzenie, tag, push do `main`, zmiana trybu) — zrób ją sam albo odpowiedz na `Q-###` |
 | „Python 3.11+ not found” z hooka | zainstaluj Pythona 3.11 lub nowszego (w PATH jako `python`, `python3` lub `py`); bez niego guard blokuje każdą komendę |
 | Hooki nie działają w Claude Code na Windows | potrzebny Git for Windows (Git Bash); sprawdź `/hooks` w `claude` |
