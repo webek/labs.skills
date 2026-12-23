@@ -142,7 +142,7 @@ export interface Limits {
   autopilot: Autopilot | null; harnesses?: Harness[];
 }
 // routes/live.py: who works now (presence), agent runs started by autopilot or the factory, their logs
-export type HarnessName = "claude-code" | "codex" | "factory" | "copilot";
+export type HarnessName = "claude-code" | "codex" | "copilot";
 export interface Presence {
   harness: string; session: string; role: string | null; task: string | null; pid: number | null; host: string | null;
   since: string; heartbeat: string; source: string | null;

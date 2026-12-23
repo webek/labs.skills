@@ -39,7 +39,7 @@ const dict: Dict = {
   },
 };
 
-const HARNESSES = ["claude-code", "codex", "factory", "copilot"] as const;
+const HARNESSES = ["claude-code", "codex", "copilot"] as const;
 const STALE_MS = 120_000;
 const MAX_LINES = 2000;
 const LOG_POLL_MS = 5000;

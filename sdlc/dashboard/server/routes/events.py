@@ -29,7 +29,7 @@ def read(root: Path, since: str | None = None) -> list[dict]:
 
 def harness(root: Path) -> dict:
     """The harness working now or last and the switches between harnesses. Autopilot, when it runs, is the more
-    precise source for who works now; without it the events tell (manual switches, Droid, Codex, Copilot)."""
+    precise source for who works now; without it the events tell (manual switches, Codex, Copilot)."""
     events = tool(root, "events")
     log, malformed = events.scan_events()
     try:
