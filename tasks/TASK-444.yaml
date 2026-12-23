@@ -57,7 +57,13 @@ contract: |
     off, read from repos/<slug>/actions/permissions/fork-pr-workflows-private-repos; a runner of the repository itself
     is online and has the label self-hosted; no runner of the organization, online or not, has that label, because
     GitHub gives the job to any idle runner that carries it. What cannot be read counts as no, also the list of the
-    organization's runners (it needs an organization admin). A repository of a user has no organization runners.
+    organization's runners. A repository of a user has no organization runners.
+  - Token rights (GitHub REST docs; the header X-Accepted-OAuth-Scopes of orgs/<name>/actions/runners says admin:org):
+    that list needs an organization admin AND the scope admin:org, which `gh auth login` does not give (a fine-grained
+    token: organization permission "Self-hosted runners", read). So in an organization `switch` usually refuses, also for
+    an admin. That is safe: no text asks anyone to give an agent's token admin:org. The other calls (runners, fork
+    setting, and variables of the repository) need the scope repo, which the login has, and an admin of the repository
+    for the runners.
   - `switch` is named only where it can help: SDLC_RUNS_ON can be read and is unset or names a hosted label, and there is
     no record of an earlier switch of this repository. So a refused write (HTTP 403) is a person's block at the next
     ensure() of autopilot, not another repair round; a refusal on the self-hosted runner too ends with the billing link;
@@ -167,7 +173,7 @@ contract: |
           if not is_hosted(f["label"]):
               return f"{VARIABLE} already names a self-hosted runner"
           if f.get("tried"):
-              return f"the switch of {f['tried']} did not change {VARIABLE}, or somebody changed it since"
+              return f"the switch of {f['tried']} failed or was undone; a person deletes .sdlc/usage/{RECORD.name} to retry"
           if not f.get("private"):  # internal: readable for a whole enterprise
               return "an agent switches only a private repository, never a public or internal one"
           if f.get("forks") is None:
@@ -518,7 +524,7 @@ contract: |
               for step in (pre.ensure, pre.switch):  # what autopilot asks before the next round, and a second attempt
                   found = self.run_switch(step)
                   self.assertEqual((found["status"], found["owner"], found["fix"][0]), ("blocked", "person", USE_LOCAL))
-                  self.assertIn("did not change SDLC_RUNS_ON", found["reason"])
+                  self.assertRegex(found["reason"], r"failed or was undone; a person deletes \.sdlc/usage/ci-runner\.json")
               self.assertEqual(len(self.written), 1)
               pre.RECORD.unlink()  # a person allows a new attempt
               self.status, self.local = 200, "failure"
@@ -611,7 +617,7 @@ contract: |
       - the repository is private (not public, not internal);
       - "Run workflows from fork pull requests" is off (Settings > Actions > General), and this account can see that;
       - a runner registered for this repository is online;
-      - no runner of the organization has the label `self-hosted`, and this account can list those runners (organization admin). GitHub gives a job to any idle runner with its label, so a shared runner of the company could take it, and nobody agreed to that. A repository of a user has no such runners;
+      - no runner of the organization has the label `self-hosted`, and this account can list those runners. That takes an organization admin whose `gh` token also has the scope `admin:org`; `gh auth login` does not give it, so in an organization `switch` usually refuses and a person sets the variable. Do not give an agent's token that scope for this. GitHub gives a job to any idle runner with its label, so a shared runner of the company could take it, and nobody agreed to that. A repository of a user has no such runners;
       - `SDLC_RUNS_ON` can be read and names no self-hosted label, and no earlier switch of this repository is on record.
 
       A person agreed to run this repository's jobs on that machine by registering the runner; that step stays with a person. The value from before, the time, and the reason go to `.sdlc/usage/ci-runner.json` (local, ignored by git) and the activity log (in git). The factory continues only after a green test run on the new runner. When that run fails, the variable stays, because GitHub refuses the jobs anyway, and a person gets the link of the run. When GitHub refuses the change itself, the agent does not try again: a person sets the variable, or deletes the record to allow a new attempt.
