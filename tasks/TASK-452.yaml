@@ -55,7 +55,11 @@ contract: |
   - write() is the exception: autopilot calls it after each round without a guard, and on Windows os.replace fails as
     long as another program (dashboard, editor, virus scanner) holds handoff.json open. The plain write of today works
     then. handoff.md is already written at that point, so write() prints a warning and goes on. handoff.json keeps its
-    old content: the notes are delivered again by `resume`, and `from`, `reason`, and `taken_by` are those of before.
+    old content: the notes are delivered again by `resume`, and `ts`, `from`, `reason`, and `taken_by` are those of
+    before. So `resume` may not mark the new handoff as taken, and the dashboard shows the previous one until the next
+    write works. Nobody reads the terminal of an unattended run, so the note of the `handoff.written` event says it too;
+    the dashboard shows that note in Overview and Live. The event log is in git: the note names the file without its
+    folder and without the text of the exception.
   - The lock has a gap on Windows today: os.open answers PermissionError, not FileExistsError, while the holder deletes
     the lock file (about 5 percent of the attempts in a loop of four threads), and the writer went ahead without the
     lock. E2 tries again there. Elsewhere PermissionError means a folder without write access: go on at once, as before.
@@ -64,8 +68,8 @@ contract: |
   - Only the read-change-write parts take the lock. The lock is not reentrant: never call note(), taken(), or write()
     inside it. status(), is_open(), and log_takeover() only read.
   - On Windows a read gets PermissionError while os.replace runs (39 of 5386 reads in a probe). load_meta() turned that
-    into {}, so `resume` could leave the handoff unmarked. It now tries again up to three times, 20 ms apart. A file that
-    is missing or no JSON still gives {} at once.
+    into {}, so `resume` could leave the handoff unmarked. It now tries again up to three times, 20 ms apart, and does
+    not wait after the last try. A file that is missing or no JSON still gives {} at once, without a wait.
   - Tests: with SDLC_RUNNER_TASK set (runner.py sets it) the tests of the Stop hook and two tests of the intent
     check failed. E16 to E18 fix all of them. E16 removes and restores this one variable. Do not use mock.patch.dict(os.environ) there: it also drops NoDefaultCurrentDirectoryInExePath, which
     autopilot.py sets once at its first import and test_ignores_programs_in_the_current_folder_or_repository reads.
@@ -201,12 +205,13 @@ contract: |
           except (OSError, ValueError):
               return {}
     by
-          for _ in range(4):
+          for attempt in range(4):
               try:
                   data = json.loads(META.read_text(encoding="utf-8"))
                   return data if isinstance(data, dict) else {}
               except PermissionError:  # Windows, while another process replaces the file
-                  time.sleep(0.02)
+                  if attempt < 3:
+                      time.sleep(0.02)
               except (OSError, ValueError):
                   break
           return {}
@@ -222,14 +227,23 @@ contract: |
     E11 - replace
           meta["notes"] = []  # notes are delivered with this handoff
           save_meta(meta)
+          try:  # the dashboard builds its harness timeline (and the reason of each switch) from the activity log
+              import events  # noqa: PLC0415
+              events.emit_event("handoff.written", platform=source, session=(session or "")[:12],
+                                note=(reason or "round finished")[:200])
     by
           delivered = {(n["ts"], n["text"]) for n in meta.get("notes") or []}
+          logged = (reason or "round finished")[:200]
           try:
               with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
                   meta["notes"] = [n for n in load_meta().get("notes") or [] if (n["ts"], n["text"]) not in delivered]
                   save_meta(meta)
           except OSError as e:  # the handoff file is what counts: autopilot must go on
               print(f"warning: {e}", file=sys.stderr)
+              logged += f" (warning: {META.name} was not updated, so this handoff may not show as waiting)"
+          try:  # the dashboard builds its harness timeline (and the reason of each switch) from the activity log
+              import events  # noqa: PLC0415
+              events.emit_event("handoff.written", platform=source, session=(session or "")[:12], note=logged)
     E12 - replace
           meta = load_meta()
           meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
@@ -387,20 +401,24 @@ contract: |
           def test_the_handoff_is_written_while_another_program_holds_the_notes(self) -> None:
               handoff.note("kept")
               with mock.patch.object(presence.os, "replace", side_effect=PermissionError(13, "in use")), \
-                      mock.patch.object(presence.time, "sleep"), mock.patch("events.emit_event"), \
+                      mock.patch.object(presence.time, "sleep"), mock.patch("events.emit_event") as emit, \
                       mock.patch.object(handoff, "render", return_value="text"), \
                       contextlib.redirect_stderr(io.StringIO()) as err:
-                  self.assertEqual(handoff.write("claude-code"), handoff.HANDOFF)  # autopilot goes on
+                  self.assertEqual(handoff.write("claude-code", "usage limit"), handoff.HANDOFF)  # autopilot goes on
               self.assertIn("could not be replaced", err.getvalue())
+              self.assertRegex(emit.call_args[1]["note"], r"^usage limit \(warning: handoff\.json was not updated")
               self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["kept"])
 
           def test_a_read_during_a_replace_is_tried_again(self) -> None:
               handoff.save_meta({"from": "codex"})
-              busy = PermissionError(13, "in use")
-              for failures, expected in ((3, {"from": "codex"}), (4, {})):
-                  answers = [busy] * failures + ['{"from": "codex"}']
-                  with mock.patch.object(Path, "read_text", side_effect=answers), mock.patch.object(handoff.time, "sleep"):
+              busy, missing = PermissionError(13, "in use"), FileNotFoundError(2, "missing")
+              for failures, expected, waits in (([busy] * 3, {"from": "codex"}, 3), ([busy] * 4, {}, 3),
+                                                ([missing], {}, 0), (["no JSON"], {}, 0)):
+                  answers = [*failures, '{"from": "codex"}']
+                  with mock.patch.object(Path, "read_text", side_effect=answers), \
+                          mock.patch.object(handoff.time, "sleep") as sleep:
                       self.assertEqual(handoff.load_meta(), expected)
+                  self.assertEqual(sleep.call_count, waits)
 
           def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
               real, answers = os.open, []
@@ -457,4 +475,4 @@ limits:
   timeout_minutes: 45
 
 review: deep
-notes: "No new module: handoff.py imports presence.py, which imports only events.py and paths.py, so there is no import cycle (events.py imports handoff inside a function). About 250 changed lines: 111 are the new test file, and about half of the rest is existing code that moves into write_json or under the lock; a split would part the lock from its tests. Overlap: TASK-446 edits other lines of presence.py, handoff.py, and test_tools.py, TASK-435 to TASK-437 other lines of test_tools.py; any order works, but never run them in parallel."
+notes: "No new module: handoff.py imports presence.py, which imports only events.py and paths.py, so there is no import cycle (events.py imports handoff inside a function). About 263 changed lines: 115 are the new test file, and about half of the rest is existing code that moves into write_json or under the lock; a split would part the lock from its tests. Overlap: TASK-446 edits other lines of presence.py, handoff.py, and test_tools.py, TASK-435 to TASK-437 other lines of test_tools.py; any order works, but never run them in parallel."
