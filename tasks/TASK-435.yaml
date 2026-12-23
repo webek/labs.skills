@@ -25,22 +25,22 @@ context:
 change:
   - path: sdlc/tools/tests/test_autopilot.py
     action: create
-    what: "exact text in the contract"
+    what: "exact text in the contract; rework: edits R10 to R12"
   - path: sdlc/tools/autopilot.py
     action: modify
-    what: "edits E1 to E13"
+    what: "edits E1 to E13; rework: edits R1 to R9"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edits E14 to E16"
+    what: "edits E14 to E16; rework: edits R13 to R17"
   - path: sdlc/harnesses.json
     action: modify
     what: "edits E17 to E19"
   - path: sdlc/GUIDE.md
     action: modify
-    what: "edits E20 to E22"
+    what: "edits E20 to E22; rework: edit R18"
   - path: changes/unreleased/TASK-435-autopilot-round-limits.md
     action: create
-    what: "changelog fragment, written by the command of the contract"
+    what: "changelog fragment, written by the command of the contract; the rework leaves it as it is"
 
 contract: |
   Facts
@@ -313,15 +313,256 @@ contract: |
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-435 autopilot-round-limits --type Added --text 'autopilot ends a round that runs longer than 180 minutes; max_failed_rounds, round_timeout_minutes, and wait_people_hours are set in sdlc/harnesses.json; a Claude Code round has at most 300 turns.'
 
-  Commit message and pull request title: `feat(autopilot): limit rounds and configure limits [TASK-435]`
+  Rework after review round 1 (pull request 128)
+  The branch at 4ba6824 has the test file, E1 to E22, and the changelog fragment. Apply only R1 to R18 on top of it, in
+  order; do not apply anything above again. Where they differ from the text above, R1 to R18 count.
+  Facts
+  - Defect: start_new_session takes the harness out of the session of the terminal, and autopilot dies on SIGHUP and
+    SIGTERM without an exception. So on Linux and macOS a closed terminal or a dropped SSH connection left the harness
+    and its children running, without a time limit. Now both signals end autopilot like Ctrl+C, and run_round() ends the
+    harness for every exception.
+  - The first signal switches both off: closing a terminal can send SIGHUP twice (kernel and shell), and a second one in
+    the middle of kill_tree() would leave the harness running again. A signal that is ignored at the start stays
+    ignored, so an autopilot that a person started with nohup still survives the end of the terminal.
+  - Windows needs no handler: closing the console window ends all programs of that console, the harness included.
+  - A threshold is above 0 and at most 10000. The upper bound also refuses Infinity, NaN, and 1e400, and numbers that
+    p.wait() on Windows cannot take (its limit is about 71000 minutes). "autopilot" must be an object, also not null.
+  - The message of a killed round has no number: 402 minutes would read as a billing error, 429 as a usage limit. Exit
+    code 124 is not tested before billing_error(): a round that hung at a known Claude limit still counts as that limit.
+  - questions.py wait --timeout 0 waits without a limit, and it takes a float, so the hours are not cut to an int.
+  - Not covered: kill -9 on autopilot, and a child that calls setsid itself.
+
+  sdlc/tools/autopilot.py
+    R1 - replace
+      import argparse
+      import datetime as dt
+    by
+      import argparse
+      import contextlib
+      import datetime as dt
+    R2 - replace
+      import shutil
+      import subprocess
+    by
+      import shutil
+      import signal
+      import subprocess
+    R3 - replace
+      CAPPED = ("error_max_turns"
+    by
+      MAX_LIMIT = 10_000  # upper bound of each value
+      CAPPED = ("error_max_turns"
+    R4 - replace
+      ValueError for an unknown key or a value that is not > 0."""
+          own = config.get("autopilot") or {}
+          for
+    by
+      ValueError for an unknown key or a wrong value."""
+          own = config.get("autopilot", {})
+          if not isinstance(own, dict):
+              raise ValueError(f"{CONFIG.name}: autopilot must be an object")
+          for
+    R5 - replace
+              if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                  raise ValueError(f"{CONFIG.name}: autopilot.{key} must be a number above 0")
+    by
+              if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= MAX_LIMIT:
+                  raise ValueError(f"{CONFIG.name}: autopilot.{key} must be a number above 0, at most {MAX_LIMIT}")
+    R6 - replace
+      def file_text(f: IO[bytes]) -> str:
+    by
+      def stop_on_signals() -> None:
+          """A closed terminal (SIGHUP) or SIGTERM ends autopilot like Ctrl+C, so run_round() ends the harness, which gets
+          neither in its own session. A signal that is ignored stays ignored (nohup)."""
+          def stop(*_: object) -> None:
+              for sig in signals:
+                  signal.signal(sig, signal.SIG_IGN)  # a second one must not interrupt the clean-up
+              raise KeyboardInterrupt
+          signals = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
+          for sig in signals:
+              if signal.getsignal(sig) != signal.SIG_IGN:
+                  signal.signal(sig, stop)
+
+
+      def file_text(f: IO[bytes]) -> str:
+    R7 - replace
+              except subprocess.TimeoutExpired:
+                  kill_tree(p)
+                  return "", f"autopilot ended the round after {timeout / 60:g} min (round_timeout_minutes)", 124
+              except KeyboardInterrupt:
+                  kill_tree(p)
+                  raise
+    by
+              except BaseException as e:  # the time limit, Ctrl+C, a closed terminal
+                  kill_tree(p)
+                  with contextlib.suppress(subprocess.TimeoutExpired):
+                      p.wait(timeout=10)  # really gone before the next round starts
+                  if isinstance(e, subprocess.TimeoutExpired):
+                      return "", "autopilot ended the round: it ran longer than round_timeout_minutes", 124
+                  raise
+    R8 - replace
+          if not a.dry_run:
+              cleared
+    by
+          if not a.dry_run:
+              stop_on_signals()
+              cleared
+    R9 - replace
+      str(int(limits["wait_people_hours"] * 3600))], check=False)
+    by
+      str(limits["wait_people_hours"] * 3600)], check=False)
+
+  sdlc/tools/tests/test_autopilot.py
+    R10 - replace
+      import json
+      import sys
+      import tempfile
+    by
+      import json
+      import os
+      import signal
+      import subprocess
+      import sys
+      import tempfile
+    R11 - replace
+      class RoundLimitTests(unittest.TestCase):
+          def test_a_hung_round_is_killed_with_its_children(self) -> None:
+              with tempfile.TemporaryDirectory() as tmp:
+                  beat = Path(tmp) / "beat"
+                  child = f"import time\nfor i in range(300):\n open({str(beat)!r}, 'w').write(str(i)); time.sleep(0.1)"
+                  parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+                  started = time.monotonic()
+                  out, err, code = autopilot.run_round([sys.executable, "-c", parent], {}, 3)
+                  self.assertLess(time.monotonic() - started, 40)
+                  self.assertEqual((out, code), ("", 124))
+                  self.assertIn("round_timeout_minutes", err)
+                  time.sleep(1)
+                  last = beat.read_text()
+                  time.sleep(1)
+                  self.assertEqual(beat.read_text(), last)  # the child does not run on
+    by
+      def stand_in(beat: Path) -> str:
+          """Code of a harness whose child writes to the file ten times a second for 30 s."""
+          child = f"import time\nfor i in range(300):\n open({str(beat)!r}, 'w').write(str(i)); time.sleep(0.1)"
+          return f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+
+
+      class RoundLimitTests(unittest.TestCase):
+          def assert_stopped(self, beat: Path) -> None:
+              time.sleep(1)
+              last = beat.read_text()
+              time.sleep(1)
+              self.assertEqual(beat.read_text(), last)  # the child does not run on
+
+          def test_a_hung_round_is_killed_with_its_children(self) -> None:
+              with tempfile.TemporaryDirectory() as tmp:
+                  beat = Path(tmp) / "beat"
+                  started = time.monotonic()
+                  out, err, code = autopilot.run_round([sys.executable, "-c", stand_in(beat)], {}, 8)
+                  self.assertLess(time.monotonic() - started, 40)
+                  self.assertEqual((out, code), ("", 124))
+                  self.assertIn("round_timeout_minutes", err)
+                  self.assertNotRegex(err, r"\d")  # 402 would read as a billing error, 429 as a usage limit
+                  self.assert_stopped(beat)
+
+          @unittest.skipIf(os.name == "nt", "Windows ends all programs of a closed console")
+          def test_a_closed_terminal_ends_the_harness_too(self) -> None:
+              for sig in (signal.SIGHUP, signal.SIGTERM):
+                  with self.subTest(sig=sig), tempfile.TemporaryDirectory() as tmp:
+                      beat = Path(tmp) / "beat"
+                      code = (f"import signal, sys; sys.path.insert(0, {str(Path(autopilot.__file__).parent)!r}); "
+                              "import autopilot; signal.signal(signal.SIGHUP, signal.SIG_DFL); autopilot.stop_on_signals(); "
+                              f"autopilot.run_round([sys.executable, '-c', {stand_in(beat)!r}], {{}}, 60)")
+                      p = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.DEVNULL)
+                      for _ in range(200):
+                          if beat.exists():
+                              break
+                          time.sleep(0.1)
+                      p.send_signal(sig)
+                      p.send_signal(signal.SIGTERM)  # a second signal does not interrupt the clean-up
+                      p.wait(timeout=20)
+                      self.assert_stopped(beat)
+
+          @unittest.skipIf(os.name == "nt", "no SIGHUP on Windows")
+          def test_only_the_first_signal_counts_and_nohup_stays_in_force(self) -> None:
+              for sig in (signal.SIGHUP, signal.SIGTERM):
+                  self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+              signal.signal(signal.SIGHUP, signal.SIG_IGN)
+              autopilot.stop_on_signals()
+              self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+              with self.assertRaises(KeyboardInterrupt):
+                  signal.raise_signal(signal.SIGTERM)
+              self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)  # the clean-up is not interrupted
+    R12 - replace
+                                   ({"max_failed_rounds": True}, "max_failed_rounds must be a number above 0"),
+    by
+                                   ({"round_timeout_minutes": float("nan")}, "minutes must be a number above 0"),
+                                   ({"round_timeout_minutes": float("inf")}, "at most 10000"),
+                                   ([], "autopilot must be an object"), (None, "autopilot must be an object"),
+                                   ({"max_failed_rounds": True}, "max_failed_rounds must be a number above 0"),
+
+  sdlc/tools/tests/test_tools.py
+    R13 - replace
+      harness: str = "claude",
+                            wait_code: int = 0,
+    by
+      harness: str = "claude",
+                            limits: dict | None = None,
+                            wait_code: int = 0,
+    R14 - replace
+      json.dumps({"order": [harness], "harnesses": {harness: {
+    by
+      json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
+    R15 - replace
+                  rounds.append(cmd)
+    by
+                  self.timeout = timeout
+                  rounds.append(cmd)
+    R16 - replace
+                      mock.patch.object(autopilot.time, "sleep", lambda s: None):
+                  try:
+                      autopilot.cmd_run(args)
+                  except SystemExit as e:
+                      code = e.code
+    by
+                      mock.patch.object(autopilot, "stop_on_signals") as signals, \
+                      mock.patch.object(autopilot.time, "sleep", lambda s: None):
+                  try:
+                      autopilot.cmd_run(args)
+                  except SystemExit as e:
+                      code = e.code
+              signals.assert_called_once_with()
+    R17 - replace
+          def test_limit_rounds_do_not_count_as_failures(self) -> None:
+    by
+          def test_the_configured_limits_reach_the_loop(self) -> None:
+              own = {"max_failed_rounds": 1, "round_timeout_minutes": 2, "wait_people_hours": 0.0001}
+              error, ok = {"is_error": True, "result": "API Error: 500"}, {"is_error": False, "result": "done"}
+              self.assertEqual(self.run_autopilot([error] * 3, [], limits=own)[:3], (1, 1, "error"))
+              self.assertEqual(self.timeout, 120)
+              self.assertEqual(self.run_autopilot([ok] * 3, ["same"] * 3, limits=own)[:3], (1, 2, "error"))  # stalled
+              waits = self.run_autopilot([ok], ["a"], step="people", limits=own)[3]
+              self.assertAlmostEqual(float(waits[0][-1]), 0.36)  # not 0: that waits without a limit
+
+          def test_limit_rounds_do_not_count_as_failures(self) -> None:
+
+  sdlc/GUIDE.md
+    R18 - replace
+      możesz dopisać do niej `--max-budget-usd <kwota>`.
+    by
+      możesz dopisać do niej `--max-budget-usd <kwota>` (kwota na jedną rundę, nie na cały przebieg). Zamknięcie terminala kończy autopilota razem z uruchomionym narzędziem; żeby pracował dalej, na Linuksie i macOS uruchom go przez `nohup`.
+
+  Commit message and pull request title: `feat(autopilot): limit rounds and configure limits [TASK-435]`; the commit of the
+  rework: `fix(autopilot): end the harness with the terminal [TASK-435]`
 
 steps:
-  - "Apply the contract in order with the Edit tool; create new files with the Write tool."
-  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+  - "The branch exists with E1 to E22 (4ba6824): switch to it and apply only the rework edits R1 to R18, in order, with the Edit tool."
+  - "Never start autopilot yourself: the tests use stand-ins."
+  - "Run the acceptance commands; commit the changed files by name (never git add -A); push to the branch of pull request 128."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-435 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
-    expect: "success true"
+    expect: "success true, 7 tests; on Windows 2 of them are skipped (they run in CI on Linux)"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-435 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
     expect: "success true"
   - run: "python sdlc/tools/run_capture.py --id unit3-TASK-435 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
@@ -335,10 +576,10 @@ out_of_scope:
   - "limits for Codex and Copilot rounds beyond the time limit"
 
 limits:
-  max_changed_lines: 200
+  max_changed_lines: 250
   max_files: 6
   max_turns: 60
   timeout_minutes: 45
 
 review: deep
-notes: "No new abstraction: one dict of defaults, one function that reads the file."
+notes: "No new abstraction: one dict of defaults, one function that reads the file, one that sets the signal handlers. The rework of review round 1 raises the limit of changed lines to 250 (about 244 with the first round): most of it is the test of the closed terminal and the test that the values of the file reach the loop, and neither can be left out."

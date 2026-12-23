@@ -28,7 +28,13 @@ change:
     what: "edits E1 to E5"
   - path: sdlc/tools/handoff.py
     action: modify
-    what: "edits E6 to E13"
+    what: "edits E6 to E15"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E16 to E17"
+  - path: sdlc/tools/tests/test_intent.py
+    action: modify
+    what: "edit E18"
   - path: sdlc/tools/tests/test_handoff_file.py
     action: create
     what: "exact text in the contract"
@@ -46,6 +52,10 @@ contract: |
       write_json(path, data)       True, or False when the file could not be replaced
     presence.save() ignores False as before (a lost heartbeat); handoff.save_meta() raises OSError, so `handoff.py next`
     never reports a step that was not saved. main() of stop_check.py catches it and lets the session end.
+  - write() is the exception: autopilot calls it after each round without a guard, and on Windows os.replace fails as
+    long as another program (dashboard, editor, virus scanner) holds handoff.json open. The plain write of today works
+    then. handoff.md is already written at that point, so write() prints a warning and goes on. handoff.json keeps its
+    old content: the notes are delivered again by `resume`, and `from`, `reason`, and `taken_by` are those of before.
   - The lock has a gap on Windows today: os.open answers PermissionError, not FileExistsError, while the holder deletes
     the lock file (about 5 percent of the attempts in a loop of four threads), and the writer went ahead without the
     lock. E2 tries again there. Elsewhere PermissionError means a folder without write access: go on at once, as before.
@@ -53,10 +63,16 @@ contract: |
     handoff file; a note saved in between waits for `resume`.
   - Only the read-change-write parts take the lock. The lock is not reentrant: never call note(), taken(), or write()
     inside it. status(), is_open(), and log_takeover() only read.
+  - On Windows a read gets PermissionError while os.replace runs (39 of 5386 reads in a probe). load_meta() turned that
+    into {}, so `resume` could leave the handoff unmarked. It now tries again up to three times, 20 ms apart. A file that
+    is missing or no JSON still gives {} at once.
+  - Tests: with SDLC_RUNNER_TASK set (runner.py sets it) the tests of the Stop hook and two tests of the intent
+    check failed. E16 to E18 fix all of them. E16 removes and restores this one variable. Do not use mock.patch.dict(os.environ) there: it also drops NoDefaultCurrentDirectoryInExePath, which
+    autopilot.py sets once at its first import and test_ignores_programs_in_the_current_folder_or_repository reads.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to main (fff66d9) with pull request 124 (ff9418c) and TASK-451, before and after TASK-434 to TASK-437 and
+  them to main (c1e6ac4) with TASK-451, before and after TASK-434 to TASK-437 and
   TASK-446, and ran the tests there. Find a place by its text, not by a line number. When a fragment does not match,
   main has moved: apply the same intent, and name it in the pull request.
 
@@ -121,7 +137,8 @@ contract: |
 
 
       def write_json(path: Path, data: dict) -> bool:
-          """Replace a JSON file in one step, so a reader never sees half of it. False when it could not be replaced."""
+          """Replace a JSON file in one step, so a reader never sees half of it (on Windows it can get PermissionError
+          meanwhile). False when the file could not be replaced."""
           path.parent.mkdir(parents=True, exist_ok=True)
           # unique per process and thread: the runner saves from several threads of one process
           tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
@@ -161,16 +178,39 @@ contract: |
 
   sdlc/tools/handoff.py
     E6 - replace
+      import subprocess
+      import sys
+    by
+      import subprocess
+      import sys
+      import time
+    E7 - replace
       from paths import SDLC_DIR, STATE_ROOT  # noqa: E402
     by
       import presence  # noqa: E402
       from paths import SDLC_DIR, STATE_ROOT  # noqa: E402
-    E7 - replace
+    E8 - replace
       META = SDLC_DIR / "usage" / "handoff.json"
     by
       META = SDLC_DIR / "usage" / "handoff.json"
       LOCK = SDLC_DIR / "usage" / "handoff.json.lock"
-    E8 - replace
+    E9 - replace
+          try:
+              data = json.loads(META.read_text(encoding="utf-8"))
+              return data if isinstance(data, dict) else {}
+          except (OSError, ValueError):
+              return {}
+    by
+          for _ in range(4):
+              try:
+                  data = json.loads(META.read_text(encoding="utf-8"))
+                  return data if isinstance(data, dict) else {}
+              except PermissionError:  # Windows, while another process replaces the file
+                  time.sleep(0.02)
+              except (OSError, ValueError):
+                  break
+          return {}
+    E10 - replace
       def save_meta(data: dict) -> None:
           META.parent.mkdir(parents=True, exist_ok=True)
           META.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -179,15 +219,18 @@ contract: |
           """The caller read the data under FileLock(LOCK) and still holds it."""
           if not presence.write_json(META, data):
               raise OSError(f"{META} could not be replaced; another program holds it open")
-    E9 - replace
+    E11 - replace
           meta["notes"] = []  # notes are delivered with this handoff
           save_meta(meta)
     by
           delivered = {(n["ts"], n["text"]) for n in meta.get("notes") or []}
-          with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
-              meta["notes"] = [n for n in load_meta().get("notes") or [] if (n["ts"], n["text"]) not in delivered]
-              save_meta(meta)
-    E10 - replace
+          try:
+              with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
+                  meta["notes"] = [n for n in load_meta().get("notes") or [] if (n["ts"], n["text"]) not in delivered]
+                  save_meta(meta)
+          except OSError as e:  # the handoff file is what counts: autopilot must go on
+              print(f"warning: {e}", file=sys.stderr)
+    E12 - replace
           meta = load_meta()
           meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
           meta["notes"] = meta["notes"][-MAX_NOTES:]
@@ -198,7 +241,7 @@ contract: |
               meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
               meta["notes"] = meta["notes"][-MAX_NOTES:]
               save_meta(meta)
-    E11 - replace
+    E13 - replace
           meta = load_meta()
           fresh = [n for n in meta.get("notes") or [] if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
           for n in fresh:
@@ -216,7 +259,7 @@ contract: |
               if fresh:
                   save_meta(meta)
           return bool(fresh)
-    E12 - replace
+    E14 - replace
           meta = load_meta()
           notes = meta.get("notes") or []
           if notes:
@@ -231,7 +274,7 @@ contract: |
                   meta["notes"] = [{**n, "seen": True} for n in notes if not n.get("seen")]
                   save_meta(meta)
           return notes
-    E13 - replace
+    E15 - replace
           meta = load_meta()
           meta.update({"taken_by": platform_name(by), "taken_at": now()})
           save_meta(meta)
@@ -243,11 +286,34 @@ contract: |
               save_meta(meta)
           return meta
 
+  sdlc/tools/tests/test_tools.py
+    E16 - replace
+      class ToolTestCase(unittest.TestCase):
+          def setUp(self) -> None:
+    by
+      class ToolTestCase(unittest.TestCase):
+          def setUp(self) -> None:
+              runner_task = os.environ.pop("SDLC_RUNNER_TASK", None)  # set when runner.py runs these tests
+              if runner_task is not None:
+                  self.addCleanup(os.environ.__setitem__, "SDLC_RUNNER_TASK", runner_task)
+    E17 - replace
+      mock.patch.dict(os.environ, {"SDLC_INTENT": ""}):
+    by
+      mock.patch.dict(os.environ, {"SDLC_INTENT": "", "SDLC_RUNNER_TASK": ""}):
+
+  sdlc/tools/tests/test_intent.py
+    E18 - replace
+      class HarnessNoticeTests(unittest.TestCase):
+    by
+      class HarnessNoticeTests(IntentTestCase):
+
   sdlc/tools/tests/test_handoff_file.py
     Create the file with exactly this text
       """handoff.json with several writers at the same time: no lost note, one session per saved next step."""
       from __future__ import annotations
 
+      import contextlib
+      import io
       import os
       import sys
       import tempfile
@@ -318,6 +384,24 @@ contract: |
               self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["kept"])
               self.assertEqual([p.name for p in self.folder.iterdir()], ["handoff.json"])
 
+          def test_the_handoff_is_written_while_another_program_holds_the_notes(self) -> None:
+              handoff.note("kept")
+              with mock.patch.object(presence.os, "replace", side_effect=PermissionError(13, "in use")), \
+                      mock.patch.object(presence.time, "sleep"), mock.patch("events.emit_event"), \
+                      mock.patch.object(handoff, "render", return_value="text"), \
+                      contextlib.redirect_stderr(io.StringIO()) as err:
+                  self.assertEqual(handoff.write("claude-code"), handoff.HANDOFF)  # autopilot goes on
+              self.assertIn("could not be replaced", err.getvalue())
+              self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["kept"])
+
+          def test_a_read_during_a_replace_is_tried_again(self) -> None:
+              handoff.save_meta({"from": "codex"})
+              busy = PermissionError(13, "in use")
+              for failures, expected in ((3, {"from": "codex"}), (4, {})):
+                  answers = [busy] * failures + ['{"from": "codex"}']
+                  with mock.patch.object(Path, "read_text", side_effect=answers), mock.patch.object(handoff.time, "sleep"):
+                      self.assertEqual(handoff.load_meta(), expected)
+
           def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
               real, answers = os.open, []
 
@@ -349,11 +433,13 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-452 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
-    expect: "success true, 5 tests"
+    expect: "success true, 7 tests"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-452 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
     expect: "success true"
   - run: "python sdlc/tools/run_capture.py --id unit3-TASK-452 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests -k HandoffTests -k StopHookTests -k AutopilotTests"
     expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit4-TASK-452 -- python -c \"import os, subprocess, sys; os.environ['SDLC_RUNNER_TASK'] = 'TASK-452'; sys.exit(any([subprocess.call([sys.executable, '-m', 'unittest', 'discover', '-s', 'sdlc/tools/tests', '-p', p, *k]) for p, k in (('test_stop_limits.py', []), ('test_intent.py', []), ('test_tools.py', ['-k', 'StopHookTests', '-k', 'HumanInputBudgetTests']))]))\""
+    expect: "success true: these tests also pass inside a runner session"
   - run: "git grep -n -F '_Lock' -- sdlc/tools"
     expect: "no output, exit code 1"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-452-handoff-file-lock"
@@ -365,10 +451,10 @@ out_of_scope:
   - "handoff.md itself: a person reads it, and each write replaces it as a whole"
 
 limits:
-  max_changed_lines: 230
+  max_changed_lines: 270
   max_files: 6
   max_turns: 60
   timeout_minutes: 45
 
 review: deep
-notes: "No new module: handoff.py imports presence.py, which imports only events.py and paths.py, so there is no import cycle (events.py imports handoff inside a function). Overlap: TASK-446 edits other lines of presence.py and handoff.py; any order works, but never run them in parallel."
+notes: "No new module: handoff.py imports presence.py, which imports only events.py and paths.py, so there is no import cycle (events.py imports handoff inside a function). About 250 changed lines: 111 are the new test file, and about half of the rest is existing code that moves into write_json or under the lock; a split would part the lock from its tests. Overlap: TASK-446 edits other lines of presence.py, handoff.py, and test_tools.py, TASK-435 to TASK-437 other lines of test_tools.py; any order works, but never run them in parallel."
