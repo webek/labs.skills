@@ -27,6 +27,7 @@ const dict: Dict = {
   },
 };
 
+// `factory` is retired: its label stays so that old event logs still render.
 const LABELS: Record<string, string> = { "claude-code": "Claude Code", factory: "Factory Droid", codex: "Codex", copilot: "Copilot" };
 export const harnessLabel = (name: string) => LABELS[name] ?? name;
 
