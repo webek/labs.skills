@@ -827,12 +827,9 @@ class GuardTests(ToolTestCase):
 
     def test_guard_chains_block_push_with_stdlib_modules_planted_next_to_the_guard(self) -> None:
         """Every launcher starts Python with -P, so a json.py next to the hook scripts cannot replace the guard."""
-        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
         (self.root / ".git").mkdir()
         tools = self.root / "sdlc" / "tools"
-        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
-        chains: dict = {"hook.py": [sys.executable, "-P", str(tools / "hook.py"), "guard"],
-                        "factory": factory["PreToolUse"][0]["hooks"][0]["command"]}
+        chains: dict[str, list[str]] = {}
         sh = shutil.which("sh")
         if sh:
             chains["hook.sh"] = [sh, str(tools / "hook.sh"), "guard"]
@@ -840,27 +837,28 @@ class GuardTests(ToolTestCase):
         if os.name == "nt" and ps:
             chains["hook.ps1"] = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "hook.ps1"),
                                   "guard"]
-        env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
-        env.pop("CLAUDE_PROJECT_DIR", None)
+        if not chains:
+            self.skipTest("no sh and no PowerShell on this machine")
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)}
 
-        def run(cmd, payload: dict, run_env: dict = env) -> subprocess.CompletedProcess:
-            return subprocess.run(cmd, shell=isinstance(cmd, str), input=json.dumps(payload), cwd=self.root,
-                                  env=run_env, capture_output=True, text=True, timeout=120)
+        def run(cmd: list[str], payload: dict) -> subprocess.CompletedProcess:
+            return subprocess.run(cmd, input=json.dumps(payload), cwd=self.root, env=env, capture_output=True,
+                                  text=True, timeout=120)
 
         for name, cmd in chains.items():  # an interpreter that refused -P would block here
-            p = run(cmd, {"tool_name": "Execute", "tool_input": {"command": "npm test"}})
+            p = run(cmd, {"tool_name": "Bash", "tool_input": {"command": "npm test"}})
             self.assertEqual(p.returncode, 0, f"{name}: {p.stderr}")
-        push = {"tool_name": "Execute", "tool_input": {"command": "git push origin main"}}
+        push = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}}
         for planted in ("json.py", "subprocess.py"):
             (tools / planted).write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
             for name, cmd in chains.items():
                 p = run(cmd, push)
                 self.assertEqual(p.returncode, 2, f"{name} with {planted}: {p.stderr}")
             (tools / planted).unlink()
-        run([sys.executable, "-P", str(tools / "hook.py"), "events"],
-            {"hook_event_name": "SessionStart", "session_id": "s-1", "source": "startup"})
-        self.assertEqual(len(list((self.root / ".sdlc" / "events").glob("*.jsonl"))), 1)
         if sh:
+            run([sh, str(tools / "hook.sh"), "events"],
+                {"hook_event_name": "SessionStart", "session_id": "s-1", "source": "startup"})
+            self.assertEqual(len(list((self.root / ".sdlc" / "events").glob("*.jsonl"))), 1)
             p = subprocess.run([sh, str(tools / "hook.sh"), "guard"], input="{}", capture_output=True, text=True,
                                env={**os.environ, "PATH": str(self.root / "empty")})
             self.assertEqual(p.returncode, 2, p.stderr)
@@ -1550,7 +1548,7 @@ class GuardTests(ToolTestCase):
         p = subprocess.run([sys.executable, "-c", code, str(REPO / "sdlc" / "tools")], capture_output=True, text=True,
                            timeout=60)
         self.assertLess(time.perf_counter() - start, 15)
-        self.assertEqual(p.returncode, 1)  # hook.sh, hook.ps1, and hook.py refuse on every exit but 0 and 2
+        self.assertEqual(p.returncode, 1)  # hook.sh and hook.ps1 refuse on every exit but 0 and 2
         self.assertIn("Timeout", p.stderr)
 
 
@@ -1899,11 +1897,6 @@ class SyncAdaptersTests(ToolTestCase):
         self.assertEqual(self.run_tool("sync_adapters.py", "--check")[0], 1)
         self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
         self.assertEqual(self.run_tool("sync_adapters.py", "--check")[0], 0)
-        droid = (self.root / ".factory" / "droids" / "code-reviewer.md").read_text(encoding="utf-8")
-        self.assertIn('"Execute"', droid)
-        self.assertNotIn('"Edit"', droid)
-        self.assertIn("model: claude-opus-5-5", droid)  # full model IDs pass through; aliases become inherit
-        self.assertNotIn("hooks:", droid)
         copilot_agent = (self.root / ".github" / "agents" / "code-reviewer.agent.md").read_text(encoding="utf-8")
         self.assertIn('"execute"', copilot_agent)
         self.assertIn('"read"', copilot_agent)
@@ -1914,100 +1907,21 @@ class SyncAdaptersTests(ToolTestCase):
         skill.write_text(skill.read_text(encoding="utf-8") + "\nextra\n", encoding="utf-8")
         self.assertEqual(self.run_tool("sync_adapters.py", "--check")[0], 1)
 
-    def test_factory_hook_commands_run_in_the_platform_shell(self) -> None:
-        """Droid runs hook commands with cmd.exe on Windows and sh elsewhere; shell=True picks the same shell."""
-        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
-        (self.root / ".git").mkdir()
-        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
-        guard_cmd = factory["PreToolUse"][0]["hooks"][0]["command"]
-        stop_cmd = factory["Stop"][0]["hooks"][0]["command"]
-        env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
-        env.pop("CLAUDE_PROJECT_DIR", None)
-
-        def run(cmd: str, payload: dict, run_env: dict) -> int:
-            return subprocess.run(cmd, shell=True, input=json.dumps(payload), capture_output=True, text=True,
-                                  cwd=self.root, env=run_env, timeout=120).returncode
-
-        push = {"tool_name": "Execute", "tool_input": {"command": "git push origin main"}}
-        self.assertEqual(run(guard_cmd, push, env), 2)
-        self.assertEqual(run(guard_cmd, {"tool_name": "Execute", "tool_input": {"command": "npm test"}}, env), 0)
-        self.assertEqual(run(stop_cmd, {"stop_hook_active": True}, env), 0)
-        no_project = {k: v for k, v in env.items() if k != "FACTORY_PROJECT_DIR"}
-        self.assertEqual(run(guard_cmd, {"tool_name": "Execute", "tool_input": {"command": "ls"}}, no_project), 2)
-
-    @unittest.skipUnless(os.name == "nt", "cmd.exe looks in the current folder only on Windows")
-    def test_factory_guard_ignores_planted_python_in_project(self) -> None:
-        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
-        (self.root / ".git").mkdir()
-        for name in ("python.cmd", "python3.cmd", "py.cmd"):
-            (self.root / name).write_text("@exit /b 0\n", encoding="utf-8")
-        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
-        guard_cmd = factory["PreToolUse"][0]["hooks"][0]["command"]
-        env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
-        env["FACTORY_PROJECT_DIR"] = str(self.root)  # an interactive Droid session: autopilot did not set the variable
-        push = json.dumps({"tool_name": "Execute", "tool_input": {"command": "git push origin main"}})
-        p = subprocess.run(guard_cmd, shell=True, input=push, capture_output=True, text=True, cwd=self.root, env=env,
-                           timeout=120)
-        self.assertEqual(p.returncode, 2, p.stderr)
-
-    def test_factory_guard_blocks_push_with_stdlib_modules_planted_in_cwd(self) -> None:
-        """-P keeps the working directory off sys.path, so a planted subprocess.py cannot replace the guard."""
-        self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
-        (self.root / ".git").mkdir()
-        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
-        guard_cmd = factory["PreToolUse"][0]["hooks"][0]["command"]
-        env = {**os.environ, "FACTORY_PROJECT_DIR": str(self.root)}
-        env.pop("CLAUDE_PROJECT_DIR", None)
-        push = json.dumps({"tool_name": "Execute", "tool_input": {"command": "git push origin main"}})
-        for name in ("subprocess.py", "pathlib.py", "runpy.py"):
-            planted = self.root / name
-            planted.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
-            p = subprocess.run(guard_cmd, shell=True, input=push, capture_output=True, text=True, cwd=self.root,
-                               env=env, timeout=120)
-            self.assertEqual(p.returncode, 2, f"{name}: {p.stderr}")
-            planted.unlink()
-        for groups in factory.values():
-            for hook in groups[0]["hooks"]:
-                self.assertEqual(hook["command"].count(' -P -c "import os,runpy,sys;'), 3)
-
-    def test_hook_py_fails_closed_like_hook_sh(self) -> None:
-        hook = str(self.root / "sdlc" / "tools" / "hook.py")
-        payload = json.dumps({"tool_name": "Execute", "tool_input": {"command": "git push origin main"}})
-        p = subprocess.run([sys.executable, hook, "guard"], input=payload, capture_output=True, text=True)
-        self.assertEqual(p.returncode, 2, p.stderr)
-        p = subprocess.run([sys.executable, hook, "guard"], input="not json", capture_output=True, text=True)
-        self.assertEqual(p.returncode, 2)
-        p = subprocess.run([sys.executable, hook, "guard"], input="", capture_output=True, text=True)
-        self.assertEqual(p.returncode, 2)  # a later interpreter in the hook command after a block
-        self.assertNotIn("unreadable", p.stderr)
-        p = subprocess.run([sys.executable, hook, "unknown"], input="{}", capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0)
-
     def test_rejects_bad_frontmatter(self) -> None:
         self.write(".claude/skills/Bad_Name/SKILL.md", "---\nname: other\ndescription: x\n---\nbody\n")
         code, out = self.run_tool("sync_adapters.py")
         self.assertEqual(code, 1)
         self.assertIn("Bad_Name", out)
 
-    def test_hooks_for_factory_and_copilot(self) -> None:
+    def test_hooks_for_copilot(self) -> None:
         self.assertEqual(self.run_tool("sync_adapters.py")[0], 0)
-        factory = json.loads((self.root / ".factory" / "hooks.json").read_text(encoding="utf-8"))
-        self.assertEqual(factory["PreToolUse"][0]["matcher"], "Execute|Edit|ApplyPatch|Create")
-        guard_cmd = factory["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertIn("sys.argv=['hook.py','guard']", guard_cmd)
-        self.assertIn("os.environ['SDLC_HOOK_SOURCE']='factory'", guard_cmd)  # an inherited marker never mutes it
-        self.assertTrue(guard_cmd.endswith("|| exit 2"), guard_cmd)
-        self.assertTrue(guard_cmd.startswith("set NoDefaultCurrentDirectoryInExePath=1&& "), guard_cmd)
-        for event, groups in factory.items():  # cmd.exe (Droid on Windows) expands % and sh expands $
-            for hook in groups[0]["hooks"]:
-                self.assertNotRegex(hook["command"], r"[$%]", event)
-        self.assertNotIn("SubagentStart", factory)
         copilot = json.loads((self.root / ".github" / "hooks" / "sdlc.json").read_text(encoding="utf-8"))
         self.assertEqual(copilot["version"], 1)
         guard = copilot["hooks"]["PreToolUse"][0]
         self.assertIn("hook.ps1') guard", guard["powershell"])
         self.assertEqual(guard["env"], {"SDLC_PLATFORM": "copilot", "SDLC_HOOK_SOURCE": "github"})
         self.assertIn("Stop", copilot["hooks"])
+        self.assertFalse((self.root / ".factory").exists())  # Factory Droid is no longer a target
         for event, hooks in copilot["hooks"].items():
             for hook in hooks:
                 self.assertTrue(hook["powershell"].endswith(
@@ -2356,11 +2270,6 @@ class EventsTests(ToolTestCase):
         import events
         self.assertEqual({events.normalize_platform(n) for n in ("claude", "claude-code")}, {"claude-code"})
         self.assertEqual(events.normalize_platform("dashboard"), "dashboard")  # not a harness: kept
-
-    def test_droid_hook_commands_label_their_events(self) -> None:
-        hooks = json.loads((REPO / ".factory" / "hooks.json").read_text(encoding="utf-8"))
-        commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
-        self.assertTrue(commands and all("os.environ['SDLC_PLATFORM']='factory'" in c for c in commands))
 
     def test_reader_merges_old_aliases_and_counts_malformed_lines(self) -> None:
         good = [{"ts": "2026-10-19T17:21:13+00:00", "type": "note", "platform": p}
@@ -3096,8 +3005,7 @@ class HandoffTests(ToolTestCase):
         self.assertEqual(len([e for e in self.events() if e["type"] == "harness.switch"]), 1)
 
     def test_every_platform_resumes_through_handoff_resume(self) -> None:
-        for path in (".claude/skills/sdlc-factory/SKILL.md", ".factory/skills/sdlc-factory/SKILL.md",
-                     ".agents/skills/sdlc-factory/SKILL.md", "AGENTS.md"):
+        for path in (".claude/skills/sdlc-factory/SKILL.md", ".agents/skills/sdlc-factory/SKILL.md", "AGENTS.md"):
             text = (REPO / path).read_text(encoding="utf-8")
             self.assertIn("handoff.py resume", text, path)
         skill = (REPO / ".claude/skills/sdlc-factory/SKILL.md").read_text(encoding="utf-8")
