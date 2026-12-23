@@ -30,7 +30,7 @@ Also include every open `Q-###` (`Q-003: A`) so the human answers everything at 
 
 ## Apply the decision
 
-1. The decision is recorded by a person: the `UserPromptSubmit` hook (Claude Code, Factory Droid, GitHub Copilot) records a chat reply in this format (check `state.py status`); the dashboard records its own decisions; a decision file in `context/team/` is recorded by the human with the dashboard or `state.py gate` in their own terminal. Never run `state.py gate <G> approved|approved-with-changes|rejected` yourself (the guard blocks it). If you only have the decision as text without a record, ask the human to record it.
+1. The decision is recorded by a person: the `UserPromptSubmit` hook (Claude Code, OpenAI Codex, GitHub Copilot) records a chat reply in this format (check `state.py status`); the dashboard records its own decisions; a decision file in `context/team/` is recorded by the human with the dashboard or `state.py gate` in their own terminal. Never run `state.py gate <G> approved|approved-with-changes|rejected` yourself (the guard blocks it). If you only have the decision as text without a record, ask the human to record it.
 2. Append the decision (date, person, verbatim text, path of the decision file) to the report's "Decision" section.
 3. Outcome:
    - `approved` → G1: set ADRs and UCs to `accepted`, start `implementation`. G2: start `deployment`. G3: give the release manager the release step from the report (Actions → `release-tag` → version and SHA), then follow `sdlc-deployment` step 11.
