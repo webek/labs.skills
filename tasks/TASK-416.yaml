@@ -47,9 +47,6 @@ change:
   - path: .agents/skills/sdlc-platform-update/SKILL.md
     action: modify
     what: "generated copy: written by python sdlc/tools/sync_adapters.py, never by hand"
-  - path: .factory/skills/sdlc-platform-update/SKILL.md
-    action: modify
-    what: "generated copy: written by python sdlc/tools/sync_adapters.py, never by hand"
 
 contract: |
   Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
@@ -186,7 +183,7 @@ contract: |
            `backlog/`. This is a manual, human-supervised pass:
          by (two line breaks, as shown)
            `backlog/`. `sdlc/tools/sync_adapters.py`, `sdlc/harnesses.json`, and the guard are tool-only files: propose
-           their changes (for example `DROID_TOOL_MAP`, `COPILOT_TOOL_MAP`, generated paths) as a patch for the
+           their changes (for example `COPILOT_TOOL_MAP`, `CODEX_MATCHER`, generated paths) as a patch for the
            supervising person, who applies and commits it. This is a manual, human-supervised pass:
     S2 - in the line that reads, after its two leading spaces,
            `sdlc/tools/sync_adapters.py`, `AGENTS.md`, `CLAUDE.md`. Never
@@ -219,7 +216,7 @@ contract: |
     `git switch -c fix/TASK-416-guard-tool-only-writes origin/main`.
       cp tasks/TASK-416.guard-cases.json sdlc/tools/tests/guard_cases/TASK-416.json
     Acceptance 2, then edits R1 and R2, S1 to S3 with the two sync_adapters.py runs, then the changelog
-    fragment. Commit the six files by name (never git add -A) with the message `fix(guard): refuse shell writes
+    fragment. Commit the five files by name (never git add -A) with the message `fix(guard): refuse shell writes
     to tool-only files [TASK-416]` from a file, checked with `python sdlc/tools/git_lint.py commit <file>`;
     trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Push with the explicit branch name. Open
     a draft pull request with the same title, no auto-merge. In this checkout test_every_recorded_decision now
@@ -258,7 +255,7 @@ steps:
   - "git fetch origin; origin/main's guard blob must be 32810cc, else stop and report blocked. Create the branch fix/TASK-416-guard-tool-only-writes from origin/main."
   - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
   - "Edits R1 and R2 of sdlc/REFERENCE.md and S1 to S3 of the skill with the Edit tool; run sync_adapters.py and its --check; create the changelog fragment."
-  - "Commit the six files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Commit the five files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
   - "Make copies a and b with git checkout-index; apply tasks/TASK-416.guard.patch to copy b with git apply --directory."
   - "Run acceptance 3 to 7 on the copies."
   - "Write the owner patch from the copies into the main checkout's .sdlc/patches/; acceptance 8."
@@ -283,7 +280,7 @@ acceptance:
   - run: "python sdlc/tools/sync_adapters.py --check"
     expect: "adapters up to date"
   - run: "git diff --stat origin/main...HEAD"
-    expect: "the six files of change, nothing else; sdlc/tools/guard_command.py and sdlc/tools/sync_adapters.py are not among them"
+    expect: "the five files of change, nothing else; sdlc/tools/guard_command.py and sdlc/tools/sync_adapters.py are not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-416-guard-tool-only-writes"
     expect: ok
   - check: "the pull request is a draft without auto-merge; the Q entry is in the main checkout's decisions-pending.md; guard_command.py, hook.py, hook.sh, hook.ps1, .claude/settings.json, sync_adapters.py, and harnesses.json were written in no checkout"

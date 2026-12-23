@@ -1,11 +1,11 @@
 # Part 11 of the factory self-test (requirement of 2026-12-14, see TASK-382): the self-test at the start of every
 # session. The orchestrator runs it live in Orient step 1 (selftest.py --quick); the SessionStart hook of every
 # platform only prints the cached FAIL rows (selftest.session_note, TASK-382) and never runs a check.
-# Why the hook does not run the checks: the four harnesses give SessionStart 10 s (.claude/settings.json and the
-# generated .factory/hooks.json, .github/hooks/sdlc.json, .codex/hooks.json); a live run starts up to 15 programs and
+# Why the hook does not run the checks: the harnesses give SessionStart 10 s (.claude/settings.json and the
+# generated .github/hooks/sdlc.json, .codex/hooks.json); a live run starts up to 15 programs and
 # several GitHub calls (20-60 s on the first run of a day); a killed hook prints nothing. The hook path is
-# hook.sh/hook.py/hook.ps1 -> events.py hook: the launchers and the settings are guard files (HUMAN_CONFIG), events.py
-# is not, so this slice changes events.py only and no hook configuration, on all four platforms at once.
+# hook.sh/hook.ps1 -> events.py hook: the launchers and the settings are guard files (HUMAN_CONFIG), events.py
+# is not, so this slice changes events.py only and no hook configuration, on all platforms at once.
 
 id: TASK-392
 title: "Run the self-test at the start of every session"
@@ -90,7 +90,7 @@ contract: |
                             print(note)  # SessionStart output becomes session context where the harness supports it
         Nothing else in cmd_hook changes (the outer try/except stays the last guard).
      c. Module docstring, the two lines of `events.py hook` become three:
-          "  events.py hook                    read a hook payload from stdin (Claude Code, Factory Droid, and"
+          "  events.py hook                    read a hook payload from stdin (Claude Code, Codex, and"
           "                                    Copilot's Claude-compatible format; never fails); on SessionStart it"
           "                                    prints the cached self-test FAIL rows (selftest.session_note)"
 
@@ -171,8 +171,8 @@ acceptance:
     expect: adapters up to date
   - run: python sdlc/tools/changelog.py check
     expect: exit 0
-  - check: ".factory/skills/sdlc-factory/SKILL.md and .agents/skills/sdlc-factory/SKILL.md carry the new Orient step 1, written by sync_adapters.py, not by hand"
-  - check: "git diff main --stat lists no change to sdlc/tools/hook.sh, hook.py, hook.ps1, .claude/settings.json, .factory/hooks.json, .github/hooks/sdlc.json, or .codex/hooks.json"
+  - check: ".agents/skills/sdlc-factory/SKILL.md carries the new Orient step 1, written by sync_adapters.py, not by hand"
+  - check: "git diff main --stat lists no change to sdlc/tools/hook.sh, hook.ps1, .claude/settings.json, .github/hooks/sdlc.json, or .codex/hooks.json"
 
 out_of_scope:
   - "running any check from a hook, or starting a background self-test from it (time budget, see the header comment)"
@@ -188,4 +188,4 @@ limits:
   timeout_minutes: 30
 
 review: quick
-notes: "Decision (requirement of 2026-12-14): the SessionStart hook only prints the cached summary, the Orient step runs the checks. Reasons: the hook has 10 s on every platform and the first live run of a day takes 20-60 s; the cache read takes milliseconds; events.py is the one non-guard file on the hook path of all four harnesses, so no generated hook file and no settings change. selftest_note is under 10 lines and the cmd_hook change is 4 lines; no new abstraction, no second cache reader (selftest.session_note owns the format). The print sits after the duplicate_hook check, so Copilot's muted .claude copy stays silent (ClaudeSourceUnderCopilotTests). The guard allows state.py blocker add for agents. Generated copies under .factory/ and .agents/ come from sync_adapters.py and are not counted in max_files."
+notes: "Decision (requirement of 2026-12-14): the SessionStart hook only prints the cached summary, the Orient step runs the checks. Reasons: the hook has 10 s on every platform and the first live run of a day takes 20-60 s; the cache read takes milliseconds; events.py is the one non-guard file on the hook path of all harnesses, so no generated hook file and no settings change. selftest_note is under 10 lines and the cmd_hook change is 4 lines; no new abstraction, no second cache reader (selftest.session_note owns the format). The print sits after the duplicate_hook check, so Copilot's muted .claude copy stays silent (ClaudeSourceUnderCopilotTests). The guard allows state.py blocker add for agents. Generated copies under .agents/ come from sync_adapters.py and are not counted in max_files."

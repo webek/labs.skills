@@ -50,7 +50,7 @@ contract: |
          application target {"application": True, "signals"}
        legacy_checklist (as cl): items(step, language), criteria(), strategies()
        legacy_core (as core): run_dir(), root(), write_json, read_json, STEPS, LegacyError
-       events.detect_platform() -> "claude-code" | "codex" | "factory" | "copilot" | "unknown" (SDLC_PLATFORM wins)
+       events.detect_platform() -> "claude-code" | "codex" | "copilot" | "unknown" (SDLC_PLATFORM wins)
 
   1. sdlc/tools/legacy_work.py  (imports: events, legacy_core as core, legacy_checklist as cl, legacy_plan as plan)
      Docstring: """The agent's side of the legacy analysis loop: the current task and its answer template (legacy.py next, status)."""

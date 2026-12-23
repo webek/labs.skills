@@ -94,7 +94,7 @@ contract: |
   F. .claude/skills/sdlc-security-compliance/SKILL.md, step 9: before "Record the result in `security-report.md`." insert
        With local checks the command only reports the hosting mode: record the mode, what replaces the rulesets (the merge gate of `pr.py merge`, the guard, the `pre-push` hook; `sdlc/standards/git.md` → "Hosting modes"), and that a sample of merged PRs shows every required check (`python sdlc/tools/pr.py checks <n>`).
 
-  Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies (.factory/, .codex/, .agents/).
+  Then run `python sdlc/tools/sync_adapters.py` and commit the regenerated copies (.codex/, .agents/).
 
 steps:
   - "Edit the deployment and gate review skills (A, B)."

@@ -84,7 +84,7 @@ contract: |
   .claude/agents/mobile-developer.md, the bullet that starts "- Push, open the PR, enable auto-merge only when" becomes:
     - Push, open the PR (`python sdlc/tools/pr.py open`), then `python sdlc/tools/pr.py run-checks <n>` and `python sdlc/tools/pr.py merge <n>` once each (the execution rules of your brief say what they do in each hosting mode). Do not wait for CI: no `sleep`, no polling loops. Finish.
 
-  Generated copies: run `python sdlc/tools/sync_adapters.py` and commit what it changes under .factory/, .github/agents/,
+  Generated copies: run `python sdlc/tools/sync_adapters.py` and commit what it changes under .github/agents/,
   .codex/, .agents/ (never edit those by hand).
 
 steps:
