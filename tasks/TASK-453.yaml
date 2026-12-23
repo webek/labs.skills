@@ -1,0 +1,364 @@
+# Autonomy of the factory (owner request 2026-12-22): follow-up of the deep review of TASK-434 (pull request 133).
+# This repository has no Backlog board.
+
+id: TASK-453
+title: "Close the gaps of the phase state machine"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-434, TASK-445, TASK-447, TASK-452]
+branch: feature/TASK-453-phase-state-gaps
+base: main
+goal: "A project moves forward only over completed phases, judged on the board of the main checkout, and deployment is done only after G3."
+
+context:
+  - path: sdlc/tools/state.py
+    why: "the whole state machine: load() to enter(), cmd_set_phase(), cmd_complete_phase()"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "ToolTestCase: init(), task(), run_tool()"
+    lines: 24-70
+
+change:
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "edits E1 to E9"
+  - path: sdlc/tools/tests/test_state_phases.py
+    action: create
+    what: "exists when this spec starts (TASK-434 creates it): do not write it anew, apply edits E10 to E16"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edit E17"
+  - path: sdlc/dashboard/tests/test_api.py
+    action: modify
+    what: "edits E18 to E19"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits E20 to E21"
+  - path: changes/unreleased/TASK-453-phase-state-gaps.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The rules, each in one place:
+    1. unfinished() reads backlog/ and tasks/ of the main checkout, where the state file is (as spec.py does). A linked
+       worktree has an old copy of the board. Refusing there instead would add a second rule for the same result.
+    2. cmd_set_phase() goes forward only when every phase it passes, the current one included, is done. Phases before
+       the current one are not checked, so a project that started under the old rule can go on.
+    3. enter() opens a phase again when the project goes back to it (a rejected gate); otherwise it would still be done,
+       and set-phase could go forward without the rework. Going back is never refused. The phases in between stay done.
+    4. cmd_complete_phase() refuses `deployment` until all gates are approved: its Definition of Done needs G3 and a
+       verified release, and autopilot (next_step) reads "deployment done and G3 approved" as released. G1 and G2 do
+       not work like that: `ux` and `acceptance` are done first, and the gate follows.
+    5. load() adds a missing gate as pending and a missing phase as not-started. Nobody decided a missing gate, so it is
+       closed, and every command prints its usual message instead of a KeyError.
+    6. The phase task is `Phase NN ...` with the number of its own phase (intake 00 to deployment 10).
+  - No skill, document, or tool jumps forward on purpose. set-phase is used after an approved gate (the phase before it
+    is done) and to go back after a rejected one; change requests and maintenance never change the phase. A phase
+    without work is passed with complete-phase, which enters the next one.
+  - The order of the checks in set-phase stays: the gate first, then the unfinished phases.
+  - Many tests jump to a phase with set-phase. ToolTestCase.init() therefore marks every phase done. Only
+    test_state_phases.py starts from a real new project.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (970659e) with the pull requests 130 to 133 and the edits of TASK-437 to TASK-447, TASK-451,
+  and TASK-452, and ran the tests there. Find a place by its text, not by a line number. When a fragment does not match,
+  main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/state.py
+    E1 - replace
+      from paths import SDLC_DIR, STATE_ROOT as ROOT, TREE
+    by
+      from paths import SDLC_DIR, STATE_ROOT as ROOT
+    E2 - replace
+      APPROVED = ("approved", "approved-with-changes")
+      PHASE_TASK = re.compile(r"Phase \d\d\b")  # the task of the phase itself; its PR merges after the phase is complete
+    by
+      APPROVED = ("approved", "approved-with-changes")
+    E3 - replace
+          return json.loads(STATE.read_text(encoding="utf-8"))
+
+
+      def save(
+    by
+          state = json.loads(STATE.read_text(encoding="utf-8"))
+          for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
+              for name in names:  # an entry that is missing was never decided or started: a gate stays closed
+                  state.setdefault(key, {}).setdefault(name, {"status": status})
+          return state
+
+
+      def save(
+    E4 - replace
+          needs the merge); in other phases the next one is stacked while a person reviews (sdlc/process.md)."""
+          finished = {"Done"} if phase == "implementation" else {"Done", "In Review"}
+          return [f"{t['id']} ({t['status']}" + (", spec)" if (TREE / "tasks" / f"{t['id']}.yaml").exists() else ")")
+                  for t in read_tasks(TREE)
+                  if f"phase:{phase}" in t["labels"] and t["status"] not in finished and not PHASE_TASK.match(t["title"])]
+    by
+          needs the merge); in other phases the next one is stacked while a person reviews (sdlc/process.md). The board of
+          the main checkout counts, like the state: a linked worktree has an old copy."""
+          finished = {"Done"} if phase == "implementation" else {"Done", "In Review"}
+          own = re.compile(rf"Phase {PHASES.index(phase):02d}\b")  # the phase task: its PR merges after the phase is complete
+          return [f"{t['id']} ({t['status']}" + (", spec)" if (ROOT / "tasks" / f"{t['id']}.yaml").exists() else ")")
+                  for t in read_tasks(ROOT)
+                  if f"phase:{phase}" in t["labels"] and t["status"] not in finished and not own.match(t["title"])]
+    E5 - replace
+          """Make `phase` the current one and log the change."""
+          previous, state["phase"] = state["phase"], phase
+          entry = state["phases"][phase]
+          if entry["status"] != "done":
+    by
+          """Make `phase` the current one and log the change. A phase the project goes back to is open again."""
+          previous, state["phase"] = state["phase"], phase
+          entry = state["phases"][phase]
+          if entry["status"] != "done" or PHASES.index(phase) < PHASES.index(previous):
+    E6 - replace
+              sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{GATES[gate]}') is {s['gates'][gate]['status']}")
+    by
+              sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{GATES[gate]}') is {s['gates'][gate]['status']}")
+          passed = PHASES[PHASES.index(s["phase"]):PHASES.index(a.phase)]  # empty when the project goes back
+          left = [p for p in passed if s["phases"][p]["status"] != "done"]
+          if left:
+              sys.exit(f"cannot enter '{a.phase}': not complete: {', '.join(left)}. Run state.py complete-phase {left[0]}; "
+                       "it enters the next phase by itself")
+    E7 - replace
+                       + (" ..." if len(tasks) > 10 else "")
+                       + ". Finish them, or give a task that belongs to a later phase the label of that phase.")
+          s["phases"]
+    by
+                       + (f" and {len(tasks) - 10} more" if len(tasks) > 10 else "")
+                       + ". Finish them, or give a task that belongs to a later phase the label of that phase.")
+          passed = PHASES.index(a.phase) + 1
+          gate = blocking_gate(s, passed)
+          if gate and passed == len(PHASES):  # the last phase is done when the release is approved and verified
+              sys.exit(f"cannot complete '{a.phase}': gate {gate} is {s['gates'][gate]['status']} (sdlc-gate-review); "
+                       "a person decides, then the release is verified (sdlc-deployment)")
+          s["phases"]
+    E8 - replace
+          print(f"phase {a.phase} done")
+          passed = PHASES.index(a.phase) + 1
+          gate = blocking_gate(s, passed)
+          if gate:
+    by
+          print(f"phase {a.phase} done")
+          if gate:
+    E9 - replace
+      help="enter a phase (refused past an unapproved gate)")
+    by
+      help="enter a phase (refused past an unapproved gate or an unfinished phase)")
+
+  sdlc/tools/tests/test_state_phases.py
+    E10 - replace
+      import json
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, str(Path(__file__).resolve().parent))
+      from test_tools import ToolTestCase  # noqa: E402
+    by
+      import json
+      import shutil
+      import sys
+      from pathlib import Path
+
+      sys.path.insert(0, str(Path(__file__).resolve().parent))
+      from test_tools import ToolTestCase  # noqa: E402
+      from state import GATES, PHASES  # noqa: E402
+    E11 - replace
+              self.init()
+
+          def complete(
+    by
+              self.run_tool("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration", "solo",
+                            "--skip-backlog")  # not self.init(): there every phase counts as done
+
+          def reach(self, phase: str) -> None:
+              """Go there as a project does: complete every phase before it, and a person approves the gates."""
+              for number, before in enumerate(PHASES[:PHASES.index(phase)], 1):
+                  self.complete(before)
+                  for gate in (g for g, after in GATES.items() if after == before):
+                      self.run_tool("state.py", "gate", gate, "approved", "--by", "Jan")
+                      self.run_tool("state.py", "set-phase", PHASES[number])
+
+          def complete(
+    E12 - replace
+              self.run_tool("state.py", "set-phase", "requirements")
+    by
+              self.reach("requirements")
+    E13 - replace
+                         "status: In Progress\nlabels:\n  - phase:intake\n---\n")
+              self.assertEqual(self.complete("intake")[0], 0)
+    by
+                         "status: In Progress\nlabels:\n  - phase:intake\n---\n")
+              other = self.write("backlog/tasks/task-002 - Other.md", "---\nid: TASK-002\ntitle: Phase 07 checks\n"
+                                 "status: To Do\nlabels:\n  - phase:intake\n---\n")
+              self.assertIn("1 task(s) are not finished: TASK-002 (To Do).", self.complete("intake")[1])
+              other.unlink()
+              self.assertEqual(self.complete("intake")[0], 0)
+
+          def test_a_long_list_is_cut_after_ten_tasks(self) -> None:
+              for number in range(1, 13):
+                  self.task(number, "To Do", ["phase:intake"])
+              out = self.complete("intake")[1]
+              self.assertIn("12 task(s) are not finished: TASK-001 (To Do), ", out)
+              self.assertIn("TASK-010 (To Do) and 2 more. Finish them", out)
+              self.assertNotIn("TASK-011", out)
+
+          def test_the_board_of_the_main_checkout_counts(self) -> None:
+              shutil.copytree(self.root / "sdlc" / "tools", self.root / "wt" / "sdlc" / "tools")
+              self.write("wt/.git", f"gitdir: {self.root.as_posix()}/.git/worktrees/wt\n")  # linked worktree, no board
+              self.task(1, "To Do", ["phase:intake"])
+              self.write("tasks/TASK-001.yaml", "id: TASK-001\n")
+              code, out = self.run_tool("../../wt/sdlc/tools/state.py", "complete-phase", "intake")
+              self.assertEqual((code, self.state()["phase"]), (1, "intake"), out)
+              self.assertIn("TASK-001 (To Do, spec)", out)
+
+          def test_set_phase_passes_only_completed_phases(self) -> None:
+              code, out = self.run_tool("state.py", "set-phase", "requirements")
+              self.assertEqual((code, self.state()["phase"]), (1, "intake"))
+              self.assertIn("cannot enter 'requirements': not complete: intake, discovery. Run state.py complete-phase intake",
+                            out)
+              self.reach("ux")
+              self.assertEqual(self.run_tool("state.py", "set-phase", "discovery")[0], 0)  # going back is free
+              self.assertEqual(self.state()["phases"]["discovery"]["status"], "in-progress")  # and opens the phase again
+              self.assertEqual(self.state()["phases"]["requirements"]["status"], "done")
+              self.assertIn("not complete: discovery.", self.run_tool("state.py", "set-phase", "ux")[1])
+              self.assertIn("phase -> requirements", self.complete("discovery")[1])
+              self.assertIn("phase -> ux", self.run_tool("state.py", "set-phase", "ux")[1])  # the rest is still done
+
+          def test_the_last_phase_is_done_only_after_its_gate(self) -> None:
+              self.reach("deployment")
+              code, out = self.complete("deployment")
+              self.assertEqual((code, self.state()["phases"]["deployment"]["status"]), (1, "in-progress"))
+              self.assertIn("cannot complete 'deployment': gate G3 is pending", out)
+              self.run_tool("state.py", "gate", "G3", "approved", "--by", "Jan")
+              code, out = self.complete("deployment")
+              self.assertEqual((code, self.state()["phases"]["deployment"]["status"]), (0, "done"), out)
+              self.assertIn("next: the project is released", out)
+
+          def test_a_missing_entry_keeps_the_gate_closed(self) -> None:
+              self.reach("ux")
+              state = self.state()
+              del state["gates"], state["phases"]["verification"]
+              self.write(".sdlc/state.json", json.dumps(state))
+              code, out = self.complete("ux")
+              self.assertEqual(code, 0, out)
+              self.assertIn("next: gate G1 is pending", out)
+              self.assertIn("gate G1 (after 'ux') is pending", self.run_tool("state.py", "set-phase", "implementation")[1])
+              self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              self.assertIn("phase -> implementation", self.complete("ux")[1])
+              self.assertIn("phase -> verification", self.complete("implementation")[1])
+    E14 - replace
+              self.run_tool("state.py", "set-phase", "ux")
+              self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              self.run_tool("state.py", "set-phase", "implementation")
+    by
+              self.reach("implementation")
+    E15 - replace
+              self.run_tool("state.py", "set-phase", "ux")
+              self.assertIn("next: gate G1 is pending", self.complete("ux")[1])
+              self.assertEqual((self.state()["phase"]
+    by
+              self.reach("ux")
+              self.assertIn("next: gate G1 is pending", self.complete("ux")[1])
+              self.assertEqual((self.state()["phase"]
+    E16 - replace
+      """state.py complete-phase: open tasks and specs keep a phase open; a finished phase enters the next one."""
+    by
+      """state.py: open tasks and specs keep a phase open, a finished phase enters the next one, no phase is skipped."""
+
+  sdlc/tools/tests/test_tools.py
+    E17 - replace
+              return self.run_tool("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration",
+                                   collaboration, "--skip-backlog")[0]
+    by
+              """A new project in intake. Every phase counts as done, so a test can enter any phase with set-phase."""
+              code = self.run_tool("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration",
+                                   collaboration, "--skip-backlog")[0]
+              path = self.root / ".sdlc" / "state.json"
+              if path.exists():
+                  state = json.loads(path.read_text(encoding="utf-8"))
+                  state["phases"] = {phase: {"status": "done"} for phase in state["phases"]}
+                  path.write_text(json.dumps(state), encoding="utf-8")
+              return code
+
+  sdlc/dashboard/tests/test_api.py
+    E18 - replace
+      def test_trace_graph_marks_gaps(client, repo) -> None:
+          subprocess.run([sys.executable, "sdlc/tools/state.py", "set-phase", "use-cases"], cwd=repo, check=True,
+                         capture_output=True)
+    by
+      def reach(repo, phase: str) -> None:
+          """Complete every phase before `phase`: set-phase does not skip one."""
+          for before in ("intake", "discovery", "requirements", "use-cases", "architecture"):
+              if before == phase:
+                  return
+              subprocess.run([sys.executable, "sdlc/tools/state.py", "complete-phase", before], cwd=repo, check=True,
+                             capture_output=True)
+
+
+      def test_trace_graph_marks_gaps(client, repo) -> None:
+          reach(repo, "use-cases")
+    E19 - replace
+          subprocess.run([sys.executable, "sdlc/tools/state.py", "set-phase", "ux"], cwd=repo, check=True,
+                         capture_output=True)
+    by
+          reach(repo, "ux")
+
+  sdlc/REFERENCE.md
+    E20 - replace
+      | Wchodzi do fazy. Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1). Zapisuje zdarzenie `phase.change`. |
+    by
+      | Wchodzi do fazy: po zatwierdzonej bramce do następnej, po odrzuconej do wskazanej wcześniejszej (ta faza jest wtedy znowu w toku). Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1), i pominięcia fazy, która nie jest `done`. Zapisuje zdarzenie `phase.change`, gdy faza się zmienia. |
+    E21 - replace
+      Odmawia, gdy faza ma niezakończone zadania (wypisuje je), i dla faz, do których projekt jeszcze nie doszedł.
+    by
+      Odmawia, gdy faza ma niezakończone zadania na tablicy głównego checkoutu (wypisuje je), dla faz, do których projekt jeszcze nie doszedł, i dla `deployment`, dopóki G3 nie jest zatwierdzona.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-453 phase-state-gaps --type Fixed --text 'state.py set-phase no longer skips a phase that is not complete, complete-phase reads the board of the main checkout and completes deployment only after G3 is approved, and a missing gate entry counts as pending.'
+
+  Commit message and pull request title: `fix(state): close the gaps between phases [TASK-453]`
+
+steps:
+  - "Check the base: sdlc/tools/tests/test_state_phases.py exists on origin/main, and every spec in depends_on is merged. If not, stop and report blocked."
+  - "Apply the test edits E10 to E19 first and run the unit1 command: 6 tests fail on the old state.py. Then apply E1 to E9 and E20 to E21. Use the Edit tool, in the order of the contract."
+  - "Never run a writing state.py command (all but status and validate) in the repository: it would change the real .sdlc/; the tests use temporary copies. Never start autopilot or a harness."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
+    expect: "success true, 11 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k StateTests -k StopHookTests -k HumanInputTests -k HookProcess"
+    expect: "success true, 10 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "success true, 12 passed"
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-453 -- python -m pytest sdlc/dashboard/tests/test_api.py -q"
+    expect: "success true, 18 passed (needs sdlc/dashboard/requirements-dev.txt installed; else the CI job dashboard proves it)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-453-phase-state-gaps"
+    expect: "ok"
+
+out_of_scope:
+  - "a byte order mark before the front matter of a task file (backlog_setup.py): a seventh file, and the Backlog CLI writes none"
+  - "a status the board does not have, for example Cancelled: complete-phase refuses and names it, which is the safe side"
+  - "stop_check.py and autopilot.py read the board of the checkout they run in; both run in the main checkout"
+  - "tasks that are added to a phase after it was completed do not stop set-phase; the gate after it does"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  No new abstraction and no new command; every function stays under 25 lines. The planner measured 152 changed lines in
+  6 files.
+  Not in parallel with any spec that changes the same files: TASK-454 (test_tools.py), and the older open specs TASK-308,
+  TASK-316, TASK-373, and TASK-392 (state.py).
+  Mutants that the tests catch (test_state_phases.py), for the review: read_tasks or the spec check on the own checkout;
+  set-phase without the check, without the current phase, or with all phases; enter() that never or always opens a phase
+  again; deployment completed without G3, or every gate refusing; no default for a missing gate, or the default
+  approved; the phase task with any number; the task list not cut, or with a wrong rest.
