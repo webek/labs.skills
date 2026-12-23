@@ -22,19 +22,19 @@ context:
 change:
   - path: sdlc/tools/autopilot.py
     action: modify
-    what: "edits E1 to E9"
+    what: "edits E1 to E9; rework: R1 to R9"
   - path: sdlc/tools/tests/test_autopilot.py
-    action: create
-    what: "exists when this spec starts (TASK-435 creates it): do not write it anew, apply edits E10 to E11"
+    action: modify
+    what: "edits E10 to E11; rework: R10 to R17"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edit E12"
+    what: "edit E12; rework: R18"
   - path: sdlc/GUIDE.md
     action: modify
-    what: "edits E13 to E14"
+    what: "edits E13 to E14; rework: R19 to R20"
   - path: changes/unreleased/TASK-436-autopilot-pull-requests.md
     action: create
-    what: "changelog fragment, written by the command of the contract"
+    what: "changelog fragment, written by the command of the contract; the rework does not change it"
 
 contract: |
   Facts
@@ -401,17 +401,358 @@ contract: |
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-436 autopilot-pull-requests --type Changed --text 'autopilot counts pull requests, task states, and specs as progress, waits for open pull requests without starting rounds, and continues while specs are not implemented.'
 
-  Commit message and pull request title: `feat(autopilot): wait for pull requests [TASK-436]`
+  Rework after review round 1 (pull request 130)
+  The branch at 76970b5 has E1 to E14 and the changelog fragment, which stays as it is. Apply only R1 to R20 on top of
+  it, in order; do not apply anything above again. Where they differ from the text above, R1 to R20 count.
+  Facts
+  - Defect 1: statusCheckRollup lists every run on the head commit, so a check that failed and then passed on the same
+    commit (`gh pr edit` starts a new run through pull_request: edited) counted as failed until the next commit. Each
+    round then found nothing to repair, and autopilot stopped after max_failed_rounds. Now only the newest run of each
+    check counts: key workflowName + name (a commit status: context), order startedAt.
+  - A cancelled run is skipped before the newest one is picked. So a failure stays a failure when a cancelled run follows
+    it, and a success stays a success (both orders exist in real pull requests: 24 and 102).
+  - gh prints the year 0001 as startedAt of a run that has not started: it is the newest one, not the oldest.
+  - GitHub lists one entry per context for commit statuses, the newest, so sdlc/review needs no such rule.
+  - Defect 2: during the wait nobody looked at the answers of people. Now each turn of the wait first asks for answers
+    and for recorded decisions (gates, checkpoints), with the same functions as questions.py wait. The first look is
+    before the first gh call, so no extra check in front of the wait is needed. next_step() keeps its order: a pull request that
+    needs a repair gets its round also while a question is open.
+  - wait_for_review() returns the kind of the next prompt: answers, review, or "" when the time is over.
+  - A failed gh call gives None (exit code, time limit, no JSON), an empty list means that no pull request is open. The wait
+    asks again after None, also the first time; the progress mark keeps the last list that gh gave.
+  - Only open pull requests are read, up to 100. A merged or closed one leaves the list, which ends the wait and changes
+    the progress mark; nothing needs its data.
+  - A merge conflict (mergeable CONFLICTING) needs a round. UNKNOWN does not: GitHub is still computing it.
+  - The progress mark has the state of sdlc/review, so a review that requests changes is progress without a commit.
+  - Not covered: comments of a person who does not request changes. gh pr list does not tell whether a conversation is
+    resolved, and a rule without that would start rounds for comments that are already handled.
+
+  sdlc/tools/autopilot.py
+    R1 - replace
+      else wait until one is merged or closed;
+    by
+      else wait until one changes or a
+          person answers;
+    R2 - replace
+      reviewed by the reviewer subagent, and fix failed checks and "
+                    "requested changes.",
+    by
+      reviewed by the reviewer subagent, and fix failed checks, "
+                    "merge conflicts, and requested changes.",
+    R3 - replace
+      CAPPED = (
+    by
+      last_prs: list = []  # the pull requests in the last progress mark; they stay when gh fails
+      CAPPED = (
+    R4 - replace
+      def output_of(*cmd: str) -> str:
+          try:
+              return subprocess.run(cmd, cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=60, check=False).stdout.strip()
+          except (OSError, subprocess.TimeoutExpired):
+              return ""
+
+
+      def my_pull_requests() -> list[dict]:
+          """The 30 newest pull requests of the signed-in account; [] when gh cannot tell."""
+          text = output_of("gh", "pr", "list", "--author", "@me", "--state", "all", "--limit", "30", "--json",
+                           "number,state,headRefName,headRefOid,reviewDecision,statusCheckRollup")
+          try:
+              return json.loads(text or "[]")
+          except ValueError:
+              return []
+
+
+      def waits_for_github(pr: dict) -> bool:
+          """An open pull request that only needs time: the reviewer subagent approved it (status sdlc/review), no check
+          failed, and nobody requested changes. Without that status it needs a round, because only a session can review."""
+          checks = pr.get("statusCheckRollup") or []
+          reviewed = any(c.get("context") == "sdlc/review" and c.get("state") == "SUCCESS" for c in checks)
+          failed = any((c.get("conclusion") or c.get("state")) in PR_FAILED for c in checks)
+          return pr["state"] == "OPEN" and reviewed and not failed and pr.get("reviewDecision") != "CHANGES_REQUESTED"
+    by
+      def output_of(*cmd: str) -> str | None:
+          """What the command printed; None when it failed or ran longer than a minute."""
+          try:
+              p = subprocess.run(cmd, cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 timeout=60, check=False)
+          except (OSError, subprocess.TimeoutExpired):
+              return None
+          return None if p.returncode else p.stdout.strip()
+
+
+      def my_pull_requests() -> list[dict] | None:
+          """The open pull requests of the signed-in account; None when gh cannot tell (offline, not signed in)."""
+          text = output_of("gh", "pr", "list", "--author", "@me", "--state", "open", "--limit", "100", "--json",
+                           "number,headRefName,headRefOid,mergeable,reviewDecision,statusCheckRollup")
+          try:
+              return json.loads(text or "null")
+          except ValueError:
+              return None
+
+
+      def newest_checks(pr: dict) -> list[dict]:
+          """The newest run of each check: GitHub lists every run on the head commit, also those that a later run replaced.
+          A cancelled run says nothing. gh prints the year 0001 as the start of a run that has not started."""
+          runs = [c for c in pr.get("statusCheckRollup") or [] if c.get("conclusion") != "CANCELLED"]
+          runs.sort(key=lambda c: (c["startedAt"].startswith("0001"), c["startedAt"]))
+          return list({(c.get("workflowName"), c.get("name") or c.get("context")): c for c in runs}.values())
+
+
+      def review_state(pr: dict) -> str:
+          """State of the commit status sdlc/review, which the reviewer subagent sets; "" without a review."""
+          return next((c["state"] for c in pr.get("statusCheckRollup") or [] if c.get("context") == "sdlc/review"), "")
+
+
+      def waits_for_github(pr: dict) -> bool:
+          """An open pull request that only needs time: the reviewer subagent approved it, no check failed, it has no merge
+          conflict, and nobody requested changes. Without a review it needs a round, because only a session can review."""
+          failed = any((c.get("conclusion") or c.get("state")) in PR_FAILED for c in newest_checks(pr))
+          return (review_state(pr) == "SUCCESS" and not failed and pr.get("mergeable") != "CONFLICTING"
+                  and pr.get("reviewDecision") != "CHANGES_REQUESTED")
+    R5 - replace
+      def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> bool:
+          """Block while the pull requests of `tasks` (their ID is in the branch name) only need time. True when one was
+          merged or closed or needs a round, also when none is open; False when nothing changed within `seconds`."""
+          if not tasks:  # the task left In Review in the meantime
+              return True
+          branch = re.compile("|".join(rf"{re.escape(t)}(?!\d)" for t in tasks), re.I)
+          deadline, watched = now() + seconds, None
+          while True:
+              prs = my_pull_requests()
+              if prs or watched is None:  # an empty answer later on: gh failed once
+                  open_prs = [pr for pr in prs if pr["state"] == "OPEN" and branch.search(pr["headRefName"])]
+                  waiting = {pr["number"] for pr in open_prs if waits_for_github(pr)}
+                  if not waiting or len(waiting) < len(open_prs) or not (watched or waiting) <= waiting:
+                      return True
+                  watched = waiting
+              if now() > deadline:
+                  return False
+              time.sleep(poll)
+    by
+      def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> str:
+          """Block while the pull requests of `tasks` (their ID is in the branch name) only need time. Returns the next
+          prompt: answers when a person answered or decided; review when a pull request was merged or closed or needs a
+          round, also when none is open; "" when nothing changed within `seconds`."""
+          if not tasks:  # the task left In Review in the meantime
+              return "review"
+          branch = re.compile("|".join(rf"{re.escape(t)}(?!\d)" for t in tasks), re.I)
+          deadline, watched, decided = now() + seconds, None, questions.decisions_snapshot(STATE_ROOT)
+          while True:
+              if questions.pending(STATE_ROOT) or questions.decisions_snapshot(STATE_ROOT) != decided:
+                  return "answers"
+              prs = my_pull_requests()
+              if prs is not None:
+                  open_prs = [pr for pr in prs if branch.search(pr["headRefName"])]
+                  waiting = {pr["number"] for pr in open_prs if waits_for_github(pr)}
+                  if not waiting or len(waiting) < len(open_prs) or not (watched or waiting) <= waiting:
+                      return "review"
+                  watched = waiting
+              if now() > deadline:
+                  return ""
+              time.sleep(poll)
+    R6 - replace
+          state = project_state()
+          done = sum(
+    by
+          state, prs = project_state(), my_pull_requests()
+          if prs is not None:
+              last_prs[:] = [[pr["number"], pr["headRefOid"], review_state(pr), waits_for_github(pr)] for pr in prs]
+          done = sum(
+    R7 - replace
+              [[pr["number"], pr["state"], pr.get("headRefOid"), waits_for_github(pr)] for pr in my_pull_requests()],
+              sorted([t["id"]
+    by
+              last_prs, sorted([t["id"]
+    R8 - replace
+      name, waiting=["pull requests"])
+    by
+      name,
+                               waiting=[*waiting_for_people(), "pull requests"])
+    R9 - replace
+                  if not wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600):
+                      write_status(state="stopped", round=n, harness=name, reason="no pull request changed in time")
+                      print(f"[autopilot] stopped: no pull request was merged or needed a repair within "
+                            f"{limits['wait_people_hours']:g} h (gh pr list)", flush=True)
+                      sys.exit(1)
+                  prompt_kind = step
+    by
+                  prompt_kind = wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600)
+                  if not prompt_kind:
+                      write_status(state="stopped", round=n, harness=name, reason="no pull request changed in time")
+                      print(f"[autopilot] stopped: no answer came, and no pull request was merged or needed a repair "
+                            f"within {limits['wait_people_hours']:g} h (gh pr list)", flush=True)
+                      sys.exit(1)
+
+  sdlc/tools/tests/test_autopilot.py
+    R10 - replace
+      import unittest
+      from pathlib import Path
+    by
+      import unittest
+      from collections.abc import Callable
+      from pathlib import Path
+    R11 - replace
+      def pr(number: int, state: str = "OPEN", conclusion: str = "", decision: str = "", review: str = "SUCCESS") -> dict:
+          checks = [{"name": "factory", "conclusion": conclusion, "status": "COMPLETED" if conclusion else "IN_PROGRESS"}]
+          return {"number": number, "state": state, "headRefName": f"feature/TASK-{number}-x", "headRefOid": "a1",
+                  "reviewDecision": decision,
+                  "statusCheckRollup": checks + ([{"context": "sdlc/review", "state": review}] if review else [])}
+    by
+      def check(conclusion: str, started: str = "2026-12-23T16:49:08Z", name: str = "factory") -> dict:
+          return {"__typename": "CheckRun", "name": name, "workflowName": "sdlc-checks", "conclusion": conclusion,
+                  "status": "COMPLETED" if conclusion else "QUEUED", "startedAt": started}
+
+
+      def pr(number: int, *checks: dict, conclusion: str = "", decision: str = "", review: str = "SUCCESS",
+             mergeable: str = "MERGEABLE") -> dict:
+          """One entry of `gh pr list --json`, with the fields that gh prints for a check run and a commit status."""
+          status = {"__typename": "StatusContext", "context": "sdlc/review", "startedAt": "2026-12-23T17:05:26Z",
+                    "state": review}
+          return {"number": number, "headRefName": f"feature/TASK-{number}-x", "headRefOid": "a1", "mergeable": mergeable,
+                  "reviewDecision": decision,
+                  "statusCheckRollup": [*(checks or [check(conclusion)]), *([status] if review else [])]}
+    R12 - replace
+              self.waiting: list[dict] = []
+    by
+              self.waiting: list[dict] = []
+              self.answers: list[dict] = []
+              self.decisions = {"G2": "pending"}
+    R13 - replace
+                      (autopilot.questions, "pending", lambda root: []),
+    by
+                      (autopilot.questions, "pending", lambda root: self.answers),
+                      (autopilot.questions, "decisions_snapshot", lambda root: dict(self.decisions)),
+    R14 - replace
+          def wait(self, *answers: list[dict], seconds: float = 3600) -> tuple[bool, int]:
+              queue, sleeps = list(answers), []
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: queue.pop(0) if len(queue) > 1 else queue[0]), \
+                      mock.patch.object(autopilot.time, "sleep", sleeps.append):
+                  return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds), len(sleeps)
+
+          def test_wait_ends_when_a_pull_request_changes(self) -> None:
+              self.assertEqual(self.wait([pr(1)], [pr(1)], [], [pr(1, "MERGED")]), (True, 3))  # []: gh failed once
+              self.assertEqual(self.wait([pr(1), pr(2)], [pr(1), pr(2, conclusion="FAILURE")]), (True, 1))
+              self.assertEqual(self.wait([pr(1)], [pr(1, decision="CHANGES_REQUESTED")]), (True, 1))
+              self.assertEqual(self.wait([pr(1, "MERGED"), pr(2, conclusion="FAILURE")]), (True, 0))  # nothing to wait for
+              self.assertEqual(self.wait([pr(1, conclusion="SUCCESS")], seconds=-1), (False, 0))
+              self.assertEqual(self.wait([pr(1), pr(12, conclusion="FAILURE")], seconds=-1), (False, 0))  # TASK-12: not ours
+
+          def test_no_task_in_review_ends_the_wait(self) -> None:
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: [pr(1)]):
+                  self.assertTrue(autopilot.wait_for_review([], -1))
+    by
+          def wait(self, *answers: list[dict] | None, seconds: float = 600,
+                   meanwhile: Callable[[], object] = lambda: None) -> tuple[str, int]:
+              """(result, number of polls that found nothing); `meanwhile` runs in each pause, and the clock is a fake."""
+              queue, pauses = list(answers), []
+
+              def sleep(s: float) -> None:
+                  pauses.append(s)
+                  meanwhile()
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: queue.pop(0) if len(queue) > 1 else queue[0]), \
+                      mock.patch.object(autopilot, "now", lambda: sum(pauses)), \
+                      mock.patch.object(autopilot.time, "sleep", sleep):
+                  return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds), len(pauses)
+
+          def test_wait_ends_when_a_pull_request_changes(self) -> None:
+              self.assertEqual(self.wait([pr(1)], [pr(1)], []), ("review", 2))  # merged or closed: not open any more
+              self.assertEqual(self.wait([pr(1), pr(2)], [pr(2)]), ("review", 1))
+              self.assertEqual(self.wait([pr(1), pr(2)], [pr(1), pr(2, conclusion="FAILURE")]), ("review", 1))
+              self.assertEqual(self.wait([pr(1)], [pr(1, decision="CHANGES_REQUESTED")]), ("review", 1))
+              self.assertEqual(self.wait([pr(1, mergeable="UNKNOWN")], [pr(1, mergeable="CONFLICTING")]), ("review", 1))
+              self.assertEqual(self.wait([pr(2, conclusion="FAILURE")]), ("review", 0))  # nothing to wait for
+              self.assertEqual(self.wait([pr(1, conclusion="SUCCESS")]), ("", 11))  # the time is over
+              self.assertEqual(self.wait([pr(1), pr(12, conclusion="FAILURE")]), ("", 11))  # TASK-12: not ours
+
+          def test_only_the_newest_run_of_a_check_counts(self) -> None:
+              # times and order of runs on one head commit, from the pull requests 15, 24, and 102 of this repository
+              failed, passed = check("FAILURE", "2026-10-31T21:33:40Z"), check("SUCCESS", "2026-11-07T21:32:19Z")
+              cancelled = check("CANCELLED", "2026-12-22T20:15:35Z")
+              for runs, waits in (((failed, passed), True), ((passed, failed), True),  # gh does not promise an order
+                                  ((passed, check("FAILURE", "2026-12-22T20:15:44Z")), False),
+                                  ((failed, cancelled), False), ((passed, cancelled), True), ((cancelled,), True),
+                                  ((failed, check("", "0001-01-01T00:00:00Z")), True),  # the new run has not started
+                                  ((failed, {**passed, "name": "dashboard"}), False),  # another check
+                                  ((failed, {**passed, "workflowName": "other"}), False)):
+                  with self.subTest(runs=runs):
+                      self.assertEqual(self.wait([pr(1, *runs)]), ("", 11) if waits else ("review", 0))
+
+          def test_an_answer_or_a_decision_ends_the_wait(self) -> None:
+              self.assertEqual(self.wait([pr(1)], meanwhile=lambda: self.decisions.update(G2="approved")), ("answers", 1))
+              self.assertEqual(self.wait([pr(1)], meanwhile=lambda: self.answers.append({"id": "Q-001"})), ("answers", 1))
+              self.assertEqual(self.wait([pr(1, conclusion="FAILURE")]), ("answers", 0))  # still there: before gh is asked
+
+          def test_a_failed_gh_is_not_an_empty_list(self) -> None:
+              self.assertEqual(self.wait(None, [pr(1)], None, [pr(1)], []), ("review", 4))
+              for code, expected in ((0, []), (4, None)):  # 4: gh is not signed in
+                  out = autopilot.output_of(sys.executable, "-c", f"print('[]'); raise SystemExit({code})")
+                  with mock.patch.object(autopilot, "output_of", lambda *cmd, out=out: out):
+                      self.assertEqual(autopilot.my_pull_requests(), expected)
+
+          def test_no_task_in_review_ends_the_wait(self) -> None:
+              with mock.patch.object(autopilot, "my_pull_requests", lambda: [pr(1)]):
+                  self.assertEqual(autopilot.wait_for_review([], -1), "review")
+    R15 - replace
+                      self.assertEqual(self.wait([pr(1), pr(2, decision=decision, review=review)]), (True, 0), review)
+              self.assertEqual(self.wait([pr(1, decision="REVIEW_REQUIRED")], seconds=-1), (False, 0))  # a person's turn
+    by
+                      self.assertEqual(self.wait([pr(1), pr(2, decision=decision, review=review)]), ("review", 0), review)
+              self.assertEqual(self.wait([pr(1, decision="REVIEW_REQUIRED")], seconds=-1), ("", 0))  # a person's turn
+    R16 - replace
+                                 lambda: prs[0].update(state="MERGED"),
+    by
+                                 lambda: prs.__setitem__(1, pr(2, review="FAILURE")),  # reviewed, without a commit
+                                 lambda: prs.pop(0),  # merged
+    R17 - replace
+              self.assertEqual(len(set(marks)), 9)
+    by
+                  with mock.patch.object(autopilot, "my_pull_requests", lambda: None):
+                      self.assertEqual(autopilot.progress_mark(), marks[-1])  # gh failed: no progress
+              self.assertEqual(len(set(marks)), 10)
+
+  sdlc/tools/tests/test_tools.py
+    R18 - replace
+              for changed, expected in ((True, (0, 2)), (False, (1, 1))):
+                  with mock.patch.object(autopilot, "wait_for_review", return_value=changed) as wait:
+                      code, rounds, state, _ = self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], step="review")
+                  self.assertEqual((code, rounds), expected)
+                  wait.assert_called_with([], 6 * 3600)
+    by
+              for kind, expected in (("review", (0, 2)), ("answers", (0, 2)), ("", (1, 1))):
+                  with mock.patch.object(autopilot, "wait_for_review", return_value=kind) as wait, \
+                          mock.patch.object(autopilot, "build_command", wraps=autopilot.build_command) as build:
+                      code, rounds, state, _ = self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], step="review")
+                  self.assertEqual((code, rounds), expected)
+                  wait.assert_called_with([], 6 * 3600)
+                  if kind:
+                      self.assertIn(autopilot.RESUME[kind], build.call_args[0][1])  # the prompt of round 2
+                      status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
+                      self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
+
+  sdlc/GUIDE.md
+    R19 - replace
+      albo wymaga poprawki, uruchamia rundę; gdy trzeba tylko czasu, czeka na scalenie albo zamknięcie (najwyżej `wait_people_hours`) i nie zużywa tokenów;
+    by
+      albo wymaga poprawki (błąd sprawdzeń, konflikt, prośba o zmiany), uruchamia rundę; gdy trzeba tylko czasu, czeka na scalenie albo zamknięcie (najwyżej `wait_people_hours`) i nie zużywa tokenów; Twoja odpowiedź albo decyzja przerywa to czekanie;
+    R20 - replace
+      zadaniach, specyfikacjach i fazie, np.
+    by
+      zadaniach, specyfikacjach i fazie oraz bez zdarzenia o ukończonej pracy (np. gotowy punkt kontrolny albo bramka), np.
+
+  Commit message and pull request title: `feat(autopilot): wait for pull requests [TASK-436]`; the commit of the
+  rework: `fix(autopilot): read newest checks and answers in the wait [TASK-436]`
 
 steps:
-  - "Apply the edits of the contract in order with the Edit tool."
-  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+  - "The branch exists with E1 to E14 and the changelog fragment (76970b5): switch to it and apply only the rework edits R1 to R20, in order, with the Edit tool."
+  - "Never start autopilot or a harness yourself: the tests use fakes."
+  - "Run the acceptance commands; commit the changed files by name (never git add -A); push to the branch of pull request 130."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-436 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
-    expect: "success true"
+    expect: "success true, 20 tests; on Windows 2 of them are skipped (they run in CI on Linux)"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-436 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
-    expect: "success true"
+    expect: "success true, 17 tests"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-436-autopilot-pull-requests"
     expect: "ok"
 
@@ -419,12 +760,13 @@ out_of_scope:
   - "merging or approving pull requests: branch protection and people do that"
   - "a new state in the dashboard"
   - "pull requests of other accounts"
+  - "review comments of a person who does not request changes: that needs the unresolved conversations of a pull request, which gh pr list does not have (follow-up)"
 
 limits:
-  max_changed_lines: 280
+  max_changed_lines: 360
   max_files: 6
   max_turns: 60
   timeout_minutes: 45
 
 review: deep
-notes: "Methods under 30 lines; gh through one helper (output_of). spec.py and events.py are imported inside functions, like the other lazy imports of the tools."
+notes: "Methods under 30 lines; gh through one helper (output_of). spec.py and events.py are imported inside functions, like the other lazy imports of the tools. The rework of review round 1 raises the limit of changed lines to 360 (about 343 with the first round): most of it is the rule for the newest run of a check, the answers during the wait, and their tests, and none of them can be left out."
