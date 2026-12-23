@@ -12,14 +12,16 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from backlog_setup import read_tasks
 from events import emit_event
-from paths import SDLC_DIR, STATE_ROOT as ROOT
+from paths import SDLC_DIR, STATE_ROOT as ROOT, TREE
 
 STATE = SDLC_DIR / "state.json"
 LOCK = SDLC_DIR / ".state.lock"
@@ -33,6 +35,8 @@ GATE_STATUSES = ["pending", "approved", "approved-with-changes", "rejected"]
 PREFIXES = {"ASM": 3, "REQ": 3, "NFR": 3, "UC": 3, "ADR": 4, "RISK": 3, "CP": 3,
             "MTS": 3, "CR": 3, "BUG": 3, "Q": 3, "FB": 3}
 CP_STATUSES = ["ready-for-review", "accepted", "rejected"]
+APPROVED = ("approved", "approved-with-changes")
+PHASE_TASK = re.compile(r"Phase \d\d\b")  # the task of the phase itself; its PR merges after the phase is complete
 
 
 def now() -> str:
@@ -108,6 +112,33 @@ def reached(state: dict, phase: str) -> bool:
     return PHASES.index(state["phase"]) >= PHASES.index(phase)
 
 
+def unfinished(phase: str) -> list[str]:
+    """Tasks that keep a phase from being complete. In Review counts only in implementation (its Definition of Done
+    needs the merge); in other phases the next one is stacked while a person reviews (sdlc/process.md)."""
+    finished = {"Done"} if phase == "implementation" else {"Done", "In Review"}
+    return [f"{t['id']} ({t['status']}" + (", spec)" if (TREE / "tasks" / f"{t['id']}.yaml").exists() else ")")
+            for t in read_tasks(TREE)
+            if f"phase:{phase}" in t["labels"] and t["status"] not in finished and not PHASE_TASK.match(t["title"])]
+
+
+def blocking_gate(state: dict, passed: int) -> str | None:
+    """The first gate after one of the first `passed` phases that is not approved; None when the way is free."""
+    return next((g for g, after in GATES.items()
+                 if PHASES.index(after) < passed and state["gates"][g]["status"] not in APPROVED), None)
+
+
+def enter(state: dict, phase: str) -> None:
+    """Make `phase` the current one and log the change."""
+    previous, state["phase"] = state["phase"], phase
+    entry = state["phases"][phase]
+    if entry["status"] != "done":
+        entry.update(status="in-progress", started=entry.get("started", now()))
+    save(state)
+    if previous != phase:
+        emit_event("phase.change", phase=phase, note=f"{previous} -> {phase}")
+    print(f"phase -> {phase}")
+
+
 def collaboration() -> str:
     try:
         return json.loads((SDLC_DIR / "flow.json").read_text(encoding="utf-8")).get("collaboration", "?")
@@ -171,18 +202,10 @@ def cmd_status(_: argparse.Namespace) -> None:
 @mutating
 def cmd_set_phase(a: argparse.Namespace) -> None:
     s = load()
-    target = PHASES.index(a.phase)
-    for gate, after in GATES.items():
-        if target > PHASES.index(after) and s["gates"][gate]["status"] not in ("approved", "approved-with-changes"):
-            sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{after}') is {s['gates'][gate]['status']}")
-    previous = s["phase"]
-    s["phase"] = a.phase
-    entry = s["phases"][a.phase]
-    if entry["status"] != "done":
-        entry.update(status="in-progress", started=entry.get("started", now()))
-    save(s)
-    emit_event("phase.change", phase=a.phase, note=f"{previous} -> {a.phase}")
-    print(f"phase -> {a.phase}")
+    gate = blocking_gate(s, PHASES.index(a.phase))
+    if gate:
+        sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{GATES[gate]}') is {s['gates'][gate]['status']}")
+    enter(s, a.phase)
 
 
 @mutating
@@ -190,9 +213,22 @@ def cmd_complete_phase(a: argparse.Namespace) -> None:
     s = load()
     if not reached(s, a.phase):
         sys.exit(f"cannot complete '{a.phase}': the project is in '{s['phase']}'")
+    tasks = unfinished(a.phase)
+    if tasks:
+        sys.exit(f"cannot complete '{a.phase}': {len(tasks)} task(s) are not finished: {', '.join(tasks[:10])}"
+                 + (" ..." if len(tasks) > 10 else "")
+                 + ". Finish them, or give a task that belongs to a later phase the label of that phase.")
     s["phases"][a.phase].update(status="done", finished=now())
     save(s)
     print(f"phase {a.phase} done")
+    passed = PHASES.index(a.phase) + 1
+    gate = blocking_gate(s, passed)
+    if gate:
+        print(f"next: gate {gate} is {s['gates'][gate]['status']} (sdlc-gate-review); a person decides")
+    elif passed == len(PHASES):
+        print("next: the project is released; defects and patch releases go through sdlc-maintenance")
+    elif a.phase == s["phase"]:
+        enter(s, PHASES[passed])
 
 
 @mutating
@@ -294,7 +330,7 @@ def main() -> None:
     sp.add_argument("phase", choices=PHASES)
     sp.set_defaults(fn=cmd_set_phase)
 
-    sp = sub.add_parser("complete-phase", help="mark a reached phase done")
+    sp = sub.add_parser("complete-phase", help="mark a finished phase done and enter the next one")
     sp.add_argument("phase", choices=PHASES)
     sp.set_defaults(fn=cmd_complete_phase)
 
