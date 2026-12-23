@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import autopilot  # noqa: E402
@@ -104,6 +105,132 @@ class RoundLimitTests(unittest.TestCase):
             self.assertEqual((result["is_error"], result["session"]), (False, "s1"))
             self.assertIn(subtype, result["text"])
         self.assertTrue(parse("error_during_execution")["is_error"])
+
+
+def pr(number: int, state: str = "OPEN", conclusion: str = "", decision: str = "", review: str = "SUCCESS") -> dict:
+    checks = [{"name": "factory", "conclusion": conclusion, "status": "COMPLETED" if conclusion else "IN_PROGRESS"}]
+    return {"number": number, "state": state, "headRefName": f"feature/TASK-{number}-x", "headRefOid": "a1",
+            "reviewDecision": decision,
+            "statusCheckRollup": checks + ([{"context": "sdlc/review", "state": review}] if review else [])}
+
+
+class NextStepTests(unittest.TestCase):
+    held_specs = staticmethod(autopilot.held_specs)  # the real one; setUp replaces it
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tasks: list[dict] = []
+        self.waiting: list[dict] = []
+        self.state = {"mode": "auto", "phase": "implementation", "phases": {}, "gates": {
+            "G1": {"status": "approved"}, "G2": {"status": "pending"}, "G3": {"status": "pending"}}}
+        for target, name, value in (
+                (autopilot.stop_check, "read_tasks", lambda root: self.tasks),
+                (autopilot.stop_check, "TREE", self.root),
+                (autopilot, "project_state", lambda: self.state),
+                (autopilot.questions, "pending", lambda root: []),
+                (autopilot.questions, "collect", lambda root: self.waiting),
+                (autopilot, "held_specs", lambda: {"TASK-9"})):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def task(self, task_id: str, status: str, *labels: str) -> dict:
+        return {"id": task_id, "status": status, "labels": ["phase:implementation", *labels]}
+
+    def spec(self, task_id: str) -> None:
+        (self.root / "tasks").mkdir(exist_ok=True)
+        (self.root / "tasks" / f"{task_id}.yaml").write_text("id: x\n", encoding="utf-8")
+
+    def test_specs_nobody_implemented_are_work(self) -> None:
+        self.spec("TASK-1")
+        for status in ("To Do", "In Progress"):
+            self.tasks = [self.task("TASK-1", status)]
+            self.assertEqual(autopilot.next_step(), "tasks", status)
+
+    def test_only_pull_requests_left(self) -> None:
+        self.tasks = [self.task("TASK-1", "In Review", "blocked"), self.task("TASK-9", "To Do")]
+        self.assertEqual(autopilot.next_step(), "review")  # TASK-9 depends on TASK-1
+        self.tasks = [self.task("TASK-9", "To Do")]
+        self.assertEqual(autopilot.next_step(), "tasks")  # nothing in review: a session has to sort it out
+        self.waiting = [{"id": "Q-001"}]
+        self.assertEqual(autopilot.next_step(), "people")  # the answer comes first
+
+    def test_a_pull_request_that_needs_a_decision_waits_for_people(self) -> None:
+        self.tasks = [self.task("TASK-1", "In Review", "needs-decision")]
+        self.waiting = [{"id": "Q-001"}]
+        self.assertEqual(autopilot.next_step(), "people")
+        self.tasks.append(self.task("TASK-2", "In Review"))
+        self.assertEqual(autopilot.next_step(), "review")
+        self.assertEqual(autopilot.in_review(self.state), ["TASK-2"])
+
+    def test_people_and_the_end(self) -> None:
+        self.assertEqual(autopilot.next_step(), "done")
+        self.waiting = [{"id": "Q-001"}]
+        self.assertEqual(autopilot.next_step(), "people")
+        self.tasks = [self.task("TASK-1", "To Do")]
+        self.assertEqual(autopilot.next_step(), "tasks")  # work that does not depend on the question goes on
+        self.state["mode"] = "supervised"
+        self.assertEqual(autopilot.next_step(), "people")
+
+    def test_a_ready_gate_waits_for_people_before_open_tasks(self) -> None:
+        self.state["phase"] = "acceptance"
+        self.tasks = [{**self.task("TASK-1", "To Do"), "labels": ["phase:acceptance"]}]
+        self.assertEqual(autopilot.next_step(), "tasks")
+        (self.root / "docs" / "gates").mkdir(parents=True)
+        (self.root / "docs" / "gates" / "G2-report.md").write_text("# G2", encoding="utf-8")
+        self.assertEqual(autopilot.next_step(), "people")
+
+    def wait(self, *answers: list[dict], seconds: float = 3600) -> tuple[bool, int]:
+        queue, sleeps = list(answers), []
+        with mock.patch.object(autopilot, "my_pull_requests", lambda: queue.pop(0) if len(queue) > 1 else queue[0]), \
+                mock.patch.object(autopilot.time, "sleep", sleeps.append):
+            return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds), len(sleeps)
+
+    def test_wait_ends_when_a_pull_request_changes(self) -> None:
+        self.assertEqual(self.wait([pr(1)], [pr(1)], [], [pr(1, "MERGED")]), (True, 3))  # []: gh failed once
+        self.assertEqual(self.wait([pr(1), pr(2)], [pr(1), pr(2, conclusion="FAILURE")]), (True, 1))
+        self.assertEqual(self.wait([pr(1)], [pr(1, decision="CHANGES_REQUESTED")]), (True, 1))
+        self.assertEqual(self.wait([pr(1, "MERGED"), pr(2, conclusion="FAILURE")]), (True, 0))  # nothing to wait for
+        self.assertEqual(self.wait([pr(1, conclusion="SUCCESS")], seconds=-1), (False, 0))
+        self.assertEqual(self.wait([pr(1), pr(12, conclusion="FAILURE")], seconds=-1), (False, 0))  # TASK-12: not ours
+
+    def test_no_task_in_review_ends_the_wait(self) -> None:
+        with mock.patch.object(autopilot, "my_pull_requests", lambda: [pr(1)]):
+            self.assertTrue(autopilot.wait_for_review([], -1))
+
+    def test_a_pull_request_without_a_review_needs_a_round(self) -> None:
+        for review in ("", "PENDING", "FAILURE"):  # solo: a required check; team: the subagent reviews first as well
+            for decision in ("", "REVIEW_REQUIRED"):
+                self.assertEqual(self.wait([pr(1), pr(2, decision=decision, review=review)]), (True, 0), review)
+        self.assertEqual(self.wait([pr(1, decision="REVIEW_REQUIRED")], seconds=-1), (False, 0))  # a person's turn
+        self.assertIn("sdlc/review", autopilot.RESUME["review"])
+
+    def test_held_specs(self) -> None:
+        import spec
+        rows = [{"id": f"TASK-{n}", "running": n == 1, "deps_done": n != 2} for n in (1, 2, 3)]
+        with mock.patch.object(spec, "overview", lambda: rows):
+            self.assertEqual(self.held_specs(), {"TASK-1", "TASK-2"})
+
+    def test_progress_is_more_than_a_commit(self) -> None:
+        prs, events_ = [pr(1)], [{"type": "note"}]
+        import events
+        with mock.patch.object(autopilot, "my_pull_requests", lambda: prs), \
+                mock.patch.object(autopilot, "output_of", lambda *cmd: "c1"), \
+                mock.patch.object(events, "read_events", lambda: events_):
+            marks = [autopilot.progress_mark()]
+            events_.append({"type": "session.start"})
+            self.assertEqual(autopilot.progress_mark(), marks[0])  # a round that only talks is no progress
+            for change in (lambda: prs.append(pr(2)), lambda: prs[1].update(statusCheckRollup=[]),
+                           lambda: prs[0].update(state="MERGED"),
+                           lambda: self.tasks.append(self.task("TASK-1", "To Do")),
+                           lambda: self.tasks[0].update(status="In Review"), lambda: self.spec("TASK-2"),
+                           lambda: self.state.update(phase="verification"),
+                           lambda: events_.append({"type": "task.done"})):
+                change()
+                marks.append(autopilot.progress_mark())
+        self.assertEqual(len(set(marks)), 9)
 
 
 if __name__ == "__main__":

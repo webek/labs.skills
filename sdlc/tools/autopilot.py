@@ -12,7 +12,8 @@ this repository, then:
     .sdlc/handoff.md, and continue at once with the next available harness;
   - waiting for people (open questions, a gate package ready) -> wait for answers or a decision
     (questions.py wait), then continue;
-  - open unblocked tasks in the phase -> continue;
+  - open unblocked tasks in the phase, also specs nobody has implemented -> continue;
+  - only pull requests are left -> a round when one needs a review or a repair, else wait until one is merged or closed;
   - nothing left -> stop.
 Before every round the first available harness in the order is chosen (the one `presence.py use <harness>`
 prefers comes first), so work returns to the preferred one as soon as its limit resets. A harness that takes over starts a fresh session with the handoff; the same
@@ -75,6 +76,8 @@ LIMITS = {"max_failed_rounds": 3,  # in a row, over all harnesses: failed or sta
           "round_timeout_minutes": 180,  # a round that runs longer is killed and counts as failed
           "wait_people_hours": 6}  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
 MAX_LIMIT = 10_000  # upper bound of each value
+PR_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+PROGRESS_EVENTS = {"task.done", "checkpoint.ready", "gate.ready", "decision.requested", "phase.change"}
 CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again).
@@ -101,6 +104,10 @@ RESUME = {
     "answers": "People answered in the dashboard or the chat. Run `python sdlc/tools/questions.py pending` and "
                "`python sdlc/tools/state.py status`, apply what arrived, then continue the factory.",
     "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+    "review": "Continue the factory: only pull requests are left, and one was merged or closed or needs work. Check "
+              "them once (sdlc-factory, Orient): move merged tasks to Done, have every pull request without a "
+              "successful sdlc/review status reviewed by the reviewer subagent, and fix failed checks and "
+              "requested changes.",
 }
 
 
@@ -374,14 +381,72 @@ def billing_error(name: str, result: dict) -> bool:
     return bool(result["is_error"] and BILLING.search(result["text"]))
 
 
-def progress_mark() -> str:
-    """What a productive round changes: the commit in the main checkout and the open task list."""
+def output_of(*cmd: str) -> str:
     try:
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=STATE_ROOT, capture_output=True, text=True,
-                              timeout=10, check=False).stdout.strip()
+        return subprocess.run(cmd, cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60, check=False).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
-        head = ""
-    return head + "|" + str((stop_check.decide({}) or {}).get("reason", ""))
+        return ""
+
+
+def my_pull_requests() -> list[dict]:
+    """The 30 newest pull requests of the signed-in account; [] when gh cannot tell."""
+    text = output_of("gh", "pr", "list", "--author", "@me", "--state", "all", "--limit", "30", "--json",
+                     "number,state,headRefName,headRefOid,reviewDecision,statusCheckRollup")
+    try:
+        return json.loads(text or "[]")
+    except ValueError:
+        return []
+
+
+def waits_for_github(pr: dict) -> bool:
+    """An open pull request that only needs time: the reviewer subagent approved it (status sdlc/review), no check
+    failed, and nobody requested changes. Without that status it needs a round, because only a session can review."""
+    checks = pr.get("statusCheckRollup") or []
+    reviewed = any(c.get("context") == "sdlc/review" and c.get("state") == "SUCCESS" for c in checks)
+    failed = any((c.get("conclusion") or c.get("state")) in PR_FAILED for c in checks)
+    return pr["state"] == "OPEN" and reviewed and not failed and pr.get("reviewDecision") != "CHANGES_REQUESTED"
+
+
+def in_review(state: dict) -> list[str]:
+    """Tasks of the phase whose pull request is open; one that needs a decision waits for a person instead."""
+    phase = f"phase:{state.get('phase')}"
+    return [t["id"] for t in stop_check.read_tasks(stop_check.TREE)
+            if phase in t["labels"] and t["status"] == "In Review" and "needs-decision" not in t["labels"]]
+
+
+def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> bool:
+    """Block while the pull requests of `tasks` (their ID is in the branch name) only need time. True when one was
+    merged or closed or needs a round, also when none is open; False when nothing changed within `seconds`."""
+    if not tasks:  # the task left In Review in the meantime
+        return True
+    branch = re.compile("|".join(rf"{re.escape(t)}(?!\d)" for t in tasks), re.I)
+    deadline, watched = now() + seconds, None
+    while True:
+        prs = my_pull_requests()
+        if prs or watched is None:  # an empty answer later on: gh failed once
+            open_prs = [pr for pr in prs if pr["state"] == "OPEN" and branch.search(pr["headRefName"])]
+            waiting = {pr["number"] for pr in open_prs if waits_for_github(pr)}
+            if not waiting or len(waiting) < len(open_prs) or not (watched or waiting) <= waiting:
+                return True
+            watched = waiting
+        if now() > deadline:
+            return False
+        time.sleep(poll)
+
+
+def progress_mark() -> str:
+    """What a productive round changes: commits on any local branch, pull requests and their reviews, task states,
+    specs, the phase, and events of finished work. Session starts and notes are no progress, so a
+    round that only talks leaves the mark as it was."""
+    import events  # noqa: PLC0415
+    state = project_state()
+    done = sum(1 for e in events.read_events() if e.get("type") in PROGRESS_EVENTS)
+    return json.dumps([
+        output_of("git", "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes/origin/main"),
+        [[pr["number"], pr["state"], pr.get("headRefOid"), waits_for_github(pr)] for pr in my_pull_requests()],
+        sorted([t["id"], t["status"], sorted(t["labels"])] for t in stop_check.read_tasks(stop_check.TREE)),
+        sorted(p.name for p in (stop_check.TREE / "tasks").glob("*.yaml")), state.get("phase"), done])
 
 
 def stop_on_signals() -> None:
@@ -424,12 +489,16 @@ def run_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]
         return file_text(out), file_text(err), code
 
 
+def project_state() -> dict:
+    try:
+        return json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def waiting_for_people() -> list[str]:
     reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
-    try:
-        state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return reasons
+    state = project_state()
     gate = stop_check.GATE_AFTER.get(state.get("phase", ""))
     if gate and state.get("gates", {}).get(gate, {}).get("status") == "pending" \
             and (stop_check.TREE / "docs" / "gates" / f"{gate}-report.md").exists():
@@ -437,14 +506,26 @@ def waiting_for_people() -> list[str]:
     return reasons
 
 
+def held_specs() -> set[str]:
+    """Specs that no round can start: a task they depend on is not Done, or runner.py is running them."""
+    import spec  # noqa: PLC0415
+    return {row["id"] for row in spec.overview() if row["running"] or not row["deps_done"]}
+
+
 def next_step() -> str:
+    """What the next round is for: answers | tasks | review | people | done."""
     if questions.pending(STATE_ROOT):
         return "answers"
-    if stop_check.decide({}):
+    state = project_state()
+    waiting = waiting_for_people()
+    if not state or state.get("mode") == "supervised" or any(w in state.get("gates", {}) for w in waiting):
+        return "people" if waiting else "done"
+    tasks = stop_check.open_tasks(state.get("phase", ""), unattended=True)
+    if tasks and {t["id"] for t in tasks} - held_specs():
         return "tasks"
-    if waiting_for_people():
-        return "people"
-    return "done"
+    if in_review(state):
+        return "review"
+    return "people" if waiting else "tasks" if tasks else "done"
 
 
 # ---------- commands ----------
@@ -456,7 +537,7 @@ def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict)
     usage.emit("note", role="orchestrator", platform=name,
                note=f"autopilot stopped: {failures} failed or stalled rounds in a row")
     print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row (errors, permission denials, "
-          "or no new commit and the same open tasks); see `autopilot.py harnesses` and .sdlc/handoff.md",
+          "or no new commit, pull request, or task state); see `autopilot.py harnesses` and .sdlc/handoff.md",
           flush=True)
     sys.exit(1)
 
@@ -576,7 +657,7 @@ def cmd_run(a: argparse.Namespace) -> None:
         reason = note_reason = ""
         step = next_step()
         usage.emit("note", role="orchestrator", platform=name, note=f"autopilot round {n} ({name}): {step}")
-        mark = progress_mark() if step == "tasks" else None
+        mark = None if step in ("people", "done") else progress_mark()
         stalled = mark is not None and mark == last_mark
         last_mark = mark
         failures = failures + 1 if stalled else 0
@@ -595,6 +676,15 @@ def cmd_run(a: argparse.Namespace) -> None:
                 print(f"[autopilot] stopped: no answers within {limits['wait_people_hours']:g} h", flush=True)
                 sys.exit(1)
             prompt_kind = "answers"
+        elif step == "review":
+            write_status(state="waiting-people", round=n, harness=name, waiting=["pull requests"])
+            print("[autopilot] checking the open pull requests; waiting while they only need time", flush=True)
+            if not wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600):
+                write_status(state="stopped", round=n, harness=name, reason="no pull request changed in time")
+                print(f"[autopilot] stopped: no pull request was merged or needed a repair within "
+                      f"{limits['wait_people_hours']:g} h (gh pr list)", flush=True)
+                sys.exit(1)
+            prompt_kind = step
         else:
             prompt_kind = step
         time.sleep(2)
