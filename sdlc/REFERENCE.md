@@ -40,7 +40,7 @@ Plik `.sdlc/state.json` przechowuje fazę, bramki, liczniki ID, checkpointy i bl
 | `state.py status` | C, A | Wypisuje projekt, język dokumentacji, tryb (`auto`/`supervised`), współpracę (`team`/`solo`), bieżącą fazę, status wszystkich faz i bramek, checkpointy czekające na ocenę i blokery z indeksami. |
 | `state.py validate` | CI, A | Sprawdza schemat (`1` = błędy). |
 | `state.py set-phase <faza>` | A | Wchodzi do fazy. Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1). Zapisuje zdarzenie `phase.change`. |
-| `state.py complete-phase <faza>` | A | Oznacza osiągniętą fazę jako `done`. Odmawia dla faz, do których projekt jeszcze nie doszedł. |
+| `state.py complete-phase <faza>` | A | Oznacza osiągniętą fazę jako `done` i wchodzi do następnej (zdarzenie `phase.change`). Odmawia, gdy faza ma niezakończone zadania (wypisuje je), i dla faz, do których projekt jeszcze nie doszedł. Nie wchodzi dalej, gdy ta albo wcześniejsza bramka nie jest zatwierdzona (wypisuje ją). |
 | `state.py next-id <PREFIKS> [--count N]` | A, C | Przydziela kolejne ID (`UC` → `UC-007`; `ADR` ma 4 cyfry: `ADR-0003`). `--count 5` drukuje blok pięciu ID, po jednym w linii. Prefiksy: `ASM REQ NFR UC ADR RISK CP MTS CR BUG Q FB`. |
 | `state.py project [--docs-language pl] [--app-types web,api] [--mode auto\|supervised]` | C, A | Zmienia ustawienia projektu. `supervised` wyłącza hook `Stop`, który zmusza agenta do kontynuacji. Typy aplikacji: `web, mobile, desktop, api, cli, worker`. |
 | `state.py gate <G1\|G2\|G3> pending --by orchestrator` | A | Oznacza pakiet bramki jako gotowy do decyzji. |
