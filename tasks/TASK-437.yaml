@@ -24,8 +24,8 @@ change:
     action: modify
     what: "edits E1 to E18"
   - path: sdlc/tools/tests/test_autopilot.py
-    action: create
-    what: "exists when this spec starts (TASK-435 creates it): do not write it anew, apply edits E19 to E20"
+    action: modify
+    what: "edits E19 to E20"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
     what: "edits E21 to E25"
@@ -288,6 +288,7 @@ acceptance:
     expect: "ok"
 
 out_of_scope:
+  - "deployment marked done before G3 is approved, after which `released` would come too early: TASK-453 makes complete-phase refuse it"
   - "the rule texts for agents: TASK-438"
   - "runner.py: it already starts one session per spec"
   - "choosing the work item in autopilot: the orchestrator skill does that"
