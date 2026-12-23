@@ -196,7 +196,7 @@ contract: |
          by (one line break; the second line starts with two spaces)
            `hook.ps1`), `sdlc/tools/sync_adapters.py`,
              and `sdlc/harnesses.json` are changed by a
-    Then `python sdlc/tools/sync_adapters.py` (it rewrites the two generated copies) and `python
+    Then `python sdlc/tools/sync_adapters.py` (it rewrites the generated copy) and `python
     sdlc/tools/sync_adapters.py --check`, which prints `adapters up to date`.
 
   Changelog fragment: `python sdlc/tools/changelog.py new TASK-416 guard-tool-only-writes --type Security`,

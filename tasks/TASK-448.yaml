@@ -1,0 +1,77 @@
+# Removal of the Factory Droid harness (umbrella TASK-418, owner decision 2026-12-22): leftovers found by the reviews of
+# TASK-426 and TASK-427. This repository has no Backlog board.
+
+id: TASK-448
+title: "Remove the last Factory Droid labels from the dashboard design"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-426, TASK-427]
+branch: feature/TASK-448-droid-leftovers
+base: main
+goal: "The dashboard design names Claude Code, Codex, Copilot as the agent platforms in its diagram and its change table, no longer Factory."
+
+change:
+  - path: sdlc/dashboard/DESIGN.md
+    action: modify
+    what: "edits E1 and E2 (Polish)"
+
+contract: |
+  Facts (checked by the planner on main 1dc744c merged with the branches of TASK-426 and TASK-427)
+  - These two lines are the only leftovers that no other spec covers in the files searched by acceptance 3.
+  - The skill sdlc-platform-update is already clean: TASK-428 replaced its Droid texts and its generated copy.
+  - `(Claude Code and Factory show` in .claude/skills/sdlc-factory/SKILL.md belongs to TASK-445, which finds it by exact
+    text: do not touch it here.
+  - The paragraph `Które narzędzie pracuje` of DESIGN.md names the retired Factory Droid on purpose (old log entries are
+    still shown); it stays.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
+  can start or end in the middle of a line, and then the rest of the line stays. Each fragment occurs once. Find a
+  place by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and
+  name it in the PR.
+
+  sdlc/dashboard/DESIGN.md
+    E1 - replace (node of the mermaid diagram, about line 61)
+      Agents["Agenci<br/>Claude Code / Copilot / Factory"]
+    by
+      Agents["Agenci<br/>Claude Code / Codex / Copilot"]
+    E2 - replace (table of chapter 10, about line 189)
+      | Kopie dla Factory | `python sdlc/tools/sync_adapters.py` |
+    by
+      | Kopie dla Codeksa i Copilota | `python sdlc/tools/sync_adapters.py` |
+
+  No changelog fragment: a pull request with only *.md files is exempt, and the fragment of TASK-427 already announces
+  the change of the dashboard.
+
+  Commit message and pull request title: `docs(dashboard): remove factory from the design [TASK-448]`
+
+steps:
+  - "Apply E1 and E2 with the Edit tool."
+  - "Run the acceptance commands; commit sdlc/dashboard/DESIGN.md by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "git grep -c -w Factory -- sdlc/dashboard/DESIGN.md"
+    expect: "sdlc/dashboard/DESIGN.md:1 (the note about old entries of the retired Factory Droid; 3 before the edits)"
+  - run: "git grep -c -F -e 'Claude Code / Codex / Copilot\"]' -e '| Kopie dla Codeksa i Copilota |' -- sdlc/dashboard/DESIGN.md"
+    expect: "sdlc/dashboard/DESIGN.md:2"
+  - run: "git grep -l -E '[.]factory|hook[.]py|docs[.]factory|(^|[^n])[Dd]roid' -- . ':!tasks' ':!changes' ':!CHANGELOG.md' ':!sdlc/tools/guard_command.py' ':!sdlc/tools/tests' ':!AGENTS.md' ':!README.md' ':!sdlc/process.md' ':!sdlc/standards/backlog.md' ':!sdlc/standards/git.md' ':!sdlc/GUIDE.md' ':!sdlc/REFERENCE.md'"
+    expect: "exactly six files, all of them about old event logs: sdlc/dashboard/DESIGN.md, sdlc/dashboard/tests/test_api.py, sdlc/dashboard/tests/test_live.py, sdlc/dashboard/web/src/components/Harness.test.tsx, sdlc/dashboard/web/src/components/Harness.tsx, sdlc/tools/events.py"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "one file, sdlc/dashboard/DESIGN.md, 2 insertions and 2 deletions"
+
+out_of_scope:
+  - "AGENTS.md, README.md, sdlc/process.md, sdlc/standards/backlog.md, sdlc/standards/git.md: TASK-429"
+  - "sdlc/GUIDE.md and sdlc/REFERENCE.md: TASK-430"
+  - ".claude/skills/sdlc-factory/SKILL.md and its generated copy: TASK-445"
+  - "the guard (guard_command.py, hook.sh, hook.ps1), its tests, and the labels and aliases that render old event logs"
+
+limits:
+  max_changed_lines: 10
+  max_files: 1
+  max_turns: 15
+  timeout_minutes: 15
+
+review: quick
+notes: "Text only, Polish; two single-line replacements, no rewording around them."

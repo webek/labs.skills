@@ -14,7 +14,7 @@ goal: "The guide and the reference no longer describe Factory Droid; only facts 
 change:
   - path: sdlc/GUIDE.md
     action: modify
-    what: "edits E1 to E15 (Polish)"
+    what: "edits E1 to E15, E34, and E35 (Polish)"
   - path: sdlc/REFERENCE.md
     action: modify
     what: "edits E16 to E33 (Polish)"
@@ -31,7 +31,7 @@ contract: |
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment
   can start or end in the middle of a line, and then the rest of the line stays. The planner applied all edits
-  of TASK-419..432 to an export of main (2a8feba) and each fragment matched. Find a place by its text, not by a
+  of this spec to main 1dc744c with the branch of TASK-426 and each fragment matched once. Find a place by its text, not by a
   line number. When a fragment does not match, main has moved: apply the same intent, and name it in the PR.
 
   sdlc/GUIDE.md
@@ -75,8 +75,10 @@ contract: |
       `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*` albo `FACTORY_SESSION_ID`)
     by
       `CLAUDE_CODE_ENTRYPOINT` albo `CODEX_*`)
-    E11 - delete
-      Droid `--auto high` (przy `--auto medium` Droid nie może wykonać `git push`, więc nie wypchnąłby gałęzi roboczej ani nie otworzył PR; strażnik nadal blokuje gałęzie chronione i działania zastrzeżone dla ludzi),
+    E11 - replace
+      Droid `--auto high` (przy `--auto medium` Droid nie może wykonać `git push`, więc nie wypchnąłby gałęzi roboczej ani nie otworzył PR; strażnik nadal blokuje gałęzie chronione i działania zastrzeżone dla ludzi), Copilot lista dozwolonych
+    by
+      Copilot lista dozwolonych
     E12 - replace
       1. **Hooki agentów** (Claude Code, Factory, Copilot):
     by
@@ -93,6 +95,14 @@ contract: |
       aliasy modeli (`opus`) w Factory stają się `inherit`; pełne identyfikatory (`claude-opus-5-5`) przechodzą bez zmian.
     by
       modele Codeksa pochodzą z `sdlc/models.json`; kopie dla Copilota nie mają pola `model`.
+    E34 - replace
+      Copilot i Factory nie zapisują takich danych.
+    by
+      Copilot nie zapisuje takich danych.
+    E35 - replace
+      Pliki hooków Factory i Copilota są generowane
+    by
+      Pliki hooków Codeksa i Copilota są generowane
 
   sdlc/REFERENCE.md
     E16 - replace
@@ -123,13 +133,12 @@ contract: |
       claude-code\|github-copilot\|factory-droid
     by
       claude-code\|github-copilot\|openai-codex
-    E23 - delete
+    E23 - delete whole lines: the table row of Factory Droid (no empty line stays in the table). From the line that holds
       | Factory Droid | `.factory/hooks.json` | generowany przez `sync_adapters.py` |
-    E24 - replace
-      (one long passage) from
-        (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rod
-      through its end
-        xe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera; każdy interpreter startuje
+    through the line before the one that holds
+      | GitHub Copilot (CLI, agent chmurowy) | `.github/hooks/sdlc.json` |
+    E24 - replace (one long fragment, all on one line)
+      (Git Bash, Linux, macOS), `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu) albo `sdlc/tools/hook.py <rodzaj>` (Factory Droid: na Windows uruchamia komendy hooków przez `cmd.exe`, gdzie nie ma `sh`, więc wygenerowana komenda startuje `hook.py` przez `python`, `python3` albo `py -3`, a gdy żaden nie działa, guard kończy się kodem 2; komenda zaczyna się od `set NoDefaultCurrentDirectoryInExePath=1`, więc `cmd.exe` nie uruchomi podłożonego `python.cmd` z bieżącego folderu zamiast interpretera; każdy interpreter startuje
     by
       (Git Bash, Linux, macOS) albo `sdlc/tools/hook.ps1 <rodzaj>` (Copilot w PowerShellu; każdy interpreter startuje
     E25 - replace
@@ -181,6 +190,8 @@ steps:
 acceptance:
   - run: "git grep -n -i -E 'factory droid|[.]factory|`droid|droid exec|FACTORY_(SESSION|PROJECT)|benchmark|hook[.]py' -- sdlc/GUIDE.md"
     expect: "no output, exit code 1"
+  - run: "git grep -n -w Factory -- sdlc/GUIDE.md"
+    expect: "no output, exit code 1 (case-sensitive: sdlc-factory does not match)"
   - run: "git grep -c -i -E 'factory droid|[.]factory|droid[.]cmd|droidzie|FACTORY_(SESSION|PROJECT)|benchmark|hook[.]py' -- sdlc/REFERENCE.md"
     expect: "sdlc/REFERENCE.md:5 (the note about old log entries, the three guard rows, the guard paragraph)"
   - check: "git diff --word-diff shows no change in the three guard rows and the guard paragraph"
