@@ -58,7 +58,7 @@ flowchart LR
   end
   UI["Przeglądarka<br/>React SPA"]
   P["Serwer prototypu<br/>osobny port, sandbox"]
-  Agents["Agenci<br/>Claude Code / Copilot / Factory"]
+  Agents["Agenci<br/>Claude Code / Codex / Copilot"]
   Agents -- "zapisują pliki,<br/>events.py" --> Repo
   W -- zmiany --> API
   API <--> T
@@ -186,7 +186,7 @@ Nazwa `run.sh` zostaje zarezerwowana dla aplikacji klienta.
 | Launcher `dashboard.py` | `sdlc/tools/dashboard.py` |
 | CI: testy i kompilacja panelu, testy nowych narzędzi | `.github/workflows/sdlc-checks.yml`, `sdlc/tools/tests/` |
 | Instrukcja | `sdlc/GUIDE.md` (nowy rozdział „Panel") |
-| Kopie dla Factory | `python sdlc/tools/sync_adapters.py` |
+| Kopie dla Codeksa i Copilota | `python sdlc/tools/sync_adapters.py` |
 
 Układ kodu panelu:
 
