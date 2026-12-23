@@ -8,7 +8,7 @@
 
 State: .sdlc/active.json in the main checkout (also from worktrees):
   {"sessions": [{"harness", "session", "role", "task", "pid", "host", "since", "heartbeat", "source"}],
-   "preferred": null | "claude-code" | "codex" | "factory" | "copilot", "updated": ISO time}
+   "preferred": null | "claude-code" | "codex" | "copilot", "updated": ISO time}
 The hooks of every harness claim a session on SessionStart, keep it alive with each later hook event, and
 release it on SessionEnd; `handoff.py resume`/`taken` claim it too. Writes are atomic (temporary file and
 os.replace) under a short lock file, so concurrent hooks do not lose each other's sessions.
@@ -37,7 +37,7 @@ HEARTBEAT_EVERY = 30
 FORGET_AFTER = dt.timedelta(days=1)
 LOCK_WAIT = 2.0
 LOCK_STALE = 10.0
-SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "FACTORY_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_SESSION_ID")
+SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_SESSION_ID")
 
 
 def utcnow() -> dt.datetime:
@@ -248,7 +248,7 @@ def cmd_show(a: argparse.Namespace) -> None:
 
 def cmd_use(a: argparse.Namespace) -> None:
     if a.clear == bool(a.harness):
-        sys.exit("error: give a harness (claude-code, codex, factory, copilot) or --clear")
+        sys.exit("error: give a harness (claude-code, codex, copilot) or --clear")
     try:
         value = set_preferred(None if a.clear else a.harness)
     except ValueError as e:

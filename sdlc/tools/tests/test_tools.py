@@ -1689,7 +1689,7 @@ class ModelFallbackTests(ToolTestCase):
         self.assertFalse((self.root / "state" / "model-fallback.json").exists())
         other = self.run_tool("model_route.py", "pre", stdin=json.dumps(
             {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner"}}),
-            env=self.env(SDLC_PLATFORM="factory"))
+            env=self.env(SDLC_PLATFORM="codex"))
         self.assertEqual(other, (0, ""))
         self.assertEqual(self.run_tool("model_route.py", "pre", stdin="not json", env=self.env()), (0, ""))
 
@@ -2247,7 +2247,7 @@ class EventsTests(ToolTestCase):
     def bare_env(**extra: str) -> dict:
         """The environment without any harness marker (the tests themselves may run inside Claude Code)."""
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CLAUDE", "SDLC_", "FACTORY_", "CODEX_", "AI_AGENT", "COPILOT"))}
+               if not k.startswith(("CLAUDE", "SDLC_", "CODEX_", "AI_AGENT", "COPILOT"))}
         return {**env, **extra}
 
     def logged_platform(self, **env: str) -> str:
@@ -2255,19 +2255,15 @@ class EventsTests(ToolTestCase):
         self.assertEqual(code, 0, out)
         return json.loads(out)["platform"]
 
-    def test_detects_every_harness_and_merges_droid_aliases(self) -> None:
+    def test_detects_every_harness_and_reads_retired_droid_aliases(self) -> None:
         self.assertEqual(self.logged_platform(), "unknown")
         self.assertEqual(self.logged_platform(CLAUDECODE="1"), "claude-code")
-        self.assertEqual(self.logged_platform(FACTORY_SESSION_ID="s-1"), "factory")  # Droid Execute shell
-        self.assertEqual(self.logged_platform(FACTORY_PROJECT_DIR=str(self.root)), "factory")  # Droid hooks
+        self.assertEqual(self.logged_platform(FACTORY_SESSION_ID="s-1"), "unknown")  # Droid is no longer detected
         self.assertEqual(self.logged_platform(CODEX_THREAD_ID="t-1"), "codex")
         self.assertEqual(self.logged_platform(AI_AGENT="copilot"), "copilot")
-        self.assertEqual(self.logged_platform(SDLC_PLATFORM="droid"), "factory")
-        self.assertEqual(self.logged_platform(SDLC_PLATFORM="Factory-Droid", CLAUDECODE="1"), "factory")
-        code, out = self.run_tool("events.py", "emit", "--type", "note", "--platform", "factory-droid",
-                                  env=self.bare_env())
-        self.assertEqual(json.loads(out)["platform"], "factory")
+        self.assertEqual(self.logged_platform(SDLC_PLATFORM="GitHub-Copilot", CLAUDECODE="1"), "copilot")
         import events
+        self.assertEqual({events.normalize_platform(n) for n in ("factory", "factory-droid", "droid")}, {"factory"})
         self.assertEqual({events.normalize_platform(n) for n in ("claude", "claude-code")}, {"claude-code"})
         self.assertEqual(events.normalize_platform("dashboard"), "dashboard")  # not a harness: kept
 
@@ -2499,12 +2495,14 @@ class PresenceTests(ToolTestCase):
 
     def test_claim_show_prefer_and_release(self) -> None:
         self.assertEqual(self.show()["sessions"], [])
-        code, out = self.presence("claim", "--by", "droid", "--session", "s-1", "--task", "TASK-007")
+        code, out = self.presence("claim", "--by", "codex-cli", "--session", "s-1", "--task", "TASK-007")
         self.assertEqual(code, 0, out)
         live = self.show()
         self.assertEqual([(s["harness"], s["session"], s["task"], s["source"]) for s in live["sessions"]],
-                         [("factory", "s-1", "TASK-007", "cli")])
-        self.assertNotEqual(self.presence("claim", "--by", "nobody")[0], 0)
+                         [("codex", "s-1", "TASK-007", "cli")])
+        for name in ("nobody", "droid"):  # droid: an alias of old logs, not a harness that can work
+            self.assertNotEqual(self.presence("claim", "--by", name)[0], 0, name)
+            self.assertNotEqual(self.presence("use", name)[0], 0, name)
         self.assertEqual(self.presence("use", "codex")[0], 0)
         self.assertEqual(self.show()["preferred"], "codex")
         self.assertNotEqual(self.presence("use", "chatgpt")[0], 0)
@@ -2518,15 +2516,15 @@ class PresenceTests(ToolTestCase):
         self.assertEqual(set(state), {"sessions", "preferred", "updated"})
 
     def test_hooks_claim_heartbeat_and_release(self) -> None:
-        env = EventsTests.bare_env(SDLC_PLATFORM="factory")
-        start = {"hook_event_name": "SessionStart", "session_id": "droid-session-1", "source": "startup"}
+        env = EventsTests.bare_env(SDLC_PLATFORM="codex")
+        start = {"hook_event_name": "SessionStart", "session_id": "codex-session-1", "source": "startup"}
         self.run_tool("events.py", "hook", stdin=json.dumps(start), env=env)
-        self.assertEqual([(s["harness"], s["session"]) for s in self.show()["sessions"]], [("factory", "droid-sessio")])
+        self.assertEqual([(s["harness"], s["session"]) for s in self.show()["sessions"]], [("codex", "codex-sessio")])
         # a harness that connected before presence existed checks in with its next hook event
         self.run_tool("events.py", "hook", stdin=json.dumps(
             {"hook_event_name": "SubagentStart", "session_id": "claude-1", "agent_id": "a1"}),
             env=EventsTests.bare_env(SDLC_PLATFORM="claude-code"))
-        self.assertEqual({s["harness"] for s in self.show()["sessions"]}, {"factory", "claude-code"})
+        self.assertEqual({s["harness"] for s in self.show()["sessions"]}, {"codex", "claude-code"})
         self.run_tool("events.py", "hook", stdin=json.dumps({**start, "hook_event_name": "SessionEnd"}), env=env)
         self.assertEqual([s["harness"] for s in self.show()["sessions"]], ["claude-code"])
 
@@ -2947,20 +2945,20 @@ class HandoffTests(ToolTestCase):
         self.init()
         env = EventsTests.bare_env()
         self.run_tool("handoff.py", "write", "--from", "claude-code", "--reason", "usage limit", env=env)
-        code, out = self.run_tool("handoff.py", "resume", env={**env, "FACTORY_SESSION_ID": "s-1"})  # a Droid shell
+        code, out = self.run_tool("handoff.py", "resume", env={**env, "CODEX_THREAD_ID": "s-1"})  # a Codex shell
         self.assertEqual(code, 0, out)
         self.assertIn("From: claude-code", out)  # prints the handoff
-        self.assertIn("taken by factory", out)
-        self.assertEqual(self.meta()["taken_by"], "factory")
+        self.assertIn("taken by codex", out)
+        self.assertEqual(self.meta()["taken_by"], "codex")
         switches = [e for e in self.events() if e["type"] == "harness.switch"]
-        self.assertEqual([(e["platform"], e["note"]) for e in switches], [("factory", "handoff taken by factory")])
+        self.assertEqual([(e["platform"], e["note"]) for e in switches], [("codex", "handoff taken by codex")])
         active = json.loads((self.root / ".sdlc" / "active.json").read_text(encoding="utf-8"))["sessions"]
-        self.assertEqual([(s["harness"], s["session"], s["source"]) for s in active], [("factory", "s-1", "handoff")])
+        self.assertEqual([(s["harness"], s["session"], s["source"]) for s in active], [("codex", "s-1", "handoff")])
         # resuming again, or taken with a platform alias, neither flips the owner nor logs a second switch
         self.run_tool("handoff.py", "resume", env={**env, "CLAUDECODE": "1"})
-        self.assertEqual(self.meta()["taken_by"], "factory")
-        self.run_tool("handoff.py", "taken", "--by", "droid", env=env)
-        self.assertEqual(self.meta()["taken_by"], "factory")
+        self.assertEqual(self.meta()["taken_by"], "codex")
+        self.run_tool("handoff.py", "taken", "--by", "openai-codex", env=env)
+        self.assertEqual(self.meta()["taken_by"], "codex")
         self.assertEqual(len([e for e in self.events() if e["type"] == "harness.switch"]), 1)
 
     def test_resume_without_a_recognised_harness_leaves_the_handoff_open(self) -> None:
@@ -2979,8 +2977,8 @@ class HandoffTests(ToolTestCase):
         self.init()
         env = EventsTests.bare_env()
         self.run_tool("handoff.py", "write", "--from", "claude-code", "--reason", "usage limit", env=env)
-        payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "s-droid", "source": "resume"})
-        self.run_tool("events.py", "hook", stdin=payload, env={**env, "SDLC_PLATFORM": "factory"})
+        payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "s-codex", "source": "resume"})
+        self.run_tool("events.py", "hook", stdin=payload, env={**env, "SDLC_PLATFORM": "codex"})
         self.assertIsNone(self.meta()["taken_by"])  # an idle resume did no work: only resume/taken take it
 
     def test_taking_back_your_own_handoff_is_not_a_switch(self) -> None:
@@ -2998,10 +2996,10 @@ class HandoffTests(ToolTestCase):
         self.init()
         env = EventsTests.bare_env()
         self.run_tool("handoff.py", "write", "--from", "claude", "--reason", "usage limit", env=env)
-        self.run_tool("events.py", "emit", "--type", "harness.switch", "--platform", "factory",
-                      "--note", "claude -> factory: usage limit", env=env)  # autopilot.py logs it when it switches
-        self.run_tool("handoff.py", "resume", "--by", "factory", env=env)  # the takeover prompt
-        self.assertEqual(self.meta()["taken_by"], "factory")
+        self.run_tool("events.py", "emit", "--type", "harness.switch", "--platform", "codex",
+                      "--note", "claude -> codex: usage limit", env=env)  # autopilot.py logs it when it switches
+        self.run_tool("handoff.py", "resume", "--by", "codex", env=env)  # the takeover prompt
+        self.assertEqual(self.meta()["taken_by"], "codex")
         self.assertEqual(len([e for e in self.events() if e["type"] == "harness.switch"]), 1)
 
     def test_every_platform_resumes_through_handoff_resume(self) -> None:
@@ -3148,7 +3146,7 @@ class AutopilotTests(ToolTestCase):
         with mock.patch.object(autopilot.os, "name", "nt"):
             self.assertEqual(autopilot.windows_command(cmd),
                              '"C:/npm/claude.cmd" "-p" "one two 50 percent \'q\' & x" "--resume" "C:\\dir\\\\"')
-            self.assertEqual(autopilot.windows_command(["C:/bin/droid.exe", "a\nb"]), ["C:/bin/droid.exe", "a\nb"])
+            self.assertEqual(autopilot.windows_command(["C:/bin/codex.exe", "a\nb"]), ["C:/bin/codex.exe", "a\nb"])
             self.assertEqual(autopilot.windows_command(["C:/npm/x.cmd", "hi!x!"]), '"C:/npm/x.cmd" "hi.x."')
             with self.assertRaises(ValueError):
                 autopilot.windows_command(["C:/npm/x.cmd", "a" * 9000])
@@ -3173,7 +3171,7 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(self.run_tool("autopilot.py", "harnesses", env=self.person_env())[0], 0)  # shipped config
 
     def test_refuses_inside_agent_session(self) -> None:
-        for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "FACTORY_SESSION_ID"):
+        for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
             env = {**self.person_env(), var: "1"}
             code, out = self.run_tool("autopilot.py", "run", env=env)
             self.assertNotEqual(code, 0, out)

@@ -65,8 +65,9 @@ def test_run_log_is_read_in_chunks(client, repo) -> None:
 
 
 def test_preferred_harness_can_be_set_from_the_panel(client, anon, repo) -> None:
-    assert client.post("/api/presence/preferred", json={"harness": "droid"}).json() == {"preferred": "factory"}
-    assert client.get("/api/live").json()["preferred"] == "factory"
+    assert client.post("/api/presence/preferred", json={"harness": "openai-codex"}).json() == {"preferred": "codex"}
+    assert client.get("/api/live").json()["preferred"] == "codex"
+    assert client.post("/api/presence/preferred", json={"harness": "droid"}).status_code == 400  # retired
     assert client.post("/api/presence/preferred", json={"harness": "vim"}).status_code == 400
     assert client.post("/api/presence/preferred", json={"harness": None}).json() == {"preferred": None}
     state = json.loads((repo / ".sdlc" / "active.json").read_text(encoding="utf-8"))
