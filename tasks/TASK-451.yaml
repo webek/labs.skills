@@ -1,0 +1,258 @@
+# Minor findings of the deep review of TASK-433 (pull request 124, 2026-12-23), spec 1 of 2: the rule. Spec 2: TASK-452.
+# This repository has no Backlog board.
+
+id: TASK-451
+title: "Let one saved next step end exactly one session"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-433]
+branch: feature/TASK-451-next-step-ends-one-session
+base: main
+goal: "A step saved with handoff.py next ends exactly one session, is never empty, and is refused in a runner session."
+
+context:
+  - path: sdlc/tools/stop_check.py
+    why: "the module docstring and decide()"
+    lines: 1-113
+  - path: sdlc/tools/handoff.py
+    why: "note, take_finished, deliver_notes, note_line, cmd_note, the parser"
+    lines: 181-334
+  - path: sdlc/tools/tests/test_stop_limits.py
+    why: "the helpers and the test of TASK-433"
+
+change:
+  - path: sdlc/tools/stop_check.py
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edits E5 to E10"
+  - path: sdlc/tools/tests/test_stop_limits.py
+    action: modify
+    what: "edits E11 to E12"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E13 to E14"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit E15"
+  - path: changes/unreleased/TASK-451-next-step-ends-one-session.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Defect: decide() returns on stop_hook_active before take_finished(). That is the flow its own message asks for (sent
+    back, `handoff.py next`, stop), so the note stays unused and lets another session end that finished nothing.
+  - Rule: every stop that ends a session spends a fresh `next` note, also at a gate and without open tasks: there the
+    person often goes on in the same session (`G1 approved`), and its next stop would use the old note.
+    Path of decide(), in this order              ends    spends the note
+      SDLC_RUNNER_TASK is set                    yes     no: the note belongs to the session of the orchestrator
+      stop_hook_active                           yes     yes
+      no state.json, or mode supervised          yes     no: the hook asks for nothing there
+      answers handed over in the dashboard       no      no: the session goes on; its next stop has stop_hook_active
+      gate package ready, no open tasks, or a
+      fresh `next` note                          yes     yes
+      open tasks, no fresh note                  no      there is none (after MAX_CONTINUATIONS the session ends)
+  - A note that `resume` printed (key `seen`) is not fresh: take_finished() already checks it; E12 adds the missing test.
+  - A runner session writes to the .sdlc of the main checkout, so its `next` would end a session of the orchestrator:
+    `next` exits 1 there. `note` stays allowed. A subagent has no such mark in its environment (out_of_scope).
+  - Exit codes of `next` and `note`: 2 for a text that is empty or only whitespace (argparse), before the check of the
+    runner session. Whitespace and line breaks become one blank before the cut at 500 characters: a note is one list item.
+  - autopilot.py calls decide({}) only after handoff.write() cleared the notes, and TASK-436 removes these calls.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to main (fff66d9) with pull request 124 (ff9418c), before and after TASK-434 to TASK-437, and ran the tests there.
+  Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent,
+  and name it in the pull request.
+
+  sdlc/tools/stop_check.py
+    E1 - replace
+        - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session;
+    by
+        - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session. Every
+          stop that ends a session spends that note, so one note never ends two sessions;
+    E2 - replace
+          if payload.get("stop_hook_active") or os.environ.get("SDLC_RUNNER_TASK"):
+              return None  # a runner session owns one task and ends when it is done
+    by
+          if os.environ.get("SDLC_RUNNER_TASK"):
+              return None  # a runner session owns one task and ends when it is done; the note is not its own
+          if payload.get("stop_hook_active"):
+              take_finished()  # sent back, saved its next step, ends now
+              return None
+    E3 - replace
+          phase = state.get("phase", "")
+          gate = GATE_AFTER.get(phase)
+    by
+          phase = state.get("phase", "")
+          finished = take_finished()  # also spent when the session ends at a gate or without open tasks
+          gate = GATE_AFTER.get(phase)
+    E4 - replace
+          if not tasks or take_finished():
+    by
+          if not tasks or finished:
+
+  sdlc/tools/handoff.py
+    E5 - replace
+                                                  hook then lets one session end
+    by
+                                                  hook then lets one session end. Refused in a runner session
+    E6 - replace
+      import json
+      import subprocess
+    by
+      import json
+      import os
+      import subprocess
+    E7 - replace
+      "text": text.strip()[:500]})
+    by
+      "text": " ".join(text.split())[:500]})
+    E8 - replace
+          return f"- {n['ts'][:16]} · " + ("next step: " if n.get("kind") == "next" else "") + n["text"]
+    by
+          return (f"- {n['ts'][:16]} · " + ("next step: " if n.get("kind") == "next" else "") + n["text"]
+                  + (" (an earlier session has read this)" if n.get("seen") else ""))
+    E9 - replace
+      def cmd_note(a: argparse.Namespace) -> None:
+    by
+      def some_text(value: str) -> str:
+          if not value.strip():
+              raise argparse.ArgumentTypeError("the text is empty")
+          return value
+
+
+      def cmd_note(a: argparse.Namespace) -> None:
+          if a.cmd == "next" and os.environ.get("SDLC_RUNNER_TASK"):
+              sys.exit("error: a runner session ends by itself; put the next step in the notes of its final JSON line")
+    E10 - replace
+              sp.add_argument("text")
+    by
+              sp.add_argument("text", type=some_text)
+
+  sdlc/tools/tests/test_stop_limits.py
+    E11 - replace
+          def setUp(self) -> None:
+              super().setUp()
+    by
+          def next_step(self, text: str = "dispatch TASK-002", env: dict | None = None) -> tuple[int, str]:
+              return self.run_tool("handoff.py", "next", text, env={**os.environ, **(env or {})})
+
+          def setUp(self) -> None:
+              super().setUp()
+    E12 - replace
+          def test_continuations_are_capped_per_session(self) -> None:
+    by
+          def test_a_session_that_was_sent_back_spends_its_next_step(self) -> None:
+              self.assertIn("block", self.stop(session_id="s1"))
+              self.next_step()
+              self.assertEqual(self.stop(session_id="s1", stop_hook_active=True), "")
+              self.assertIn("block", self.stop(session_id="other"))
+
+          def test_a_runner_stop_does_not_spend_the_next_step(self) -> None:
+              self.next_step()
+              runner = {"SDLC_RUNNER_TASK": "TASK-001"}
+              self.assertEqual(self.stop(env=runner, session_id="r", stop_hook_active=True), "")
+              self.assertEqual(self.stop(env=runner, session_id="r"), "")
+              self.assertEqual(self.stop(session_id="s1"), "")  # the note is still there for the orchestrator
+              self.assertIn("block", self.stop(session_id="other"))
+
+          def test_a_stop_without_open_tasks_or_at_a_gate_spends_the_next_step(self) -> None:
+              self.task(1, "In Review", ["phase:requirements"])
+              self.next_step()
+              self.assertEqual(self.stop(session_id="s1"), "")
+              self.task(1, "To Do", ["phase:requirements"])
+              self.assertIn("block", self.stop(session_id="s1"))
+              self.run_tool("state.py", "set-phase", "ux")
+              self.task(1, "To Do", ["phase:ux"])
+              report = self.write("docs/gates/G1-report.md", "# G1")
+              self.next_step("wait for G1")
+              self.assertEqual(self.stop(session_id="s2"), "")
+              report.unlink()
+              self.assertIn("block", self.stop(session_id="s2"))
+
+          def test_a_step_that_was_read_does_not_end_the_reader(self) -> None:
+              self.next_step()
+              self.assertNotIn("an earlier session", self.run_tool("handoff.py", "resume")[1])
+              self.assertIn("block", self.stop(session_id="s2"))
+              self.assertIn("dispatch TASK-002 (an earlier session has read this)",
+                            self.run_tool("handoff.py", "resume")[1])
+
+          def test_answers_come_before_a_finished_work_item(self) -> None:
+              self.write(".sdlc/answers.json", json.dumps({"submitted": {"Q-001": {"answer": "A", "applied": None}}}))
+              self.next_step()
+              self.assertIn("answers to Q-001", self.stop(session_id="s1"))
+              self.run_tool("questions.py", "applied", "Q-001")
+              self.assertEqual(self.stop(session_id="s1"), "")  # the step was not spent on the way
+
+          def test_next_needs_a_text_and_keeps_it_on_one_line(self) -> None:
+              for text in ("", " \n\t "):
+                  code, out = self.next_step(text)
+                  self.assertEqual(code, 2, out)
+                  self.assertIn("the text is empty", out)
+              self.assertIn("block", self.stop(session_id="s1"))  # nothing was saved
+              self.assertEqual(self.next_step("merge 124\n\n  then   TASK-436 " + "x" * 600)[0], 0)
+              line = next(x for x in self.run_tool("handoff.py", "resume")[1].splitlines() if "next step: " in x)
+              text = line.split("next step: ")[1]
+              self.assertTrue(text.startswith("merge 124 then TASK-436 xxx"), text)
+              self.assertEqual(len(text), 500)
+
+          def test_a_runner_session_cannot_save_a_next_step(self) -> None:
+              code, out = self.next_step(env={"SDLC_RUNNER_TASK": "TASK-001"})
+              self.assertEqual(code, 1, out)
+              self.assertIn("a runner session ends by itself", out)
+              self.assertIn("block", self.stop(session_id="s1"))
+
+          def test_continuations_are_capped_per_session(self) -> None:
+
+  sdlc/GUIDE.md
+    E13 - replace
+      - na pytaniu `Q-###`;
+    by
+      - na pytaniu `Q-###`;
+      - po jednej skończonej sprawie, gdy zapisał następny krok (`python sdlc/tools/handoff.py next "<krok>"`); jeden zapis kończy jedną sesję, a następna zaczyna od tego kroku;
+    E14 - replace
+      hook `Stop` widzi otwarte zadania fazy; oznacz czekające etykietą `blocked` albo ustaw
+    by
+      hook `Stop` widzi otwarte zadania fazy. Gdy bieżąca sprawa jest skończona, agent zapisuje następny krok (`python sdlc/tools/handoff.py next "<krok>"`) i kończy turę; zadania czekające na człowieka oznacz etykietą `blocked`; hook wyłącza
+
+  sdlc/REFERENCE.md
+    E15 - replace
+      tryb to `supervised`, albo bramka fazy czeka
+    by
+      tryb to `supervised`, sesja skończyła swoją sprawę i zapisała następny krok (`handoff.py next`; jeden zapis kończy jedną sesję), albo bramka fazy czeka
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-451 next-step-ends-one-session --type Fixed --text 'A step saved with handoff.py next ends exactly one session, also after the Stop hook sent it back, at a gate, and without open tasks; handoff.py next refuses an empty text and a runner session, and keeps the text on one line.'
+
+  Commit message and pull request title: `fix(hooks): spend a saved next step once [TASK-451]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-451 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "success true, 12 tests"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-451 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k StopHookTests -k HandoffTests -k AutopilotTests -k QuestionsTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-451-next-step-ends-one-session"
+    expect: "ok"
+
+out_of_scope:
+  - "the lock and the atomic write of handoff.json: TASK-452"
+  - "refusing `next` in a subagent: nothing in the environment of a command tells a subagent from the main session, and a linked worktree can hold a main session too; TASK-438 states the rule in AGENTS.md"
+  - "ten later notes push a `next` note out of MAX_NOTES: the session is then sent back once more, nothing is lost"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1: human-only, no change needed"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "No new abstraction; decide() stays the only place that spends a note. Overlap: TASK-373 inserts its check directly before `phase = state.get(...)`, so before the line that spends the note, which is right: that check sends the session back. TASK-434 and TASK-373 edit other text of REFERENCE.md, TASK-435 to TASK-437 other lines of GUIDE.md; any order works, but never run two of them in parallel. The tests of the Stop hook need a session without SDLC_RUNNER_TASK, as before this change."
