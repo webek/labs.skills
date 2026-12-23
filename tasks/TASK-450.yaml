@@ -42,15 +42,16 @@ contract: |
     text and its spec, not quality.md.
   - "A new test may fail first" keeps tests first: the regression test that sdlc-bugfix asks for fails before the fix and
     passes after it. An old-against-new run is a comparison of finished versions, not that test.
-  - `spec.py brief` cuts a role text at 2048 bytes. With these edits backend-developer.md has 1940 and
-    mobile-developer.md 2045, so do not lengthen the texts; that is also why they give no reason (CI and the reviewer
-    check again) and why the exception is one short sentence.
+  - `spec.py brief` cuts a role text at 2048 bytes, from the end. With these edits backend-developer.md has 1999 and stays
+    whole; mobile-developer.md has 2104 and its brief loses only the line about the final JSON, which execution rule 7
+    of every brief repeats. Both new rules stand before the cut in all three briefs.
   - developer.md is longer and only its first bullets reach the brief. "Tests first" moves up so that it stays there. The
     brief loses two bullets it has today, which stay in the role file. "Read the UC ...": a spec session reads only the
     `context` of its spec. "Commits, branch, and PR ...": execution rule 3 of every brief names git.md, the branch, and
     the pull request template; the title comes from the spec, and a hotfix spec names its backport label.
-  - TASK-317 lengthens the backend and mobile texts, so with it both briefs are cut at the end. Only the line about the
-    final JSON goes, and execution rule 7 repeats it. The acceptance below holds with or without TASK-317.
+  - TASK-317 lengthens the backend and mobile texts: the backend brief then loses the final JSON line too, and the mobile
+    brief also the bullet about the backlog CLI, which execution rule 1 repeats. The acceptance below holds with or
+    without TASK-317.
   - backend-developer.md and mobile-developer.md already say that anything outside `change` goes to the final report.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
@@ -64,7 +65,7 @@ contract: |
     E2 - replace
       and pass its `acceptance` commands.
     by
-      and pass its `acceptance` commands. Test your change once as you work (a new test may fail first), then run `acceptance` once; repeat a passed check only after its code changed. No benchmarks or old-against-new runs unless the spec asks. Not limited: `review: deep` specs, bugs hard to reproduce. List other work you notice in the report and leave it alone.
+      and pass its `acceptance` commands. Test your change once as you work (a new test may fail first), then run `acceptance` once; repeat a passed check only after its code changed, because CI and the reviewer check again. No benchmarks or old-against-new runs unless the spec asks. These limits do not apply to `review: deep` specs or bugs hard to reproduce. List other work you notice in the report and leave it alone.
       - Tests first for business rules: one acceptance test per Gherkin scenario, tagged with the UC ID; unit tests for every BR boundary; integration tests against real dependencies in containers. Rules: `sdlc/standards/quality.md`. Never change or delete a test or check script to make it pass; if one looks wrong, stop and report it.
     E3 - replace
       - Before opening the PR run `./run.sh lint` and `./run.sh test` through
@@ -79,13 +80,13 @@ contract: |
     E5 - replace
       read the JSON file it prints, not the console. Never weaken or delete a test.
     by
-      read the JSON file it prints, not the console. Never change or delete a test or check script to make it pass; if one looks wrong, stop and report it. Test your change once as you work (a new test may fail first), then run `acceptance` once; repeat a passed check only after its code changed. No benchmarks or old-against-new runs unless the spec asks. Not limited: `review: deep` specs, bugs hard to reproduce.
+      read the JSON file it prints, not the console. Never change or delete a test or check script to make it pass; if one looks wrong, stop and report it. Test your change once as you work (a new test may fail first), then run `acceptance` once; repeat a passed check only after its code changed, because CI and the reviewer check again. No benchmarks or old-against-new runs unless the spec asks. These limits do not apply to `review: deep` specs or bugs hard to reproduce.
 
   .claude/agents/mobile-developer.md
     E6 - replace
       read the JSON file it prints, not the console. Never weaken or delete a test.
     by
-      read the JSON file it prints, not the console. Never change or delete a test or check script to make it pass; if one looks wrong, stop and report it. Test your change once as you work (a new test may fail first), then run `acceptance` once; repeat a passed check only after its code changed. No benchmarks or old-against-new runs unless the spec asks. Not limited: `review: deep` specs, bugs hard to reproduce.
+      read the JSON file it prints, not the console. Never change or delete a test or check script to make it pass; if one looks wrong, stop and report it. Test your change once as you work (a new test may fail first), then run `acceptance` once; repeat a passed check only after its code changed, because CI and the reviewer check again. No benchmarks or old-against-new runs unless the spec asks. These limits do not apply to `review: deep` specs or bugs hard to reproduce.
 
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-450 run-checks-once --type Changed --text 'The developer roles run each check once and repeat it only after a change, except for risky changes and bugs that are hard to reproduce; a test or check script that looks wrong is reported, never changed to make it pass.'
@@ -123,7 +124,7 @@ out_of_scope:
   - "roles that rarely execute a spec (devops-engineer, qa-engineer)"
 
 limits:
-  max_changed_lines: 40
+  max_changed_lines: 50
   max_files: 10
   max_turns: 25
   timeout_minutes: 30
