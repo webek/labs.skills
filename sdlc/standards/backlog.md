@@ -56,7 +56,7 @@ backlog task create "Implement UC-007 export to CSV" \
 | Clean up | `backlog cleanup` after a phase ends | orchestrator |
 
 - Use the CLI, never edit task files by hand (Backlog.md keeps metadata consistent; the factory guard hook blocks direct edits).
-- The `Stop` hook (Claude Code, Factory Droid, GitHub Copilot) keeps the session working while the current phase has `To Do` or `In Progress` tasks without `blocked` or `needs-decision`. Label what waits for a person, so the session can stop at a real stop.
+- The `Stop` hook (Claude Code, OpenAI Codex, GitHub Copilot) keeps the session working while the current phase has `To Do` or `In Progress` tasks without `blocked` or `needs-decision`. Label what waits for a person, so the session can stop at a real stop.
 - Before creating, executing, or finalizing tasks, read `backlog instructions task-creation | task-execution | task-finalization`.
 - Tasks with `source:human` or `source:client` come from people (dashboard, browser). Take them before agent-created tasks of the same priority. After G1, a task that changes scope becomes a `CR-###` first.
 - Factory IDs (`REQ`, `UC`, `ADR`, …) still come from `state.py next-id`; task IDs come from Backlog.md.
@@ -64,7 +64,7 @@ backlog task create "Implement UC-007 export to CSV" \
 
 ## Activity log (`.sdlc/events/`)
 
-Agents report what they do so the dashboard can show who works on what. `state.py` records phase changes, gate decisions, and checkpoints automatically; hooks (Claude Code, Factory Droid, GitHub Copilot) record sessions and subagents. Everything else is reported with:
+Agents report what they do so the dashboard can show who works on what. `state.py` records phase changes, gate decisions, and checkpoints automatically; hooks (Claude Code, OpenAI Codex, GitHub Copilot) record sessions and subagents. Everything else is reported with:
 
 ```bash
 python sdlc/tools/events.py emit --type task.start --role developer --task TASK-012 --ids UC-007
@@ -73,7 +73,7 @@ python sdlc/tools/events.py emit --type task.done  --role developer --task TASK-
 
 | Type | When |
 |---|---|
-| `subagent.start`, `subagent.end` | before delegating and after the result (orchestrator; automatic through hooks: `SubagentStart`/`SubagentStop` in Claude Code, paired by agent ID; `SubagentStop` in Factory Droid and Copilot) |
+| `subagent.start`, `subagent.end` | before delegating and after the result (orchestrator; automatic through hooks: `SubagentStart`/`SubagentStop` in Claude Code and Codex, paired by agent ID; `SubagentStop` in Copilot) |
 | `task.start`, `task.done` | task moves to In Progress or Done |
 | `gate.ready`, `decision.requested` | gate package sent, `Q-###` recorded |
 | `artifact.written` | a document or prototype screen is created (`--ids`, `--note <path>`) |
@@ -82,4 +82,4 @@ python sdlc/tools/events.py emit --type task.done  --role developer --task TASK-
 | `usage.limit`, `usage.resumed` | a Claude Code usage limit stopped the work; automatic continue after the reset (`usage.py hook`, automatic) |
 | `handoff.written`, `harness.switch` | a harness wrote a handoff (reason in `--note`); another one took it (`handoff.py`, automatic) |
 
-Events show their origin in `platform`, one name per harness (`claude-code`, `factory`, `codex`, `copilot`; aliases such as `droid` and `factory-droid` are merged). `events.py` detects it from the environment (`SDLC_PLATFORM`, then `FACTORY_SESSION_ID`/`FACTORY_PROJECT_DIR`, `CLAUDECODE`, `CODEX_THREAD_ID`); set `SDLC_PLATFORM=copilot` in the shell profile where nothing is detected. The dashboard derives "which harness works now" and the switch timeline from these events, with or without autopilot.
+Events show their origin in `platform`, one name per harness (`claude-code`, `codex`, `copilot`; aliases such as `claude` and `openai-codex` are merged, and old `factory` entries of the retired Factory Droid still render). `events.py` detects it from the environment (`SDLC_PLATFORM`, then `CLAUDECODE`, `CODEX_THREAD_ID`); set `SDLC_PLATFORM=copilot` in the shell profile where nothing is detected. The dashboard derives "which harness works now" and the switch timeline from these events, with or without autopilot.
