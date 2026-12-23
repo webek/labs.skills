@@ -1,0 +1,271 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 1 of 11.
+# This repository has no Backlog board.
+
+id: TASK-433
+title: "Let a session end after one finished work item, with its next step handed over"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-424, TASK-425, TASK-430]
+branch: feature/TASK-433-finished-item-ends-session
+base: main
+goal: "A session that saved its next step may end, that step reaches the next session, and specs nobody started count as open work."
+
+context:
+  - path: sdlc/tools/handoff.py
+    why: "notes, resume, and the command line"
+    lines: 179-243
+  - path: sdlc/tools/stop_check.py
+    why: "which tasks keep a session going"
+    lines: 47-106
+
+change:
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edits E1 to E6"
+  - path: sdlc/tools/stop_check.py
+    action: modify
+    what: "edits E7 to E12"
+  - path: sdlc/tools/human_input.py
+    action: modify
+    what: "edits E13 to E14"
+  - path: sdlc/tools/tests/test_stop_limits.py
+    action: modify
+    what: "edits E15 to E17"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edit E18"
+  - path: changes/unreleased/TASK-433-finished-item-ends-session.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Two defects. (1) stop_check.open_tasks() skips every task that has a file tasks/<ID>.yaml, so an unattended run stops
+    while specs are still To Do. (2) A note saved with `handoff.py note` in an interactive session is shown only when a
+    later handoff is written; the next `handoff.py resume` does not print it, so the saved next step is lost.
+  - Rule after this change: a task with a spec counts while it is To Do. In Progress it belongs to another session (a
+    subagent or runner.py) and counts only for the caller that passes unattended=True (autopilot, TASK-436).
+  - `handoff.py next "TEXT"` is a note of kind `next`. The Stop hook lets one session end for it
+    (take_finished marks it as used), not every later one. `resume` prints it to the next session.
+  - The Stop hook still sends a session back for answers people handed over in the dashboard; only the task rule yields.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/handoff.py
+    E1 - replace
+        handoff.py note "TEXT"                    add a note for the next harness (decisions in flight, next step)
+    by
+        handoff.py note "TEXT"                    add a note for the next session (decisions in flight, long-running work)
+        handoff.py next "TEXT"                    the work item of this session is finished; TEXT is the next step. The Stop
+                                                  hook then lets one session end
+    E2 - replace
+      def note(text: str) -> None:
+          meta = load_meta()
+          meta.setdefault("notes", []).append({"ts": now(), "text": text.strip()[:500]})
+          meta["notes"] = meta["notes"][-MAX_NOTES:]
+          save_meta(meta)
+    by
+      def note(text: str, kind: str = "note") -> None:
+          meta = load_meta()
+          meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": text.strip()[:500]})
+          meta["notes"] = meta["notes"][-MAX_NOTES:]
+          save_meta(meta)
+
+
+      def take_finished() -> bool:
+          """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
+          meta = load_meta()
+          fresh = [n for n in meta.get("notes") or [] if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
+          for n in fresh:
+              n["used"] = True
+          if fresh:
+              save_meta(meta)
+          return bool(fresh)
+
+
+      def deliver_notes() -> list[dict]:
+          """Notes saved since the last handoff file, for `resume`. A note is delivered twice, so a session that dies
+          right after its start loses nothing."""
+          meta = load_meta()
+          notes = meta.get("notes") or []
+          if notes:
+              meta["notes"] = [{**n, "seen": True} for n in notes if not n.get("seen")]
+              save_meta(meta)
+          return notes
+
+
+      def note_line(n: dict) -> str:
+          return f"- {n['ts'][:16]} · " + ("next step: " if n.get("kind") == "next" else "") + n["text"]
+    E3 - replace
+      [f"- {n['ts'][:16]} · {n['text']}" for n in notes] + [""]
+    by
+      [note_line(n) for n in notes] + [""]
+    E4 - replace
+          note(a.text)
+          print("note saved for the next handoff")
+    by
+          note(a.text, a.cmd)
+          print("next step saved; this session may end" if a.cmd == "next" else "note saved for the next session")
+    E5 - replace
+          print(HANDOFF.read_text(encoding="utf-8") if HANDOFF.exists() else "no handoff yet")
+          claim_presence(by)
+          if take_if_open(by):
+    by
+          print(HANDOFF.read_text(encoding="utf-8") if HANDOFF.exists() else "no handoff yet")
+          notes = deliver_notes()
+          if notes:
+              print("\n".join(["", "## Notes saved after this handoff", ""] + [note_line(n) for n in notes]))
+          claim_presence(by)
+          if take_if_open(by):
+    E6 - replace
+          sp = sub.add_parser("note")
+          sp.add_argument("text")
+          sp.set_defaults(fn=cmd_note)
+    by
+          for name in ("note", "next"):
+              sp = sub.add_parser(name)
+              sp.add_argument("text")
+              sp.set_defaults(fn=cmd_note)
+
+  sdlc/tools/stop_check.py
+    E7 - replace
+        - the open tasks have a spec in tasks/<ID>.yaml (runner.py executes them in fresh sessions);
+    by
+        - the open tasks have a spec in tasks/<ID>.yaml and are In Progress (runner.py or a subagent executes them); a
+          spec that is still To Do counts as open work;
+        - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session;
+    E8 - replace
+      from events import duplicate_hook  # noqa: E402
+    by
+      from events import duplicate_hook  # noqa: E402
+      from handoff import take_finished  # noqa: E402
+    E9 - replace
+          """Tasks with a spec in tasks/<ID>.yaml are executed by runner.py in fresh sessions, not by this one."""
+    by
+          """Tasks with a spec in tasks/<ID>.yaml are executed in fresh sessions (runner.py or a subagent)."""
+    E10 - replace
+      def open_tasks(phase: str) -> list[dict]:
+          return [t for t in read_tasks(TREE) if f"phase:{phase}" in t["labels"] and t["status"] in OPEN
+                  and not WAITING_LABELS & set(t["labels"]) and not has_spec(t["id"])]
+    by
+      def open_tasks(phase: str, unattended: bool = False) -> list[dict]:
+          """Unblocked work of the phase. A spec that is In Progress is somebody else's run and does not keep this
+          session; unattended (autopilot) it counts, because nobody looks after a run that died."""
+          return [t for t in read_tasks(TREE) if f"phase:{phase}" in t["labels"] and t["status"] in OPEN
+                  and not WAITING_LABELS & set(t["labels"])
+                  and (unattended or t["status"] == "To Do" or not has_spec(t["id"]))]
+    E11 - replace
+          tasks = open_tasks(phase)
+          if not tasks:
+              return None
+    by
+          tasks = open_tasks(phase)
+          if not tasks or take_finished():
+              return None
+    E12 - replace
+                             "Continue with them (AGENTS.md, autonomous mode). If a task waits
+    by
+                             "Finish the current work item (AGENTS.md, Operating mode). When it is finished, save the next "
+                             "step with `python sdlc/tools/handoff.py next \"<step>\"` and end the turn: a fresh session "
+                             "takes it. If a task waits
+
+  sdlc/tools/human_input.py
+    E13 - replace
+      save the next step with `python sdlc/tools/handoff.py "
+                      f"note \"...\"`, and
+    by
+      save the next step with `python sdlc/tools/handoff.py "
+                      f"next \"...\"`, and
+    E14 - replace
+      `python sdlc/tools/handoff.py note \"...\"`, and
+    by
+      `python sdlc/tools/handoff.py next \"...\"`, and
+
+  sdlc/tools/tests/test_stop_limits.py
+    E15 - replace
+      """Stop hook limits: runner-owned specs, continuation cap, runner sessions."""
+    by
+      """Stop hook limits: specs, finished work items, continuation cap, runner sessions."""
+    E16 - replace
+          def test_tasks_with_a_spec_are_left_to_the_runner(self) -> None:
+              self.assertIn("block", self.stop(session_id="s1"))
+              self.write("tasks/TASK-001.yaml", "id: TASK-001\n")
+              self.assertEqual(self.stop(session_id="s1"), "")
+    by
+          def test_only_a_running_spec_is_left_to_the_runner(self) -> None:
+              self.write("tasks/TASK-001.yaml", "id: TASK-001\n")
+              self.assertIn("TASK-001 (To Do)", self.stop(session_id="s1"))  # not implemented and nobody runs it
+              self.task(1, "In Progress", ["phase:requirements"])
+              self.assertEqual(self.stop(session_id="s1"), "")
+              (self.root / "tasks" / "TASK-001.yaml").unlink()
+              self.assertIn("TASK-001 (In Progress)", self.stop(session_id="s1"))
+
+          def test_unattended_counts_running_specs(self) -> None:
+              import stop_check
+              self.write("tasks/TASK-001.yaml", "id: TASK-001\n")
+              self.task(1, "In Progress", ["phase:requirements"])
+              with mock.patch.object(stop_check, "TREE", self.root):
+                  self.assertEqual(stop_check.open_tasks("requirements"), [])
+                  self.assertEqual([t["id"] for t in stop_check.open_tasks("requirements", unattended=True)], ["TASK-001"])
+
+          def test_a_finished_work_item_ends_the_session(self) -> None:
+              self.run_tool("handoff.py", "note", "UC-007 half done")
+              self.assertIn('handoff.py next', self.stop(session_id="s1"))  # a note alone does not end the session
+              self.assertIn("this session may end", self.run_tool("handoff.py", "next", "dispatch TASK-002")[1])
+              self.assertEqual(self.stop(session_id="s1"), "")
+              self.assertIn("block", self.stop(session_id="other"))  # it lets one session end, not every one
+              out = self.run_tool("handoff.py", "resume")[1]  # the next session reads the step and owes work again
+              self.assertIn("next step: dispatch TASK-002", out)
+              self.assertIn("UC-007 half done", out)
+              self.assertIn("block", self.stop(session_id="s2"))
+              self.assertIn("dispatch TASK-002", self.run_tool("handoff.py", "resume")[1])  # delivered twice
+              self.assertNotIn("dispatch TASK-002", self.run_tool("handoff.py", "resume")[1])
+    E17 - replace
+      import sys
+      from pathlib import Path
+    by
+      import sys
+      from pathlib import Path
+      from unittest import mock
+
+  sdlc/GUIDE.md
+    E18 - replace
+      orkiestrator zapisuje następny krok (`handoff.py note`) i prosi o `/clear`
+    by
+      orkiestrator zapisuje następny krok (`handoff.py next`; hook `Stop` pozwala wtedy zakończyć sesję) i prosi o `/clear`
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-433 finished-item-ends-session --type Changed --text 'handoff.py next saves the next step and lets the session end; handoff.py resume now shows notes saved in an interactive session; the Stop hook counts task specs that nobody has started.'
+
+  Commit message and pull request title: `fix(hooks): let a finished work item end the session [TASK-433]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-433 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-433 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k StopHookTests -k HandoffTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-433-finished-item-ends-session"
+    expect: "ok"
+
+out_of_scope:
+  - "autopilot.py: TASK-435 to TASK-437"
+  - "the rule texts in AGENTS.md, CLAUDE.md, process.md, and the sdlc-factory skill: TASK-438"
+  - "sdlc/tools/guard_command.py, hook.sh, hook.ps1, .claude/settings.json: human-only, no change needed"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "No new module or state file: kind, seen, and used are keys of the notes that .sdlc already holds. An old note without these keys reads as an unseen plain note. Overlap: the pending TASK-373 also edits decide() of stop_check.py; whoever comes second keeps both rules."

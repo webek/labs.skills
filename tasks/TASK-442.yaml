@@ -1,0 +1,223 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 10 of 11.
+# This repository has no Backlog board.
+
+id: TASK-442
+title: "Keep autopilot from starting a round while CI cannot run"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-437, TASK-441]
+branch: feature/TASK-442-autopilot-ci-check
+base: main
+goal: "Autopilot starts no round while a person has to repair CI; a repair that a session can do becomes the work of the round."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "the loop"
+    lines: 558-713
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E5"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E6 to E13"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E14 to E16"
+  - path: changes/unreleased/TASK-442-autopilot-ci-check.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Without CI no pull request merges, so every round would cost tokens for work that stays open.
+  - sdlc/tools/ci_preflight.py (TASK-439 to TASK-441) has ensure() -> dict and show(dict); the dict has status, reason,
+    fix, owner. ensure() costs a few gh calls while a green test run counts, and starts one test run (at most 8 minutes) otherwise.
+  - Four answers: ready goes on; blocked with the owner person stops autopilot; blocked with the owner agent (for example
+    ci-preflight.yml is missing) starts the round with the repair in its prompt, because only a session can open that
+    pull request; unknown (no network) counts as a failed round and is asked again after 5 minutes, up to
+    max_failed_rounds. No GitHub repository yet is owner person: the tool prints gh repo create.
+  - The check runs before the prompt is built and before the session to resume is used up, so a retry loses nothing.
+  - --dry-run does not check. --skip-ci-check is for a person whose project has no GitHub Actions; the existing tests
+    that run autopilot in a temporary folder use it.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+      CAPPED = (
+    by
+      CI_RETRY_SECONDS = 300  # after a CI check without an answer; each one counts as a failed round
+      CAPPED = (
+    E2 - replace
+      def inside_agent_session() -> bool:
+    by
+      def require_ci(n: int, name: str) -> str | None:
+          """What the check of the CI runner (ci_preflight.py) means for this round: "" CI can run; a text for the prompt
+          when a session has to repair it first; None not known, for example a network failure: ask again later. Stops
+          autopilot when a person has to act, because the pull requests of a round could not merge."""
+          import ci_preflight  # noqa: PLC0415
+          print("[autopilot] checking the CI runner", flush=True)
+          found = ci_preflight.ensure()
+          ci_preflight.show(found)
+          if found["status"] == "ready":
+              return ""
+          if found["status"] == "unknown":
+              return None
+          if found["owner"] == "agent":
+              return (f"Repair CI before any other work: {found['reason']}. What to do: {'; '.join(found['fix'])}. When a "
+                      "pull request for this is open already, check it instead of opening a second one.")
+          write_status(state="stopped", round=n, harness=name, reason=f"CI cannot run: {found['reason']}"[:300])
+          print(f"[autopilot] stopped before round {n}: CI cannot run, so no pull request could merge. Do what the lines "
+                "above say, then start autopilot again (--skip-ci-check: for a project without GitHub Actions)", flush=True)
+          sys.exit(1)
+
+
+      def inside_agent_session() -> bool:
+    E3 - replace
+              s = state.setdefault(name, {})
+              takeover
+    by
+              s = state.setdefault(name, {})
+              repair = "" if a.dry_run or a.skip_ci_check else require_ci(n, name)
+              if repair is None:
+                  failures += 1
+                  stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
+                  time.sleep(CI_RETRY_SECONDS)
+                  continue
+              takeover
+    E4 - replace
+              cmd = build_command(cfg, prompt, session)
+    by
+              prompt += "\n\n" + repair if repair else ""
+              cmd = build_command(cfg, prompt, session)
+    E5 - replace
+          sp.add_argument("--dry-run", action="store_true")
+          sp.set_defaults(fn=cmd_run)
+    by
+          sp.add_argument("--dry-run", action="store_true")
+          sp.add_argument("--skip-ci-check", action="store_true",
+                          help="start without the check of the CI runner (a project without GitHub Actions)")
+          sp.set_defaults(fn=cmd_run)
+
+  sdlc/tools/tests/test_tools.py
+    E6 - replace
+              code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", env=env)
+              self.assertEqual(code, 0, out)
+              self.assertIn("taking over from first", out)
+    by
+              code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", "--skip-ci-check", env=env)
+              self.assertEqual(code, 0, out)
+              self.assertIn("taking over from first", out)
+    E7 - replace
+              code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", env=env)
+              self.assertEqual(code, 0, out)
+              self.assertIn("billing error in first", out)
+    by
+              code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", "--skip-ci-check", env=env)
+              self.assertEqual(code, 0, out)
+              self.assertIn("billing error in first", out)
+    E8 - replace
+      self.run_tool("autopilot.py", "run", "--max-runs", "1",
+                                                                           env=env)[1])
+    by
+      self.run_tool("autopilot.py", "run", "--max-runs", "1",
+                                                                           "--skip-ci-check", env=env)[1])
+    E9 - replace
+                               dry_run=False)
+              status = 
+    by
+                               dry_run=False, skip_ci_check=ci is None)
+              status = 
+    E10 - replace
+      max_errors: int = 99, resume: bool = False) ->
+    by
+      max_errors: int = 99, resume: bool = False,
+                            ci: dict | None = None) ->
+    E11 - replace
+              """Run cmd_run in-process with fake rounds. Returns
+    by
+              """Run cmd_run in-process with fake rounds (ci: answer of the CI check, None skips it). Returns
+    E12 - replace
+                      mock.patch.object(autopilot, "run_round", fake_round), \
+    by
+                      mock.patch.object(autopilot, "run_round", fake_round), \
+                      mock.patch("ci_preflight.ensure", lambda: ci), \
+    E13 - replace
+          def test_every_round_is_a_fresh_session(self) -> None:
+    by
+          def test_no_round_starts_while_ci_cannot_run(self) -> None:
+              found = {"status": "blocked", "runner": "hosted", "label": "ubuntu-latest", "reason": "spending limit",
+                       "fix": ["setup-runner.ps1"], "owner": "person", "retry": True}
+              self.assertEqual(self.run_autopilot([{"result": "ok"}], ["a"], ci=found)[:3], (1, 0, "stopped"))
+              self.assertIn("CI cannot run: spending limit", (self.root / "autopilot.json").read_text(encoding="utf-8"))
+              broken = {**found, "owner": "agent", "reason": "ci-preflight.yml is missing", "fix": ["merge it to main"],
+                        "retry": False}
+              self.assertEqual(self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], ci=broken)[:2], (0, 2))  # a round repairs
+              self.assertIn("Repair CI before any other work: ci-preflight.yml is missing. What to do: merge it to main.",
+                            self.rounds[0][-1])
+              ready = {**found, "status": "ready", "fix": [], "retry": False}
+              self.assertEqual(self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], ci=ready)[:2], (0, 2))
+
+          def test_a_short_network_failure_does_not_stop_autopilot(self) -> None:
+              found = {"status": "unknown", "runner": "unknown", "label": "unknown", "reason": "no network", "fix": [],
+                       "owner": "", "retry": False}
+              self.assertEqual(self.run_autopilot([{"result": "ok"}] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
+              with mock.patch("autopilot.require_ci", side_effect=[None, None, "", ""]):
+                  self.assertEqual(self.run_autopilot([{"result": "ok"}] * 4, ["a", "b"], ci=found)[:2], (0, 2))
+
+          def test_every_round_is_a_fresh_session(self) -> None:
+
+  sdlc/GUIDE.md
+    E14 - replace
+      Prompt podany w `--prompt` nie może zaczynać się od `-`. Po każdej rundzie:
+    by
+      Prompt podany w `--prompt` nie może zaczynać się od `-`. Przed każdą rundą sprawdza, czy CI może działać (`ci_preflight.py`), w razie potrzeby uruchamia przebieg próbny i czeka na niego najwyżej 8 minut. Gdy coś musi zrobić człowiek (runner, budżet, brak repozytorium na GitHubie), nie zaczyna rundy, wypisuje komendy naprawcze i kończy pracę. Gdy naprawić może agent (np. brak `ci-preflight.yml`), runda zaczyna się od naprawy. Gdy GitHub nie odpowiada, próbuje ponownie co 5 minut, najwyżej `max_failed_rounds` razy. `--skip-ci-check` pomija sprawdzenie w projekcie bez GitHub Actions. Po każdej rundzie:
+    E15 - replace
+      Workflowy fabryki i CI aplikacji mają `runs-on: ubuntu-latest`. Gdy runnery GitHuba nie są dostępne (np. organizacja wyczerpała limit GitHub Actions), zadania przejmuje własny runner w WSL2 na komputerze z Windows, zarejestrowany z etykietą `ubuntu-latest`; plików workflowów nie zmieniasz.
+    by
+      Zanim fabryka zacznie pracę, sprawdza, czy CI może działać: `python sdlc/tools/ci_preflight.py check` (stan) i `confirm` (przebieg próbny na GitHubie, najwyżej 8 minut). Domyślnie zadania biorą runnery GitHuba. Gdy GitHub ich nie uruchamia (np. wyczerpany limit albo budżet GitHub Actions), narzędzie wypisuje komendy, które przenoszą CI na Twój komputer; uruchamiasz je Ty, bo rejestracja runnera i zmienna `SDLC_RUNS_ON` to decyzje człowieka. Do zielonego przebiegu próbnego fabryka nie wychodzi z fazy `intake`. Autopilot nie zaczyna rundy, dopóki coś musi zrobić człowiek.
+
+      Własny runner działa w WSL2 na komputerze z Windows. Zadania kieruje do niego zmienna repozytorium: `gh variable set SDLC_RUNS_ON --body self-hosted -R <org>/<repozytorium>` (powrót do runnerów GitHuba: `gh variable delete SDLC_RUNS_ON -R <org>/<repozytorium>`); plików workflowów nie zmieniasz. Tylko dla repozytoriów prywatnych.
+    E16 - replace
+      | Checki PR nie startują albo czekają w kolejce | limit
+    by
+      | Checki PR nie startują albo czekają w kolejce | uruchom `python sdlc/tools/ci_preflight.py check`: powie, co jest przyczyną i co zrobić. Najczęściej: limit
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-442 autopilot-ci-check --type Added --text 'autopilot checks before every round that CI can run, starts the test workflow when needed, and stops with the repair commands when a person has to act. The guide explains the change to a local runner.'
+
+  Commit message and pull request title: `feat(autopilot): check ci before a round [TASK-442]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-442 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-442 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-442 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-442-autopilot-ci-check"
+    expect: "ok"
+
+out_of_scope:
+  - "runner.py: a person starts it for single specs"
+  - "switching SDLC_RUNS_ON automatically: a human action"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "One function, require_ci(), called at one place. The section on the local runner in the guide is edited here, because TASK-443 is at the limit of 6 files. ci_preflight is imported inside it."

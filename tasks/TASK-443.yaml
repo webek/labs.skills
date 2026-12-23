@@ -1,0 +1,141 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 11 of 11.
+# This repository has no Backlog board.
+
+id: TASK-443
+title: "Make the CI preflight the first step of the factory"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-438, TASK-441, TASK-442]
+branch: feature/TASK-443-ci-preflight-rules
+base: main
+goal: "The rules make the CI preflight the first step at intake and at every resume, with one named exception for its bounded wait."
+
+change:
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "edits E1 to E3"
+  - path: sdlc/process.md
+    action: modify
+    what: "edits E4 to E5"
+  - path: AGENTS.md
+    action: modify
+    what: "edits E6 to E7"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "edit E8"
+  - path: .agents/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
+  - path: changes/unreleased/TASK-443-ci-preflight-rules.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - A blocked preflight is a protected blocker (AGENTS.md): the person runs the printed commands. The agent never
+    registers a runner and never sets SDLC_RUNS_ON.
+  - confirm is a wait for CI inside a session, which AGENTS.md forbids; this spec names it as the one exception, because
+    it is a single command with a deadline that cancels its own run.
+  - A blocker in state.json does not stop the Stop hook; the label `blocked` on the phase task does.
+  - The last acceptance command is the first real test run of the workflow from TASK-441; put its output line into the
+    pull request. The guide was changed in TASK-442.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  .claude/skills/sdlc-factory/SKILL.md
+    E1 - replace
+      - Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`).
+    by
+      - Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`). `ci_preflight.py confirm` is the one exception: it is bounded and ends by itself.
+    E2 - replace
+      2. Check for human input that arrived
+    by
+         - CI preflight, before any other work: `python sdlc/tools/ci_preflight.py check`. Exit 0: continue. Exit 3: run `python sdlc/tools/ci_preflight.py confirm` once in the foreground (command timeout 10 minutes; it ends by itself after at most 8). Exit 4: GitHub did not answer; try once more, then treat it as blocked. Exit 1 of either: lines marked `agent` are yours, do them; lines marked `person` go to the person as printed and into `state.py blocker add "CI preflight: <reason>"`, and the open phase task gets the label `blocked`, so the `Stop` hook lets you wait. You never register a runner or set `SDLC_RUNS_ON`. Until it is ready, take only work that needs no merge; when it is ready, clear the blocker and the label.
+      2. Check for human input that arrived
+    E3 - replace
+      5. `state.py complete-phase intake`
+    by
+      5. CI preflight as in **Orient** step 1. The factory does not leave intake before it says READY: while a person has to act, end the turn with the printed commands. A project without a GitHub repository yet: ask for the repository first.
+      6. `state.py complete-phase intake`
+
+  sdlc/process.md
+    E4 - replace
+      - **discovery**: brief covers problem,
+    by
+      - **intake**: state, profile, and board exist; `python sdlc/tools/ci_preflight.py check` says READY, so a test run of this repository was green on the runner that CI uses.
+      - **discovery**: brief covers problem,
+    E5 - replace
+      - If background work (subagent
+    by
+      - Every start and resume, and autopilot before every round, asks `ci_preflight.py check`; a green test run counts for 24 hours. When CI cannot run, a person gets the exact commands, and only work that needs no merge goes on ([self-hosted-runner.md](standards/self-hosted-runner.md), "Preflight").
+      - If background work (subagent
+
+  AGENTS.md
+    E6 - replace
+      check states once at the next start.
+    by
+      check states once at the next start. The only exception is `python sdlc/tools/ci_preflight.py confirm`: one bounded command (at most 8 minutes) that waits for its own test run and cancels it when the time is up.
+    E7 - replace
+      .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN
+    by
+      python sdlc/tools/ci_preflight.py check      # can CI run, on which runner: exit 0 ready, 1 blocked (prints who does what), 3 test run needed, 4 no answer
+      python sdlc/tools/ci_preflight.py confirm    # that one test run, at most 8 minutes; its green result counts for 24 hours
+      .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN
+
+  sdlc/standards/self-hosted-runner.md
+    E8 - replace
+      ## After a reboot or sign-out
+    by
+      ## Preflight: is CI able to run
+
+      `python sdlc/tools/ci_preflight.py check` answers before the factory starts work and at every resume; autopilot asks before every round. It only reads, and it chooses in this order:
+
+      1. `SDLC_RUNS_ON` is not set, or names a hosted label: GitHub-hosted runners, as long as GitHub starts jobs on them. Evidence against it is a job of the last 24 hours that GitHub did not start for a billing reason, or a used-up Actions budget of the organization that stops usage. No API tells the minutes left for every account, so without evidence the test run decides.
+      2. GitHub refuses hosted jobs: a private repository moves to the self-hosted runner. The tool prints the commands (`setup-runner.ps1` when no runner is online, then `gh variable set SDLC_RUNS_ON --body self-hosted`), and a person runs them. A public repository never gets a self-hosted runner; there only the billing settings help.
+      3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online.
+
+      `python sdlc/tools/ci_preflight.py confirm` then starts `.github/workflows/ci-preflight.yml` once and waits for the result. Everything together takes at most 8 minutes; a run that did not finish by then is cancelled. A runner that is busy with another job that long looks like one that takes no jobs: repeat the command when it is free. The result is in `.sdlc/usage/ci-preflight.json` and counts for 24 hours (`SDLC_CI_PREFLIGHT_HOURS`), for the same repository and label. Exit codes of both commands: 0 ready, 1 blocked (the lines name who does what), 3 a test run is needed, 4 GitHub did not answer, so nothing is known: ask again.
+
+      ## After a reboot or sign-out
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-443 ci-preflight-rules --type Added --text 'The factory checks at intake and at every start that CI can run and leaves intake only after a green test run.'
+
+  Commit message and pull request title: `docs(process): start with the ci preflight [TASK-443]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py and add the copies it writes; never edit a copy by hand."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -l -F 'ci_preflight.py' -- AGENTS.md sdlc/process.md sdlc/standards/self-hosted-runner.md .claude/skills/sdlc-factory/SKILL.md .agents/skills/sdlc-factory/SKILL.md"
+    expect: "5 lines, one per file"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-443 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests"
+    expect: "success true"
+  - run: "git grep -c -F 'The only exception is `python sdlc/tools/ci_preflight.py confirm`' -- AGENTS.md"
+    expect: "AGENTS.md:1"
+  - run: "python sdlc/tools/ci_preflight.py confirm"
+    expect: "exit code 0 and a line that starts with CI preflight: READY (needs TASK-441 on main). Run it with a command timeout of 10 minutes (600000 ms): it takes up to 8, and when the harness kills it, the test run is not cancelled"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-443-ci-preflight-rules"
+    expect: "ok"
+
+out_of_scope:
+  - "the self-test specs TASK-386, TASK-387, and TASK-392"
+  - "the devops-engineer role"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: quick
+notes: "Texts only. Overlap: the pending TASK-374 adds a section to self-hosted-runner.md, and TASK-375 and TASK-392 edit the Orient section of the sdlc-factory skill."

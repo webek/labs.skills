@@ -1,0 +1,150 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 6 of 11.
+# This repository has no Backlog board.
+
+id: TASK-438
+title: "State one rule for ending a session in all agent instructions"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-428, TASK-429, TASK-433, TASK-434, TASK-437]
+branch: feature/TASK-438-one-item-per-session-rule
+base: main
+goal: "AGENTS.md, CLAUDE.md, process.md, and the sdlc-factory skill state the same rule: one finished work item per session."
+
+change:
+  - path: AGENTS.md
+    action: modify
+    what: "edits E1 to E4"
+  - path: CLAUDE.md
+    action: modify
+    what: "edit E5"
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "edits E6 to E12"
+  - path: sdlc/process.md
+    action: modify
+    what: "edits E13 to E15"
+  - path: .agents/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
+  - path: changes/unreleased/TASK-438-one-item-per-session-rule.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The rules contradict each other today: "do not end a turn" (Operating mode) against "one work item per session"
+    (Token budget). The code of TASK-433, 434, and 437 already follows the one rule that these texts now state.
+  - .sdlc/decisions-pending.md grows without a limit; `questions.py list` prints only the open questions.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  AGENTS.md
+    E1 - replace
+      Work continuously until the current phase's Definition of Done is met, then start the next phase.
+    by
+      Work continuously until the current phase's Definition of Done is met, then start the next phase.
+
+      The work is continuous, a session is not: one session finishes one work item. When the item is finished, run `python sdlc/tools/handoff.py next "<next step>"` and end the turn; the `Stop` hook then lets the session end. In an interactive session ask the person for `/clear` and "continue". Under autopilot (`SDLC_AUTOPILOT` set) and the runner the next item starts in a fresh session by itself, so ask for nothing.
+    E2 - replace
+      Do not end a turn in any of these ways while work is still owed:
+    by
+      Do not end a turn in any of these ways while the current work item is unfinished:
+    E3 - replace
+      saves the next step (`handoff.py note`), and asks the person for `/clear`.
+    by
+      saves the next step (`handoff.py next "<step>"`), and ends the turn (Operating mode above).
+    E4 - replace
+      not yet written down: `handoff.py note "…"`.
+    by
+      not yet written down: `handoff.py note "…"`. `handoff.py next "…"` is for the end of a work item only.
+
+  CLAUDE.md
+    E5 - replace
+      while the phase has open tasks without `blocked`/`needs-decision`; label what waits for a person.
+    by
+      while the phase has open tasks without `blocked`/`needs-decision`; label what waits for a person. It lets the session end after `handoff.py next "<step>"`, which says that the work item of this session is finished.
+
+  .claude/skills/sdlc-factory/SKILL.md
+    E6 - replace
+      and `.sdlc/decisions-pending.md`, then continue the current phase.
+    by
+      and the open questions (`python sdlc/tools/questions.py list`; never the whole `.sdlc/decisions-pending.md`), then continue the current phase.
+    E7 - replace
+      save the next step with `handoff.py note "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue".
+    by
+      save the next step with `python sdlc/tools/handoff.py next "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". Under autopilot (`SDLC_AUTOPILOT` set) ask for nothing: the next round is a fresh session.
+    E8 - replace
+      - Keep it short: after planning a batch of specs or reaching a stop, end the turn.
+    by
+      - Keep it short: after planning a batch of specs (then `handoff.py next`) or reaching a stop, end the turn.
+    E9 - replace
+      5. `state.py complete-phase intake`, then `state.py set-phase discovery`, create
+    by
+      5. `state.py complete-phase intake` (it enters `discovery`), create
+    E10 - replace
+      → exit (complete-phase, phase PR
+    by
+      → exit (complete-phase, which refuses while tasks are open and enters the next phase or names the gate; phase PR
+    E11 - replace
+      enter (set-phase, phase task,
+    by
+      enter (`set-phase` only after a gate decision, phase task,
+    E12 - replace
+      Never end a turn just to report progress; the `Stop` hook sends you back while unblocked tasks are open.
+    by
+      Never end a turn just to report progress; the `Stop` hook sends you back while unblocked tasks are open and the work item is not finished (`handoff.py next`).
+
+  sdlc/process.md
+    E13 - replace
+      1. **Enter**: `python sdlc/tools/state.py set-phase <phase>`; create
+    by
+      1. **Enter**: `complete-phase` of the previous phase has entered this one; after a gate decision run `python sdlc/tools/state.py set-phase <phase>`. Create
+    E14 - replace
+      6. **Exit**: tick the DoD, `state.py complete-phase <phase>`, open
+    by
+      6. **Exit**: tick the DoD, then `state.py complete-phase <phase>`: it refuses while tasks of the phase are not finished, and it enters the next phase, or names the gate when the phase ends with one that is not approved. Open
+    E15 - replace
+      - A text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them.
+    by
+      - One session finishes one work item, then `python sdlc/tools/handoff.py next "<next step>"` and the end of the turn. Interactive: the person runs `/clear` and types "continue". Autopilot and the runner start the next item in a fresh session.
+      - Any other text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-438 one-item-per-session-rule --type Changed --text 'The agent rules say in one way when a session ends: one finished work item, handoff.py next, end of the turn; under autopilot the next item starts in a fresh session.'
+
+  Commit message and pull request title: `docs(process): one rule for ending a session [TASK-438]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py and add the copies it writes; never edit a copy by hand."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -c -F 'handoff.py next' -- AGENTS.md CLAUDE.md sdlc/process.md .claude/skills/sdlc-factory/SKILL.md .agents/skills/sdlc-factory/SKILL.md"
+    expect: "5 lines, one per file"
+  - run: "git grep -n -F 'set-phase discovery' -- .claude/skills/sdlc-factory/SKILL.md"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-438 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k SyncAdaptersTests"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-438-one-item-per-session-rule"
+    expect: "ok"
+
+out_of_scope:
+  - "sdlc/GUIDE.md: changed with the code in TASK-433 and TASK-435 to TASK-437"
+  - "the CI preflight in the same files: TASK-443"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: quick
+notes: "Texts only. Overlap: the pending TASK-375 and TASK-377 edit AGENTS.md, process.md, or the sdlc-factory skill; find each place by its text."

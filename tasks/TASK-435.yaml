@@ -1,0 +1,344 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 3 of 11.
+# This repository has no Backlog board.
+
+id: TASK-435
+title: "Give autopilot rounds a time limit and configurable thresholds"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-421, TASK-424, TASK-430, TASK-433]
+branch: feature/TASK-435-autopilot-round-limits
+base: main
+goal: "A hung round is ended after a set time, and the three thresholds of autopilot are set in sdlc/harnesses.json."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "how the output of a round is read and how a round runs"
+    lines: 277-406
+  - path: sdlc/tools/autopilot.py
+    why: "the loop"
+    lines: 407-544
+  - path: sdlc/tools/runner.py
+    why: "reused to end a round with its children"
+    lines: 329-342
+
+change:
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: create
+    what: "exact text in the contract"
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E13"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E14 to E16"
+  - path: sdlc/harnesses.json
+    action: modify
+    what: "edits E17 to E19"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E20 to E22"
+  - path: changes/unreleased/TASK-435-autopilot-round-limits.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - run_round() has no timeout, so one hung harness process stops autopilot for good. A killed round has exit code 124,
+    counts as a failed round, and its children are ended too (runner.kill_tree, imported inside the function because
+    runner.py imports autopilot).
+  - run_round() waits for the harness process, not for the end of its output: a background child that keeps stdout open
+    would hold a finished round until the time limit and its result would be lost. So the output goes to temporary
+    files. Such a child is not ended: taskkill /T does not reach it once its parent is gone.
+  - A round that ends at its own --max-turns or --max-budget-usd reports is_error true with the subtype error_max_turns
+    or error_max_budget_usd (checked with Claude Code 2.1.356). That is no failure: the next round goes on.
+  - --max-turns is accepted by Claude Code but not listed in its --help. --fallback-model is not used: the factory has
+    its own fallback (sdlc/models.json), and the next smaller model must not write code.
+  - The values are read once at the start; an unknown key or a value that is not above 0 stops autopilot with a message.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/tests/test_autopilot.py
+    Create the file with exactly this text
+      """autopilot.py: the limits of a round and what the next round is for."""
+      from __future__ import annotations
+
+      import json
+      import sys
+      import tempfile
+      import time
+      import unittest
+      from pathlib import Path
+
+      sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+      import autopilot  # noqa: E402
+
+
+      class RoundLimitTests(unittest.TestCase):
+          def test_a_hung_round_is_killed_with_its_children(self) -> None:
+              with tempfile.TemporaryDirectory() as tmp:
+                  beat = Path(tmp) / "beat"
+                  child = f"import time\nfor i in range(300):\n open({str(beat)!r}, 'w').write(str(i)); time.sleep(0.1)"
+                  parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+                  started = time.monotonic()
+                  out, err, code = autopilot.run_round([sys.executable, "-c", parent], {}, 3)
+                  self.assertLess(time.monotonic() - started, 40)
+                  self.assertEqual((out, code), ("", 124))
+                  self.assertIn("round_timeout_minutes", err)
+                  time.sleep(1)
+                  last = beat.read_text()
+                  time.sleep(1)
+                  self.assertEqual(beat.read_text(), last)  # the child does not run on
+
+          def test_a_child_that_holds_the_output_open_does_not_hold_the_round(self) -> None:
+              parent = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); "
+                        "print('result')")
+              started = time.monotonic()
+              out, _, code = autopilot.run_round([sys.executable, "-c", parent], {}, 60)
+              self.assertLess(time.monotonic() - started, 15)
+              self.assertEqual((out.strip(), code), ("result", 0))
+
+          def test_a_normal_round_returns_its_output(self) -> None:
+              code = "import os, sys; print(os.environ['X'], os.environ['SDLC_INTENT']); sys.exit(3)"
+              out, _, exit_code = autopilot.run_round([sys.executable, "-c", code], {"X": "1"}, 60)
+              self.assertEqual((out.strip(), exit_code), ("1 off", 3))
+
+          def test_limits_come_from_the_configuration(self) -> None:
+              self.assertEqual(autopilot.round_limits({}), autopilot.LIMITS)
+              self.assertEqual(autopilot.round_limits({"autopilot": {"wait_people_hours": 0.5}})["wait_people_hours"], 0.5)
+              for own, message in (({"rounds": 1}, "autopilot.rounds is unknown"),
+                                   ({"wait_people_hours": 0}, "wait_people_hours must be a number above 0"),
+                                   ({"max_failed_rounds": True}, "max_failed_rounds must be a number above 0"),
+                                   ({"max_failed_rounds": "3"}, "max_failed_rounds must be a number above 0")):
+                  with self.assertRaisesRegex(ValueError, message):
+                      autopilot.round_limits({"autopilot": own})
+              self.assertEqual(autopilot.round_limits(autopilot.load_config()), autopilot.LIMITS)  # the shipped file
+
+          def test_a_round_at_its_own_limit_is_not_an_error(self) -> None:
+              def parse(subtype: str) -> dict:
+                  line = json.dumps({"type": "result", "subtype": subtype, "is_error": True, "session_id": "s1"})
+                  return autopilot.parse_output("json-result", line, "", 1)
+              for subtype in ("error_max_turns", "error_max_budget_usd"):
+                  result = parse(subtype)
+                  self.assertEqual((result["is_error"], result["session"]), (False, "s1"))
+                  self.assertIn(subtype, result["text"])
+              self.assertTrue(parse("error_during_execution")["is_error"])
+
+
+      if __name__ == "__main__":
+          unittest.main()
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+      import sys
+      import time
+      from pathlib import Path
+    by
+      import sys
+      import tempfile
+      import time
+      from pathlib import Path
+      from typing import IO
+    E2 - replace
+      stops after 3 failed or stalled rounds in a row. A billing error
+    by
+      stops after max_failed_rounds failed or stalled rounds in a row, ends a round that runs longer than
+      round_timeout_minutes, and waits wait_people_hours for people (sdlc/harnesses.json, "autopilot"). A round that ends
+      at its own turn or budget limit (--max-turns, --max-budget-usd in the command) is not a failure.
+      A billing error
+    E3 - replace
+      MAX_ERROR_ROUNDS = 3  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
+      WAIT_PEOPLE_SECONDS = 6 * 3600  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
+    by
+      # Defaults of the "autopilot" object in sdlc/harnesses.json.
+      LIMITS = {"max_failed_rounds": 3,  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
+                "round_timeout_minutes": 180,  # a round that runs longer is killed and counts as failed
+                "wait_people_hours": 6}  # questions.py wait --timeout; no answer by then: stop instead of waiting forever
+      CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
+    E4 - replace
+      def load_state() -> dict:
+    by
+      def round_limits(config: dict) -> dict:
+          """LIMITS with the values of the "autopilot" object; ValueError for an unknown key or a value that is not > 0."""
+          own = config.get("autopilot") or {}
+          for key, value in own.items():
+              if key not in LIMITS:
+                  raise ValueError(f"{CONFIG.name}: autopilot.{key} is unknown; use {', '.join(LIMITS)}")
+              if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                  raise ValueError(f"{CONFIG.name}: autopilot.{key} must be a number above 0")
+          return {**LIMITS, **own}
+
+
+      def load_state() -> dict:
+    E5 - replace
+                  if isinstance(data, dict) and ("result" in data or "session_id" in data):
+                      result.update(text=str(data.get("result") or ""), session=data.get("session_id"),
+                                    is_error=bool(data.get("is_error")) or code != 0
+                                    or str(data.get("subtype", "")).startswith("error"))
+                      break
+    by
+                  if isinstance(data, dict) and ("result" in data or "session_id" in data):
+                      subtype = str(data.get("subtype", ""))
+                      result.update(text=str(data.get("result") or ""), session=data.get("session_id"),
+                                    is_error=bool(data.get("is_error")) or code != 0 or subtype.startswith("error"))
+                      if subtype in CAPPED:  # the next round continues from the handoff; no progress still counts as a stall
+                          result.update(text=result["text"] or f"round ended at its own limit ({subtype})", is_error=False)
+                      break
+    E6 - replace
+      def run_round(cmd: list[str], env: dict) -> tuple[str, str, int]:
+          try:
+              p = subprocess.run(windows_command(cmd), cwd=STATE_ROOT, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", env={**os.environ, **env, "SDLC_INTENT": "off"}, check=False)
+          except (OSError, ValueError) as e:
+              return "", str(e), 127
+          return p.stdout, p.stderr, p.returncode
+    by
+      def file_text(f: IO[bytes]) -> str:
+          f.seek(0)
+          return f.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+      def run_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
+          """(stdout, stderr, exit code) of one headless session; 127 when it cannot start, 124 when it ran too long.
+          The output goes to files: a background child of the harness can hold a pipe open long after the harness ended."""
+          from runner import kill_tree  # noqa: PLC0415 - runner imports autopilot
+          with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+              try:
+                  p = subprocess.Popen(windows_command(cmd), cwd=STATE_ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                       env={**os.environ, **env, "SDLC_INTENT": "off"}, start_new_session=os.name != "nt")
+              except (OSError, ValueError) as e:
+                  return "", str(e), 127
+              try:
+                  code = p.wait(timeout=timeout)
+              except subprocess.TimeoutExpired:
+                  kill_tree(p)
+                  return "", f"autopilot ended the round after {timeout / 60:g} min (round_timeout_minutes)", 124
+              except KeyboardInterrupt:
+                  kill_tree(p)
+                  raise
+              return file_text(out), file_text(err), code
+    E7 - replace
+      def stop_after_failures(failures: int, n: int, name: str, s: dict) -> None:
+          if failures < MAX_ERROR_ROUNDS:
+    by
+      def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict) -> None:
+          if failures < allowed:
+    E8 - replace
+          config = load_config()
+          if not a.dry_run:
+              cleared
+    by
+          config = load_config()
+          limits = round_limits(config)
+          if not a.dry_run:
+              cleared
+    E9 - replace
+      run_round(cmd, cfg.get("env") or {})
+    by
+      run_round(cmd, cfg.get("env") or {}, limits["round_timeout_minutes"] * 60)
+    E10 - replace
+                                           "--timeout", str(WAIT_PEOPLE_SECONDS)], check=False)
+    by
+                                           "--timeout", str(int(limits["wait_people_hours"] * 3600))], check=False)
+    E11 - replace
+      no answers within {WAIT_PEOPLE_SECONDS // 3600} h"
+    by
+      no answers within {limits['wait_people_hours']:g} h"
+    E12 - replace
+                  failures += 1
+              stop_after_failures(failures, n, name, s)
+    by
+                  failures += 1
+              stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
+    E13 - replace
+              failures = failures + 1 if stalled else 0
+              stop_after_failures(failures, n, name, s)
+    by
+              failures = failures + 1 if stalled else 0
+              stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
+
+  sdlc/tools/tests/test_tools.py
+    E14 - replace
+      autopilot.run_round(["C:/npm/x.cmd", "a" * 9000], {})[2], 127)
+    by
+      autopilot.run_round(["C:/npm/x.cmd", "a" * 9000], {}, 60)[2], 127)
+    E15 - replace
+              def fake_round(cmd: list[str], env: dict) -> tuple[str, str, int]:
+    by
+              def fake_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
+    E16 - replace
+      str(autopilot.WAIT_PEOPLE_SECONDS))
+    by
+      str(autopilot.LIMITS["wait_people_hours"] * 3600))
+
+  sdlc/harnesses.json
+    E17 - replace
+      "--permission-mode", "auto"],
+            "resume":
+    by
+      "--permission-mode", "auto", "--max-turns", "300"],
+            "resume":
+    E18 - replace
+      "--permission-mode", "auto", "--resume", "{session}"]
+    by
+      "--permission-mode", "auto", "--max-turns", "300", "--resume", "{session}"]
+    E19 - replace
+        "harnesses": {
+          "claude"
+    by
+        "autopilot": { "max_failed_rounds": 3, "round_timeout_minutes": 180, "wait_people_hours": 6 },
+        "harnesses": {
+          "claude"
+
+  sdlc/GUIDE.md
+    E20 - replace
+      - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia.
+    by
+      - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia;
+      - runda, która doszła do własnego limitu tur albo budżetu → kolejna runda pracuje dalej, to nie jest błąd.
+      Progi ustawiasz w `sdlc/harnesses.json`, w obiekcie `"autopilot"`: `max_failed_rounds` (domyślnie 3), `round_timeout_minutes` (180; dłuższa runda jest przerywana i liczy się jako nieudana), `wait_people_hours` (6). Komenda Claude ma limit 300 tur na rundę (`--max-turns`); możesz dopisać do niej `--max-budget-usd <kwota>`.
+    E21 - replace
+      Po 3 kolejnych nieudanych rundach (błąd, który nie jest limitem, albo runda
+    by
+      Po 3 kolejnych nieudanych rundach (`max_failed_rounds`; błąd, który nie jest limitem, przekroczony czas albo runda
+    E22 - replace
+      Oczekiwanie na odpowiedzi ludzi ma limit 6 h;
+    by
+      Oczekiwanie na odpowiedzi ludzi ma limit 6 h (`wait_people_hours`);
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-435 autopilot-round-limits --type Added --text 'autopilot ends a round that runs longer than 180 minutes; max_failed_rounds, round_timeout_minutes, and wait_people_hours are set in sdlc/harnesses.json; a Claude Code round has at most 300 turns.'
+
+  Commit message and pull request title: `feat(autopilot): limit rounds and configure limits [TASK-435]`
+
+steps:
+  - "Apply the contract in order with the Edit tool; create new files with the Write tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-435 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-435 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
+    expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-435 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-435-autopilot-round-limits"
+    expect: "ok"
+
+out_of_scope:
+  - "command line options for the thresholds: the file is enough"
+  - "a default --max-budget-usd: the person decides about money and can add it to the command"
+  - "limits for Codex and Copilot rounds beyond the time limit"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "No new abstraction: one dict of defaults, one function that reads the file."

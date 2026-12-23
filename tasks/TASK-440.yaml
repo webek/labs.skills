@@ -1,0 +1,212 @@
+# Autonomy of the factory and the check of the CI runner (owner request 2026-12-22), spec 8 of 11.
+# This repository has no Backlog board.
+
+id: TASK-440
+title: "Detect that GitHub refuses hosted jobs for a billing reason"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-439]
+branch: feature/TASK-440-ci-preflight-hosted-evidence
+base: main
+goal: "The check reports a refused hosted job or a used-up Actions budget as the reason, and says so when it cannot know."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "where the evidence goes in"
+    lines: 119-137
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: create
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E1 to E7"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: create
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edit E8"
+  - path: changes/unreleased/TASK-440-ci-preflight-hosted-evidence.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - No API tells the minutes left for every account (the billing endpoints need extra rights and do not exist for every
+    plan), so the check reads evidence: the newest job of the last 24 hours that asked for a hosted runner.
+  - A job that ran has steps and the runner_group_name "GitHub Actions"; it proves the runner also when it failed. A
+    refused job is a failed job without steps whose check run has an annotation about payments, spending, or budget.
+  - The conclusion startup_failure means an error in a workflow file. It says nothing about minutes and is skipped.
+  - Assumption, not seen on this account: the shape of a refused job comes from public reports, and the budget answer
+    from GitHub's API description, which names budget_product_sku in one place and budget_product_skus in another (both
+    are read). When the assumption is wrong, the result is "not known", and the test run of TASK-441 decides.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+      import argparse
+    by
+      import argparse
+      import datetime as dt
+    E2 - replace
+      minutes are left is not in any API for every account, and the tool says so when it cannot know.
+    by
+      minutes are left is not in any API for every account; the tool reports a refusal it can see (a job GitHub did not
+      start for a billing reason, a used-up Actions budget of the organization) and says so when it cannot know.
+    E3 - replace
+      EXIT = {
+    by
+      MAX_AGE_HOURS = 24  # older runs say nothing about the minutes left now
+      HOSTED_GROUP = "GitHub Actions"  # runner_group_name of a job that ran on a GitHub-hosted runner
+      REFUSED = re.compile(r"payments have failed|spending limit|billing|budget", re.I)  # annotation of a job never started
+      EXIT = {
+    E4 - replace
+      def origin_host(
+    by
+      def utcnow() -> dt.datetime:
+          return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+      def stamp(at: dt.datetime) -> str:
+          return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+      def origin_host(
+    E5 - replace
+      def gather(host: str, slug: str) -> dict:
+    by
+      def refusal(host: str, slug: str, job: dict) -> str:
+          """Why GitHub did not start a failed job without steps; "" when the reason is not billing."""
+          if job.get("conclusion") != "failure" or job.get("steps"):
+              return ""
+          code, notes = api(host, f"repos/{slug}/check-runs/{job['id']}/annotations")
+          text = " ".join(str(n.get("message") or "") for n in notes) if code == 200 else ""
+          return text if REFUSED.search(text) else ""
+
+
+      def hosted_status(host: str, slug: str, since: str) -> tuple[str, str]:
+          """("ok" | "refused" | "unknown", detail) of GitHub-hosted runners, from the newest job since `since`."""
+          code, data = api(host, f"repos/{slug}/actions/runs?status=completed&per_page=10&created=%3E%3D{since}")
+          for run in data.get("workflow_runs", []) if code == 200 else []:
+              if run.get("conclusion") in ("startup_failure", "skipped", "cancelled"):
+                  continue  # a workflow file error, or no job started: says nothing about minutes
+              for job in api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=50")[1].get("jobs", []):
+                  if job.get("steps") and job.get("runner_group_name") == HOSTED_GROUP:
+                      return "ok", f"job {job['name']} ran on a GitHub-hosted runner at {job.get('completed_at')}"
+                  text = refusal(host, slug, job)
+                  if text:
+                      return "refused", text
+          return "unknown", "no job asked for a GitHub-hosted runner lately, and no API tells the minutes left"
+
+
+      def spent_budget(host: str, owner: str) -> str:
+          """Text about a used-up Actions budget of the organization that stops usage; "" otherwise or without access."""
+          code, data = api(host, f"organizations/{owner}/settings/billing/budgets?per_page=100")
+          for b in data.get("budgets", []) if code == 200 else []:
+              products = b.get("budget_product_skus") or [b.get("budget_product_sku")]
+              amount, used = b.get("budget_amount") or 0, b.get("consumed_amount") or 0
+              if b.get("prevent_further_usage") and b.get("budget_scope") in ("organization", "enterprise") \
+                      and any(str(p).startswith("actions") for p in products) and used >= amount > 0:
+                  return f"the Actions budget of {owner} is used up ({used:g} of {amount:g} USD)"
+          return ""
+
+
+      def gather(host: str, slug: str, since: str) -> dict:
+    E6 - replace
+              facts["hosted"] = ["unknown", "whether GitHub-hosted minutes are left is not known"]
+    by
+              spent = spent_budget(host, slug.split("/")[0]) if org and not facts["public"] else ""
+              facts["hosted"] = ["refused", spent] if spent else list(hosted_status(host, slug, since))
+    E7 - replace
+              return decide(gather(host, slug))
+    by
+              return decide(gather(host, slug, stamp(utcnow() - dt.timedelta(hours=MAX_AGE_HOURS))))
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E8 - replace
+      class ApiTests(
+    by
+      class HostedEvidenceTests(GitHubCase):
+          RUNS = "repos/acme/app/actions/runs"
+          REFUSED = ("The job was not started because recent account payments have failed or your spending limit needs to "
+                     "be increased.")
+
+          def run_with(self, number: int, conclusion: str, *steps: dict, group: str = "GitHub Actions") -> None:
+              """Add a run with one job; the newest run is added first."""
+              self.answers.setdefault(self.RUNS, {"workflow_runs": []})["workflow_runs"].append(
+                  {"id": number, "conclusion": conclusion})
+              self.answers[f"{self.RUNS}/{number}/jobs"] = {"jobs": [
+                  {"id": number, "name": "tests", "conclusion": conclusion, "steps": list(steps), "runner_group_name": group,
+                   "completed_at": "2026-01-01T10:00:00Z"}]}
+
+          def note(self, number: int, message: str) -> None:
+              self.answers[f"repos/acme/app/check-runs/{number}/annotations"] = [{"message": message}]
+
+          def test_a_job_that_ran_is_the_proof_also_when_it_failed(self) -> None:
+              self.run_with(1, "failure", {"name": "test"})
+              found = pre.check()
+              self.assertEqual((found["status"], found["facts"]["hosted"][0]), ("confirm", "ok"))
+              self.assertIn("job tests ran on a GitHub-hosted runner", found["reason"])
+
+          def test_the_newest_refusal_blocks(self) -> None:
+              self.run_with(2, "failure")
+              self.note(2, self.REFUSED)
+              self.run_with(1, "success", {"name": "test"})
+              found = pre.check()
+              self.assertEqual((found["status"], found["retry"]), ("blocked", True))
+              self.assertIn("spending limit", found["reason"])
+
+          def test_other_runs_say_nothing(self) -> None:
+              self.run_with(4, "startup_failure")
+              self.run_with(3, "failure")
+              self.note(3, "The self-hosted runner lost communication with the server.")
+              self.run_with(2, "success", {"name": "test"}, group="Default")  # ran on a self-hosted runner
+              self.assertEqual(pre.check()["facts"]["hosted"][0], "unknown")
+              self.assertNotIn(f"{self.RUNS}/4/jobs?per_page=50", [path for path, _ in self.calls])
+
+          def test_a_used_up_budget_blocks(self) -> None:
+              budget = {"budget_product_sku": "actions", "budget_scope": "organization", "budget_amount": 50,
+                        "consumed_amount": 50, "prevent_further_usage": True}
+              for change, status in (({}, "blocked"), ({"consumed_amount": 49.9}, "confirm"),
+                                     ({"prevent_further_usage": False}, "confirm"),
+                                     ({"budget_scope": "repository"}, "confirm"),
+                                     ({"budget_product_sku": "copilot"}, "confirm"),
+                                     ({"budget_product_sku": None, "budget_product_skus": ["actions"]}, "blocked")):
+                  self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [{**budget, **change}]}
+                  self.assertEqual(pre.check()["status"], status, change)
+              self.assertEqual(pre.check()["facts"]["hosted"][1], "the Actions budget of acme is used up (50 of 50 USD)")
+              self.answers["repos/acme/app"]["visibility"] = "public"  # hosted runners are free there
+              self.assertEqual(pre.check()["status"], "confirm")
+
+
+      class ApiTests(
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-440 ci-preflight-hosted-evidence --type Added --text 'ci_preflight.py check sees when GitHub did not start a hosted job for a billing reason or the Actions budget of the organization is used up.'
+
+  Commit message and pull request title: `feat(ci): detect refused hosted runners [TASK-440]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-440 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-440-ci-preflight-hosted-evidence"
+    expect: "ok"
+
+out_of_scope:
+  - "estimating the minutes left"
+  - "asking for more rights of the gh sign-in"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "Three small functions above gather(); decide() does not change."
