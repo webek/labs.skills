@@ -1,0 +1,188 @@
+# Findings of the review of TASK-424 (2026-12-23), spec 1 of 2.
+# This repository has no Backlog board.
+
+id: TASK-446
+title: "Record a session only under the name of a harness that can work"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-424, TASK-429]
+branch: feature/TASK-446-known-harness-names
+base: main
+goal: "A name that is none of events.HARNESSES counts as unknown when a session is recorded or a handoff is taken."
+
+context:
+  - path: sdlc/tools/events.py
+    why: "HARNESSES, the aliases, detect_platform"
+    lines: 65-98
+  - path: sdlc/tools/handoff.py
+    why: "the callers of platform_name"
+    lines: 214-311
+  - path: sdlc/tools/presence.py
+    why: "claim"
+    lines: 141-166
+
+change:
+  - path: sdlc/tools/events.py
+    action: modify
+    what: "edits E1 to E2"
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edit E3"
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edits E4 to E5"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E6 to E9"
+  - path: sdlc/standards/backlog.md
+    action: modify
+    what: "edit E10"
+  - path: changes/unreleased/TASK-446-known-harness-names.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Found in the review of TASK-424. Before this change `handoff.py taken --by droid` exits 0, sets taken_by to
+    `factory`, logs harness.switch, and claims a `factory` session; a hook under SDLC_PLATFORM=droid claims one too.
+  - normalize_platform is also the reader of old logs, so it, PLATFORM_ALIASES, and HARNESS_LABELS stay as they are.
+    known_harness is the check for names of now. detect_platform uses it, which covers the two claims and the session
+    events of the hooks; platform_name in handoff.py uses it, which covers take_if_open, claim_presence, `taken`, and
+    `resume`: they already treat "unknown" correctly and need no edit.
+  - write() keeps the name of the harness that wrote the handoff as given: harnesses.json may name another harness, and
+    autopilot passes that name (test_switches_harness_on_limit_and_hands_over). Such a harness can take work over from
+    autopilot, but its session is recorded as "unknown" until its name is in HARNESSES.
+  - presence.claim stores "unknown" for such a name, as it does today for a session without a name.
+  - TASK-433 edits other lines of handoff.py and TASK-435 to TASK-437 edit handoff.py or autopilot.py. The edits fit
+    before and after them, but do not run them in parallel with this spec.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of the branch of TASK-424 (pull request 115) with the edits of TASK-428 to TASK-430, TASK-433 to
+  TASK-445, and of the specs before this one, and ran the tests there. Find a place by its text, not by a line number. When a fragment
+  does not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/events.py
+    E1 - replace
+      def detect_platform() -> str:
+          """The harness of the current process. SDLC_PLATFORM wins (hook commands and autopilot set it)."""
+          env = os.environ
+          if env.get("SDLC_PLATFORM"):
+              return normalize_platform(env["SDLC_PLATFORM"])
+    by
+      def known_harness(name: object) -> str:
+          """Name of the harness that works now; "unknown" for a name that is none of HARNESSES, such as a retired alias
+          that normalize_platform only knows for old logs."""
+          harness = normalize_platform(name)
+          return harness if harness in HARNESSES else "unknown"
+
+
+      def detect_platform() -> str:
+          """The harness of the current process. SDLC_PLATFORM wins (hook commands and autopilot set it)."""
+          env = os.environ
+          if env.get("SDLC_PLATFORM"):
+              return known_harness(env["SDLC_PLATFORM"])
+    E2 - replace
+          agent = normalize_platform(env.get("AI_AGENT"))  # the AI_AGENT convention some harnesses follow
+          return agent if agent in HARNESSES else "unknown"
+    by
+          return known_harness(env.get("AI_AGENT"))  # the AI_AGENT convention some harnesses follow
+
+  sdlc/tools/presence.py
+    E3 - replace
+          harness = harness_name(harness)
+          session = str(session or session_id(harness))[:40]
+    by
+          harness = events.known_harness(harness)
+          session = str(session or session_id(harness))[:40]
+
+  sdlc/tools/handoff.py
+    E4 - replace
+          """Canonical harness name (claude -> claude-code, openai-codex -> codex); the current harness when not given."""
+          import events  # noqa: PLC0415
+          return events.normalize_platform(name) if name else events.detect_platform()
+    by
+          """Canonical harness name (claude -> claude-code, openai-codex -> codex); the current harness when not given;
+          "unknown" for a name that is not a harness."""
+          import events  # noqa: PLC0415
+          return events.known_harness(name) if name else events.detect_platform()
+    E5 - replace
+          source = platform_name(source)
+    by
+          import events  # noqa: PLC0415
+          source = events.normalize_platform(source)  # kept as given: harnesses.json may name another harness
+
+  sdlc/tools/tests/test_tools.py
+    E6 - replace
+              self.assertEqual(self.logged_platform(SDLC_PLATFORM="GitHub-Copilot", CLAUDECODE="1"), "copilot")
+              import events
+    by
+              self.assertEqual(self.logged_platform(SDLC_PLATFORM="GitHub-Copilot", CLAUDECODE="1"), "copilot")
+              self.assertEqual(self.logged_platform(SDLC_PLATFORM="droid"), "unknown")  # retired: only read in old logs
+              import events
+    E7 - replace
+              self.assertEqual({s["harness"] for s in self.show()["sessions"]}, {"codex", "claude-code"})
+              self.run_tool("events.py", "hook", stdin=json.dumps({**start, "hook_event_name": "SessionEnd"}), env=env)
+    by
+              self.assertEqual({s["harness"] for s in self.show()["sessions"]}, {"codex", "claude-code"})
+              for hook in ("SessionStart", "SubagentStart"):  # a retired name is recorded like no name
+                  self.run_tool("events.py", "hook", env=EventsTests.bare_env(SDLC_PLATFORM="droid"), stdin=json.dumps(
+                      {"hook_event_name": hook, "session_id": "old-1", "agent_id": "a2"}))
+                  self.assertEqual([s["harness"] for s in self.show()["sessions"] if s["session"] == "old-1"], ["unknown"])
+                  self.run_tool("presence.py", "release", "--session", "old-1")
+              self.run_tool("events.py", "hook", stdin=json.dumps({**start, "hook_event_name": "SessionEnd"}), env=env)
+    E8 - replace
+              self.assertNotEqual(self.run_tool("handoff.py", "taken", env=env)[0], 0)  # no --by and nothing detected
+    by
+              self.assertNotEqual(self.run_tool("handoff.py", "taken", env=env)[0], 0)  # no --by and nothing detected
+              for name in ("droid", "nobody"):  # names that are no harness: the same
+                  self.assertNotEqual(self.run_tool("handoff.py", "taken", "--by", name, env=env)[0], 0)
+                  self.assertIn("not recognised", self.run_tool("handoff.py", "resume", "--by", name, env=env)[1])
+              self.assertIsNone(self.meta()["taken_by"])
+              self.assertEqual([e["type"] for e in self.events()], ["handoff.written"])  # no switch, no session
+              self.assertFalse((self.root / ".sdlc" / "active.json").exists())
+    E9 - replace
+                  self.assertTrue(presence.release("c-1"))
+                  self.assertFalse(presence.release("c-1"))
+    by
+                  self.assertTrue(presence.release("c-1"))
+                  self.assertFalse(presence.release("c-1"))
+                  self.assertEqual(presence.claim("droid", "d-1")["harness"], "unknown")  # retired: no harness
+
+  sdlc/standards/backlog.md
+    E10 - replace
+      set `SDLC_PLATFORM=copilot` in the shell profile where nothing is detected.
+    by
+      set `SDLC_PLATFORM=copilot` in the shell profile where nothing is detected. A session under any other name, also a retired one, is recorded as `unknown`.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-446 known-harness-names --type Fixed --text 'A session or a handoff under a name that is no working harness, for example the retired droid, is recorded as unknown or refused; old event logs still render.'
+
+  Commit message and pull request title: `fix(events): record only working harnesses [TASK-446]`
+
+steps:
+  - "Apply the contract in order with the Edit tool."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-446 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k EventsTests -k PresenceTests -k HandoffTests -k test_switches_harness_on_limit"
+    expect: "success true (about 2 minutes)"
+  - run: "git grep -c -F 'known_harness(' -- sdlc/tools/events.py sdlc/tools/handoff.py sdlc/tools/presence.py"
+    expect: "events.py:3, handoff.py:1, presence.py:1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-446-known-harness-names"
+    expect: "ok"
+
+out_of_scope:
+  - "the aliases and labels of old logs, and the dashboard"
+  - "`events.py emit --platform`: a general log entry, not a session"
+  - "detecting Copilot from COPILOT_SESSION_ID in detect_platform"
+
+limits:
+  max_changed_lines: 80
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: "One new function of two lines; no new abstraction. A log that names a retired harness still renders: test_reader_merges_old_aliases_and_counts_malformed_lines stays unchanged."

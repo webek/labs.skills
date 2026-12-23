@@ -1,0 +1,563 @@
+# Agents move CI to the self-hosted runner (owner decision 2026-12-23), spec 1 of 2.
+# This repository has no Backlog board.
+
+id: TASK-444
+title: "Let agents move CI to the self-hosted runner of a private repository"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-441, TASK-442, TASK-443]
+branch: feature/TASK-444-ci-runner-switch
+base: main
+goal: "ci_preflight.py switch lets an agent send CI to the self-hosted runner when hosted jobs are refused for billing, and switch --back undoes it."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "facts, decision, and the test run that switch builds on"
+    lines: 126-412
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    why: "the table of answers and the clock of the test run"
+    lines: 67-302
+  - path: sdlc/tools/events.py
+    why: "emit_event: type note, field note"
+    lines: 185-208
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "sections The variable, Preflight, and Security"
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: create
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E1 to E19"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: create
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E20 to E25"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit E26"
+  - path: AGENTS.md
+    action: modify
+    what: "edits E27 to E29"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "edits E30 to E34"
+  - path: changes/unreleased/TASK-444-ci-runner-switch.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Owner decision of 2026-12-23: agents set SDLC_RUNS_ON themselves when hosted runners have no budget. Registering
+    and removing a runner stays with a person; by registering one, the person agrees that this repository uses it.
+  - One rule, one place: barrier(facts) returns why an agent must not switch, "" when it may. decide() then names the
+    command `switch` with the owner `agent`; otherwise the person gets the commands as before, and the reason says
+    which condition failed. Autopilot (TASK-442) puts the fix of an agent-owned block into the prompt of its repair
+    round, so it needs no change.
+  - The conditions: GitHub refuses the job of a NEW test run for billing or budget (an old refusal or "unknown" is not
+    enough); the repository is private (public and internal are refused); "Run workflows from fork pull requests" is
+    off, read from repos/<slug>/actions/permissions/fork-pr-workflows-private-repos (not readable counts as no); a
+    runner of the repository itself, not only of the organization, is online and has the label self-hosted.
+  - The only values written are `self-hosted` and, for --back, the recorded value from before, which has to be unset or
+    a GitHub-hosted label. Only the variable of the repository is changed, never the one of the organization.
+  - .sdlc/ci-runner.json (repo, before, at, why) is written before the variable, so a crash in between leaves a trace;
+    a record without the change does no harm, because --back also compares the variable. The event is a `note`.
+  - A failed test run on the new runner does not restore the variable: GitHub refuses the jobs anyway, and restoring
+    would make every autopilot round switch again. It ends as a person's block with the link of the run.
+  - The way back is explicit. While all jobs run on the self-hosted runner, no API shows that hosted jobs would start,
+    `check` promises to change nothing, and trying at every check would move the jobs to and fro.
+  - Forks: no workflow of this repository has a condition for forks, and none is added. In a pull request from a fork
+    the workflow file comes from the fork, which can delete the condition or write `runs-on: self-hosted` itself; and a
+    skipped required check counts as passed. The setting of the repository is the only protection, so check, switch,
+    and the standard require it, also for a runner that a person switched on.
+  - The guard refuses `gh variable set` and `gh variable delete` to agents and stays as it is. It judges the command
+    text, so it lets `python sdlc/tools/ci_preflight.py switch` pass: do not edit sdlc/tools/guard_command.py.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (73425d4) with the edits of TASK-424, TASK-428 to TASK-430, TASK-433 to TASK-443, and of
+  the specs before this one, and ran the tests there. Find a place by its text, not by a line number. When a fragment
+  does not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+                                                 the timeout: 0 green, 1 not, 4 not known
+    by
+                                                 the timeout: 0 green, 1 not, 4 not known
+        ci_preflight.py switch [--back]          let the self-hosted runner of this private repository take the jobs while
+                                                 GitHub refuses them (--back: undo it), then the same test run and exit codes
+    E2 - replace
+      the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). The tool changes no
+      setting: registering a runner and setting the variable are human actions, so it prints their commands. Whether hosted
+    by
+      the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). Registering a runner is
+      a human action, so the tool prints its command. `switch` is the only way an agent changes the variable; its conditions
+      are in barrier(), and .sdlc/ci-runner.json keeps the value from before for `switch --back`. Whether hosted
+    E3 - replace
+      from paths import SDLC_DIR, TREE  # noqa: E402
+    by
+      from events import emit_event  # noqa: E402
+      from paths import SDLC_DIR, TREE  # noqa: E402
+    E4 - replace
+      RESULT = SDLC_DIR / "usage" / "ci-preflight.json"
+    by
+      RESULT = SDLC_DIR / "usage" / "ci-preflight.json"
+      RECORD = SDLC_DIR / "ci-runner.json"  # what `switch` changed: the value before, when, and why
+      LOCAL = "self-hosted"  # the label every self-hosted runner has; the only value `switch` sets
+      SWITCH = "python sdlc/tools/ci_preflight.py switch"
+    E5 - replace
+      def api(host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+          """(HTTP status, answer) of a GitHub API call: GET, or POST with a body. Unreachable: no HTTP answer."""
+          post = ["--method", "POST", "--input", "-"] if body is not None else []
+    by
+      def api(host: str, path: str, body: dict | None = None, method: str = "POST") -> tuple[int, dict | list]:
+          """(HTTP status, answer) of a GitHub API call: GET, or `method` with a body. Unreachable: no HTTP answer."""
+          post = ["--method", method, "--input", "-"] if body is not None else []
+    E6 - replace
+          read = [data for code, data in answers if code == 200]
+          return [r for data in read for r in data.get("runners", [])] if read else None
+    by
+          read = [(scope, data) for scope, (code, data) in zip(scopes, answers) if code == 200]
+          return [{**r, "own": scope == scopes[0]} for scope, data in read for r in data.get("runners", [])] if read else None
+
+
+      def local_facts(host: str, slug: str) -> dict:
+          """The self-hosted runners, and whether pull requests from forks may start workflows on them (None: not known)."""
+          code, data = api(host, f"repos/{slug}/actions/permissions/fork-pr-workflows-private-repos")
+          return {"runners": runners(host, slug),
+                  "forks": data.get("run_workflows_from_fork_pull_requests") if code == 200 else None}
+    E7 - replace
+                   "branch": repo["default_branch"],
+    by
+                   "private": repo["visibility"] == "private", "branch": repo["default_branch"],
+    E8 - replace
+          facts["runners"] = runners(host, slug) if facts["hosted"][0] in ("unused", "refused") else []
+          return facts
+    by
+          return {**facts, **(local_facts(host, slug) if facts["hosted"][0] in ("unused", "refused") else {"runners": []})}
+    E9 - replace
+      def decide_self_hosted(f: dict, setup: str) -> dict:
+    by
+      def barrier(f: dict) -> str:
+          """Why an agent must not let the self-hosted runner take the jobs; "" when it may."""
+          if not f.get("private"):  # public, or internal: readable for a whole enterprise
+              return "only a private repository gets a self-hosted runner"
+          if f.get("forks"):
+              return "pull requests from forks may start workflows"
+          if f.get("forks") is None:
+              return "this account cannot see whether pull requests from forks may start workflows"
+          if not any(r.get("own") and r["status"] == "online" and LOCAL in [x["name"] for x in r.get("labels", [])]
+                     for r in f["runners"] or []):
+              return "no self-hosted runner registered for this repository is online"
+          return ""
+
+
+      def close_forks(f: dict) -> list[str]:
+          """The step before a self-hosted runner takes jobs: strangers' code must not start on that machine."""
+          page = f"https://{f['host']}/{f['repo']}/settings/actions"
+          return [f"switch off 'Run workflows from fork pull requests': {page}"] if f.get("forks") else []
+
+
+      def decide_self_hosted(f: dict, setup: str) -> dict:
+    E10 - replace
+                              f"gh variable delete {VARIABLE} -R {f['host']}/{f['repo']}")
+          if f["runners"] is None:
+    by
+                              f"gh variable delete {VARIABLE} -R {f['host']}/{f['repo']}")
+          if f.get("forks"):
+              return decision("blocked", f, "pull requests from forks may start jobs on the self-hosted runner",
+                              *close_forks(f))
+          if f["runners"] is None:
+    E11 - replace
+          if f["public"]:
+              return decision("blocked", f, reason, billing, retry=True)
+          online = any(r["status"] == "online" for r in f["runners"] or [])
+          return decision("blocked", f, reason, *([] if online else [setup]), use_local,
+    by
+          why = barrier(f)
+          if not why:
+              return decision("blocked", f, reason, SWITCH, owner="agent", retry=True)
+          reason += f"; an agent may not switch the runner: {why}"
+          if f["public"]:
+              return decision("blocked", f, reason, billing, retry=True)
+          online = any(r["status"] == "online" for r in f["runners"] or [])
+          return decision("blocked", f, reason, *close_forks(f), *([] if online else [setup]), use_local,
+    E12 - replace
+      def confirm(timeout: float = CONFIRM_SECONDS, found: dict | None = None) -> dict:
+          """Prove the decision with one test run, everything within `timeout` seconds. Status ready, blocked, or unknown."""
+          global _end  # noqa: PLW0603 - one deadline for every gh call below
+          _end = time.monotonic() + timeout
+          try:
+              return prove(found or check())
+    by
+      def confirm(timeout: float = CONFIRM_SECONDS, found: dict | None = None) -> dict:
+          """Prove the decision with one test run, everything within `timeout` seconds. Status ready, blocked, or unknown."""
+          return bounded(timeout, lambda: prove(found or check()))
+
+
+      def bounded(timeout: float, step: Callable[[], dict]) -> dict:
+          """The result of `step`, with one deadline for all its gh calls."""
+          global _end  # noqa: PLW0603 - one deadline for every gh call below
+          _end = time.monotonic() + timeout
+          try:
+              return step()
+    E13 - replace
+      import time
+      from pathlib import Path
+    by
+      import time
+      from collections.abc import Callable
+      from pathlib import Path
+    E14 - replace
+              return decide({**f, "hosted": ["refused", why], "runners": runners(host, slug)})
+    by
+              return decide({**f, "hosted": ["refused", why], **local_facts(host, slug)})
+    E15 - replace
+      def show(d: dict) -> None:
+    by
+      def own_value(host: str, slug: str) -> str | None:
+          """SDLC_RUNS_ON of the repository itself; None when it is not set there."""
+          code, data = api(host, f"repos/{slug}/actions/variables/{VARIABLE}")
+          if code not in (200, 404):
+              raise NeedsPerson(f"this account may not read {VARIABLE} (HTTP {code})", f"gh variable list -R {host}/{slug}")
+          return str(data["value"]) if code == 200 else None
+
+
+      def set_value(host: str, slug: str, before: str | None, value: str | None, why: str) -> None:
+          """Change SDLC_RUNS_ON of the repository (None: not set) and log it."""
+          path, body = f"repos/{slug}/actions/variables", {"name": VARIABLE, "value": value}
+          if value is None:
+              code, _ = api(host, f"{path}/{VARIABLE}", {}, "DELETE")
+          elif before is None:
+              code, _ = api(host, path, body)
+          else:
+              code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
+          if code != 200:
+              command = f"delete {VARIABLE}" if value is None else f"set {VARIABLE} --body {value}"
+              raise NeedsPerson(f"GitHub did not change {VARIABLE} (HTTP {code})", f"gh variable {command} -R {host}/{slug}")
+          emit_event("note", note=f"{VARIABLE} of {slug}: {before or 'not set'} -> {value or 'not set'} ({why})")
+
+
+      def switch() -> dict:
+          """Let the self-hosted runner take the jobs when a new test run shows that GitHub still refuses them and nothing
+          in barrier() speaks against it; then prove that runner. When that run fails, the variable stays: GitHub would
+          refuse the jobs anyway, and the result names what a person has to look at."""
+          found = ensure_now()
+          f = found["facts"]
+          if found["fix"] != [SWITCH]:
+              return found
+          host, slug, why = f["host"], f["repo"], f["hosted"][1]
+          before = own_value(host, slug)
+          RECORD.write_text(json.dumps({"repo": slug, "before": before, "at": stamp(utcnow()), "why": why}, indent=1),
+                            encoding="utf-8")
+          set_value(host, slug, before, LOCAL, why)
+          return ensure_now()
+
+
+      def switch_back() -> dict:
+          """Undo `switch`: the value from before, then the test run. Refused when the variable is not what `switch` set."""
+          host, slug = repository()
+          record = load(RECORD)
+          before = record.get("before")
+          if record.get("repo") != slug or own_value(host, slug) != LOCAL or not is_hosted(before or ""):
+              raise NeedsPerson(f"{VARIABLE} was not set by `switch`, so a person decides about it",
+                                f"gh variable delete {VARIABLE} -R {host}/{slug}")
+          set_value(host, slug, LOCAL, before, "back to the runners of GitHub")
+          RECORD.unlink()
+          return ensure_now()
+
+
+      def ensure_now() -> dict:
+          """ensure() within the deadline that already runs."""
+          found = check()
+          return found if found["status"] == "ready" else prove(found)
+
+
+      def show(d: dict) -> None:
+    E16 - replace
+          if d["status"] == "confirm" or d["retry"]:
+              print("  then: python sdlc/tools/ci_preflight.py confirm")
+    by
+          if d["status"] == "confirm" or (d["retry"] and d["fix"] != [SWITCH]):
+              print("  then: python sdlc/tools/ci_preflight.py confirm")
+          if d["label"] == LOCAL and (record := load(RECORD)):
+              print(f"  note: switched to this runner on {record['at']} ({record['why']}); when GitHub starts jobs again: "
+                    f"{SWITCH} --back")
+    E17 - replace
+      def load_result() -> dict:
+          try:
+              data = json.loads(RESULT.read_text(encoding="utf-8"))
+    by
+      def load(path: Path) -> dict:
+          try:
+              data = json.loads(path.read_text(encoding="utf-8"))
+    E18 - replace
+          saved = load_result()
+    by
+          saved = load(RESULT)
+    E19 - replace
+          sp.set_defaults(json=False)
+          args = p.parse_args()
+          found = check() if args.cmd == "check" else confirm(args.timeout)
+    by
+          sp.set_defaults(json=False)
+          sp = sub.add_parser("switch")
+          sp.add_argument("--back", action="store_true", help="the value from before the switch")
+          sp.set_defaults(json=False)
+          args = p.parse_args()
+          if args.cmd == "switch":
+              found = bounded(CONFIRM_SECONDS, switch_back if args.back else switch)
+          else:
+              found = check() if args.cmd == "check" else confirm(args.timeout)
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E20 - replace
+                                  ("RESULT", Path(tmp.name) / "usage" / "ci-preflight.json")):
+    by
+                                  ("RESULT", Path(tmp.name) / "usage" / "ci-preflight.json"),
+                                  ("RECORD", Path(tmp.name) / "ci-runner.json"), ("emit_event", mock.Mock())):
+    E21 - replace
+          def api(self, host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+              self.calls.append((path, body))
+    by
+          def api(self, host: str, path: str, body: dict | None = None, method: str = "POST") -> tuple[int, dict | list]:
+              self.calls.append((path, body))
+              if "/actions/variables" in path and body is not None:
+                  return self.write(method, path, body)
+    E22 - replace
+      class CheckTests(GitHubCase):
+    by
+          def write(self, method: str, path: str, body: dict) -> tuple[int, dict]:
+              raise AssertionError(f"{method} {path}: only SwitchTests may write a variable")
+
+
+      class CheckTests(GitHubCase):
+    E23 - replace
+      class ConfirmTests(GitHubCase):
+          RUN =
+    by
+      class RunCase(GitHubCase):
+          """One test run with a clock that only moves when the tool sleeps."""
+          RUN =
+    E24 - replace
+                  "jobs": [{"id": 9, "runner_name": "GitHub Actions 1", "steps": [{}], **job}]}
+
+          def save(self, hours_ago: float, **change: str) -> None:
+    by
+                  "jobs": [{"id": 9, "runner_name": "GitHub Actions 1", "steps": [{}], **job}]}
+
+
+      class ConfirmTests(RunCase):
+          def save(self, hours_ago: float, **change: str) -> None:
+    E25 - replace
+      class ApiTests(unittest.TestCase):
+    by
+      class SwitchTests(RunCase):
+          """GitHub refuses hosted jobs; the runner of the repository is online and its jobs are green."""
+          VARIABLE = "repos/acme/app/actions/variables/SDLC_RUNS_ON"
+          FORKS = "repos/acme/app/actions/permissions/fork-pr-workflows-private-repos"
+          RUNNERS = "repos/acme/app/actions/runners"
+
+          def setUp(self) -> None:
+              super().setUp()
+              self.written: list[tuple[str, str | None]] = []
+              self.status = 200
+              self.local, self.hosted = "success", "failure"
+              self.answers[self.FORKS] = {"run_workflows_from_fork_pull_requests": False}
+              self.answers[self.RUNNERS] = {"runners": [runner("online")]}
+              self.answers["repos/acme/app/check-runs/9/annotations"] = [{"message": "your spending limit was reached"}]
+              self.answers[self.DISPATCH] = self.start_run
+
+          def start_run(self) -> dict:
+              """The result of the test run follows from the runner that the variable names now."""
+              local = self.answers.get(self.VARIABLE, {}).get("value") == "self-hosted"
+              conclusion = self.local if local else self.hosted
+              steps = [{}] if local or conclusion == "success" else []
+              self.finish(conclusion, conclusion=conclusion, steps=steps)
+              return {"workflow_run_id": 7}
+
+          def write(self, method: str, path: str, body: dict) -> tuple[int, dict]:
+              self.assertEqual(path, self.VARIABLE.rsplit("/", 1)[0] if method == "POST" else self.VARIABLE)
+              self.written.append((method, body.get("value")))
+              if self.status == 200:
+                  self.answers.pop(self.VARIABLE, None)
+                  if method != "DELETE":
+                      self.answers[self.VARIABLE] = {"value": body["value"]}
+              return self.status, {}
+
+          def run_switch(self, step: object = None) -> dict:
+              self.clock = 0.0
+              return pre.bounded(pre.CONFIRM_SECONDS, step or pre.switch)
+
+          def test_switch_and_back(self) -> None:
+              for before, there, back in ((None, "POST", ("DELETE", None)),
+                                          ("ubuntu-24.04", "PATCH", ("PATCH", "ubuntu-24.04"))):
+                  self.written.clear()
+                  pre.RESULT.unlink(missing_ok=True)
+                  self.hosted = "failure"
+                  if before:
+                      self.answers[self.VARIABLE] = {"value": before}
+                  self.assertEqual((pre.confirm()["owner"], self.written), ("agent", []))  # only names the command
+                  found = self.run_switch()
+                  self.assertEqual((found["status"], found["label"]), ("ready", "self-hosted"))
+                  record = json.loads(pre.RECORD.read_text(encoding="utf-8"))
+                  self.assertEqual((record["repo"], record["before"]), ("acme/app", before))
+                  self.assertIn("spending limit", record["why"])
+                  self.assertIn(f"{before or 'not set'} -> self-hosted (your spending", pre.emit_event.call_args[1]["note"])
+                  self.hosted = "success"
+                  self.assertEqual(self.run_switch(pre.switch_back)["runner"], "hosted")
+                  self.assertEqual(self.written, [(there, "self-hosted"), back])
+                  self.assertFalse(pre.RECORD.exists())
+                  self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")  # nothing to undo
+                  self.assertEqual(len(self.written), 2)
+
+          def test_no_switch(self) -> None:
+              repo = self.answers["repos/acme/app"]
+              offline, shared = {"runners": [runner("offline")]}, {"runners": [runner("online")]}
+              for reason, change in (
+                      ("only a private repository", {"repos/acme/app": {**repo, "visibility": "public"}}),
+                      ("only a private repository", {"repos/acme/app": {**repo, "visibility": "internal"}}),
+                      ("from forks may start", {self.FORKS: {"run_workflows_from_fork_pull_requests": True}}),
+                      ("cannot see whether", {self.FORKS: (403, {})}),
+                      ("is online", {self.RUNNERS: offline}),
+                      ("is online", {self.RUNNERS: {"runners": []}, "orgs/acme/actions/runners": shared})):
+                  with self.subTest(change=change), mock.patch.dict(self.answers, change):
+                      found = self.run_switch()
+                      self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
+                      self.assertIn(reason, found["reason"])
+              self.assertEqual((self.written, pre.RECORD.exists()), ([], False))
+
+          def test_no_switch_without_a_new_refusal(self) -> None:
+              self.hosted = "success"  # the budget is back
+              old = pre.decide({**FACTS, "hosted": ["refused", "spending limit"]})
+              with mock.patch.object(pre, "check", return_value=old):
+                  self.assertEqual(self.run_switch()["status"], "ready")
+              pre.RESULT.unlink()
+              self.answers["repos/acme/app"] = mock.Mock(side_effect=pre.Unreachable("no network"))
+              self.assertEqual(self.run_switch()["status"], "unknown")
+              self.assertEqual(self.written, [])
+
+          def test_a_failed_switch_ends_with_a_person(self) -> None:
+              self.status = 403
+              found = self.run_switch()
+              self.assertEqual((found["owner"], found["fix"]), ("person", [USE_LOCAL]))
+              pre.emit_event.assert_not_called()
+              self.status, self.local = 200, "failure"
+              for _ in range(2):  # the second one changes nothing: the jobs are on the runner already
+                  found = self.run_switch()
+                  self.assertEqual((found["status"], found["owner"], found["runner"]), ("blocked", "person", "self-hosted"))
+              self.assertEqual(self.written, [("POST", "self-hosted")] * 2)
+
+          def test_back_only_restores_what_switch_changed(self) -> None:
+              self.answers[self.VARIABLE] = {"value": "self-hosted"}  # set by a person: no record
+              self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+              for record in ({"repo": "acme/other", "before": None}, {"repo": "acme/app", "before": "other-machine"}):
+                  pre.RECORD.write_text(json.dumps({**record, "at": "", "why": ""}), encoding="utf-8")
+                  self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+              pre.RECORD.write_text(json.dumps({"repo": "acme/app", "before": None, "at": "", "why": ""}), encoding="utf-8")
+              self.answers[self.VARIABLE] = {"value": "ubuntu-24.04"}  # a person changed it after the switch
+              self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+              self.assertEqual(self.written, [])
+
+          def test_forks_block_a_runner_that_is_in_use(self) -> None:
+              self.answers[self.VARIABLE] = {"value": "self-hosted"}
+              self.answers[self.FORKS] = {"run_workflows_from_fork_pull_requests": True}
+              found = pre.check()
+              self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
+              self.assertIn("https://github.com/acme/app/settings/actions", found["fix"][0])
+
+
+      class ApiTests(unittest.TestCase):
+
+  sdlc/REFERENCE.md
+    E26 - replace
+      Nie rejestruje runnera i nie zmienia `SDLC_RUNS_ON`. |
+    by
+      Nie rejestruje runnera i nie zmienia `SDLC_RUNS_ON`. |
+      | `ci_preflight.py switch [--back]` | A, C | Jedyny sposób, w jaki agent zmienia `SDLC_RUNS_ON`. Najpierw nowy przebieg próbny; gdy GitHub nadal odmawia z powodu rozliczeń, a repozytorium jest prywatne, forki nie uruchamiają workflowów i runner zarejestrowany dla tego repozytorium jest online, ustawia w repozytorium `self-hosted` i robi przebieg próbny na tym runnerze. W innym wypadku niczego nie zmienia i podaje powód. Poprzednią wartość, czas i powód zapisuje w `.sdlc/ci-runner.json` i w dzienniku zdarzeń. `--back` przywraca poprzednią wartość i uruchamia przebieg próbny na runnerze GitHuba. Kody jak w `confirm`. |
+
+  AGENTS.md
+    E27 - replace
+      The only exception is `python sdlc/tools/ci_preflight.py confirm`: one bounded command (at most 8 minutes) that waits for its own test run and cancels it when the time is up.
+    by
+      The only exception is `python sdlc/tools/ci_preflight.py confirm` (and `switch`, which ends with the same test run): one bounded command (at most 8 minutes) that waits for its own test run and cancels it when the time is up.
+    E28 - replace
+      or register or remove a self-hosted Actions runner (`sdlc/actions-runner/setup-runner.ps1`). These are human actions; prepare them and ask.
+    by
+      or register or remove a self-hosted Actions runner (`sdlc/actions-runner/setup-runner.ps1`). These are human actions; prepare them and ask.
+      - Change the variable `SDLC_RUNS_ON` with anything but `python sdlc/tools/ci_preflight.py switch` (undo: `switch --back`). That command moves CI to the self-hosted runner only when GitHub refuses hosted jobs for billing, the repository is private, workflows of pull requests from forks are off, and a runner registered for this repository is online. When it refuses, a person decides.
+    E29 - replace
+      its green result counts for 24 hours
+    by
+      its green result counts for 24 hours
+      python sdlc/tools/ci_preflight.py switch     # GitHub refuses hosted jobs: let the self-hosted runner take them, when its conditions hold (--back: undo)
+
+  sdlc/standards/self-hosted-runner.md
+    E30 - replace
+      A person sets and removes the variable; the factory guard refuses these commands to agents:
+    by
+      A person sets and removes the variable with these commands; the factory guard refuses them to agents. An agent changes it only through `ci_preflight.py switch` (next section):
+    E31 - replace
+      2. GitHub refuses hosted jobs: a private repository moves to the self-hosted runner. The tool prints the commands (`setup-runner.ps1` when no runner is online, then `gh variable set SDLC_RUNS_ON --body self-hosted`), and a person runs them. A public
+    by
+      2. GitHub refuses hosted jobs: a private repository moves to the self-hosted runner. When the conditions below hold, an agent does it with `python sdlc/tools/ci_preflight.py switch`. Otherwise the tool names the condition that fails and prints the commands (`setup-runner.ps1` when no runner is online, then `gh variable set SDLC_RUNS_ON --body self-hosted`), and a person runs them. A public
+    E32 - replace
+      3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online.
+    by
+      3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online, and workflows of pull requests from forks have to be off.
+
+      `python sdlc/tools/ci_preflight.py switch` starts a new test run first, so an old refusal is never enough. It sets the repository variable to `self-hosted` only when all of this holds:
+
+      - GitHub refuses the hosted job for a billing or budget reason;
+      - the repository is private (not public, not internal);
+      - "Run workflows from fork pull requests" is off (Settings > Actions > General), and this account can see that;
+      - a runner registered for this repository, not only for the organization, is online.
+
+      A person agreed to run this repository's jobs on that machine by registering the runner; that step stays with a person. The value from before, the time, and the reason go to `.sdlc/ci-runner.json` and the activity log. The factory continues only after a green test run on the new runner. When that run fails, the variable stays, because GitHub refuses the jobs anyway, and a person gets the link of the run.
+
+      The way back is `python sdlc/tools/ci_preflight.py switch --back`, for example after the budget was raised or a new billing month began. It restores the value from before and proves the hosted runner with a test run; when GitHub still refuses, the result names `switch` again. It is never automatic: while all jobs run here, no answer of GitHub shows that hosted jobs would start again, and trying at every check would move the jobs to and fro. It restores only what `switch` changed.
+    E33 - replace
+      never one that accepts pull requests from forks, and never switch on public repositories for a runner group.
+    by
+      never one whose pull requests from forks start workflows (keep "Run workflows from fork pull requests" off in Settings > Actions > General), and never switch on public repositories for a runner group. Only that setting keeps the code of a fork away: a condition in a workflow file does not, because the pull request can change the file. `ci_preflight.py` blocks while the setting is on.
+    E34 - replace
+      - The work folder (`_work`) and Docker
+    by
+      - `ci_preflight.py switch` lets an agent send the jobs of this repository to this machine without asking. From then on the code of every branch in the repository runs here, also code an agent wrote a minute ago and nobody has reviewed. Its conditions are a check inside the tool, not a wall: an agent with your GitHub rights could change the tool. To take the possibility away, stop or remove the runner.
+      - The work folder (`_work`) and Docker
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-444 ci-runner-switch --type Added --text 'python sdlc/tools/ci_preflight.py switch lets an agent move CI of a private repository to its self-hosted runner while GitHub refuses hosted jobs for billing; switch --back undoes it. Pull requests from forks must not start workflows there.'
+
+  Commit message and pull request title: `feat(ci): switch refused jobs to the own runner [TASK-444]`
+
+steps:
+  - "Apply the contract in order with the Edit tool."
+  - "Never run `ci_preflight.py switch` while working on this spec: it changes a setting on GitHub."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-444 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true, 29 tests"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-444 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true"
+  - run: "python sdlc/tools/ci_preflight.py switch --help"
+    expect: "exit code 0 and the option --back"
+  - run: "git grep -l -F 'ci_preflight.py switch' -- AGENTS.md sdlc/REFERENCE.md sdlc/standards/self-hosted-runner.md"
+    expect: "3 lines, one per file"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-444-ci-runner-switch"
+    expect: "ok"
+
+out_of_scope:
+  - "sdlc/tools/guard_command.py and the workflow files"
+  - "registering, removing, or starting a runner"
+  - "the variable of an organization, and labels other than self-hosted"
+  - "an automatic way back"
+  - "the skill and the guide: TASK-445"
+
+limits:
+  max_changed_lines: 380
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: "Risk, accepted by the owner: an agent can send CI jobs to the owner's machine without asking. Code of any branch of the repository then runs there as the WSL user, before a review, and backport and release-tag bring their tokens. The label self-hosted can also reach an organization runner that is open to the repository. The conditions live in a file an agent may edit, so they stop mistakes, not a hostile agent; the wall is the person, who registers, stops, or removes the runner. More than 200 changed lines because half of them are tests and a switch without its undo should not be merged. No new files or classes in the tool; functions under 25 lines. Overlap: the pending TASK-337 edits the same line under Never in AGENTS.md, and TASK-374 edits self-hosted-runner.md. A real write of the variable and a real refusal were not tried by the planner."

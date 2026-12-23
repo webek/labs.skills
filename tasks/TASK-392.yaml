@@ -141,7 +141,7 @@ contract: |
 
   4. sdlc/REFERENCE.md (Polish, exact text)
      a. Section 6, the row that starts with "| `events.py hook` | H |" becomes:
-          | `events.py hook` | H | Czyta payload hooka (Claude Code, Factory, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Przy `SessionStart` (poza sesjami runnera) wypisuje wiersze `FAIL` autotestu z pamięci podręcznej (rozdział 20). Nigdy nie kończy się błędem. |
+          | `events.py hook` | H | Czyta payload hooka (Claude Code, Codex, Copilot), zapisuje start i koniec sesji oraz subagenta. Duplikaty w ciągu 5 s są pomijane. Przy `SessionStart` (poza sesjami runnera) wypisuje wiersze `FAIL` autotestu z pamięci podręcznej (rozdział 20). Nigdy nie kończy się błędem. |
      b. Section 20, new paragraph at the end of the file (blank line before it):
           **Start sesji.** Orkiestrator (`sdlc-factory`, krok 1 sekcji Orient) uruchamia `selftest.py --quick`. Wiersz `FAIL` z właścicielem `agent` to zwykła praca tej sesji. Wiersz z właścicielem `person` agent zapisuje raz jako blokadę (`state.py blocker add "selftest <id>: …"`; bez duplikatu, gdy taka już jest), podaje w raporcie i usuwa, gdy wiersz zniknie. Hook `SessionStart` na każdej platformie (`events.py hook`) niczego nie sprawdza: dopisuje do kontekstu sesji wiersze `FAIL` z pamięci podręcznej z ich wiekiem albo, gdy autotest nie działał jeszcze na tym komputerze, jedną linię z komendą; bez wierszy `FAIL` milczy. Sesje runnera (`SDLC_RUNNER_TASK`) go pomijają. Pełny autotest w hooku byłby za wolny: grupy `tools` i `github` uruchamiają programy i pytają GitHuba, a hook ma 10 s.
 

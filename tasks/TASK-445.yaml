@@ -1,0 +1,119 @@
+# Agents move CI to the self-hosted runner (owner decision 2026-12-23), spec 2 of 2.
+# This repository has no Backlog board.
+
+id: TASK-445
+title: "Tell the orchestrator and the client when CI moves to the self-hosted runner"
+covers: []
+role: developer
+tier: light
+depends_on: [TASK-444]
+branch: feature/TASK-445-ci-runner-switch-rules
+base: main
+goal: "The factory skill, process text, and guide say when an agent runs ci_preflight.py switch, what a person decides, how CI gets back."
+
+change:
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "edits E1 to E3"
+  - path: sdlc/process.md
+    action: modify
+    what: "edit E4"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E5 to E8"
+  - path: .agents/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
+  - path: changes/unreleased/TASK-445-ci-runner-switch-rules.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - TASK-444 added `python sdlc/tools/ci_preflight.py switch [--back]` and its rules in AGENTS.md and in
+    sdlc/standards/self-hosted-runner.md. This spec changes the texts that still say a person sets SDLC_RUNS_ON.
+  - The skill also still names a removed platform for the output of the prompt hook. human_input.py prints plain text;
+    Claude Code and Codex both add the plain output of a UserPromptSubmit hook to the context of the session.
+  - .agents/skills/sdlc-factory/SKILL.md is a generated copy: run `python sdlc/tools/sync_adapters.py` after the edits.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (73425d4) with the edits of TASK-424, TASK-428 to TASK-430, TASK-433 to TASK-443, and of
+  the specs before this one, and ran the tests there. Find a place by its text, not by a line number. When a fragment
+  does not match, main has moved: apply the same intent, and name it in the pull request.
+
+  .claude/skills/sdlc-factory/SKILL.md
+    E1 - replace
+      (Claude Code and Factory show "Factory recorded human decisions";
+    by
+      (in Claude Code and Codex you then get "Factory recorded human decisions" as context;
+    E2 - replace
+      You never register a runner or set `SDLC_RUNS_ON`.
+    by
+      When the line is `python sdlc/tools/ci_preflight.py switch`, run it once like `confirm` (foreground, command timeout 10 minutes): it lets the self-hosted runner of this private repository take the jobs, proves that with a test run, and has the exit codes of `confirm`. You never register a runner, never set `SDLC_RUNS_ON` in another way, and never work around a refusal of `switch`: it is a person's block. When the person says that GitHub's billing works again, run `switch --back`.
+    E3 - replace
+      `ci_preflight.py confirm` is the one exception: it is bounded and ends by itself.
+    by
+      `ci_preflight.py confirm` (and `switch`, which ends with the same test run) is the one exception: it is bounded and ends by itself.
+
+  sdlc/process.md
+    E4 - replace
+      When CI cannot run, a person gets the exact commands,
+    by
+      When GitHub refuses hosted jobs for billing and the private repository has its own runner online, the agent moves CI there with `ci_preflight.py switch`; in every other case a person gets the exact commands,
+
+  sdlc/GUIDE.md
+    E5 - replace
+      narzędzie wypisuje komendy, które przenoszą CI na Twój komputer; uruchamiasz je Ty, bo rejestracja runnera i zmienna `SDLC_RUNS_ON` to decyzje człowieka.
+    by
+      agent sam przenosi CI na Twój komputer: `python sdlc/tools/ci_preflight.py switch`. Robi to tylko wtedy, gdy repozytorium jest prywatne, runner zarejestrowany dla tego repozytorium jest online, a workflowy z pull requestów z forków są wyłączone (Settings > Actions > General > "Run workflows from fork pull requests"). Potem przebieg próbny musi być zielony na nowym runnerze. Gdy warunki nie są spełnione, narzędzie podaje powód i komendy dla Ciebie. Runnera rejestrujesz i usuwasz zawsze Ty.
+
+      Rejestrując runner, zgadzasz się, że agent może kierować na ten komputer zadania tego repozytorium, także kod z gałęzi, których nikt jeszcze nie przejrzał. Gdy tego nie chcesz, zatrzymaj albo usuń runner. Co, kiedy i dlaczego zostało zmienione, zapisuje `.sdlc/ci-runner.json`. Powrót na runnery GitHuba nie jest automatyczny, bo GitHub nie podaje, że znowu uruchomi zadania: gdy budżet wróci, napisz to agentowi albo uruchom `python sdlc/tools/ci_preflight.py switch --back`.
+    E6 - replace
+      Zadania kieruje do niego zmienna repozytorium: `gh
+    by
+      Zadania kieruje do niego zmienna repozytorium, którą możesz też zmienić sam: `gh
+    E7 - replace
+      Gdy naprawić może agent (np. brak `ci-preflight.yml`), runda
+    by
+      Gdy naprawić może agent (np. brak `ci-preflight.yml` albo przeniesienie CI na własny runner komendą `switch`), runda
+    E8 - replace
+      zarejestruj własny runner (rozdział 7.4); gdy już jest:
+    by
+      zarejestruj własny runner (rozdział 7.4), a agent przełączy na niego CI; gdy już jest:
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-445 ci-runner-switch-rules --type Changed --text 'The factory skill and the guide describe how an agent moves CI to the self-hosted runner and how it gets back.'
+
+  Commit message and pull request title: `docs(process): describe the runner switch [TASK-445]`
+
+steps:
+  - "Apply the contract in order with the Edit tool; then run `python sdlc/tools/sync_adapters.py`."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "git grep -l -F 'switch --back' -- .claude/skills/sdlc-factory/SKILL.md .agents/skills/sdlc-factory/SKILL.md sdlc/GUIDE.md"
+    expect: "3 lines, one per file"
+  - run: "git grep -l -F 'in Claude Code and Codex you then get' -- .claude/skills .agents/skills"
+    expect: "2 lines, the skill and its copy"
+  - run: "git grep -c -F 'ci_preflight.py switch' -- sdlc/process.md"
+    expect: "sdlc/process.md:1"
+  - run: "git grep -c -F 'komendy, które przenoszą CI' -- sdlc/GUIDE.md"
+    expect: "no output, exit code 1: the old text is gone"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-445-ci-runner-switch-rules"
+    expect: "ok"
+
+out_of_scope:
+  - "the tool and its tests: TASK-444"
+  - "the devops-engineer role"
+
+limits:
+  max_changed_lines: 60
+  max_files: 5
+  max_turns: 30
+  timeout_minutes: 20
+
+review: quick
+notes: "Texts only. Overlap: the pending TASK-375 and TASK-392 edit the Orient section of the sdlc-factory skill."
