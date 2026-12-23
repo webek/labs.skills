@@ -3227,6 +3227,20 @@ class AutopilotTests(ToolTestCase):
         state = json.loads(status.read_text(encoding="utf-8"))["state"] if status.exists() else ""
         return code, len(rounds), state, waits
 
+    def test_waits_for_pull_requests_between_rounds(self) -> None:
+        import autopilot
+        for kind, expected in (("review", (0, 2)), ("answers", (0, 2)), ("", (1, 1))):
+            with mock.patch.object(autopilot, "wait_for_review", return_value=kind) as wait, \
+                    mock.patch.object(autopilot, "build_command", wraps=autopilot.build_command) as build:
+                code, rounds, state, _ = self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], step="review")
+            self.assertEqual((code, rounds), expected)
+            wait.assert_called_with([], 6 * 3600)
+            if kind:
+                self.assertIn(autopilot.RESUME[kind], build.call_args[0][1])  # the prompt of round 2
+                status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
+                self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
+        self.assertEqual(state, "stopped")
+
     def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
         error = {"is_error": True, "result": "API Error: 500"}
         ok = {"is_error": False, "result": "done"}
