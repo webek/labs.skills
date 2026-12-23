@@ -87,7 +87,7 @@ contract: |
     E11 - replace
       (W Copilot i Factory:
     by
-      (W Copilot i Codex:
+      (W Copilot:
     E12 - replace
       czy pliki dla Copilota i Factory są aktualne
     by
