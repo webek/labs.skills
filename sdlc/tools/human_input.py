@@ -176,10 +176,10 @@ def context_notice(pct: float | None) -> str:
     if pct >= stop:
         return (f"Context budget: this session uses {pct:.0f}% of its context window. Start nothing new here: "
                 f"commit or record the work in progress, save the next step with `python sdlc/tools/handoff.py "
-                f"note \"...\"`, and {clear}.")
+                f"next \"...\"`, and {clear}.")
     return (f"Context budget: this session uses {pct:.0f}% of its context window. Finish only the item in progress "
             f"(no new bug, spec batch, or phase step in this session), save the next step with "
-            f"`python sdlc/tools/handoff.py note \"...\"`, and {clear}.")
+            f"`python sdlc/tools/handoff.py next \"...\"`, and {clear}.")
 
 
 def session_context_pct(payload: dict) -> float | None:
