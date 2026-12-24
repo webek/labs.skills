@@ -1,5 +1,5 @@
-# Follow-up of TASK-457 (its out_of_scope), from the reviews of pull requests 138, 140, and 142: spec 2 of 2, the dashboard
-# and the runner. Spec 1 of 2, the state files: TASK-458. This repository has no Backlog board.
+# Follow-up of TASK-457 (its out_of_scope), from the reviews of pull requests 138, 140, and 142: spec 3 of 3, the dashboard
+# and the runner. Specs 1 and 2, the save and the lock: TASK-458 and TASK-460. This repository has no Backlog board.
 
 id: TASK-459
 title: "Show why the preferred harness was not saved and close the output pipe of a run"
@@ -49,7 +49,8 @@ contract: |
       200 {"preferred": "codex"}    saved
       400 {"detail": "unknown harness ..."}    a name that is no harness; nothing was read
       503 {"detail": "active.json was not saved: <reason>"}    any OSError: the file is in use, another process changed it at
-                                  the same moment (ChangedMeanwhile of TASK-458), no access, or the disk is full
+                                  the same moment (ChangedMeanwhile of TASK-458) or has the lock (TimeoutError of TASK-460),
+                                  no access, or the disk is full
     The reason is e.strerror, or the text of the error when it has none. Live.tsx shows `detail` after its own translated
     text ("Could not change the harness"), and the selection stays on the saved value, so the page needs no change.
   - Run.run() never closed the stdout pipe of its harness: ResourceWarning "unclosed file" for each run, on Windows and Linux.

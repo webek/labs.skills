@@ -1,5 +1,5 @@
-# Follow-up of TASK-457 (its out_of_scope), from the reviews of pull requests 138, 140, and 142: spec 1 of 2, the state files.
-# Spec 2 of 2, the dashboard and the runner: TASK-459. This repository has no Backlog board.
+# Follow-up of TASK-457 (its out_of_scope), from the reviews of pull requests 138, 140, and 142: spec 1 of 3, the save.
+# Spec 2, the lock: TASK-460. Spec 3, the dashboard and the runner: TASK-459. This repository has no Backlog board.
 
 id: TASK-458
 title: "Never overwrite a change that another process saved in active.json or handoff.json"
@@ -13,7 +13,7 @@ goal: "A save of active.json or handoff.json that would overwrite the change of 
 
 context:
   - path: sdlc/tools/presence.py
-    why: "read_json(), load(), FileLock, write_json(), failure(), save(), and the four functions that save"
+    why: "read_json(), load(), write_json(), failure(), save(), and the four functions that save; FileLock is not changed"
     lines: 68-270
   - path: sdlc/tools/handoff.py
     why: "load_meta(), save_meta(); further down write() to taken(), find them by name"
@@ -27,13 +27,13 @@ context:
 change:
   - path: sdlc/tools/presence.py
     action: modify
-    what: "edits E1 to E15"
+    what: "edits E1 to E10"
   - path: sdlc/tools/handoff.py
     action: modify
-    what: "edits E16 to E23"
+    what: "edits E11 to E18"
   - path: sdlc/tools/tests/test_handoff_file.py
     action: modify
-    what: "edit E24"
+    what: "edit E19"
   - path: changes/unreleased/TASK-458-save-guard.md
     action: create
     what: "changelog fragment, written by the command of the contract"
@@ -46,6 +46,7 @@ contract: |
                               three notes were lost on Windows, all three on Linux
       a takeover by two       both see the dead lock; the second one removes the new lock of the first. Four processes
                               at a dead lock at once, 1000 times: 13 lost changes on Windows, 9 on Linux
+    This spec makes the save notice it; TASK-460 closes the gaps of the lock itself.
   - The rule, in one place: write_json() reads the file again directly before each try to replace it, and raises
     ChangedMeanwhile (an OSError) when the content is not what read_json() had read. Compare the content, not the stat: on
     Linux, time and inode were the same after two quick saves in 2246 of 2998 cases.
@@ -72,29 +73,15 @@ contract: |
       events.py, claim_presence(), take_if_open() in usage.py, runner.py
                                       they catch every error already; the next hook event or check-in tries again
       dashboard, preferred harness    status 500 until TASK-459 answers 503
-    A hook waits for the lock twice at most, about 5 s together; its time limit is 10 s.
+    A saving call waits for the lock twice at most, about 5 s together; the shortest time limit of a hook is 10 s.
   - write() read handoff.json before it wrote handoff.md and saved that object afterwards. save_handoff() now changes the
     object that it reads under the lock, else each note saved in between would look like a foreign change.
-  - Whose lock it is: the process keeps the lock file open while it holds the lock, and os.fstat(fd).st_nlink is 0 as soon as
-    another process has removed the file (seen on ext4, tmpfs, and a Windows drive in WSL). __exit__() removes only its own lock;
-    a stalled holder used to remove the lock of the process that had taken over. The file is closed before the unlink.
-      Windows     removes no file that a living process has open. So only the lock of a dead process is taken over there; the
-                  waiters of a living holder that stalls go ahead without the lock after LOCK_WAIT, and the comparison
-                  protects the data. The system closes the files of a killed process, so its lock can be removed at once
-      not used    a token in the file: reading it back took 12 to 15 ms at every release on Windows (Stop hook 1.5 to 17 ms).
-                  An open file costs nothing measurable: release 0.4 ms, take_finished() 1 ms, as before
-      not used    the inode alone, without the open file: Linux gave it to the next lock file in 174 of 200 tries
-  - The comparison alone does not close the second gap: two processes that hold the lock at once also compare at once (3 to 9
-    lost changes in 1000 takeovers). So a process that has removed a dead lock waits 20 ms after it created its own, and
-    looks whether it is still there; if not, it waits for its turn. With that, 0 of 2000 on Windows and on Linux.
-  - What remains, honestly:
-      the time between the second read and the replace: median 3 ms on Windows and 0.2 ms on Linux, 30 ms at most in 2000
-      saves, 99 ms once under load. A change saved in it by a process that also passed the lock is still lost without an
-      error, and so is each one that is saved while a process stands still exactly there. No file system call replaces a
-      file only when its content is a given one
-      a double takeover on Linux and macOS: rarer, not impossible. A waiter that stands still for more than 20 ms between its look
-      at the dead lock and the unlink removes the new lock after its owner has looked, and both hold the lock (probe with
-      100 ms: both on Linux, one on Windows). The comparison then still protects the data outside the time above
+  - What remains, honestly: the comparison sees a change only when it was saved before the second read. Between that read and
+    the end of the replace lie 3 ms on Windows and 0.2 ms on Linux (median; 30 ms at most in 2000 saves, 99 ms once under
+    load). Two processes that write at the same moment, both without the lock or both sure to have it, still lose a
+    change without an error: nine writers behind a holder that stalls for 5 s lost 8 of 36 notes on Windows and 7 on Linux
+    (all 36 without this spec), and 3 to 9 changes were lost in 1000 takeovers of a dead lock.
+    TASK-460 follows directly for that reason. Do not touch FileLock here.
   - A PermissionError of the second read is tried again like one of the replace and reported as "could not be replaced".
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
@@ -168,63 +155,11 @@ contract: |
                   time.sleep(0.02)
           return FileData({}, text)
     E4 - replace
-          Without the lock after LOCK_WAIT the write goes ahead: losing one heartbeat beats blocking a hook."""
-
-          def __init__(self, path: Path) -> None:
-              self.path = path
-    by
-          Without the lock after LOCK_WAIT the write goes ahead: write_json() notices when another process saved meanwhile.
-          The file stays open while the lock is held: Windows then lets nobody remove it, and elsewhere owned() notices."""
-
-          def __init__(self, path: Path) -> None:
-              self.path = path
-
-          def owned(self) -> bool:
-              return os.fstat(self.fd).st_nlink > 0  # 0: another process has removed the file
-    E5 - replace
-              self.held = False
-              self.path.parent.mkdir(parents=True, exist_ok=True)
-    by
-              self.held = dead = False
-              self.path.parent.mkdir(parents=True, exist_ok=True)
-    E6 - replace
-                      os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-                      self.held = True
-                      return self
-    by
-                      self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                      if dead:  # a second waiter may be removing this lock, which it takes for the dead one
-                          time.sleep(0.02)
-                      self.held = not dead or self.owned()
-                      if self.held:
-                          return self
-                      os.close(self.fd)
-    E7 - replace
-                              self.path.unlink(missing_ok=True)
-                              continue
-    by
-                              dead = True
-                              self.path.unlink(missing_ok=True)
-                              continue
-    E8 - replace
-              if self.held:
-                  try:
-                      self.path.unlink(missing_ok=True)
-                  except OSError:
-                      pass
-    by
-              if self.held:
-                  owned = self.owned()
-                  os.close(self.fd)  # before the unlink: Windows removes no open file
-                  with contextlib.suppress(OSError):
-                      if owned:  # else it is the lock of the process that has taken over
-                          self.path.unlink()
-    E9 - replace
           meanwhile). OSError when nothing was saved; the old file is then unchanged."""
     by
           meanwhile). OSError when nothing was saved; the old file is then unchanged. ChangedMeanwhile when the content is no
           longer what read_json() read for this data (not the stat: two quick saves can have the same one on Linux)."""
-    E10 - replace
+    E5 - replace
                   try:
                       os.replace(tmp, path)
                       return
@@ -234,7 +169,7 @@ contract: |
                           raise ChangedMeanwhile(f"{path} was changed by another process at the same moment")
                       os.replace(tmp, path)
                       return
-    E11 - replace
+    E6 - replace
       def failure(e: OSError) -> str:
           """The last line of a command that saved nothing. Only a file that is in use is worth another try, and only Windows
           answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
@@ -257,35 +192,35 @@ contract: |
           if isinstance(e, ChangedMeanwhile):
               return f"error: {e}; run the command again"
           in_use = os.name == "nt" and isinstance(e, PermissionError)
-    E12 - replace
+    E7 - replace
       def claim(harness: str, session: str, role: str
     by
       @retry_when_changed
       def claim(harness: str, session: str, role: str
-    E13 - replace
+    E8 - replace
       def heartbeat(session: str
     by
       @retry_when_changed
       def heartbeat(session: str
-    E14 - replace
+    E9 - replace
       def release(session: str
     by
       @retry_when_changed
       def release(session: str
-    E15 - replace
+    E10 - replace
       def set_preferred(name:
     by
       @retry_when_changed
       def set_preferred(name:
 
   sdlc/tools/handoff.py
-    E16 - replace
+    E11 - replace
           meta.update({"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None,
                        "taken_at": None})
     by
           fields = {"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None, "taken_at": None}
           meta = {**load_meta(), **fields}
-    E17 - replace
+    E12 - replace
       def write(source: str, reason: str = "", message: str = "", session: str = "") -> Path:
           meta = load_meta()
     by
@@ -300,19 +235,19 @@ contract: |
 
 
       def write(source: str, reason: str = "", message: str = "", session: str = "") -> Path:
-    E18 - replace
+    E13 - replace
               with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
                   saved = load_meta(to_change=True).get("notes") or []
                   meta["notes"] = [n for n in saved if (n["ts"], n["text"]) not in delivered]
                   save_meta(meta)
     by
               save_handoff(fields, delivered)
-    E19 - replace
+    E14 - replace
       def note(text: str, kind
     by
       @presence.retry_when_changed
       def note(text: str, kind
-    E20 - replace
+    E15 - replace
       def take_finished() -> bool:
           """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
           with presence.FileLock(LOCK):
@@ -322,7 +257,7 @@ contract: |
       def spend_step() -> bool:
           with presence.FileLock(LOCK):
               meta = load_meta(to_change=True)
-    E21 - replace
+    E16 - replace
           return bool(fresh)
     by
           return bool(fresh)
@@ -335,19 +270,19 @@ contract: |
               return spend_step()
           except OSError:
               return False
-    E22 - replace
+    E17 - replace
       def deliver_notes(
     by
       @presence.retry_when_changed
       def deliver_notes(
-    E23 - replace
+    E18 - replace
       def taken(by: str) -> dict:
     by
       @presence.retry_when_changed
       def taken(by: str) -> dict:
 
   sdlc/tools/tests/test_handoff_file.py
-    E24 - replace
+    E19 - replace
           def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
     by
           def test_a_change_of_another_process_is_never_overwritten(self) -> None:
@@ -416,39 +351,16 @@ contract: |
                   handoff.note("new")
                   self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["new"], content)
 
-          def test_only_the_owner_removes_a_lock(self) -> None:
-              path = self.folder / "x.lock"
-              first, second = presence.FileLock(path), presence.FileLock(path)
-              first.__enter__()
-              os.utime(path, (time.time() - 4,) * 2)  # the first process stands still
-              with mock.patch.object(presence, "LOCK_WAIT", 0.3):
-                  second.__enter__()
-              first.__exit__()
-              taken_over = os.name != "nt"  # Windows removes no file that a living process has open
-              self.assertEqual((second.held, path.exists()), (taken_over, taken_over))
-              second.__exit__()
-              self.assertFalse(path.exists())
-              with mock.patch.object(presence, "LOCK_WAIT", 0.3), \
-                      mock.patch.object(presence.FileLock, "owned", return_value=False):  # another process has taken it over
-                  with presence.FileLock(path):
-                      pass
-                  self.assertTrue(path.exists())
-                  os.utime(path, (time.time() - 4,) * 2)  # dead, and a second waiter removes the new lock too
-                  start = time.monotonic()
-                  with presence.FileLock(path) as lock:
-                      self.assertFalse(lock.held)
-                  self.assertGreaterEqual(time.monotonic() - start, 0.3)  # it waited for its turn
-
           def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-458 save-guard --type Fixed --text 'A process that stood still while it saved active.json or handoff.json no longer overwrites what other processes saved meanwhile: it runs again with the new content, or fails and says so. A process removes only its own lock file, and two processes that meet the lock of a killed process at the same moment now rarely both take it. The Stop hook sends a session back once more when its saved next step could not be marked as used.'
+    python sdlc/tools/changelog.py new TASK-458 save-guard --type Fixed --text 'A process that stood still while it saved active.json or handoff.json no longer overwrites what other processes saved before it went on: it runs again with the new content, or fails and says so. The Stop hook sends a session back once more when its saved next step could not be marked as used.'
 
   Commit message and pull request title: `fix(tools): never overwrite a change of another process [TASK-458]`
 
 steps:
   - "Check the base: sdlc/tools/presence.py of origin/main has failure() (pull request 142 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
-  - "Apply E24 first and run the unit1 command: 3 of 17 tests fail. Then apply E1 to E23 in order with the Edit tool; create the changelog fragment; commit the changed files by name (never git add -A)."
+  - "Apply E19 first and run the unit1 command: 2 of 16 tests fail. Then apply E1 to E18 in order with the Edit tool; create the changelog fragment; commit the changed files by name (never git add -A)."
   - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, one command at a time. After a fix, commit and make a new copy."
   - "Never write to the real .sdlc/: run no presence.py, handoff.py, dashboard, or probe in the repository. Never start autopilot, the runner, or a harness, not even in the copy."
   - "Write your own probes and mutants into files with the Write tool: the guard refuses some texts in a shell command, and a cp or rm on a folder sdlc/tools in a copy too."
@@ -456,7 +368,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
-    expect: "in the scratch copy: success true, 17 tests; outside Windows 1 of them is skipped"
+    expect: "in the scratch copy: success true, 16 tests; outside Windows 1 of them is skipped"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests -k HandoffTests -k StopHookTests"
     expect: "in the scratch copy: success true, 16 passed"
   - run: "python sdlc/tools/run_capture.py --id unit3-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
@@ -467,13 +379,13 @@ acceptance:
     expect: "in the branch: ok"
 
 out_of_scope:
-  - "the window between the second read and the replace (Facts): it needs a lock of the operating system instead of a lock file, which behaves differently on Windows, on Linux, and on network folders"
+  - "the lock: a waiter that goes ahead without it, two processes that take over the same dead lock, and the removal of the lock of another process: TASK-460"
   - "a lock dated less than 3 s in the future costs up to 3 s plus the offset (5.5 s measured for 2.5 s). It needs a killed holder and a clock set back by 1 to 3 s right after it, and it costs a few seconds once; an own limit for the future would have to allow for the coarse clock of Windows"
   - "status 503 in the dashboard, and the open pipe of the runner: TASK-459"
   - "state.json, questions.py, usage.py, and the run records: they have their own writers"
 
 limits:
-  max_changed_lines: 230
+  max_changed_lines: 200
   max_files: 6
   max_turns: 60
   timeout_minutes: 45
@@ -483,12 +395,10 @@ notes: |
   One small exception, one dict subclass, and one decorator; no other abstraction, methods under 35 lines. Rejected: a second
   value from load() and load_meta() (all callers and tests change); one update(lock, load, save, change) function (it
   rewrites nine functions that later specs edit); a comparison without the retry (a stalled `next` would only fail).
-  The planner measured 220 changed lines in 4 files (git diff --numstat), 89 of them tests.
-  Order: directly after pull request 142, before TASK-459 and TASK-453. Not in parallel with a spec that changes the same
-  files: TASK-446 (presence.py, handoff.py). TASK-459 has no file in common, but its status 503 also shows the new error.
+  The planner measured 169 changed lines in 4 files (git diff --numstat), 66 of them tests.
+  Order: directly after pull request 142, then TASK-460, TASK-459, and TASK-453. Not in parallel with a spec that changes
+  the same files: TASK-460 and TASK-446 (presence.py, handoff.py).
   Mutants that the tests catch, for the review: no comparison, or one before the tries only; a missing file not compared;
   strict decoding; the text dropped for a file that is no JSON; no retry, or two; the decorator missing on any of the nine
   functions; a copy returned by load(), load_meta(), or used in save_handoff(); no advice in failure(); take_finished()
-  that raises or returns True; the lock removed by anyone, or not looked at again after a takeover; a process that loses
-  this second look and goes ahead at once without the lock; the lock file unlinked before it is closed (seen on Windows
-  only), or taken as its own without a look at the link count (seen on Linux only).
+  that raises or returns True.
