@@ -170,20 +170,26 @@ def render(source: str, reason: str, message: str, meta: dict) -> str:
     return "\n".join(lines)
 
 
+@presence.retry_when_changed
+def save_handoff(fields: dict, delivered: set) -> None:
+    """A note saved while handoff.md was written is not in `delivered`: it waits for `resume`."""
+    with presence.FileLock(LOCK):
+        meta = load_meta(to_change=True)
+        meta.update(fields)
+        meta["notes"] = [n for n in meta.get("notes") or [] if (n["ts"], n["text"]) not in delivered]
+        save_meta(meta)
+
+
 def write(source: str, reason: str = "", message: str = "", session: str = "") -> Path:
-    meta = load_meta()
     source = platform_name(source)
-    meta.update({"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None,
-                 "taken_at": None})
+    fields = {"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None, "taken_at": None}
+    meta = {**load_meta(), **fields}
     HANDOFF.parent.mkdir(parents=True, exist_ok=True)
     HANDOFF.write_text(render(source, reason, message, meta), encoding="utf-8", newline="\n")
     delivered = {(n["ts"], n["text"]) for n in meta.get("notes") or []}
     logged = (reason or "round finished")[:200]
     try:
-        with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
-            saved = load_meta(to_change=True).get("notes") or []
-            meta["notes"] = [n for n in saved if (n["ts"], n["text"]) not in delivered]
-            save_meta(meta)
+        save_handoff(fields, delivered)
     except OSError as e:  # the handoff file is what counts: autopilot must go on
         print(f"warning: {e}", file=sys.stderr)
         logged += f" (warning: {META.name} was not updated, so this handoff may not show as waiting)"
@@ -195,6 +201,7 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
     return HANDOFF
 
 
+@presence.retry_when_changed
 def note(text: str, kind: str = "note") -> None:
     with presence.FileLock(LOCK):
         meta = load_meta(to_change=True)
@@ -203,10 +210,10 @@ def note(text: str, kind: str = "note") -> None:
         save_meta(meta)
 
 
-def take_finished() -> bool:
-    """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
+@presence.retry_when_changed
+def spend_step() -> bool:
     with presence.FileLock(LOCK):
-        meta = load_meta()  # {} when it cannot be read: nothing is spent, the Stop hook decides as without a step
+        meta = load_meta(to_change=True)
         fresh = [n for n in meta.get("notes") or []
                  if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
         for n in fresh:
@@ -216,6 +223,16 @@ def take_finished() -> bool:
     return bool(fresh)
 
 
+def take_finished() -> bool:
+    """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session.
+    False when the file cannot be read or saved: nothing is spent, and the Stop hook decides as without a step."""
+    try:
+        return spend_step()
+    except OSError:
+        return False
+
+
+@presence.retry_when_changed
 def deliver_notes() -> list[dict]:
     """Notes saved since the last handoff file, for `resume`. A note is delivered twice, so a session that dies
     right after its start loses nothing."""
@@ -233,6 +250,7 @@ def note_line(n: dict) -> str:
             + (" (an earlier session has read this)" if n.get("seen") else ""))
 
 
+@presence.retry_when_changed
 def taken(by: str) -> dict:
     with presence.FileLock(LOCK):
         meta = load_meta(to_change=True)

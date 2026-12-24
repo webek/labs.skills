@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import json
 import os
 import socket
@@ -65,20 +66,41 @@ def session_id(harness: str | None = None) -> str:
     return f"{harness_name(harness) or events.detect_platform()}-{os.getppid()}"
 
 
-def read_json(path: Path) -> dict:
+class ChangedMeanwhile(OSError):
+    """Another process saved the file after this one had read it. Nothing was overwritten."""
+
+
+class FileData(dict):
+    """The object in a JSON file; `text` is the file as it was read (None: no file), for the check in write_json()."""
+
+    def __init__(self, data: object, text: str | None) -> None:
+        super().__init__(data if isinstance(data, dict) else {})
+        self.text = text
+
+
+def file_text(path: Path) -> str | None:
+    try:  # an editor may have put a byte order mark first, or saved the file in another encoding
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except FileNotFoundError:
+        return None
+
+
+def read_json(path: Path) -> FileData:
     """The object in a JSON file; {} when the file is missing or no JSON. OSError when it cannot be read: on Windows
-    another program can hold it, and a caller that saves the data again must not take that for an empty file."""
+    another program can hold it, and a caller that saves the data again must not take that for an empty file.
+    Change and save this object itself: a copy is saved without the check in write_json()."""
+    text = None
     for attempt in range(4):
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))  # an editor may have put a byte order mark first
-            return data if isinstance(data, dict) else {}
-        except (FileNotFoundError, ValueError):
+            text = file_text(path)
+            return FileData(json.loads(text or ""), text)
+        except ValueError:
             break
         except PermissionError:  # Windows, also while another process replaces the file
             if attempt == 3:
                 raise
             time.sleep(0.02)
-    return {}
+    return FileData({}, text)
 
 
 def load(*, to_change: bool = False) -> dict:
@@ -137,7 +159,8 @@ class FileLock:
 
 def write_json(path: Path, data: dict) -> None:
     """Replace a JSON file in one step, so a reader never sees half of it (on Windows it can get PermissionError
-    meanwhile). OSError when nothing was saved; the old file is then unchanged."""
+    meanwhile). OSError when nothing was saved; the old file is then unchanged. ChangedMeanwhile when the content is no
+    longer what read_json() read for this data (not the stat: two quick saves can have the same one on Linux)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # unique per process and thread: the runner saves from several threads of one process
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
@@ -145,6 +168,8 @@ def write_json(path: Path, data: dict) -> None:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         for attempt in range(5):
             try:
+                if isinstance(data, FileData) and file_text(path) != data.text:
+                    raise ChangedMeanwhile(f"{path} was changed by another process at the same moment")
                 os.replace(tmp, path)
                 return
             except PermissionError as e:  # Windows: a reader holds the file open for a moment
@@ -156,9 +181,22 @@ def write_json(path: Path, data: dict) -> None:
             tmp.unlink()
 
 
+def retry_when_changed(change):
+    """Decorator for a function that reads, changes, and saves a file: it runs once more after ChangedMeanwhile."""
+    @functools.wraps(change)
+    def run(*args: object, **kwargs: object) -> object:
+        try:
+            return change(*args, **kwargs)
+        except ChangedMeanwhile:
+            return change(*args, **kwargs)
+    return run
+
+
 def failure(e: OSError) -> str:
-    """The last line of a command that saved nothing. Only a file that is in use is worth another try, and only Windows
-    answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+    """The last line of a command that saved nothing. Another try helps after ChangedMeanwhile and for a file in use.
+    Only Windows answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+    if isinstance(e, ChangedMeanwhile):
+        return f"error: {e}; run the command again"
     in_use = os.name == "nt" and isinstance(e, PermissionError)
     return f"error: {e}" + ("; another program holds the file open; run the command again" if in_use else "")
 
@@ -178,6 +216,7 @@ def _emit(event_type: str, **fields: object) -> None:
         pass
 
 
+@retry_when_changed
 def claim(harness: str, session: str, role: str = "orchestrator", task: str | None = None, source: str = "hook",
           pid: int | None = None) -> dict:
     """Mark a session of a harness as working. A known session is refreshed; a new one logs presence.claim, except
@@ -204,6 +243,7 @@ def claim(harness: str, session: str, role: str = "orchestrator", task: str | No
     return dict(entry)
 
 
+@retry_when_changed
 def heartbeat(session: str, task: str | None = None) -> dict | None:
     """Keep a claimed session alive; writes at most every HEARTBEAT_EVERY seconds unless the task changes.
     None when the session never claimed."""
@@ -227,6 +267,7 @@ def heartbeat(session: str, task: str | None = None) -> dict | None:
     return dict(entry)
 
 
+@retry_when_changed
 def release(session: str) -> bool:
     """Remove a session; True when it was there."""
     session = str(session)[:40]
@@ -254,6 +295,7 @@ def preferred() -> str | None:
     return value if value in events.HARNESSES else None
 
 
+@retry_when_changed
 def set_preferred(name: str | None) -> str | None:
     """Prefer a harness (or none). Raises ValueError for a name that is not a harness."""
     value = harness_name(name) if name else None
