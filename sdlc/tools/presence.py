@@ -78,37 +78,61 @@ def load() -> dict:
     return data
 
 
-class _Lock:
+class FileLock:
     """Exclusive lock file; a lock older than LOCK_STALE seconds belongs to a dead writer and is taken over.
     Without the lock after LOCK_WAIT the write goes ahead: losing one heartbeat beats blocking a hook."""
 
-    def __enter__(self) -> _Lock:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __enter__(self) -> FileLock:
         deadline = time.monotonic() + LOCK_WAIT
         self.held = False
-        LOCK.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         while time.monotonic() < deadline:
             try:
-                os.close(os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                 self.held = True
                 return self
             except FileExistsError:
                 try:
-                    if time.time() - LOCK.stat().st_mtime > LOCK_STALE:
-                        LOCK.unlink(missing_ok=True)
+                    if time.time() - self.path.stat().st_mtime > LOCK_STALE:
+                        self.path.unlink(missing_ok=True)
                         continue
                 except OSError:
                     pass
                 time.sleep(0.02)
-            except OSError:
-                break
+            except OSError as e:
+                if os.name != "nt" or not isinstance(e, PermissionError):
+                    break
+                time.sleep(0.02)  # Windows, while the holder deletes the lock file
         return self
 
     def __exit__(self, *exc: object) -> None:
         if self.held:
             try:
-                LOCK.unlink(missing_ok=True)
+                self.path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def write_json(path: Path, data: dict) -> bool:
+    """Replace a JSON file in one step, so a reader never sees half of it (on Windows it can get PermissionError
+    meanwhile). False when the file could not be replaced."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # unique per process and thread: the runner saves from several threads of one process
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return True
+        except PermissionError:  # Windows: a reader holds the file open for a moment
+            time.sleep(0.05 * (attempt + 1))
+        except FileNotFoundError:  # the temporary file vanished (cleaned up elsewhere); nothing to save
+            return False
+    tmp.unlink(missing_ok=True)
+    return False
 
 
 def save(data: dict) -> None:
@@ -116,19 +140,7 @@ def save(data: dict) -> None:
     data["sessions"] = [s for s in data["sessions"]
                         if (_parse(s.get("heartbeat")) or now) > now - FORGET_AFTER]
     data["updated"] = now.isoformat()
-    ACTIVE.parent.mkdir(parents=True, exist_ok=True)
-    # unique per process and thread: the runner saves from several threads of one process
-    tmp = ACTIVE.with_name(f"active.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(tmp, ACTIVE)
-            return
-        except PermissionError:  # Windows: a reader holds the file open for a moment
-            time.sleep(0.05 * (attempt + 1))
-        except FileNotFoundError:  # the temporary file vanished (cleaned up elsewhere); nothing to save
-            return
-    tmp.unlink(missing_ok=True)
+    write_json(ACTIVE, data)
 
 
 def _emit(event_type: str, **fields: object) -> None:
@@ -145,7 +157,7 @@ def claim(harness: str, session: str, role: str = "orchestrator", task: str | No
     harness = harness_name(harness)
     session = str(session or session_id(harness))[:40]
     now = utcnow().isoformat()
-    with _Lock():
+    with FileLock(LOCK):
         data = load()
         entry = next((s for s in data["sessions"] if s.get("session") == session), None)
         new = entry is None
@@ -175,7 +187,7 @@ def heartbeat(session: str, task: str | None = None) -> dict | None:
     last = _parse(current.get("heartbeat"))
     if last and (now - last).total_seconds() < HEARTBEAT_EVERY and (task is None or task == current.get("task")):
         return current
-    with _Lock():
+    with FileLock(LOCK):
         data = load()
         entry = next((s for s in data["sessions"] if s.get("session") == session), None)
         if entry is None:
@@ -190,7 +202,7 @@ def heartbeat(session: str, task: str | None = None) -> dict | None:
 def release(session: str) -> bool:
     """Remove a session; True when it was there."""
     session = str(session)[:40]
-    with _Lock():
+    with FileLock(LOCK):
         data = load()
         entry = next((s for s in data["sessions"] if s.get("session") == session), None)
         if entry is None:
@@ -219,7 +231,7 @@ def set_preferred(name: str | None) -> str | None:
     value = harness_name(name) if name else None
     if value is not None and value not in events.HARNESSES:
         raise ValueError(f"unknown harness {name!r}; use one of {', '.join(events.HARNESSES)}")
-    with _Lock():
+    with FileLock(LOCK):
         data = load()
         changed = data.get("preferred") != value
         data["preferred"] = value

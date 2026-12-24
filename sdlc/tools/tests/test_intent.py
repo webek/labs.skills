@@ -225,7 +225,7 @@ class HookTests(IntentTestCase):
         self.assertTrue(cfg["enabled"])
 
 
-class HarnessNoticeTests(unittest.TestCase):
+class HarnessNoticeTests(IntentTestCase):
     def test_background_task_notices_are_not_classified(self) -> None:
         cfg = {"enabled": True, "min_chars": 5}
         notice = ("Background task completed.\ntask_id: 1aa0bcba-392d-4d90-ac96-42a89ea6ccb5\ntype: worker\n"
