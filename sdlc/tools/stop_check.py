@@ -14,8 +14,9 @@ It never blocks when:
   - the open tasks have a spec in tasks/<ID>.yaml and are In Progress (runner.py or a subagent executes them); a
     spec that is still To Do counts as open work;
   - this session finished its work item: `handoff.py next "<step>"` saved the next step for a fresh session. The
-    stop that ends the session spends that note, so one note never ends two sessions. A runner session, supervised
-    mode, a missing state.json, and a duplicate hook call (events.duplicate_hook) end without spending it;
+    stop that ends the session spends that note, so one note never ends two sessions. A runner session and a
+    duplicate hook call (events.duplicate_hook) end without spending it; so do supervised mode and a missing
+    state.json, unless the session already continues after a Stop hook (stop_hook_active);
   - it already sent this session back MAX_CONTINUATIONS times (a fresh session is cheaper than a long one;
     counted per session_id or sessionId, not applied when the payload has neither);
   - the session is a runner task session (SDLC_RUNNER_TASK).
