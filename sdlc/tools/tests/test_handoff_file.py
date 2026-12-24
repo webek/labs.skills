@@ -210,6 +210,72 @@ class HandoffFileTests(unittest.TestCase):
             with mock.patch.object(presence, "LOCK_WAIT", 0.3), presence.FileLock(path) as lock:
                 self.assertEqual(lock.held, held, age)
 
+    def test_a_change_of_another_process_is_never_overwritten(self) -> None:
+        active, real, error = self.folder / "active.json", presence.write_json, presence.ChangedMeanwhile
+        meta = json.dumps({"notes": [{"ts": "2026-12-24T10:00:00+00:00", "kind": "next", "text": "step"}]})
+        state = json.dumps({"sessions": [{"session": "s1", "heartbeat": presence.utcnow().isoformat()}]})
+
+        def meanwhile(times: int):
+            """write_json(), but another process saves the file just before it, `times` times."""
+            left = [None] * times
+
+            def write_json(path: Path, data: dict) -> None:
+                if left:
+                    left.pop()
+                    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                    path.write_text(json.dumps({**old, "other": old.get("other", 0) + 1}), encoding="utf-8")
+                real(path, data)
+            return mock.patch.object(presence, "write_json", write_json)
+        with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.folder / "active.json.lock"), \
+                mock.patch("events.emit_event"), mock.patch.object(handoff, "render", return_value="text"), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            for path, before, action, failed, done in (  # failed: the result after two changes in a row
+                    (handoff.META, None, lambda: handoff.note("new"), error, lambda d: d["notes"][0]["text"] == "new"),
+                    (handoff.META, meta, lambda: handoff.note("new"), error, lambda d: len(d["notes"]) == 2),
+                    (handoff.META, meta, lambda: handoff.taken("codex"), error, lambda d: d.get("taken_by") == "codex"),
+                    (handoff.META, meta, handoff.deliver_notes, error, lambda d: d["notes"][0].get("seen")),
+                    (handoff.META, meta, handoff.take_finished, False, lambda d: d["notes"][0].get("used")),
+                    (handoff.META, meta, lambda: handoff.write("codex"), handoff.HANDOFF, lambda d: d.get("from")),
+                    (active, None, lambda: presence.claim("codex", "s2"), error, lambda d: d["sessions"]),
+                    (active, state, lambda: presence.heartbeat("s1", "T"), error, lambda d: d["sessions"][0]["task"]),
+                    (active, state, lambda: presence.release("s1"), error, lambda d: not d["sessions"]),
+                    (active, state, lambda: presence.set_preferred("codex"), error, lambda d: d.get("preferred"))):
+                for times in (1, 2):
+                    path.unlink(missing_ok=True)
+                    if before:
+                        path.write_text(before, encoding="utf-8")
+                    with meanwhile(times):
+                        if times == 1:
+                            self.assertIsNot(action(), False)
+                        elif failed is error:
+                            self.assertRaises(error, action)
+                        else:
+                            self.assertEqual(action(), failed)
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved.pop("other"), times)
+                    self.assertTrue(done(saved) if times == 1 else saved == json.loads(before or "{}"), saved)
+            self.assertRegex(err.getvalue(), r"^warning: .*changed by another process")  # of write()
+            for tool, *args in ((handoff, "next", "new"), (presence, "use", "codex")):
+                with meanwhile(2):
+                    self.assertRegex(self.failed(tool, *args), r"^error: .*json was changed .*; run the command again$")
+        with mock.patch.object(presence.os, "name", "posix"):
+            self.assertEqual(presence.failure(error("x")), "error: x; run the command again")
+
+    def test_a_change_between_two_tries_to_save_is_kept(self) -> None:
+        handoff.note("old")
+        with mock.patch.object(presence.os, "replace", wraps=os.replace,
+                               side_effect=[PermissionError(13, "in use"), mock.DEFAULT]), \
+                mock.patch.object(presence.time, "sleep", side_effect=lambda _: handoff.META.write_text('{"by": 1}')):
+            handoff.note("new")
+        meta = handoff.load_meta()
+        self.assertEqual((meta["by"], [n["text"] for n in meta["notes"]]), (1, ["new"]))
+
+    def test_a_file_that_is_no_json_is_replaced(self) -> None:
+        for content in (b"", b"no JSON", b"[1]", b"\xff\xfe{\x00"):  # the last one: UTF-16
+            handoff.META.write_bytes(content)
+            handoff.note("new")
+            self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["new"], content)
+
     def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
         real, answers = os.open, []
 
