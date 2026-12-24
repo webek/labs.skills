@@ -25,7 +25,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,17 +57,14 @@ def git(*args: str, cwd: Path = STATE_ROOT) -> str:
     return p.stdout if p.returncode == 0 else ""
 
 
-def load_meta() -> dict:
-    for attempt in range(4):
-        try:
-            data = json.loads(META.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except PermissionError:  # Windows, while another process replaces the file
-            if attempt < 3:
-                time.sleep(0.02)
-        except (OSError, ValueError):
-            break
-    return {}
+def load_meta(*, to_change: bool = False) -> dict:
+    """to_change: the caller saves the data again, so a failed read raises OSError."""
+    try:
+        return presence.read_json(META)
+    except OSError:
+        if to_change:
+            raise
+        return {}
 
 
 def save_meta(data: dict) -> None:
@@ -181,7 +177,8 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
     logged = (reason or "round finished")[:200]
     try:
         with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
-            meta["notes"] = [n for n in load_meta().get("notes") or [] if (n["ts"], n["text"]) not in delivered]
+            saved = load_meta(to_change=True).get("notes") or []
+            meta["notes"] = [n for n in saved if (n["ts"], n["text"]) not in delivered]
             save_meta(meta)
     except OSError as e:  # the handoff file is what counts: autopilot must go on
         print(f"warning: {e}", file=sys.stderr)
@@ -196,7 +193,7 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
 
 def note(text: str, kind: str = "note") -> None:
     with presence.FileLock(LOCK):
-        meta = load_meta()
+        meta = load_meta(to_change=True)
         meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
         meta["notes"] = meta["notes"][-MAX_NOTES:]
         save_meta(meta)
@@ -205,7 +202,7 @@ def note(text: str, kind: str = "note") -> None:
 def take_finished() -> bool:
     """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
     with presence.FileLock(LOCK):
-        meta = load_meta()
+        meta = load_meta()  # {} when it cannot be read: nothing is spent, the Stop hook decides as without a step
         fresh = [n for n in meta.get("notes") or []
                  if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
         for n in fresh:
@@ -219,7 +216,7 @@ def deliver_notes() -> list[dict]:
     """Notes saved since the last handoff file, for `resume`. A note is delivered twice, so a session that dies
     right after its start loses nothing."""
     with presence.FileLock(LOCK):
-        meta = load_meta()
+        meta = load_meta(to_change=True)
         notes = meta.get("notes") or []
         if notes:
             meta["notes"] = [{**n, "seen": True} for n in notes if not n.get("seen")]
@@ -234,7 +231,7 @@ def note_line(n: dict) -> str:
 
 def taken(by: str) -> dict:
     with presence.FileLock(LOCK):
-        meta = load_meta()
+        meta = load_meta(to_change=True)
         meta.update({"taken_by": platform_name(by), "taken_at": now()})
         save_meta(meta)
     return meta
@@ -362,7 +359,10 @@ def main() -> None:
     sp.add_argument("--by", help="harness name (default: detected from the environment)")
     sp.set_defaults(fn=cmd_resume)
     args = p.parse_args()
-    args.fn(args)
+    try:
+        args.fn(args)
+    except OSError as e:
+        sys.exit(f"error: {e}; run the command again")
 
 
 if __name__ == "__main__":

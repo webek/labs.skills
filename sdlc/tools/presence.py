@@ -64,12 +64,29 @@ def session_id(harness: str | None = None) -> str:
     return f"{harness_name(harness) or events.detect_platform()}-{os.getppid()}"
 
 
-def load() -> dict:
+def read_json(path: Path) -> dict:
+    """The object in a JSON file; {} when the file is missing or no JSON. OSError when it cannot be read: on Windows
+    another program can hold it, and a caller that saves the data again must not take that for an empty file."""
+    for attempt in range(4):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (FileNotFoundError, ValueError):
+            break
+        except PermissionError:  # Windows, also while another process replaces the file
+            if attempt == 3:
+                raise
+            time.sleep(0.02)
+    return {}
+
+
+def load(*, to_change: bool = False) -> dict:
+    """to_change: the caller saves the data again, so a failed read raises OSError."""
     try:
-        data = json.loads(ACTIVE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
+        data = read_json(ACTIVE)
+    except OSError:
+        if to_change:
+            raise
         data = {}
     sessions = data.get("sessions")
     data["sessions"] = [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, list) else []
@@ -158,7 +175,7 @@ def claim(harness: str, session: str, role: str = "orchestrator", task: str | No
     session = str(session or session_id(harness))[:40]
     now = utcnow().isoformat()
     with FileLock(LOCK):
-        data = load()
+        data = load(to_change=True)
         entry = next((s for s in data["sessions"] if s.get("session") == session), None)
         new = entry is None
         if new:
@@ -188,7 +205,7 @@ def heartbeat(session: str, task: str | None = None) -> dict | None:
     if last and (now - last).total_seconds() < HEARTBEAT_EVERY and (task is None or task == current.get("task")):
         return current
     with FileLock(LOCK):
-        data = load()
+        data = load(to_change=True)
         entry = next((s for s in data["sessions"] if s.get("session") == session), None)
         if entry is None:
             return None
@@ -203,7 +220,7 @@ def release(session: str) -> bool:
     """Remove a session; True when it was there."""
     session = str(session)[:40]
     with FileLock(LOCK):
-        data = load()
+        data = load(to_change=True)
         entry = next((s for s in data["sessions"] if s.get("session") == session), None)
         if entry is None:
             return False
@@ -232,7 +249,7 @@ def set_preferred(name: str | None) -> str | None:
     if value is not None and value not in events.HARNESSES:
         raise ValueError(f"unknown harness {name!r}; use one of {', '.join(events.HARNESSES)}")
     with FileLock(LOCK):
-        data = load()
+        data = load(to_change=True)
         changed = data.get("preferred") != value
         data["preferred"] = value
         save(data)
@@ -300,7 +317,10 @@ def main() -> None:
     sp.add_argument("--session", required=True)
     sp.set_defaults(fn=cmd_release)
     args = p.parse_args()
-    args.fn(args)
+    try:
+        args.fn(args)
+    except OSError as e:
+        sys.exit(f"error: {e}; run the command again")
 
 
 if __name__ == "__main__":
