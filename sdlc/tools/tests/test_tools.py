@@ -24,6 +24,9 @@ sys.path.insert(0, str(REPO / "sdlc" / "tools"))
 
 class ToolTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        runner_task = os.environ.pop("SDLC_RUNNER_TASK", None)  # set when runner.py runs these tests
+        if runner_task is not None:
+            self.addCleanup(os.environ.__setitem__, "SDLC_RUNNER_TASK", runner_task)
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         shutil.copytree(REPO / "sdlc", self.root / "sdlc",
@@ -1750,7 +1753,7 @@ class HumanInputBudgetTests(unittest.TestCase):
                 mock.patch.object(intent, "record_trace"), \
                 mock.patch.object(intent, "format_block", return_value="BLOCK"), \
                 mock.patch.object(events, "detect_platform", return_value="claude-code"), \
-                mock.patch.dict(os.environ, {"SDLC_INTENT": ""}):
+                mock.patch.dict(os.environ, {"SDLC_INTENT": "", "SDLC_RUNNER_TASK": ""}):
             self.result = human_input.intent_check(self.LONG)
         return classify
 

@@ -25,13 +25,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import presence  # noqa: E402
 from paths import SDLC_DIR, STATE_ROOT  # noqa: E402
 
 HANDOFF = SDLC_DIR / "handoff.md"
 META = SDLC_DIR / "usage" / "handoff.json"
+LOCK = SDLC_DIR / "usage" / "handoff.json.lock"
 MAX_MESSAGE = 4000
 MAX_NOTES = 10
 
@@ -56,16 +59,22 @@ def git(*args: str, cwd: Path = STATE_ROOT) -> str:
 
 
 def load_meta() -> dict:
-    try:
-        data = json.loads(META.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    for attempt in range(4):
+        try:
+            data = json.loads(META.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except PermissionError:  # Windows, while another process replaces the file
+            if attempt < 3:
+                time.sleep(0.02)
+        except (OSError, ValueError):
+            break
+    return {}
 
 
 def save_meta(data: dict) -> None:
-    META.parent.mkdir(parents=True, exist_ok=True)
-    META.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    """The caller read the data under FileLock(LOCK) and still holds it."""
+    if not presence.write_json(META, data):
+        raise OSError(f"{META} could not be replaced; another program holds it open")
 
 
 def worktrees() -> list[dict]:
@@ -168,43 +177,53 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
                  "taken_at": None})
     HANDOFF.parent.mkdir(parents=True, exist_ok=True)
     HANDOFF.write_text(render(source, reason, message, meta), encoding="utf-8", newline="\n")
-    meta["notes"] = []  # notes are delivered with this handoff
-    save_meta(meta)
+    delivered = {(n["ts"], n["text"]) for n in meta.get("notes") or []}
+    logged = (reason or "round finished")[:200]
+    try:
+        with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
+            meta["notes"] = [n for n in load_meta().get("notes") or [] if (n["ts"], n["text"]) not in delivered]
+            save_meta(meta)
+    except OSError as e:  # the handoff file is what counts: autopilot must go on
+        print(f"warning: {e}", file=sys.stderr)
+        logged += f" (warning: {META.name} was not updated, so this handoff may not show as waiting)"
     try:  # the dashboard builds its harness timeline (and the reason of each switch) from the activity log
         import events  # noqa: PLC0415
-        events.emit_event("handoff.written", platform=source, session=(session or "")[:12],
-                          note=(reason or "round finished")[:200])
+        events.emit_event("handoff.written", platform=source, session=(session or "")[:12], note=logged)
     except Exception:  # noqa: BLE001 - the handoff file is what counts
         pass
     return HANDOFF
 
 
 def note(text: str, kind: str = "note") -> None:
-    meta = load_meta()
-    meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
-    meta["notes"] = meta["notes"][-MAX_NOTES:]
-    save_meta(meta)
+    with presence.FileLock(LOCK):
+        meta = load_meta()
+        meta.setdefault("notes", []).append({"ts": now(), "kind": kind, "text": " ".join(text.split())[:500]})
+        meta["notes"] = meta["notes"][-MAX_NOTES:]
+        save_meta(meta)
 
 
 def take_finished() -> bool:
     """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
-    meta = load_meta()
-    fresh = [n for n in meta.get("notes") or [] if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
-    for n in fresh:
-        n["used"] = True
-    if fresh:
-        save_meta(meta)
+    with presence.FileLock(LOCK):
+        meta = load_meta()
+        fresh = [n for n in meta.get("notes") or []
+                 if n.get("kind") == "next" and not n.get("seen") and not n.get("used")]
+        for n in fresh:
+            n["used"] = True
+        if fresh:
+            save_meta(meta)
     return bool(fresh)
 
 
 def deliver_notes() -> list[dict]:
     """Notes saved since the last handoff file, for `resume`. A note is delivered twice, so a session that dies
     right after its start loses nothing."""
-    meta = load_meta()
-    notes = meta.get("notes") or []
-    if notes:
-        meta["notes"] = [{**n, "seen": True} for n in notes if not n.get("seen")]
-        save_meta(meta)
+    with presence.FileLock(LOCK):
+        meta = load_meta()
+        notes = meta.get("notes") or []
+        if notes:
+            meta["notes"] = [{**n, "seen": True} for n in notes if not n.get("seen")]
+            save_meta(meta)
     return notes
 
 
@@ -214,9 +233,10 @@ def note_line(n: dict) -> str:
 
 
 def taken(by: str) -> dict:
-    meta = load_meta()
-    meta.update({"taken_by": platform_name(by), "taken_at": now()})
-    save_meta(meta)
+    with presence.FileLock(LOCK):
+        meta = load_meta()
+        meta.update({"taken_by": platform_name(by), "taken_at": now()})
+        save_meta(meta)
     return meta
 
 
