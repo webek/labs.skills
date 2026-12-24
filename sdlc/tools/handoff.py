@@ -60,17 +60,21 @@ def git(*args: str, cwd: Path = STATE_ROOT) -> str:
 def load_meta(*, to_change: bool = False) -> dict:
     """to_change: the caller saves the data again, so a failed read raises OSError."""
     try:
-        return presence.read_json(META)
+        data = presence.read_json(META)
     except OSError:
         if to_change:
             raise
         return {}
+    if "notes" in data:  # a person may have edited the file: every note has a text and a time, maybe an empty one
+        notes = data["notes"] if isinstance(data["notes"], list) else []
+        data["notes"] = [{**n, "ts": str(n.get("ts") or ""), "text": str(n["text"])}
+                         for n in notes if isinstance(n, dict) and n.get("text")]
+    return data
 
 
 def save_meta(data: dict) -> None:
     """The caller read the data under FileLock(LOCK) and still holds it."""
-    if not presence.write_json(META, data):
-        raise OSError(f"{META} could not be replaced; another program holds it open")
+    presence.write_json(META, data)
 
 
 def worktrees() -> list[dict]:
@@ -289,7 +293,10 @@ def status() -> dict:
 
 
 def cmd_write(a: argparse.Namespace) -> None:
-    message = Path(a.last_message_file).read_text(encoding="utf-8", errors="replace") if a.last_message_file else ""
+    try:
+        message = Path(a.last_message_file).read_text(encoding="utf-8", errors="replace") if a.last_message_file else ""
+    except OSError as e:  # the file of the caller, not one of ours: another try does not help
+        sys.exit(f"error: {e}")
     path = write(a.source, a.reason, message, a.session or "")
     print(f"handoff written: {path.relative_to(STATE_ROOT).as_posix()}")
 
@@ -362,7 +369,7 @@ def main() -> None:
     try:
         args.fn(args)
     except OSError as e:
-        sys.exit(f"error: {e}; run the command again")
+        sys.exit(presence.failure(e))
 
 
 if __name__ == "__main__":

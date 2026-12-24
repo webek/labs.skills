@@ -436,6 +436,12 @@ class Run(threading.Thread):
                                **fields)
             save_record(self.record)
 
+    def check_in(self) -> None:
+        """Show this session as working; claim it when no earlier claim was saved."""
+        if not presence_call("heartbeat", session=self.run_id, task=self.spec["id"]):
+            presence_call("claim", harness=self.harness, session=self.run_id, role=self.spec["role"],
+                          task=self.spec["id"], source="runner", pid=self.record["pid"])
+
     def read(self, proc: subprocess.Popen, log) -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -470,8 +476,7 @@ class Run(threading.Thread):
             self.snapshot()
             emit("run.start", role=spec["role"], task=spec["id"], ids=spec["covers"], platform=self.harness,
                  note=f"run {self.run_id}: {self.harness} {self.model or '-'} ({spec['tier']})")
-            presence_call("claim", harness=self.harness, session=self.run_id, role=spec["role"], task=spec["id"],
-                          source="runner", pid=proc.pid)
+            self.check_in()
             if self.stdin is not None:
                 try:
                     assert proc.stdin is not None
@@ -503,7 +508,7 @@ class Run(threading.Thread):
                 if time.monotonic() - last_update >= UPDATE_SECONDS:
                     last_update = time.monotonic()
                     self.snapshot()
-                    presence_call("heartbeat", session=self.run_id, task=spec["id"])
+                    self.check_in()
             reader.join(timeout=30)
         if reason == "timeout":
             self.finish(code, "timeout", f"timeout after {self.timeout_seconds() / 60:g} min")

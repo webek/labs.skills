@@ -2580,8 +2580,38 @@ class PresenceTests(ToolTestCase):
         self.assertEqual(len(set(sources)), 5, sources)
         self.assertTrue(all(name.startswith(f"active.{os.getpid()}.") for name in sources))
         with mock.patch.object(presence, "ACTIVE", self.root / "active.json"), \
-                mock.patch.object(presence.os, "replace", side_effect=FileNotFoundError(2, "gone")):
-            presence.save({"sessions": []})  # a vanished temporary file is not an error
+                mock.patch.object(presence.os, "replace", side_effect=FileNotFoundError(2, "gone")), \
+                self.assertRaises(FileNotFoundError):
+            presence.save({"sessions": []})  # the temporary file vanished: nothing was saved
+
+    def test_a_runner_session_checks_in_until_it_is_claimed(self) -> None:
+        import presence
+        import runner
+        active = self.root / "active.json"
+        # the harness: exit code 0 as soon as it sees a session in active.json, 3 after 10 seconds without one
+        code = ("import json, sys, time\nfor _ in range(100):\n    try:\n        found = json.load(open(sys.argv[1]))\n"
+                "    except (OSError, ValueError):\n        found = {}\n    if found.get('sessions'):\n"
+                "        sys.exit(0)\n    time.sleep(0.1)\nsys.exit(3)")
+        spec = {"id": "TASK-007", "title": "Item", "role": "developer", "tier": "standard", "covers": [],
+                "limits": {"max_turns": 40, "timeout_minutes": 1}}
+        for failures, seconds in (([], 60), ([PermissionError(13, "in use")], 0)):  # at the start, then with the next update
+            with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.root / "active.json.lock"), \
+                    mock.patch.multiple(runner, RUNS=self.root / "runs", UPDATE_SECONDS=seconds), \
+                    mock.patch.object(runner, "emit"), mock.patch.object(presence, "_emit"), \
+                    mock.patch.object(runner.specs, "brief", return_value="text"), \
+                    mock.patch.object(presence, "claim", wraps=presence.claim,
+                                      side_effect=failures + [mock.DEFAULT] * 5) as claim:
+                run = runner.Run(spec, "codex", {"task_command": [sys.executable, "-c", code, str(active)]}, self.root)
+                run.run()
+                self.assertEqual((run.record["exit"], claim.call_count), (0, len(failures) + 1))
+                self.assertEqual(presence.active(), [])  # released at the end
+                run.check_in()
+                run.check_in()  # a known session is only kept alive
+                self.assertEqual(claim.call_count, len(failures) + 2)
+                self.assertEqual([(s["harness"], s["session"], s["role"], s["task"], s["source"], s["pid"])
+                                  for s in presence.active()],
+                                 [("codex", run.run_id, "developer", "TASK-007", "runner", run.record["pid"])])
+                presence.release(run.run_id)
 
 class BacklogSetupTests(ToolTestCase):
     def test_check_reports_missing_and_accepts_standard(self) -> None:
