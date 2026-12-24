@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
+import json
 import os
 import sys
 import tempfile
@@ -91,9 +93,55 @@ class HandoffFileTests(unittest.TestCase):
                                           ([missing], {}, 0), (["no JSON"], {}, 0)):
             answers = [*failures, '{"from": "codex"}']
             with mock.patch.object(Path, "read_text", side_effect=answers), \
-                    mock.patch.object(handoff.time, "sleep") as sleep:
+                    mock.patch.object(presence.time, "sleep") as sleep:
                 self.assertEqual(handoff.load_meta(), expected)
             self.assertEqual(sleep.call_count, waits)
+
+    def test_a_failed_read_is_never_saved_back(self) -> None:
+        active = self.folder / "active.json"
+        old = {"sessions": [{"session": "s1", "heartbeat": "2026-12-01T10:00:00+00:00"}], "preferred": "codex"}
+        active.write_text(json.dumps(old), encoding="utf-8")
+        handoff.save_meta({"ts": "2026-12-24T10:00:00+00:00", "from": "codex"})
+        handoff.note("kept", "next")
+        files = {path: path.read_bytes() for path in (handoff.META, active)}
+        busy = [PermissionError(13, "in use")] * 4
+        with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.folder / "active.json.lock"), \
+                mock.patch.object(presence.time, "sleep"), mock.patch("events.emit_event") as emit, \
+                mock.patch.object(handoff, "render", return_value="text"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for action, reads in ((lambda: handoff.note("new"), busy), (lambda: handoff.taken("codex"), busy),
+                                  (handoff.deliver_notes, busy), (lambda: presence.claim("codex", "s2"), busy),
+                                  (lambda: presence.heartbeat("s1"), [json.dumps(old), *busy]),
+                                  (lambda: presence.release("s1"), busy),
+                                  (lambda: presence.set_preferred(None), busy)):
+                with mock.patch.object(Path, "read_text", side_effect=reads), self.assertRaises(PermissionError):
+                    action()
+            with mock.patch.object(Path, "read_text", side_effect=busy):
+                self.assertFalse(handoff.take_finished())  # the Stop hook must not fail
+            with mock.patch.object(Path, "read_text", side_effect=busy * 2):
+                handoff.write("claude-code", "usage limit")  # autopilot goes on
+            self.assertIn("handoff.json was not updated", emit.call_args[1]["note"])
+            for tool, *args in ((handoff, "note", "new"), (presence, "use", "codex")):
+                with mock.patch.object(Path, "read_text", side_effect=busy), \
+                        mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(SystemExit) as stop:
+                    tool.main()
+                self.assertRegex(str(stop.exception.code), r"^error: .*; run the command again$")
+        self.assertEqual({path: path.read_bytes() for path in files}, files)
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses to read a file that another program holds")
+    def test_a_file_held_by_another_program_keeps_its_content(self) -> None:
+        handoff.save_meta({"from": "codex"})
+        kernel, real = ctypes.WinDLL("kernel32"), presence.write_json
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel.CreateFileW(str(handoff.META), 0x80000000, 0, None, 3, 0, None))  # exclusive
+
+        def write_when_free(path: Path, data: dict) -> bool:  # the other program is done before the write
+            kernel.CloseHandle(handle)
+            return real(path, data)
+        with mock.patch.object(presence, "write_json", write_when_free), self.assertRaises(PermissionError):
+            handoff.note("new")
+        kernel.CloseHandle(handle)
+        self.assertEqual(handoff.load_meta(), {"from": "codex"})
 
     def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
         real, answers = os.open, []
