@@ -1,0 +1,116 @@
+# Minor findings m1 and m2 of the deep review of TASK-451 (pull request 135). This repository has no Backlog board.
+
+id: TASK-456
+title: "State and test which stops keep a saved next step"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-451]
+branch: fix/TASK-456-stop-note-rows
+base: main
+goal: "The docstring of the Stop hook names the stops that keep a saved next step as the code decides them, and tests cover each one."
+
+context:
+  - path: sdlc/tools/stop_check.py
+    why: "the module docstring and the order of the checks in decide()"
+    lines: 1-24
+  - path: sdlc/tools/tests/test_stop_limits.py
+    why: "StopLimitTests: stop(), next_step(), setUp()"
+
+change:
+  - path: sdlc/tools/stop_check.py
+    action: modify
+    what: "edit E1, docstring only"
+  - path: sdlc/tools/tests/test_stop_limits.py
+    action: modify
+    what: "edit E2"
+  - path: changes/unreleased/TASK-456-stop-note-rows.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - decide() is right and does not change. It checks stop_hook_active before it reads the state, so a session that was sent
+    back spends its saved step also in supervised mode and without state.json. The docstring says the opposite.
+  - The rows that no test covers today (a stop that ends the session with a saved step):
+      stop                                                              stop_hook_active false   true
+      supervised mode                                                   kept                     spent
+      no .sdlc/state.json                                               kept                     spent
+      duplicate hook call: SDLC_HOOK_SOURCE=claude and a payload with
+      `timestamp` and without `transcript_path`                         kept                     kept
+  - "Kept" is tested with a second, normal stop: it ends because of the step. After "spent" it is sent back, because the
+    open task of setUp() is still there. Each second stop has its own session_id, else MAX_CONTINUATIONS would end it.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of the head of pull request 135 (978daa7), before and after TASK-452, and ran the tests there. Find a
+  place by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and
+  name it in the pull request.
+
+  sdlc/tools/stop_check.py
+    E1 - replace
+      so one note never ends two sessions. A runner session, supervised
+          mode, a missing state.json, and a duplicate hook call (events.duplicate_hook) end without spending it;
+    by
+      so one note never ends two sessions. A runner session and a
+          duplicate hook call (events.duplicate_hook) end without spending it; so do supervised mode and a missing
+          state.json, unless the session already continues after a Stop hook (stop_hook_active);
+
+  sdlc/tools/tests/test_stop_limits.py
+    E2 - replace
+          def test_a_step_that_was_read_does_not_end_the_reader(self) -> None:
+    by
+          def test_which_other_stops_keep_the_next_step(self) -> None:
+              state, away = self.root / ".sdlc" / "state.json", self.root / ".sdlc" / "state.away"
+
+              def mode(name: str) -> None:
+                  self.run_tool("state.py", "project", "--mode", name)
+              copilot = {"timestamp": "2026-12-24T10:00:00.000Z"}  # no transcript_path: .github/hooks runs the hook as well
+              for name, before, after, env, payload in (
+                      ("supervised", lambda: mode("supervised"), lambda: mode("auto"), {}, {}),
+                      ("no state", lambda: state.rename(away), lambda: away.rename(state), {}, {}),
+                      ("duplicate", lambda: None, lambda: None, {"SDLC_HOOK_SOURCE": "claude"}, copilot)):
+                  for active in (False, True):
+                      with self.subTest(stop=name, stop_hook_active=active):
+                          self.next_step()
+                          before()
+                          self.assertEqual(self.stop(env, session_id="s1", stop_hook_active=active, **payload), "")
+                          after()
+                          kept = self.stop(session_id=f"{name} {active}") == ""  # a normal stop: the step ends it, once
+                          self.assertEqual(kept, name == "duplicate" or not active)
+              self.assertIn("block", self.stop(session_id="last"))
+
+          def test_a_step_that_was_read_does_not_end_the_reader(self) -> None:
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-456 stop-note-rows --type Fixed --text 'The description of the Stop hook names the stops that keep a saved next step, and tests cover each of them.'
+
+  Commit message and pull request title: `fix(hooks): describe which stops keep the next step [TASK-456]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool; the new test passes at once, because the code is right."
+  - "Never run handoff.py next or a writing state.py command in the repository: they would change the real .sdlc/. The tests use temporary copies."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-456 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "success true, 13 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-456-stop-note-rows"
+    expect: "ok"
+
+out_of_scope:
+  - "any change of decide() or take_finished()"
+  - "a note without an owning session, and two main sessions in one checkout (residual risks of the review)"
+
+limits:
+  max_changed_lines: 50
+  max_files: 3
+  max_turns: 20
+  timeout_minutes: 20
+
+review: quick
+notes: |
+  Not a part of TASK-452: that spec has six files already, and neither of these two is one of them. It can run beside
+  TASK-452, because they share no file. Not in parallel with TASK-373 (stop_check.py).
+  Mutants that the test catches, for the review: the supervised check or the missing state before stop_hook_active; the
+  step spent before the state is read; main() without duplicate_hook().

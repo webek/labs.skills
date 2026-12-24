@@ -6,7 +6,7 @@ title: "Start every autopilot round in a fresh session and cross phase boundarie
 covers: []
 role: developer
 tier: standard
-depends_on: [TASK-434, TASK-436]
+depends_on: [TASK-434, TASK-436, TASK-453]
 branch: feature/TASK-437-autopilot-fresh-sessions
 base: main
 goal: "Every round takes one work item in a fresh session, and autopilot crosses phase boundaries until the project is released."
@@ -288,7 +288,6 @@ acceptance:
     expect: "ok"
 
 out_of_scope:
-  - "deployment marked done before G3 is approved, after which `released` would come too early: TASK-453 makes complete-phase refuse it"
   - "the rule texts for agents: TASK-438"
   - "runner.py: it already starts one session per spec"
   - "choosing the work item in autopilot: the orchestrator skill does that"

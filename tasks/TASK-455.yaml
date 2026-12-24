@@ -1,0 +1,118 @@
+# Follow-up of the deep reviews of pull requests 133 and 134. This repository has no Backlog board.
+
+id: TASK-455
+title: "Read task files that start with a byte order mark"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-454]
+branch: fix/TASK-455-task-file-bom
+base: main
+goal: "A task file that an editor saved with a byte order mark stays visible to the factory tools and the dashboard."
+
+context:
+  - path: sdlc/tools/backlog_setup.py
+    why: "read_tasks()"
+    lines: 145-165
+  - path: sdlc/dashboard/server/routes/backlog.py
+    why: "read_tasks(), the dashboard's own reader"
+    lines: 90-100
+
+change:
+  - path: sdlc/tools/backlog_setup.py
+    action: modify
+    what: "edit E1"
+  - path: sdlc/dashboard/server/routes/backlog.py
+    action: modify
+    what: "edit E2"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E3 to E4"
+  - path: sdlc/dashboard/tests/test_api.py
+    action: modify
+    what: "edit E5"
+  - path: changes/unreleased/TASK-455-task-file-bom.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Both readers look for `---` at the start of the text. After a byte order mark (Windows PowerShell 5.1 writes one with
+    -Encoding UTF8) they find no front matter, no id, and skip the file without a message. complete-phase, the Stop hook,
+    and autopilot then act as if the task did not exist, so a phase can end with open work.
+  - `utf-8-sig` drops one leading byte order mark and reads a file without one like `utf-8`.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Find a place by its
+  text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it in the
+  pull request.
+
+  sdlc/tools/backlog_setup.py
+    E1 - replace
+                  text = path.read_text(encoding="utf-8")
+                  meta = frontmatter(text)
+    by
+                  text = path.read_text(encoding="utf-8-sig")  # an editor may have put a byte order mark first
+                  meta = frontmatter(text)
+
+  sdlc/dashboard/server/routes/backlog.py
+    E2 - replace
+                  text = path.read_text(encoding="utf-8")
+                  meta, parts = frontmatter(text), sections(text)
+    by
+                  text = path.read_text(encoding="utf-8-sig")  # an editor may have put a byte order mark first
+                  meta, parts = frontmatter(text), sections(text)
+
+  sdlc/tools/tests/test_tools.py
+    E3 - replace
+              self.write("backlog/completed/task-002 - Done.md", "---\nid: task-2\ntitle: Done\nlabels: [a, b]\n---\n")
+    by
+              self.write("backlog/completed/task-002 - Done.md", "---\nid: task-2\ntitle: Done\nlabels: [a, b]\n---\n")
+              self.write("backlog/tasks/task-003 - Mark.md", "\ufeff---\nid: TASK-003\ntitle: Mark\nstatus: In Review\n---\n")
+    E4 - replace
+              self.assertEqual(tasks["TASK-2"]["labels"], ["a", "b"])
+    by
+              self.assertEqual(tasks["TASK-2"]["labels"], ["a", "b"])
+              self.assertEqual(tasks["TASK-003"]["status"], "In Review")  # the byte order mark does not hide it
+
+  sdlc/dashboard/tests/test_api.py
+    E5 - replace
+      def test_backlog_reads_task_files(client, repo) -> None:
+    by
+      def test_backlog_reads_a_task_file_with_a_byte_order_mark(client, repo) -> None:
+          write(repo, "backlog/tasks/task-001 - Mark.md", "\ufeff---\nid: TASK-001\ntitle: Mark\nstatus: To Do\n---\n")
+          assert [t["id"] for t in client.get("/api/backlog").json()["tasks"]] == ["TASK-001"]
+
+
+      def test_backlog_reads_task_files(client, repo) -> None:
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-455 task-file-bom --type Fixed --text 'A task file with a byte order mark is no longer skipped by the factory tools and the dashboard.'
+
+  Commit message and pull request title: `fix(backlog): read task files with a byte order mark [TASK-455]`
+
+steps:
+  - "Apply E3 to E5 with the Edit tool and run the first two acceptance commands: both fail. Then apply E1 and E2."
+  - "Never start autopilot or a harness, and never run a writing state.py command in the repository."
+  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-455 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k test_read_tasks_parses_labels_and_covers"
+    expect: "success true, 1 passed"
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-455 -- python -m pytest sdlc/dashboard/tests/test_api.py -q"
+    expect: "success true, 19 passed (needs sdlc/dashboard/requirements-dev.txt installed; else the CI job dashboard proves it)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-455-task-file-bom"
+    expect: "ok"
+
+out_of_scope:
+  - "other files that a person could save with a byte order mark (specs, state.json, milestones)"
+  - "one reader for the tools and the dashboard"
+
+limits:
+  max_changed_lines: 40
+  max_files: 5
+  max_turns: 20
+  timeout_minutes: 20
+
+review: quick
+notes: "One argument in each of the two readers. Not in parallel with another spec that changes test_tools.py (TASK-372, 373, and 391 of the older open specs)."
