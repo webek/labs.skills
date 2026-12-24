@@ -2,14 +2,14 @@
 # (pull requests 128 and 130). This repository has no Backlog board.
 
 id: TASK-454
-title: "Make autopilot end with a true status and miss no decision while it waits for pull requests"
+title: "Make autopilot end with a true status and miss no decision before it waits"
 covers: []
 role: developer
 tier: standard
-depends_on: [TASK-453]
+depends_on: [TASK-445, TASK-447, TASK-452, TASK-453]
 branch: feature/TASK-454-autopilot-follow-ups
 base: main
-goal: "The status file says why autopilot ended, and its wait for pull requests misses neither a decision made just before it nor a gh that never answers."
+goal: "The status file says why autopilot ended, and no wait misses a decision made since the last round began or a gh that never answers."
 
 context:
   - path: sdlc/tools/autopilot.py
@@ -22,16 +22,16 @@ context:
 change:
   - path: sdlc/tools/autopilot.py
     action: modify
-    what: "edits E1 to E11"
+    what: "edits E1 to E15"
   - path: sdlc/tools/tests/test_autopilot.py
     action: modify
-    what: "edits E12 to E18"
+    what: "edits E16 to E24"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edits E19 to E23"
+    what: "edits E25 to E32"
   - path: sdlc/GUIDE.md
     action: modify
-    what: "edits E24 to E25"
+    what: "edits E33 to E34"
   - path: changes/unreleased/TASK-454-autopilot-follow-ups.md
     action: create
     what: "changelog fragment, written by the command of the contract"
@@ -40,30 +40,38 @@ contract: |
   Facts
   - Signals: when the second signal arrives at the moment the handler of the first one switches to SIG_IGN, CPython finds
     SIG_IGN for a signal it already caught and prints "OSError: Signal 15 ignored due to race condition" (seen in 2 of
-    3100 runs with SIGHUP and SIGTERM back to back, in 0 of 3100 with the new handler). With a flag the handler stays installed and returns for every signal
-    after the first one, so there is nothing to race with. No test can trigger the race on purpose; E12 checks that the
-    handler is not switched.
+    3100 runs with SIGHUP and SIGTERM back to back, in 0 of 3100 with the new handler). With a flag the handler stays
+    installed and returns for every signal after the first one, so there is nothing to race with. No test can trigger
+    the race on purpose; E16 checks that the handler is not switched.
   - Ctrl+C, SIGHUP, and SIGTERM all arrive in cmd_run() as KeyboardInterrupt, after run_round() has ended the harness.
     cmd_run() writes the status first (the terminal may be gone, so the print can fail) and exits with code 130.
     When the output is closed, Python itself turns that into 120; nobody reads it then.
   - The end of --max-runs left the status of the last round as well ("running"); it is now "stopped" with the reason.
-  - mark_stopped() keeps only round, harness, and session of the last status; `until` and `waiting` are over.
+  - mark_stopped() keeps only round, harness, and session of the last status; `until` and `waiting` are over. The run
+    writes a status with round 0 when it starts, so an interrupt before the first round (the CI check takes up to
+    8 minutes) does not copy the round of an earlier run.
   - wait_for_review() returns "gh" when no call of gh in the whole wait gave a list. `watched` is None exactly then: the
     first list either ends the wait or sets it to a set that is not empty.
-  - The snapshot of the decisions is taken before next_step(), which reads the same state: a decision recorded after it
-    ends the wait. Not earlier: the round itself adds checkpoints, and each one would start a round for nothing.
+  - Decisions: the session of a round reads the state when it starts, so everything a person decides after that has to
+    start the next round. The snapshot is therefore taken before the round. decisions() leaves out `pending` and
+    `ready-for-review`, which a round sets itself, so a new checkpoint or gate package starts no round. A new decision
+    turns `people` into `answers` before the wait starts; for `review`, wait_for_review() compares with the same
+    snapshot. It drops entries that are gone from it, so a checkpoint that was rejected before the round, offered again,
+    and rejected again counts as new. A decision the round has already handled costs one round, once.
   - A check without a start time has not started, like the year 0001 that gh prints; it is the newest run of its check.
   - `mergeable` is computed by GitHub in the background (UNKNOWN, then MERGEABLE or CONFLICTING), so a change of it is no
     progress of a round. The progress mark leaves it out; the wait still ends at once for CONFLICTING.
   - A comment without "Request changes" does not end the wait (documented, not changed): `gh pr list` does not show
     unresolved threads. It would take a GraphQL query per pull request and minute, a rule for whose turn a thread is, and
-    a way for agents to resolve threads, else every round would find the same thread again. "Request changes" is the
-    button for exactly this, and the wait ends within a minute after it.
+    a way for agents to resolve threads, else every round would find the same thread again. In the team profile a person
+    chooses "Request changes", and the wait ends within a minute. In solo the pull requests belong to the owner's own
+    account, and GitHub does not let an author request changes. The owner stops autopilot (Ctrl+C), tells an interactive
+    session what to change, and starts it again. Closing the pull request also ends the wait. A failing sdlc/review
+    status ends it too, but then only the reviewer subagent looks again, without knowing what the owner wants.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (970659e) with the pull requests 130 to 133 and the edits of TASK-437 to TASK-447, TASK-451,
-  TASK-452, and TASK-453, and ran the tests there. Find a place by its text, not by a line number. When a fragment does
+  them to an export of main (a9ed4ca) with the edits of TASK-437 to TASK-447, TASK-451, TASK-452, and TASK-453, and ran the tests there. Find a place by its text, not by a line number. When a fragment does
   not match, main has moved: apply the same intent, and name it in the pull request.
 
   sdlc/tools/autopilot.py
@@ -78,12 +86,12 @@ contract: |
     E2 - replace
       def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> str:
     by
-      def wait_for_review(tasks: list[str], seconds: float, decided: dict, poll: float = 60) -> str:
+      def wait_for_review(tasks: list[str], seconds: float, decided: set, poll: float = 60) -> str:
     E3 - replace
           prompt: answers when a person answered or decided; review when a pull request was merged or closed or needs a
           round, also when none is open; "" when nothing changed within `seconds`."""
     by
-          prompt: answers when a person answered or decided something that is not in the snapshot `decided`; review when a
+          prompt: answers when a person answered or made a decision that is not in `decided` (decisions()); review when a
           pull request was merged or closed or needs a round, also when none is open. Without one after `seconds`: "" when
           nothing changed, "gh" when gh never answered."""
     E4 - replace
@@ -91,19 +99,38 @@ contract: |
     by
           deadline, watched = now() + seconds, None
     E5 - replace
+              if questions.pending(STATE_ROOT) or questions.decisions_snapshot(STATE_ROOT) != decided:
+                  return "answers"
+    by
+              current = decisions()
+              if questions.pending(STATE_ROOT) or current - decided:
+                  return "answers"
+              decided = decided & current  # rejected, offered again, and rejected again is a new decision
+    E6 - replace
+      def wait_for_review(
+    by
+      def decisions() -> set[tuple[str, str]]:
+          """Decisions of people on gates and checkpoints. What a round sets itself (a package or a checkpoint is ready) is
+          none."""
+          return {(name, status) for part in questions.decisions_snapshot(STATE_ROOT).values()
+                  for name, status in part.items() if status not in ("pending", "ready-for-review")}
+
+
+      def wait_for_review(
+    E7 - replace
               if now() > deadline:
                   return ""
     by
               if now() > deadline:
                   return "gh" if watched is None else ""
-    E6 - replace
+    E8 - replace
           if prs is not None:
               last_prs[:] = [[pr["number"], pr["headRefOid"], review_state(pr), waits_for_github(pr)] for pr in prs]
     by
           if prs is not None:  # without mergeable: GitHub computes it again when main moves, whatever the round did
               last_prs[:] = [[pr["number"], pr["headRefOid"], review_state(pr), waits_for_github({**pr, "mergeable": ""})]
                              for pr in prs]
-    E7 - replace
+    E9 - replace
           def stop(*_: object) -> None:
               for sig in signals:
                   signal.signal(sig, signal.SIG_IGN)  # a second one must not interrupt the clean-up
@@ -116,7 +143,7 @@ contract: |
               if not stopping:  # a second signal must not interrupt the clean-up
                   stopping = True
                   raise KeyboardInterrupt
-    E8 - replace
+    E10 - replace
       def cmd_run(a: argparse.Namespace) -> None:
     by
       def mark_stopped(reason: str) -> None:
@@ -140,12 +167,25 @@ contract: |
 
 
       def run_rounds(a: argparse.Namespace) -> None:
-    E9 - replace
+    E11 - replace
+              stop_on_signals()
+              cleared
+    by
+              stop_on_signals()
+              write_status(state="running", round=0)  # until the first round starts; an earlier run is over
+              cleared
+    E12 - replace
+              stdout, stderr, code = run_round(
+    by
+              decided = decisions()  # what this session finds when it reads the state
+              stdout, stderr, code = run_round(
+    E13 - replace
               step = next_step()
     by
-              # the snapshot first: a decision recorded after next_step() has read the state must end the wait
-              decided, step = questions.decisions_snapshot(STATE_ROOT), next_step()
-    E10 - replace
+              step = next_step()
+              if step == "people" and decisions() - decided:  # questions.py wait only sees what comes later
+                  step = "answers"
+    E14 - replace
                   prompt_kind = wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600)
                   if not prompt_kind:
                       write_status(state="stopped", round=n, harness=name, reason="no pull request changed in time")
@@ -156,49 +196,60 @@ contract: |
                   prompt_kind = wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600, decided)
                   if prompt_kind not in RESUME:
                       why = ("GitHub did not answer; check `gh auth status` and the network" if prompt_kind == "gh" else
-                             "no pull request was merged or needed a repair; a comment alone starts no round, a review "
-                             "that requests changes does")
+                             "no pull request was merged or needed a repair (a comment alone starts no round)")
                       write_status(state="stopped", round=n, harness=name, reason=why)
                       print(f"[autopilot] stopped: no answer came within {limits['wait_people_hours']:g} h, and {why}",
                             flush=True)
                       sys.exit(1)
-    E11 - replace
+    E15 - replace
           print(f"[autopilot] stopped after --max-runs {a.max_runs}")
     by
           mark_stopped(f"--max-runs {a.max_runs} reached")
           print(f"[autopilot] stopped after --max-runs {a.max_runs}")
 
   sdlc/tools/tests/test_autopilot.py
-    E12 - replace
+    E16 - replace
               self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)  # the clean-up is not interrupted
     by
               self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)  # a switch races with a second signal
               signal.raise_signal(signal.SIGTERM)  # the second one does not interrupt the clean-up
-    E13 - replace
+    E17 - replace
               queue, pauses = list(answers), []
     by
-              queue, pauses, decided = list(answers), [], autopilot.questions.decisions_snapshot(self.root)
-    E14 - replace
+              queue, pauses, decided = list(answers), [], autopilot.decisions()
+    E18 - replace
                   return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds), len(pauses)
     by
                   return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds, decided), len(pauses)
-    E15 - replace
+    E19 - replace
                                   ((failed, check("", "0001-01-01T00:00:00Z")), True),  # the new run has not started
     by
                                   ((failed, check("", "0001-01-01T00:00:00Z")), True),  # the new run has not started
                                   ((failed, {**check(""), "startedAt": None}), True),
                                   ((failed, {k: v for k, v in check("").items() if k != "startedAt"}), True),
-    E16 - replace
+    E20 - replace
+              self.assertEqual(self.wait([pr(1)], meanwhile=lambda: self.answers.append({"id": "Q-001"})), ("answers", 1))
+    by
+              steps = iter(("ready-for-review", "rejected"))
+              self.decisions["CP-001"] = "rejected"
+              again = self.wait([pr(1)], meanwhile=lambda: self.decisions.update({"CP-001": next(steps)}))
+              self.assertEqual(again, ("answers", 2))  # offered again: no decision; rejected again: a new one
+              self.assertEqual(self.wait([pr(1)], meanwhile=lambda: self.answers.append({"id": "Q-001"})), ("answers", 1))
+    E21 - replace
+                      (autopilot.questions, "decisions_snapshot", lambda root: dict(self.decisions)),
+    by
+                      (autopilot.questions, "decisions_snapshot", lambda root: {"gates": dict(self.decisions)}),
+    E22 - replace
               self.assertEqual(self.wait(None, [pr(1)], None, [pr(1)], []), ("review", 4))
     by
               self.assertEqual(self.wait(None, [pr(1)], None, [pr(1)], []), ("review", 4))
               self.assertEqual(self.wait(None), ("gh", 11))  # it never answered
               self.assertEqual(self.wait(None, [pr(1)], None), ("", 11))
-    E17 - replace
+    E23 - replace
                   self.assertEqual(autopilot.wait_for_review([], -1), "review")
     by
-                  self.assertEqual(autopilot.wait_for_review([], -1, {}), "review")
-    E18 - replace
+                  self.assertEqual(autopilot.wait_for_review([], -1, set()), "review")
+    E24 - replace
                   self.assertEqual(autopilot.progress_mark(), marks[0])  # a round that only talks is no progress
     by
                   self.assertEqual(autopilot.progress_mark(), marks[0])  # a round that only talks is no progress
@@ -207,24 +258,36 @@ contract: |
                       self.assertEqual(autopilot.progress_mark(), marks[0], value)  # GitHub computed it, not the round
 
   sdlc/tools/tests/test_tools.py
-    E19 - replace
+    E25 - replace
+      import unittest
+      from unittest import mock
+      from pathlib import Path
+
+      REPO
+    by
+      import unittest
+      from collections.abc import Callable
+      from unittest import mock
+      from pathlib import Path
+
+      REPO
+    E26 - replace
                   r = queue.pop(0) if queue else {"result": "ok", "session_id": "s1"}
     by
                   r = queue.pop(0) if queue else {"result": "ok", "session_id": "s1"}
-                  if r is KeyboardInterrupt:
-                      raise r
-    E20 - replace
+                  r = r() if callable(r) else r
+    E27 - replace
                       mock.patch.object(autopilot, "next_step", lambda: step), \
     by
                       mock.patch.object(autopilot, "next_step", lambda: step() if callable(step) else step), \
-    E21 - replace
+    E28 - replace
               for kind, expected in (("review", (0, 2)), ("answers", (0, 2)), ("", (1, 1))):
                   with mock.patch.object(autopilot, "wait_for_review", return_value=kind) as wait, \
     by
               for kind, expected in (("review", (0, 2)), ("answers", (0, 2)), ("", (1, 1)), ("gh", (1, 1))):
                   with mock.patch.object(autopilot, "wait_for_review", return_value=kind) as wait, \
-                          mock.patch.object(autopilot.questions, "decisions_snapshot", lambda root: {"gates": {}}), \
-    E22 - replace
+                          mock.patch.object(autopilot, "decisions", lambda: {("G1", "approved")}), \
+    E29 - replace
                   wait.assert_called_with([], 6 * 3600)
                   if kind:
                       self.assertIn(autopilot.RESUME[kind], build.call_args[0][1])  # the prompt of round 2
@@ -232,7 +295,7 @@ contract: |
                       self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
               self.assertEqual(state, "stopped")
     by
-                  wait.assert_called_with([], 6 * 3600, {"gates": {}})
+                  wait.assert_called_with([], 6 * 3600, {("G1", "approved")})
                   self.assertEqual(state, "stopped")
                   status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
                   if kind in autopilot.RESUME:
@@ -240,52 +303,89 @@ contract: |
                   else:
                       self.assertIn("GitHub did not answer" if kind else "no pull request was merged", status["reason"])
 
-          def test_a_decision_right_after_next_step_ends_the_wait(self) -> None:
+          def test_a_decision_since_the_round_began_is_not_missed(self) -> None:
               import autopilot
-              decisions = {"G2": "pending"}
+              gates, checkpoints = {}, {}
 
-              def step() -> str:
-                  decisions["G2"] = "approved"  # recorded when next_step() has already read the state
-                  return "review"
-              with mock.patch.object(autopilot.questions, "decisions_snapshot", lambda root: dict(decisions)), \
-                      mock.patch.object(autopilot.questions, "pending", lambda root: []), \
-                      mock.patch.object(autopilot, "in_review", lambda state: ["TASK-1"]), \
-                      mock.patch.object(autopilot, "my_pull_requests", lambda: None):
-                  result = self.run_autopilot([{"result": "ok"}], ["a"], step=step, limits={"wait_people_hours": 0.0001})
-              self.assertEqual(result[:2], (0, 1))  # answers; a missed decision ends with exit code 1
+              def run(moment: str, step: str, made: Callable[[], object]) -> tuple:
+                  """One round and what follows it; made() happens at `moment`: round, next_step, or wait."""
+                  def at(now: str, result: object) -> object:
+                      if now == moment:
+                          made()
+                      return result
+                  gates.update(G1="rejected", G2="pending")
+                  checkpoints.update({"CP-001": "rejected"})
+                  with mock.patch.object(autopilot.questions, "decisions_snapshot",
+                                         lambda root: {"gates": dict(gates), "checkpoints": dict(checkpoints)}), \
+                          mock.patch.object(autopilot.questions, "pending", lambda root: []), \
+                          mock.patch.object(autopilot, "in_review", lambda state: at("wait", ["TASK-1"])), \
+                          mock.patch.object(autopilot, "my_pull_requests", lambda: None):
+                      code, rounds, _, waits = self.run_autopilot(
+                          [lambda: at("round", {"result": "ok"})], ["a"], step=lambda: at("next_step", step),
+                          limits={"wait_people_hours": 0.0001}, wait_code=3)
+                  return code, rounds, len(waits)
+              for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people")):
+                  result = run(moment, step, lambda: gates.update(G2="approved"))
+                  self.assertEqual(result, (0, 1, 0), (moment, step))  # exit code 1: it waited until the time was over
+
+              def prepare() -> None:  # what a round sets itself is no decision
+                  gates.update(G1="pending")
+                  checkpoints.update({"CP-001": "ready-for-review", "CP-002": "ready-for-review"})
+              self.assertEqual(run("round", "review", prepare), (1, 1, 0))
+              self.assertEqual(run("round", "people", prepare), (1, 1, 1))
 
           def test_the_status_says_how_autopilot_ended(self) -> None:
+              def interrupt() -> None:
+                  raise KeyboardInterrupt
+
               def status() -> dict:
                   data = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
                   return {k: v for k, v in data.items() if k != "ts"}
-              code, rounds, _, _ = self.run_autopilot([{"result": "ok"}, KeyboardInterrupt, {"result": "ok"}], ["a", "b"])
+              code, rounds, _, _ = self.run_autopilot([{"result": "ok"}, interrupt, {"result": "ok"}], ["a", "b"])
               self.assertEqual((code, rounds), (130, 2))
               self.assertEqual(status(), {"state": "stopped", "round": 2, "harness": "claude", "session": None,
                                           "reason": "interrupted"})
+              with mock.patch("autopilot.require_ci", side_effect=KeyboardInterrupt):
+                  self.assertEqual(self.run_autopilot([{"result": "ok"}], [], ci={})[:2], (130, 0))
+              self.assertEqual(status(), {"state": "stopped", "round": 0, "reason": "interrupted"})  # not the run before
               self.assertEqual(self.run_autopilot([{"result": "ok"}], ["a"])[0], 0)
               self.assertEqual((status()["state"], status()["reason"]), ("stopped", "--max-runs 1 reached"))
-    E23 - replace
+    E30 - replace
               self.assertEqual(state, "paused-limit")
     by
               self.assertEqual(state, "stopped")  # --max-runs is reached
+              paused = self.written[2]  # after "running" for the start and for round 1
+              self.assertEqual((paused["state"], paused["round"]), ("paused-limit", 2))
+              self.assertGreater(paused["until"], __import__("time").time() + 2.5 * 3600)
+              self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3)
+    E31 - replace
+                      mock.patch.object(autopilot, "stop_on_signals") as signals, \
+    by
+                      mock.patch.object(autopilot, "stop_on_signals") as signals, \
+                      mock.patch.object(autopilot, "write_status", wraps=autopilot.write_status) as written, \
+    E32 - replace
+              signals.assert_called_once_with()
+    by
+              signals.assert_called_once_with()
+              self.written = [call.kwargs for call in written.call_args_list]
 
   sdlc/GUIDE.md
-    E24 - replace
+    E33 - replace
       Twoja odpowiedź albo decyzja przerywa to czekanie;
     by
-      Twoja odpowiedź albo decyzja przerywa to czekanie. Sam komentarz w pull requeście go nie przerywa: gdy chcesz poprawek, wybierz w ocenie „Request changes";
-    E25 - replace
+      Twoja odpowiedź albo decyzja przerywa to czekanie. Sam komentarz w pull requeście go nie przerywa. Gdy chcesz poprawek, w trybie team wybierz w ocenie „Request changes"; w trybie solo GitHub na to nie pozwala (pull requesty są z Twojego konta), więc przerwij autopilota (Ctrl+C), napisz w zwykłej sesji, co poprawić, i uruchom go ponownie; zamknięcie pull requesta też kończy czekanie;
+    E34 - replace
       Zamknięcie terminala kończy autopilota razem z uruchomionym narzędziem;
     by
       Zamknięcie terminala albo Ctrl+C kończy autopilota razem z uruchomionym narzędziem, a stan zmienia się na `stopped` (na Windows po zamknięciu okna zostaje ostatni stan);
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-454 autopilot-follow-ups --type Fixed --text 'autopilot ends with the status stopped and the reason after Ctrl+C, a signal, or --max-runs, says when GitHub never answered, and does not miss a decision that a person records just before it waits for pull requests.'
+    python sdlc/tools/changelog.py new TASK-454 autopilot-follow-ups --type Fixed --text 'autopilot ends with the status stopped and the reason after Ctrl+C, a signal, or --max-runs, says when GitHub never answered, and does not miss a decision that a person records while a round runs.'
 
   Commit message and pull request title: `fix(autopilot): true final status and safer waits [TASK-454]`
 
 steps:
-  - "Check the base: TASK-453 is merged, and mark_stopped does not exist in sdlc/tools/autopilot.py yet. If not, stop and report blocked."
+  - "Check the base: every spec in depends_on is merged, and mark_stopped does not exist in sdlc/tools/autopilot.py yet. If not, stop and report blocked."
   - "Apply the edits of the contract in order with the Edit tool."
   - "Never start autopilot or a harness, and never run a writing state.py command in the repository. The tests replace the rounds, gh, and the clock with fakes."
   - "A check of your own that calls a function of autopilot.py goes into a test file or a script file, not into the text of a shell command: the guard refuses that."
@@ -295,14 +395,14 @@ acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-454 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
     expect: "success true, 23 tests: on Windows 21 passed and 2 skipped (the signal tests; CI runs them on Linux)"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-454 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
-    expect: "success true, 24 passed"
+    expect: "success true, 24 passed (on Linux this class alone has one error, test_batch_shims_get_safe_arguments_on_windows, also without this change; the whole suite passes there)"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-454-autopilot-follow-ups"
     expect: "ok"
 
 out_of_scope:
   - "unresolved review threads as a reason for a round (Facts)"
-  - "a decision recorded while a round runs, before next_step(): the next round reads it with state.py status"
-  - "questions.py wait: it takes its own snapshot when it starts, a fraction of a second after next_step(); after Ctrl+C it still prints its own traceback"
+  - "questions.py wait: it takes its own snapshot when it starts, a fraction of a second after the check of the decisions; after Ctrl+C it still prints its own traceback"
+  - "gh that answers at first and fails later in the wait: the reason then names the pull requests, not gh"
   - "a closed console window on Windows or a killed process: no code runs any more, so the last status stays"
   - "asking gh less often or giving up earlier while it does not answer"
 
@@ -314,11 +414,12 @@ limits:
 
 review: deep
 notes: |
-  One new function (mark_stopped); cmd_run() becomes a wrapper around the unchanged loop, now run_rounds(). The planner
-  measured 138 changed lines in 5 files. One spec, because all changes are in autopilot.py and stay under the limits.
-  Not in parallel with any spec that changes the same files: TASK-453 (test_tools.py), and the older open specs TASK-382,
-  TASK-388, and TASK-389 (autopilot.py).
+  Two new functions (decisions, mark_stopped); cmd_run() becomes a wrapper around the loop, now
+  run_rounds(). The planner measured 184 changed lines in 5 files. One spec, because all changes are in autopilot.py and stay under the limits.
+  Not in parallel with another spec that changes the same files: TASK-455 and the older open specs TASK-372, 373, and
+  391 (test_tools.py), TASK-318, 345, 391, 392, and 408 (GUIDE.md). No older open spec changes autopilot.py.
   Mutants that the tests catch, for the review: the handler switches to SIG_IGN or raises twice (Linux only); a check
   without a start counts as the oldest; "gh" never or always returned; mergeable in the mark; the snapshot after
-  next_step() or in the call; no status, exit code 1, or a lost harness after an interrupt; no status after --max-runs;
-  gh not named in the reason; "gh" starting a round.
+  the round, or taken again for the wait; no check before the wait for people; `pending` or `ready-for-review` as a
+  decision; the snapshot not narrowed during the wait; no status, exit code 1, or a lost harness after an interrupt; no
+  status at the start or after --max-runs; no paused-limit status, or one without its time; gh not named in the reason; "gh" starting a round.

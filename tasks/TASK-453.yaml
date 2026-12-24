@@ -6,7 +6,7 @@ title: "Close the gaps of the phase state machine"
 covers: []
 role: developer
 tier: standard
-depends_on: [TASK-434, TASK-445, TASK-447, TASK-452]
+depends_on: [TASK-434]
 branch: feature/TASK-453-phase-state-gaps
 base: main
 goal: "A project moves forward only over completed phases, judged on the board of the main checkout, and deployment is done only after G3."
@@ -23,8 +23,8 @@ change:
     action: modify
     what: "edits E1 to E9"
   - path: sdlc/tools/tests/test_state_phases.py
-    action: create
-    what: "exists when this spec starts (TASK-434 creates it): do not write it anew, apply edits E10 to E16"
+    action: modify
+    what: "edits E10 to E16"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
     what: "edit E17"
@@ -45,26 +45,32 @@ contract: |
        worktree has an old copy of the board. Refusing there instead would add a second rule for the same result.
     2. cmd_set_phase() goes forward only when every phase it passes, the current one included, is done. Phases before
        the current one are not checked, so a project that started under the old rule can go on.
-    3. enter() opens a phase again when the project goes back to it (a rejected gate); otherwise it would still be done,
-       and set-phase could go forward without the rework. Going back is never refused. The phases in between stay done.
+    3. After a rejected gate the agent runs set-phase with the phase a person names: an earlier one, or the current one
+       (ux for G1, acceptance for G2). enter() opens that phase again; otherwise it would still be done, and set-phase
+       could go forward without the rework. Going back is never refused. The phases in between stay done. complete-phase
+       always enters a later phase, so it opens nothing again. set-phase to a current phase that is not done changes
+       nothing and logs no event, as before.
     4. cmd_complete_phase() refuses `deployment` until all gates are approved: its Definition of Done needs G3 and a
        verified release, and autopilot (next_step) reads "deployment done and G3 approved" as released. G1 and G2 do
        not work like that: `ux` and `acceptance` are done first, and the gate follows.
     5. load() adds a missing gate as pending and a missing phase as not-started. Nobody decided a missing gate, so it is
-       closed, and every command prints its usual message instead of a KeyError.
+       closed, and every command prints its usual message instead of a KeyError. The order of the entries stays.
     6. The phase task is `Phase NN ...` with the number of its own phase (intake 00 to deployment 10).
   - No skill, document, or tool jumps forward on purpose. set-phase is used after an approved gate (the phase before it
-    is done) and to go back after a rejected one; change requests and maintenance never change the phase. A phase
+    is done) and for the rework after a rejected one; change requests and maintenance never change the phase. A phase
     without work is passed with complete-phase, which enters the next one.
-  - The order of the checks in set-phase stays: the gate first, then the unfinished phases.
+  - The order of the checks in set-phase stays: the gate first, then the unfinished phases. The hint names
+    complete-phase of the current phase, because it is the only one that always works.
+  - This spec runs before TASK-437: from there on autopilot takes a deployment that was marked done too early for a
+    release. The other specs of the chain (437 to 447, 451, 452) apply before or after it.
   - Many tests jump to a phase with set-phase. ToolTestCase.init() therefore marks every phase done. Only
     test_state_phases.py starts from a real new project.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (970659e) with the pull requests 130 to 133 and the edits of TASK-437 to TASK-447, TASK-451,
-  and TASK-452, and ran the tests there. Find a place by its text, not by a line number. When a fragment does not match,
-  main has moved: apply the same intent, and name it in the pull request.
+  them to an export of main (a9ed4ca), and also after TASK-437 to TASK-447, TASK-451, and TASK-452, and ran the tests
+  in both trees. Find a place by its text, not by a line number. When a fragment does
+  not match, main has moved: apply the same intent, and name it in the pull request.
 
   sdlc/tools/state.py
     E1 - replace
@@ -83,9 +89,9 @@ contract: |
       def save(
     by
           state = json.loads(STATE.read_text(encoding="utf-8"))
+          # an entry that is missing was never decided or started: a gate stays closed
           for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
-              for name in names:  # an entry that is missing was never decided or started: a gate stays closed
-                  state.setdefault(key, {}).setdefault(name, {"status": status})
+              state[key] = {name: {"status": status} for name in names} | (state.get(key) or {})
           return state
 
 
@@ -110,10 +116,11 @@ contract: |
           entry = state["phases"][phase]
           if entry["status"] != "done":
     by
-          """Make `phase` the current one and log the change. A phase the project goes back to is open again."""
+          """Make `phase` the current one and log the change. A phase that set-phase names for rework (an earlier
+          or the current one) is open again."""
           previous, state["phase"] = state["phase"], phase
           entry = state["phases"][phase]
-          if entry["status"] != "done" or PHASES.index(phase) < PHASES.index(previous):
+          if entry["status"] != "done" or PHASES.index(phase) <= PHASES.index(previous):
     E6 - replace
               sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{GATES[gate]}') is {s['gates'][gate]['status']}")
     by
@@ -121,7 +128,7 @@ contract: |
           passed = PHASES[PHASES.index(s["phase"]):PHASES.index(a.phase)]  # empty when the project goes back
           left = [p for p in passed if s["phases"][p]["status"] != "done"]
           if left:
-              sys.exit(f"cannot enter '{a.phase}': not complete: {', '.join(left)}. Run state.py complete-phase {left[0]}; "
+              sys.exit(f"cannot enter '{a.phase}': not complete: {', '.join(left)}. Run state.py complete-phase {s['phase']}; "
                        "it enters the next phase by itself")
     E7 - replace
                        + (" ..." if len(tasks) > 10 else "")
@@ -220,6 +227,7 @@ contract: |
               self.assertEqual((code, self.state()["phase"]), (1, "intake"))
               self.assertIn("cannot enter 'requirements': not complete: intake, discovery. Run state.py complete-phase intake",
                             out)
+              self.assertIn("gate G1 (after 'ux') is pending", self.run_tool("state.py", "set-phase", "implementation")[1])
               self.reach("ux")
               self.assertEqual(self.run_tool("state.py", "set-phase", "discovery")[0], 0)  # going back is free
               self.assertEqual(self.state()["phases"]["discovery"]["status"], "in-progress")  # and opens the phase again
@@ -227,6 +235,25 @@ contract: |
               self.assertIn("not complete: discovery.", self.run_tool("state.py", "set-phase", "ux")[1])
               self.assertIn("phase -> requirements", self.complete("discovery")[1])
               self.assertIn("phase -> ux", self.run_tool("state.py", "set-phase", "ux")[1])  # the rest is still done
+
+          def test_the_rework_after_a_rejected_gate_is_not_skipped(self) -> None:
+              self.reach("ux")
+              before, log = self.state(), self.run_tool("events.py", "tail")[1]
+              self.assertEqual(self.run_tool("state.py", "set-phase", "ux")[0], 0)  # already current and open: nothing changes
+              self.assertEqual({**self.state(), "updated": before["updated"]}, before)
+              self.assertEqual(self.run_tool("events.py", "tail")[1], log)
+              self.complete("ux")
+              self.run_tool("state.py", "gate", "G1", "rejected", "--by", "Jan")
+              self.run_tool("state.py", "set-phase", "ux")  # sdlc-gate-review: the person named the phase of the gate
+              self.assertEqual(self.state()["phases"]["ux"]["status"], "in-progress")
+              self.task(1, "To Do", ["phase:ux"])
+              self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              code, out = self.run_tool("state.py", "set-phase", "implementation")
+              self.assertEqual((code, self.state()["phase"]), (1, "ux"))
+              self.assertIn("not complete: ux. Run state.py complete-phase ux;", out)
+              self.assertIn("TASK-001 (To Do)", self.complete("ux")[1])
+              self.task(1, "Done", ["phase:ux"])
+              self.assertIn("phase -> implementation", self.complete("ux")[1])
 
           def test_the_last_phase_is_done_only_after_its_gate(self) -> None:
               self.reach("deployment")
@@ -248,6 +275,8 @@ contract: |
               self.assertIn("next: gate G1 is pending", out)
               self.assertIn("gate G1 (after 'ux') is pending", self.run_tool("state.py", "set-phase", "implementation")[1])
               self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              self.assertIn("not complete: implementation. Run state.py complete-phase ux;",
+                            self.run_tool("state.py", "set-phase", "verification")[1])
               self.assertIn("phase -> implementation", self.complete("ux")[1])
               self.assertIn("phase -> verification", self.complete("implementation")[1])
     E14 - replace
@@ -311,7 +340,7 @@ contract: |
     E20 - replace
       | Wchodzi do fazy. Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1). Zapisuje zdarzenie `phase.change`. |
     by
-      | Wchodzi do fazy: po zatwierdzonej bramce do następnej, po odrzuconej do wskazanej wcześniejszej (ta faza jest wtedy znowu w toku). Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1), i pominięcia fazy, która nie jest `done`. Zapisuje zdarzenie `phase.change`, gdy faza się zmienia. |
+      | Wchodzi do fazy: po zatwierdzonej bramce do następnej, po odrzuconej do wskazanej fazy, także bieżącej (ta faza jest wtedy znowu w toku). Odmawia wejścia za bramkę, która nie jest `approved` ani `approved-with-changes` (np. `implementation` bez G1), i pominięcia fazy, która nie jest `done`. Zapisuje zdarzenie `phase.change`, gdy faza się zmienia. |
     E21 - replace
       Odmawia, gdy faza ma niezakończone zadania (wypisuje je), i dla faz, do których projekt jeszcze nie doszedł.
     by
@@ -323,28 +352,28 @@ contract: |
   Commit message and pull request title: `fix(state): close the gaps between phases [TASK-453]`
 
 steps:
-  - "Check the base: sdlc/tools/tests/test_state_phases.py exists on origin/main, and every spec in depends_on is merged. If not, stop and report blocked."
-  - "Apply the test edits E10 to E19 first and run the unit1 command: 6 tests fail on the old state.py. Then apply E1 to E9 and E20 to E21. Use the Edit tool, in the order of the contract."
+  - "Apply the test edits E10 to E19 first and run the unit1 command: 7 tests fail on the old state.py. Then apply E1 to E9 and E20 to E21. Use the Edit tool, in the order of the contract."
   - "Never run a writing state.py command (all but status and validate) in the repository: it would change the real .sdlc/; the tests use temporary copies. Never start autopilot or a harness."
   - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
-    expect: "success true, 11 passed"
-  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k StateTests -k StopHookTests -k HumanInputTests -k HookProcess"
-    expect: "success true, 10 passed"
-  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
     expect: "success true, 12 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k StateTests -k StopHookTests -k HumanInputTests -k HookPayloadTests -k ClaudeSourceUnderCopilotTests"
+    expect: "success true, 16 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-453 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "success true, 5 passed (12 when TASK-451 is merged, 13 with TASK-456 as well)"
   - run: "python sdlc/tools/run_capture.py --id dash-TASK-453 -- python -m pytest sdlc/dashboard/tests/test_api.py -q"
     expect: "success true, 18 passed (needs sdlc/dashboard/requirements-dev.txt installed; else the CI job dashboard proves it)"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-453-phase-state-gaps"
     expect: "ok"
 
 out_of_scope:
-  - "a byte order mark before the front matter of a task file (backlog_setup.py): a seventh file, and the Backlog CLI writes none"
+  - "a byte order mark before the front matter of a task file: TASK-455"
   - "a status the board does not have, for example Cancelled: complete-phase refuses and names it, which is the safe side"
   - "stop_check.py and autopilot.py read the board of the checkout they run in; both run in the main checkout"
   - "tasks that are added to a phase after it was completed do not stop set-phase; the gate after it does"
+  - "a project whose deployment was marked done before G3 (possible only between TASK-434 and this spec): set-phase deployment opens it again"
 
 limits:
   max_changed_lines: 200
@@ -354,11 +383,12 @@ limits:
 
 review: deep
 notes: |
-  No new abstraction and no new command; every function stays under 25 lines. The planner measured 152 changed lines in
+  No new abstraction and no new command; every function stays under 25 lines. The planner measured 175 changed lines in
   6 files.
-  Not in parallel with any spec that changes the same files: TASK-454 (test_tools.py), and the older open specs TASK-308,
-  TASK-316, TASK-373, and TASK-392 (state.py).
+  Not in parallel with another spec that changes the same files. In the chain: TASK-437, 442, 446, 447, 452, and 454
+  (test_tools.py), TASK-439, 441, 444, and 451 (REFERENCE.md). Older open specs: TASK-316 and TASK-373 (state.py),
+  TASK-372, 373, and 391 (test_tools.py), and every one that edits REFERENCE.md (git grep it in tasks/).
   Mutants that the tests catch (test_state_phases.py), for the review: read_tasks or the spec check on the own checkout;
-  set-phase without the check, without the current phase, or with all phases; enter() that never or always opens a phase
-  again; deployment completed without G3, or every gate refusing; no default for a missing gate, or the default
-  approved; the phase task with any number; the task list not cut, or with a wrong rest.
+  set-phase without the check, without the current phase, or with all phases; the phases checked before the gate; enter()
+  that opens a phase never, always, or only for an earlier phase (`<`); deployment completed without G3, or every
+  gate refusing; no default for a missing gate, or the default approved; the hint naming a later phase; the phase task with any number; the task list not cut, or with a wrong rest.
