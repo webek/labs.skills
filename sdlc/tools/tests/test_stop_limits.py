@@ -90,6 +90,26 @@ class StopLimitTests(ToolTestCase):
         report.unlink()
         self.assertIn("block", self.stop(session_id="s2"))
 
+    def test_which_other_stops_keep_the_next_step(self) -> None:
+        state, away = self.root / ".sdlc" / "state.json", self.root / ".sdlc" / "state.away"
+
+        def mode(name: str) -> None:
+            self.run_tool("state.py", "project", "--mode", name)
+        copilot = {"timestamp": "2026-12-24T10:00:00.000Z"}  # no transcript_path: .github/hooks runs the hook as well
+        for name, before, after, env, payload in (
+                ("supervised", lambda: mode("supervised"), lambda: mode("auto"), {}, {}),
+                ("no state", lambda: state.rename(away), lambda: away.rename(state), {}, {}),
+                ("duplicate", lambda: None, lambda: None, {"SDLC_HOOK_SOURCE": "claude"}, copilot)):
+            for active in (False, True):
+                with self.subTest(stop=name, stop_hook_active=active):
+                    self.next_step()
+                    before()
+                    self.assertEqual(self.stop(env, session_id="s1", stop_hook_active=active, **payload), "")
+                    after()
+                    kept = self.stop(session_id=f"{name} {active}") == ""  # a normal stop: the step ends it, once
+                    self.assertEqual(kept, name == "duplicate" or not active)
+        self.assertIn("block", self.stop(session_id="last"))
+
     def test_a_step_that_was_read_does_not_end_the_reader(self) -> None:
         self.next_step()
         self.assertNotIn("an earlier session", self.run_tool("handoff.py", "resume")[1])
