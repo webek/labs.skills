@@ -16,6 +16,7 @@ os.replace) under a short lock file, so concurrent hooks do not lose each other'
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -36,7 +37,7 @@ STALE_SECONDS = 300
 HEARTBEAT_EVERY = 30
 FORGET_AFTER = dt.timedelta(days=1)
 LOCK_WAIT = 2.0
-LOCK_STALE = 10.0
+LOCK_STALE = 3.0  # a holder needs about 0.6 s at most, unless its process is suspended
 SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_SESSION_ID")
 
 
@@ -69,7 +70,7 @@ def read_json(path: Path) -> dict:
     another program can hold it, and a caller that saves the data again must not take that for an empty file."""
     for attempt in range(4):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # an editor may have put a byte order mark first
             return data if isinstance(data, dict) else {}
         except (FileNotFoundError, ValueError):
             break
@@ -96,7 +97,8 @@ def load(*, to_change: bool = False) -> dict:
 
 
 class FileLock:
-    """Exclusive lock file; a lock older than LOCK_STALE seconds belongs to a dead writer and is taken over.
+    """Exclusive lock file; a lock older than LOCK_STALE seconds, or dated that far in the future (the clock was set
+    back), belongs to a dead writer and is taken over.
     Without the lock after LOCK_WAIT the write goes ahead: losing one heartbeat beats blocking a hook."""
 
     def __init__(self, path: Path) -> None:
@@ -113,7 +115,7 @@ class FileLock:
                 return self
             except FileExistsError:
                 try:
-                    if time.time() - self.path.stat().st_mtime > LOCK_STALE:
+                    if abs(time.time() - self.path.stat().st_mtime) > LOCK_STALE:
                         self.path.unlink(missing_ok=True)
                         continue
                 except OSError:
@@ -133,23 +135,32 @@ class FileLock:
                 pass
 
 
-def write_json(path: Path, data: dict) -> bool:
+def write_json(path: Path, data: dict) -> None:
     """Replace a JSON file in one step, so a reader never sees half of it (on Windows it can get PermissionError
-    meanwhile). False when the file could not be replaced."""
+    meanwhile). OSError when nothing was saved; the old file is then unchanged."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # unique per process and thread: the runner saves from several threads of one process
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)
-            return True
-        except PermissionError:  # Windows: a reader holds the file open for a moment
-            time.sleep(0.05 * (attempt + 1))
-        except FileNotFoundError:  # the temporary file vanished (cleaned up elsewhere); nothing to save
-            return False
-    tmp.unlink(missing_ok=True)
-    return False
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as e:  # Windows: a reader holds the file open for a moment
+                if attempt == 4:
+                    raise PermissionError(f"{path} could not be replaced: {e.strerror}") from None
+                time.sleep(0.05 * (attempt + 1))
+    finally:
+        with contextlib.suppress(OSError):  # already gone after a replace
+            tmp.unlink()
+
+
+def failure(e: OSError) -> str:
+    """The last line of a command that saved nothing. Only a file that is in use is worth another try, and only Windows
+    answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+    in_use = os.name == "nt" and isinstance(e, PermissionError)
+    return f"error: {e}" + ("; another program holds the file open; run the command again" if in_use else "")
 
 
 def save(data: dict) -> None:
@@ -320,7 +331,7 @@ def main() -> None:
     try:
         args.fn(args)
     except OSError as e:
-        sys.exit(f"error: {e}; run the command again")
+        sys.exit(failure(e))
 
 
 if __name__ == "__main__":

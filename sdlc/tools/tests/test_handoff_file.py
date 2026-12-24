@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -122,10 +123,8 @@ class HandoffFileTests(unittest.TestCase):
                 handoff.write("claude-code", "usage limit")  # autopilot goes on
             self.assertIn("handoff.json was not updated", emit.call_args[1]["note"])
             for tool, *args in ((handoff, "note", "new"), (presence, "use", "codex")):
-                with mock.patch.object(Path, "read_text", side_effect=busy), \
-                        mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(SystemExit) as stop:
-                    tool.main()
-                self.assertRegex(str(stop.exception.code), r"^error: .*; run the command again$")
+                with mock.patch.object(Path, "read_text", side_effect=busy):
+                    self.assertRegex(self.failed(tool, *args), r"^error: .*; run the command again$")
         self.assertEqual({path: path.read_bytes() for path in files}, files)
 
     @unittest.skipUnless(os.name == "nt", "only Windows refuses to read a file that another program holds")
@@ -135,13 +134,81 @@ class HandoffFileTests(unittest.TestCase):
         kernel.CreateFileW.restype = ctypes.c_void_p
         handle = ctypes.c_void_p(kernel.CreateFileW(str(handoff.META), 0x80000000, 0, None, 3, 0, None))  # exclusive
 
-        def write_when_free(path: Path, data: dict) -> bool:  # the other program is done before the write
+        self.assertNotEqual(handle.value, ctypes.c_void_p(-1).value, "CreateFileW failed")
+
+        def write_when_free(path: Path, data: dict) -> None:  # the other program is done before the write
             kernel.CloseHandle(handle)
-            return real(path, data)
+            real(path, data)
         with mock.patch.object(presence, "write_json", write_when_free), self.assertRaises(PermissionError):
             handoff.note("new")
         kernel.CloseHandle(handle)
         self.assertEqual(handoff.load_meta(), {"from": "codex"})
+
+    def failed(self, tool, *args: str) -> str:
+        """The error of a command that must fail, as on Windows."""
+        with mock.patch.object(sys, "argv", ["tool", *args]), mock.patch.object(presence.os, "name", "nt"), \
+                mock.patch.object(handoff, "Path", type(self.folder)), self.assertRaises(SystemExit) as stop:
+            tool.main()
+        return str(stop.exception.code)
+
+    def test_a_session_or_a_choice_that_was_not_saved_is_an_error(self) -> None:
+        active = self.folder / "active.json"
+        with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.folder / "active.json.lock"), \
+                mock.patch("events.emit_event") as emit:
+            presence.set_preferred("copilot")
+            presence.claim("codex", "s2")
+            before = active.read_bytes(), emit.call_count
+            with mock.patch.object(presence.os, "replace", side_effect=PermissionError(13, "in use")), \
+                    mock.patch.object(presence.time, "sleep") as sleep:
+                for args in (("use", "codex"), ("release", "--session", "s2"),
+                             ("claim", "--by", "codex", "--session", "s3")):
+                    self.assertRegex(self.failed(presence, *args),
+                                     r"^error: .*could not be replaced.*; run the command again$")
+                with self.assertRaises(PermissionError):
+                    presence.heartbeat("s2", task="TASK-002")
+            self.assertEqual(sleep.call_count, 4 * 4)  # no wait after the last try
+            self.assertEqual((active.read_bytes(), emit.call_count), before)  # and the activity log says nothing
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["active.json"])
+
+    def test_only_a_file_in_use_is_worth_another_try(self) -> None:
+        for name, advice in (("nt", "; another program holds the file open; run the command again"), ("posix", "")):
+            with mock.patch.object(presence.os, "name", name):
+                self.assertEqual(presence.failure(PermissionError(13, "denied")), "error: [Errno 13] denied" + advice)
+
+        def disk_full(path: Path, *_: object, **__: object) -> None:
+            path.touch()
+            raise OSError(28, "disk full")
+        with mock.patch.multiple(presence, ACTIVE=self.folder / "active.json", LOCK=self.folder / "active.json.lock"), \
+                mock.patch.object(Path, "write_text", autospec=True, side_effect=disk_full):
+            for tool, *args in ((handoff, "note", "new"), (presence, "use", "codex")):
+                self.assertEqual(self.failed(tool, *args), "error: [Errno 28] disk full")
+        self.assertEqual(list(self.folder.iterdir()), [])  # no *.tmp left
+        self.assertRegex(self.failed(handoff, "write", "--from", "claude", "--last-message-file",
+                                     str(self.folder / "x")), r"^error: .*No such file[^;]*$")
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")):
+            self.assertEqual(self.failed(handoff, "write", "--from", "claude", "--last-message-file", "x"),
+                             "error: [Errno 13] in use")
+
+    def test_a_file_edited_by_a_person_is_still_read(self) -> None:
+        notes = [{"text": "no time"}, {"ts": "2026-12-24T10:00:00+00:00"}, "no note", {"ts": None, "text": 7}]
+        for encoding in ("utf-8", "utf-8-sig"):
+            handoff.META.write_text(json.dumps({"from": "codex", "notes": notes}), encoding=encoding)
+            self.assertEqual([handoff.note_line(n) for n in handoff.deliver_notes()], ["-  · no time", "-  · 7"])
+            handoff.note("new")
+            self.assertEqual(handoff.load_meta()["from"], "codex", encoding)
+            with mock.patch.object(handoff, "render", return_value="text"), mock.patch("events.emit_event"):
+                handoff.write("claude-code")  # autopilot calls it without a guard
+            self.assertEqual(handoff.load_meta()["notes"], [])
+        handoff.META.write_text('{"notes": 5}', encoding="utf-8")
+        self.assertEqual(handoff.load_meta(), {"notes": []})
+
+    def test_a_lock_that_was_left_behind_is_taken_over(self) -> None:
+        path = self.folder / "x.lock"
+        for age, held in ((1, False), (4, True), (-1, False), (-60, True)):  # negative: the clock was set back
+            path.touch()
+            os.utime(path, (time.time() - age,) * 2)
+            with mock.patch.object(presence, "LOCK_WAIT", 0.3), presence.FileLock(path) as lock:
+                self.assertEqual(lock.held, held, age)
 
     def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
         real, answers = os.open, []
