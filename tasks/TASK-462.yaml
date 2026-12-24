@@ -1,0 +1,293 @@
+# Preparation of TASK-461 (Claude Opus 5.6 and Sonnet 5.6): spec 1 of 2, the prices, the effort of runner sessions, and the
+# tests that repeat the model policy. Spec 2, the policy itself: TASK-461. This repository has no Backlog board.
+
+id: TASK-462
+title: "Price the current Claude models and pass the effort of the policy to runner sessions"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-462-model-prices
+base: main
+goal: "The usage report prices every Claude model of the policy, a runner session gets the effort of its tier, and the tests read models from sdlc/models.json."
+
+context:
+  - path: sdlc/tools/usage.py
+    why: "PRICES, price_of(), cost_of()"
+    lines: 44-102
+  - path: sdlc/tools/tests/test_tools.py
+    why: "find ModelFallbackTests and UsageTests by name"
+  - path: sdlc/tools/tests/test_runner.py
+    why: "the three tests of the edits; find them by name"
+  - path: sdlc/tools/runner.py
+    why: "model_for() and build_command(): {effort} already works, only the shipped command does not use it"
+    lines: 134-180
+
+change:
+  - path: sdlc/tools/usage.py
+    action: modify
+    what: "edits E1 to E6"
+  - path: sdlc/harnesses.json
+    action: modify
+    what: "edit E7"
+  - path: sdlc/tools/model_route.py
+    action: modify
+    what: "edit E8 (docstring only)"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E9 to E18"
+  - path: sdlc/tools/tests/test_runner.py
+    action: modify
+    what: "edits E19 to E22"
+  - path: changes/unreleased/TASK-462-model-prices.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - price_of() takes the longest matching prefix, so a model without its own row silently gets the price of an older one:
+    claude-opus-5-6 that of Opus 5, claude-sonnet-5-6 that of Sonnet 5, claude-fable-5-2 that of Fable 5. The cache read of
+    claude-sonnet-5-5 is wrong too (0.20 instead of 0.10).
+  - Prices, USD per million tokens (input, output, cache read), from the pricing page of Anthropic, read 2026-12-24:
+      Fable 5.2             8    40    0.20       Sonnet 5.6 and 5.5    2     10    0.10
+      Fable 5.1            10    50    0.25       Sonnet 5              2     10    0.20
+      Opus 5.6 and 5.5      4    20    0.20       Haiku 5.5             0.10  0.50  0.01 up to 100,000 tokens of prompt,
+                                                                        0.50  2.50  0.05 above
+    Cache writes cost 1.25x input (5 minutes) or 2x input (1 hour).
+  - Haiku 5.5 above 100,000 tokens: cost_of() is called once per call and has every token count of it, so the rule is
+    three lines. Prompt = input + cache read + cache writes of that call; exactly 100,000 is still the low price; above it
+    every price of the call is five times as high. 10 of the 75 recorded Haiku calls of this project are above.
+  - The claude task_command has no --effort, so a runner session starts with the default of the CLI, while the dry run
+    prints the effort of the tier. The installed Claude Code accepts `--effort`: sdlc/tools/intent.py already passes it.
+    build_command() drops the flag when the effort is empty.
+  - Model IDs in tests: a test of the policy reads the ID and the effort from sdlc/models.json; a price test keeps the
+    literal, because there the literal is the point. The alias "opus" in ModelFallbackTests stays: it proves the alias.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matched
+  once in main (d8a8f2c). Find a place by its text, not by a line number. When a fragment does not match, main has
+  moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/usage.py
+    E1 - replace
+      # Longest matching prefix wins. Source: Anthropic API list prices (claude-api skill, 2026-10).
+    by
+      # Longest matching prefix wins, so every version needs its own row: without one it gets the price of an older model.
+      # Source: Anthropic API list prices (5.x: pricing page, 2026-12-24; older: claude-api skill, 2026-10).
+    E2 - replace
+          "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-mythos-5-1"
+    by
+          "claude-fable-5-2": (8.0, 40.0, 0.20),
+          "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-mythos-5-1"
+    E3 - replace
+          "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50),
+    by
+          "claude-opus-5-6": (4.0, 20.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 0.20),
+          "claude-opus-5": (5.0, 25.0, 0.50),
+    E4 - replace
+          "claude-sonnet-5-5": (2.0, 10.0, 0.20), "claude-sonnet-5": (2.0, 10.0, 0.20),
+    by
+          "claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+          "claude-sonnet-5": (2.0, 10.0, 0.20),
+    E5 - replace
+          "claude-3-5-haiku": (0.80, 4.0, 0.08),
+      }
+    by
+          "claude-3-5-haiku": (0.80, 4.0, 0.08),
+      }
+      HAIKU_LONG_PROMPT = 100_000  # above this prompt length every price of a Haiku 5.5 call is five times as high
+    E6 - replace
+                   + w5 * inp * 1.25 + w1h * inp * 2.0) / 1_000_000
+    by
+                   + w5 * inp * 1.25 + w1h * inp * 2.0) / 1_000_000
+          prompt = usage.get("input", 0) + usage.get("cache_read", 0) + w5 + w1h
+          if model.startswith("claude-haiku-5-5") and prompt > HAIKU_LONG_PROMPT:
+              total *= 5
+
+  sdlc/harnesses.json
+    E7 - replace
+      "stream-json", "--verbose", "--model", "{model}",
+    by
+      "stream-json", "--verbose", "--model", "{model}", "--effort", "{effort}",
+
+  sdlc/tools/model_route.py
+    E8 - replace
+      Example: Fable 5.2 (frontier) hits its limit while the task-planner runs. The failed delegation is recorded, the
+      next task-planner delegation runs on Opus 5.5 (deep), and Fable is used again after the reset. The agent files
+    by
+      Example: Fable (frontier) hits its limit while the task-planner runs. The failed delegation is recorded, the
+      next task-planner delegation runs on Opus (deep), and Fable is used again after the reset. The agent files
+
+  sdlc/tools/tests/test_tools.py
+    E9 - replace
+          def live(self, windows: dict) -> None:
+    by
+          def policy(self, tier: str) -> tuple[str, str]:
+              """(model, effort) of a tier on Claude, as sdlc/models.json has them now."""
+              import models
+              spec = models.load()["tiers"][tier]["claude"]
+              return spec["model"], spec["effort"]
+
+          def live(self, windows: dict) -> None:
+    E10 - replace
+              self.assertIn("-> deep claude-opus-5-5/xhigh", out)
+    by
+              deep, effort = self.policy("deep")
+              self.assertIn(f"-> deep {deep}/{effort}", out)
+    E11 - replace
+              self.assertIn("task-planner runs on claude-opus-5-5", out["permissionDecisionReason"])
+    by
+              self.assertIn(f"task-planner runs on {deep} (deep tier)", out["permissionDecisionReason"])
+    E12 - replace
+              self.assertEqual((role["model"], role["policy_tier"]), ("claude-opus-5-5", "frontier"))
+    by
+              self.assertEqual((role["model"], role["policy_tier"]), (deep, "frontier"))
+    E13 - replace
+              cfg = {"models": "claude"}
+              with mock.patch.dict(os.environ, {"SDLC_MODELS_STATE_DIR": str(self.root / "state")}):
+                  self.assertEqual(runner.model_for(cfg, "frontier"), ("claude-fable-5-2", "high"))
+                  self.assertTrue(runner.model_fallback(cfg, "claude-fable-5-2"))
+                  self.assertFalse(runner.model_fallback(cfg, "claude-opus-5-5"))
+                  models.mark_unavailable("claude-fable-5-2", None, "test")
+                  self.assertEqual(runner.model_for(cfg, "frontier"), ("claude-opus-5-5", "xhigh"))
+                  self.assertEqual(runner.model_for(cfg, "standard"), ("claude-opus-5-5", "high"))
+    by
+              cfg = {"models": "claude"}
+              frontier, deep, standard = (self.policy(tier) for tier in ("frontier", "deep", "standard"))
+              with mock.patch.dict(os.environ, {"SDLC_MODELS_STATE_DIR": str(self.root / "state")}):
+                  self.assertEqual(runner.model_for(cfg, "frontier"), frontier)
+                  self.assertTrue(runner.model_fallback(cfg, frontier[0]))
+                  self.assertFalse(runner.model_fallback(cfg, deep[0]))
+                  models.mark_unavailable(frontier[0], None, "test")
+                  self.assertEqual(runner.model_for(cfg, "frontier"), deep)
+                  self.assertEqual(runner.model_for(cfg, "standard"), standard)
+    E14 - replace
+              super().setUp()
+              import usage
+              self.config = self.root / "claude-home"
+    by
+              super().setUp()
+              import models
+              import usage
+              self.light = models.for_role("technical-writer")["model"]
+              self.config = self.root / "claude-home"
+    E15 - replace
+                  transcript_line("m2", "claude-sonnet-5-5", ts, 100, 2000, write_1h=10_000), encoding="utf-8")
+    by
+                  transcript_line("m2", self.light, ts, 100, 2000, write_1h=10_000), encoding="utf-8")
+    E16 - replace
+              self.assertEqual(roles["technical-writer"]["model"], "claude-sonnet-5-5")
+              import models
+    by
+              self.assertEqual(roles["technical-writer"]["model"], self.light)
+              import models
+              import usage
+    E17 - replace
+              self.assertTrue(roles["technical-writer"]["matches"])  # the light tier runs claude-sonnet-5-5
+    by
+              self.assertTrue(roles["technical-writer"]["matches"])
+    E18 - replace
+              # sonnet: 100 in x $2 + 2000 out x $10 + 10k 1-hour cache write x $4 per MTok
+              self.assertAlmostEqual(roles["technical-writer"]["cost"], 0.0602, places=5)
+              self.assertEqual(r["sessions"][0]["agents"], 1)
+              self.assertEqual(r["limit_hits"][0]["kind"], "session")
+    by
+              self.assertAlmostEqual(roles["technical-writer"]["cost"], usage.cost_of(
+                  self.light, {"input": 100, "output": 2000, "cache_write_1h": 10_000}), places=5)
+              self.assertEqual(r["sessions"][0]["agents"], 1)
+              self.assertEqual(r["limit_hits"][0]["kind"], "session")
+
+          def test_prices_of_the_current_models(self) -> None:
+              import models
+              import usage
+              for model, price in {"claude-fable-5-2": (8.0, 40.0, 0.20), "claude-fable-5-1": (10.0, 50.0, 0.25),
+                                   "claude-opus-5-6": (4.0, 20.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 0.20),
+                                   "claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+                                   "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-haiku-5-5": (0.10, 0.50, 0.01),
+                                   "claude-haiku-4-5-20251001": (1.0, 5.0, 0.10)}.items():
+                  self.assertEqual(usage.price_of(model), price, model)
+              for tier, spec in models.load()["tiers"].items():  # an older model's price would apply without a word
+                  self.assertIn(spec["claude"]["model"], usage.PRICES, f"{tier}: add its price to usage.PRICES")
+              # sonnet: 100 in x $2 + 2000 out x $10 + 10k 1-hour cache write x $4 per MTok
+              self.assertAlmostEqual(usage.cost_of("claude-sonnet-5-6", {"input": 100, "output": 2000,
+                                                                         "cache_write_1h": 10_000}), 0.0602, places=9)
+
+          def test_haiku_costs_five_times_as_much_above_100k_tokens_of_prompt(self) -> None:
+              import usage
+              for tokens, cost in (({"input": 10, "cache_read": 99_990, "output": 1000}, 0.0015009),  # exactly 100,000
+                                   ({"input": 11, "cache_read": 99_990, "output": 1000}, 0.007505),
+                                   ({"input": 1, "cache_write_5m": 100_000}, 0.0625005),  # cache writes count too
+                                   ({"input": 10, "output": 200_000}, 0.100001)):  # the output does not
+                  self.assertAlmostEqual(usage.cost_of("claude-haiku-5-5", tokens), cost, places=9)
+
+  sdlc/tools/tests/test_runner.py
+    E19 - replace
+              self.assertIn("TA-7: harness fake, model claude-opus-5-5/high", out)
+    by
+              standard = runner.models.load()["tiers"]["standard"]["claude"]
+              self.assertIn(f"TA-7: harness fake, model {standard['model']}/{standard['effort']}", out)
+    E20 - replace
+                               ("TA-7", "developer", "fake", "claude-opus-5-5", "standard"))
+    by
+                               ("TA-7", "developer", "fake", runner.models.for_role("developer")["model"], "standard"))
+    E21 - replace
+              self.assertEqual(runner.model_for({"models": "claude"}, "deep")[0], "claude-opus-5-5")
+              self.assertEqual(runner.model_for({"models": "claude"}, "frontier")[0], "claude-fable-5-2")
+              self.assertEqual(runner.model_for({"task_models": "codex"}, "light")[0], "gpt-6-luna")
+    by
+              tiers = runner.models.load()["tiers"]
+              for family, tier in (("models", "deep"), ("models", "standard"), ("models", "frontier"), ("task_models", "light")):
+                  platform = "claude" if family == "models" else "codex"
+                  want = tiers[tier][platform]
+                  self.assertEqual(runner.model_for({family: platform}, tier), (want["model"], want["effort"]), tier)
+    E22 - replace
+              self.assertIn("{max_turns}", config["harnesses"]["claude"]["task_command"])
+    by
+              self.assertIn("{max_turns}", config["harnesses"]["claude"]["task_command"])
+              with mock.patch.object(runner.autopilot, "executable", return_value="C:/bin/claude.exe"):
+                  cmd, _ = runner.build_command(config["harnesses"]["claude"], "p", "m", "high", 40)
+                  self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+                  self.assertNotIn("--effort", runner.build_command(config["harnesses"]["claude"], "p", "m", "", 40)[0])
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-462 model-prices --type Fixed --text 'The usage report has the prices of Fable 5.2, Opus 5.6, and Sonnet 5.6, the right cache price of Sonnet 5.5, and the higher price of Haiku 5.5 calls above 100,000 tokens. A runner session on Claude Code now gets the effort of its tier.'
+
+  Commit message and pull request title: `fix(tools): price the current Claude models, pass the effort [TASK-462]`
+
+steps:
+  - "If the branch exists, use it and bring it up to date with origin/main."
+  - "Apply E9 to E22 and run the acceptance commands: test_prices_of_the_current_models, the Haiku test, and test_shipped_task_commands fail, the others pass."
+  - "Apply E1 to E8, create the changelog fragment, and commit the files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, one command at a time. After a fix, commit and make a new copy."
+  - "Never write to the real .sdlc/, and never start autopilot, the runner outside its unit tests, or a harness."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-462 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k ModelFallbackTests -k UsageTests -k ModelsTests"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-462 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-462-model-prices"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "sdlc/models.json, the agent files, AGENTS.md, and GUIDE.md: TASK-461"
+  - "an effort for the runner on Codex: its command has none either; the generated .codex/config.toml sets one for the session"
+  - "an effort in the autopilot command: autopilot.py replaces no {effort}, and pending specs change that file"
+  - "claude-mythos-5-2 and the price of the fast mode of Opus 5.6: no source for either"
+
+limits:
+  max_changed_lines: 130
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  No new function in the tools: three lines in cost_of() and one constant. The planner measured 99 changed lines in 5
+  files, and the changelog fragment.
+  Costs in earlier usage reports change, because the report computes them again from the transcripts at each call.
+  Until TASK-461 is merged, a standard spec in the runner runs at the effort high of the present policy, not at the default
+  of the CLI. So TASK-461 follows directly.
+  Order: before TASK-461. In parallel with TASK-458 and TASK-460 (no common file). Not in parallel with a spec that changes
+  test_tools.py: TASK-459, 437, 442, 446, 447, 453, 454, and 455, and the older open specs TASK-372, 373, and 391.

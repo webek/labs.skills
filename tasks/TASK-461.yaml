@@ -1,0 +1,215 @@
+# Claude Opus 5.6 and Sonnet 5.6 for the factory, asked for by the owner on 2026-12-24: spec 2 of 2, the model policy. Spec 1,
+# the prices, the runner's effort, and the tests: TASK-462. This repository has no Backlog board.
+
+id: TASK-461
+title: "Run the factory on Claude Opus 5.6 and Sonnet 5.6"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-462]
+branch: feature/TASK-461-opus-5-6
+base: main
+goal: "On Claude the deep tier runs Opus 5.6 at high, standard Opus 5.6 at medium, light Sonnet 5.6 at low, and fast Haiku 5.5 at medium."
+
+context:
+  - path: sdlc/models.json
+    why: "the policy; every other change follows from it"
+  - path: sdlc/tools/models.py
+    why: "apply_to() and cmd_apply(): what `models.py apply` writes into the agent files"
+    lines: 225-300
+  - path: AGENTS.md
+    why: "the section on models"
+    lines: 61-73
+  - path: sdlc/GUIDE.md
+    why: "the paragraph that starts with **Modele.**"
+    lines: 260-260
+
+change:
+  - path: sdlc/models.json
+    action: modify
+    what: "edits E1 to E6"
+  - path: .claude/agents
+    action: modify
+    what: "12 files, only by `python sdlc/tools/models.py apply`"
+  - path: AGENTS.md
+    action: modify
+    what: "edits E7 to E10"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E11 to E16"
+  - path: changes/unreleased/TASK-461-opus-5-6.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  The policy on Claude (Codex stays as it is)
+    tier       model               effort           before
+    frontier   claude-fable-5-2    high             the same
+    deep       claude-opus-5-6     high             claude-opus-5-5, xhigh
+    standard   claude-opus-5-6     medium           claude-opus-5-5, high
+    light      claude-sonnet-5-6   low              claude-sonnet-5-5, low
+    fast       claude-haiku-5-5    medium           claude-haiku-5-5, none
+  No role changes its tier.
+
+  Why (documentation of Anthropic, read 2026-12-24; no measurement in this repository backs a level)
+  - standard: medium is the recommended start for Opus 5.6, and a level does not give the same amount of thinking as on
+    5.5, so the old levels cannot be copied. A task spec has the decisions, so the developer mostly executes.
+  - deep: one level above standard. Both tiers have the same model, so at medium a deep review would be a standard one, and
+    these reviews found real concurrency defects. xhigh is described for long runs with budgets of millions of tokens;
+    a review writes about 90,000 output tokens, so xhigh is for the single review that needs it.
+  - light: low costs less than medium. It checks its work less, which is acceptable for text that a reviewer reads.
+  - fast: without an effort `models.py apply` writes no effort line, and the harness then chooses the effort of
+    the explorer. medium is the default of Haiku 5.5; low is likelier to skip a search, and a wrong "not found" costs more than
+    the lookup. The intent check keeps its own low (sdlc/intent.json).
+  - quick-reviewer stays on Opus: there is one recorded review on Sonnet 5.6, which proves nothing.
+
+  More effort for one delegation
+  - Orchestrator: the `effort` parameter of the Agent tool (AGENTS.md, "Models"), for example xhigh for the review of a lock
+    or a migration, with the reason in the brief. Not a change of the tier.
+  - Runner: `tier: deep` in the spec, which is Opus at high (TASK-462 passes the effort).
+  Did it pay off? `python sdlc/tools/usage.py report --days 30 --json`: group `agents` by role and model, split at the date of
+  the merge (`first`), and compare the mean cost, output, and calls. For the developer this shows the effort alone: 17
+  delegations already ran on claude-opus-5-6 with the role file at high (model `opus` in the Agent call; mean 1.06 USD and
+  16,700 output tokens). For the reviewers model and effort change together, so their effects cannot be told apart. The
+  report does not know the effort of a call or the quality: count the rework rounds and the defects found after a merge.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matched
+  once in main (d8a8f2c) with TASK-462. Find a place by its text, not by a line number. When a fragment does not match,
+  main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/models.json
+    E1 - replace
+      and Sonnet as coder produces more complex code.",
+    by
+      and Sonnet as coder produces more complex code. effort: the lowest level that is enough for the tier; for one harder task raise the effort of that delegation, not of the tier. A new Claude model also needs its price in sdlc/tools/usage.py.",
+    E2 - replace
+      (frontier -> deep: Opus 5.5, whose plans
+    by
+      (frontier -> deep: Opus, whose plans
+    E3 - replace
+              "model": "claude-opus-5-5",
+              "effort": "xhigh"
+    by
+              "model": "claude-opus-5-6",
+              "effort": "high"
+    E4 - replace
+              "model": "claude-opus-5-5",
+              "effort": "high"
+    by
+              "model": "claude-opus-5-6",
+              "effort": "medium"
+    E5 - replace
+              "model": "claude-sonnet-5-5",
+    by
+              "model": "claude-sonnet-5-6",
+    E6 - replace
+              "model": "claude-haiku-5-5",
+              "effort": ""
+    by
+              "model": "claude-haiku-5-5",
+              "effort": "medium"
+
+  .claude/agents: no hand edit. Run in the branch, in this order
+    python sdlc/tools/models.py apply
+    python sdlc/tools/sync_adapters.py
+  The first one changes these 12 files, two lines each (one line in the two light roles and in explorer.md):
+    Opus 5.6, high:     code-reviewer, security-auditor
+    Opus 5.6, medium:   backend-developer, developer, devops-engineer, mobile-developer, qa-engineer, quick-reviewer,
+                        ux-designer
+    Sonnet 5.6, low:    project-manager-backlog, technical-writer
+    Haiku 5.5, medium:  explorer (a new effort line)
+  The second one changes no file: the Copilot copies name no model, and the Codex files have only the Codex models. When
+  `git status` shows a change in .agents/, .codex/, or .github/, stop and report it.
+
+  AGENTS.md
+    E7 - replace
+      - **deep** (Claude `claude-opus-5-5` at xhigh effort): code review,
+    by
+      - **deep** (Claude `claude-opus-5-6` at high effort): code review,
+    E8 - replace
+      - **standard** (Claude `claude-opus-5-5`): implementing
+    by
+      - **standard** (Claude `claude-opus-5-6` at medium effort): implementing
+    E9 - replace
+      - **light** (Claude `claude-sonnet-5-5` at low effort)
+    by
+      - **light** (Claude `claude-sonnet-5-6` at low effort)
+    E10 - replace
+      frontier roles run on the deep tier (Opus 5.5).
+    by
+      frontier roles run on the deep tier (Opus).
+
+  sdlc/GUIDE.md (all in the one long line of **Modele.**)
+    E11 - replace
+      głęboki (Opus 5.5, wysiłek xhigh: przegląd kodu
+    by
+      głęboki (Opus 5.6, wysiłek high: przegląd kodu
+    E12 - replace
+      standard (Opus 5.5: implementacja
+    by
+      standard (Opus 5.6, wysiłek medium: implementacja
+    E13 - replace
+      lekki (Sonnet 5.5 z niskim wysiłkiem
+    by
+      lekki (Sonnet 5.6 z niskim wysiłkiem
+    E14 - replace
+      gdy zadanie jest wyraźnie trudniejsze albo prostsze. Podgląd:
+    by
+      gdy zadanie jest wyraźnie trudniejsze albo prostsze; może też podnieść tylko wysiłek, na przykład do xhigh przy przeglądzie współbieżności. Koszt każdego zlecenia z rolą i modelem podaje lista `agents` w `python sdlc/tools/usage.py report --json`. Podgląd:
+    E15 - replace
+      (architekt, analityk, planner) na Opus 5.5: hook
+    by
+      (architekt, analityk, planner) na Opus: hook
+    E16 - replace
+      polityka zakłada Opus 5.5 (`/model claude-opus-5-5` w Claude Code).
+    by
+      polityka zakłada Opus 5.6 z wysiłkiem medium (`/model claude-opus-5-6` w Claude Code).
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-461 opus-5-6 --type Changed --text 'The factory runs on Claude Opus 5.6 and Sonnet 5.6. Reviews and risky changes use effort high instead of xhigh, implementation uses medium instead of high, and the explorer has a fixed effort. No role changed its tier, and the models of Codex stay.'
+
+  Commit message and pull request title: `feat(models): run the factory on Opus 5.6 and Sonnet 5.6 [TASK-461]`
+
+steps:
+  - "Check the base: sdlc/tools/usage.py of origin/main has the row claude-opus-5-6 (TASK-462 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
+  - "Apply E1 to E6, then run the two commands of the contract and compare `git status --short` with the list of files."
+  - "Apply the edits of AGENTS.md and GUIDE.md, create the changelog fragment, and commit the files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, one command at a time. After a fix, commit and make a new copy."
+  - "Never write to the real .sdlc/, and never start autopilot, the runner outside its unit tests, or a harness."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "in the branch: exit code 0 (the agent files match the policy, and every generated copy is current)"
+  - run: "git grep -nE \"(opus|sonnet)-5-5|(Opus|Sonnet) 5\\.5\" -- .claude .agents .codex .github AGENTS.md sdlc/GUIDE.md sdlc/models.json"
+    expect: "in the branch: no line (git grep then ends with exit code 1)"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-461 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k ModelFallbackTests -k UsageTests -k ModelsTests -k CodexAdapterTests"
+    expect: "in the scratch copy: success true, 18 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-461 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-461-opus-5-6"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "the older rows and examples that name Opus 5.5 in usage.py, model_route.py, and price tests: the model is still served"
+  - "a shorter AGENTS.md, CLAUDE.md, or hooks: a separate task; here only the lines that name a model"
+  - "new prompt text for Opus 5.6: the documentation says to keep prompts that work, and no problem was seen"
+  - "the aliases in sdlc/tools/model_route.py: in the transcripts of Claude Code 2.1.354 and 2.1.355 opus and sonnet already start Opus 5.6 and Sonnet 5.6"
+  - "the model and the effort of the main session: a person sets them (/model); no file of the factory does"
+
+limits:
+  max_changed_lines: 80
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  No code. The planner measured 26 changed lines by hand in 3 files, 41 generated lines in 12 agent files, and the
+  changelog fragment.
+  max_files counts .claude/agents as one: its 12 files are written by the command.
+  A session that is open keeps the agent files it has loaded: start a new session after the merge.
+  Order: directly after TASK-462, and before TASK-459, 453, 437 to 447, 454, and 455: they still match after both specs.
+  In parallel with TASK-458 and TASK-460 (no common file). Not in parallel with a spec that changes AGENTS.md or GUIDE.md:
+  TASK-437, 438, 442 to 445, 447, and 454.
