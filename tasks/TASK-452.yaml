@@ -25,10 +25,10 @@ context:
 change:
   - path: sdlc/tools/presence.py
     action: modify
-    what: "edits E1 to E5"
+    what: "edits E1 to E5; rework: R1 to R6"
   - path: sdlc/tools/handoff.py
     action: modify
-    what: "edits E6 to E15"
+    what: "edits E6 to E15; rework: R7 to R14"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
     what: "edits E16 to E17"
@@ -37,10 +37,10 @@ change:
     what: "edit E18"
   - path: sdlc/tools/tests/test_handoff_file.py
     action: create
-    what: "exact text in the contract"
+    what: "exact text in the contract; rework: R15 to R16"
   - path: changes/unreleased/TASK-452-handoff-file-lock.md
     action: create
-    what: "changelog fragment, written by the command of the contract"
+    what: "changelog fragment, written by the command of the contract; rework: R17"
 
 contract: |
   Facts
@@ -442,16 +442,263 @@ contract: |
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-452 handoff-file-lock --type Fixed --text 'handoff.json is written under a lock and in one step: sessions that stop or save a note at the same moment lose no note, and one saved next step ends one session. The lock of .sdlc/active.json no longer gives up on Windows while another process deletes the lock file.'
 
-  Commit message and pull request title: `fix(tools): lock the handoff file [TASK-452]`
+  Rework after implementation (pull request 138)
+  The branch at 66bc802 has E1 to E18, the test file, and the changelog fragment. Apply only R1 to R17 on top of it, in
+  order; do not apply anything above again. Where they differ from the text above, R1 to R17 count.
+  Facts
+  - Defect, reproduced with a real exclusive handle: load_meta() gave {} after about 60 ms of PermissionError, while
+    write_json() tries for about 500 ms. When another program holds handoff.json for a time between those two (200 ms),
+    note() and taken() saved the {} back: older notes, `ts`, and `from` were lost without an error. On main the plain
+    write failed as well, so the file was kept.
+  - active.json has the same defect, on main too: claim() and set_preferred() lost the other sessions, and claim() the
+    preferred harness that a person had chosen.
+  - The rule, in one place: read_json() raises OSError when the file cannot be read, after the same three waits of 20 ms.
+    A caller that saves the data again asks with to_change=True and lets the error through, so nothing is written.
+    Everyone else gets {} as before.
+  - A file that is missing or no JSON is still {} for both, as on main. Raising there would never heal: every note,
+    every takeover, and every heartbeat would fail until a person deletes the file. Since E3 our own writes cannot
+    leave half a file, and no tool can read the content of a broken one.
+  - What the callers do when the read fails:
+      handoff.py note, next, taken   exit code 1, "error: ...; run the command again"; nothing is saved
+      handoff.py resume              the same, after it has printed the handoff. Before, it hid the saved notes
+      write()                        it catches OSError already: warning, note in the `handoff.written` event, old file.
+                                     When only its first read fails, the notes stay in the file for `resume`
+      Stop hook, take_finished()     keeps the plain read, as on main: False, nothing is spent, and the hook decides as
+                                     without a saved step. An open task sends the session back, and its next stop spends
+                                     the step. The other way, a session that still owes work would end without a word
+      usage.py hook                  take_if_open(): the hook catches it; the handoff stays open
+      hooks of presence (events.py)  they catch it; the next hook event claims or refreshes the session again
+      handoff.claim_presence()       catches it, as before
+      presence.py use, claim, release  exit code 1 with the same message
+      dashboard, preferred harness   the request fails with status 500 instead of losing the sessions
+
+  sdlc/tools/presence.py
+    R1 - replace
+      def load() -> dict:
+          try:
+              data = json.loads(ACTIVE.read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              data = {}
+          if not isinstance(data, dict):
+              data = {}
+    by
+      def read_json(path: Path) -> dict:
+          """The object in a JSON file; {} when the file is missing or no JSON. OSError when it cannot be read: on Windows
+          another program can hold it, and a caller that saves the data again must not take that for an empty file."""
+          for attempt in range(4):
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+                  return data if isinstance(data, dict) else {}
+              except (FileNotFoundError, ValueError):
+                  break
+              except PermissionError:  # Windows, also while another process replaces the file
+                  if attempt == 3:
+                      raise
+                  time.sleep(0.02)
+          return {}
+
+
+      def load(*, to_change: bool = False) -> dict:
+          """to_change: the caller saves the data again, so a failed read raises OSError."""
+          try:
+              data = read_json(ACTIVE)
+          except OSError:
+              if to_change:
+                  raise
+              data = {}
+    R2 - replace
+              data = load()
+              entry = next((s for s in data["sessions"] if s.get("session") == session), None)
+              new = entry is None
+    by
+              data = load(to_change=True)
+              entry = next((s for s in data["sessions"] if s.get("session") == session), None)
+              new = entry is None
+    R3 - replace
+              data = load()
+              entry = next((s for s in data["sessions"] if s.get("session") == session), None)
+              if entry is None:
+                  return None
+    by
+              data = load(to_change=True)
+              entry = next((s for s in data["sessions"] if s.get("session") == session), None)
+              if entry is None:
+                  return None
+    R4 - replace
+              data = load()
+              entry = next((s for s in data["sessions"] if s.get("session") == session), None)
+              if entry is None:
+                  return False
+    by
+              data = load(to_change=True)
+              entry = next((s for s in data["sessions"] if s.get("session") == session), None)
+              if entry is None:
+                  return False
+    R5 - replace
+              data = load()
+              changed
+    by
+              data = load(to_change=True)
+              changed
+    R6 - replace
+          args = p.parse_args()
+          args.fn(args)
+    by
+          args = p.parse_args()
+          try:
+              args.fn(args)
+          except OSError as e:
+              sys.exit(f"error: {e}; run the command again")
+
+  sdlc/tools/handoff.py
+    R7 - replace
+      import sys
+      import time
+    by
+      import sys
+    R8 - replace
+      def load_meta() -> dict:
+          for attempt in range(4):
+              try:
+                  data = json.loads(META.read_text(encoding="utf-8"))
+                  return data if isinstance(data, dict) else {}
+              except PermissionError:  # Windows, while another process replaces the file
+                  if attempt < 3:
+                      time.sleep(0.02)
+              except (OSError, ValueError):
+                  break
+          return {}
+    by
+      def load_meta(*, to_change: bool = False) -> dict:
+          """to_change: the caller saves the data again, so a failed read raises OSError."""
+          try:
+              return presence.read_json(META)
+          except OSError:
+              if to_change:
+                  raise
+              return {}
+    R9 - replace
+                  meta["notes"] = [n for n in load_meta().get("notes") or [] if (n["ts"], n["text"]) not in delivered]
+    by
+                  saved = load_meta(to_change=True).get("notes") or []
+                  meta["notes"] = [n for n in saved if (n["ts"], n["text"]) not in delivered]
+    R10 - replace
+              meta = load_meta()
+              meta.setdefault(
+    by
+              meta = load_meta(to_change=True)
+              meta.setdefault(
+    R11 - replace
+              meta = load_meta()
+              fresh =
+    by
+              meta = load_meta()  # {} when it cannot be read: nothing is spent, the Stop hook decides as without a step
+              fresh =
+    R12 - replace
+              meta = load_meta()
+              notes =
+    by
+              meta = load_meta(to_change=True)
+              notes =
+    R13 - replace
+              meta = load_meta()
+              meta.update({"taken_by"
+    by
+              meta = load_meta(to_change=True)
+              meta.update({"taken_by"
+    R14 - replace
+          args = p.parse_args()
+          args.fn(args)
+    by
+          args = p.parse_args()
+          try:
+              args.fn(args)
+          except OSError as e:
+              sys.exit(f"error: {e}; run the command again")
+
+  sdlc/tools/tests/test_handoff_file.py
+    R15 - replace
+      import contextlib
+      import io
+      import os
+    by
+      import contextlib
+      import ctypes
+      import io
+      import json
+      import os
+    R16 - replace
+                          mock.patch.object(handoff.time, "sleep") as sleep:
+                      self.assertEqual(handoff.load_meta(), expected)
+                  self.assertEqual(sleep.call_count, waits)
+    by
+                          mock.patch.object(presence.time, "sleep") as sleep:
+                      self.assertEqual(handoff.load_meta(), expected)
+                  self.assertEqual(sleep.call_count, waits)
+
+          def test_a_failed_read_is_never_saved_back(self) -> None:
+              active = self.folder / "active.json"
+              old = {"sessions": [{"session": "s1", "heartbeat": "2026-12-01T10:00:00+00:00"}], "preferred": "codex"}
+              active.write_text(json.dumps(old), encoding="utf-8")
+              handoff.save_meta({"ts": "2026-12-24T10:00:00+00:00", "from": "codex"})
+              handoff.note("kept", "next")
+              files = {path: path.read_bytes() for path in (handoff.META, active)}
+              busy = [PermissionError(13, "in use")] * 4
+              with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.folder / "active.json.lock"), \
+                      mock.patch.object(presence.time, "sleep"), mock.patch("events.emit_event") as emit, \
+                      mock.patch.object(handoff, "render", return_value="text"), \
+                      contextlib.redirect_stderr(io.StringIO()):
+                  for action, reads in ((lambda: handoff.note("new"), busy), (lambda: handoff.taken("codex"), busy),
+                                        (handoff.deliver_notes, busy), (lambda: presence.claim("codex", "s2"), busy),
+                                        (lambda: presence.heartbeat("s1"), [json.dumps(old), *busy]),
+                                        (lambda: presence.release("s1"), busy),
+                                        (lambda: presence.set_preferred(None), busy)):
+                      with mock.patch.object(Path, "read_text", side_effect=reads), self.assertRaises(PermissionError):
+                          action()
+                  with mock.patch.object(Path, "read_text", side_effect=busy):
+                      self.assertFalse(handoff.take_finished())  # the Stop hook must not fail
+                  with mock.patch.object(Path, "read_text", side_effect=busy * 2):
+                      handoff.write("claude-code", "usage limit")  # autopilot goes on
+                  self.assertIn("handoff.json was not updated", emit.call_args[1]["note"])
+                  for tool, *args in ((handoff, "note", "new"), (presence, "use", "codex")):
+                      with mock.patch.object(Path, "read_text", side_effect=busy), \
+                              mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(SystemExit) as stop:
+                          tool.main()
+                      self.assertRegex(str(stop.exception.code), r"^error: .*; run the command again$")
+              self.assertEqual({path: path.read_bytes() for path in files}, files)
+
+          @unittest.skipUnless(os.name == "nt", "only Windows refuses to read a file that another program holds")
+          def test_a_file_held_by_another_program_keeps_its_content(self) -> None:
+              handoff.save_meta({"from": "codex"})
+              kernel, real = ctypes.WinDLL("kernel32"), presence.write_json
+              kernel.CreateFileW.restype = ctypes.c_void_p
+              handle = ctypes.c_void_p(kernel.CreateFileW(str(handoff.META), 0x80000000, 0, None, 3, 0, None))  # exclusive
+
+              def write_when_free(path: Path, data: dict) -> bool:  # the other program is done before the write
+                  kernel.CloseHandle(handle)
+                  return real(path, data)
+              with mock.patch.object(presence, "write_json", write_when_free), self.assertRaises(PermissionError):
+                  handoff.note("new")
+              kernel.CloseHandle(handle)
+              self.assertEqual(handoff.load_meta(), {"from": "codex"})
+
+  changes/unreleased/TASK-452-handoff-file-lock.md
+    R17 - replace
+      while another process deletes the lock file.
+    by
+      while another process deletes the lock file. When another program holds one of the two files open, its content is no longer lost: the command fails and says so.
+
+  Commit message and pull request title: `fix(tools): lock the handoff file [TASK-452]`; the commit of the rework:
+  `fix(tools): never save a failed read as empty [TASK-452]`
 
 steps:
-  - "Create the test file and run it: the tests fail before the edits (FileLock and LOCK do not exist)."
-  - "Apply the edits of the contract in order with the Edit tool (E5: replace_all)."
-  - "Create the changelog fragment; run the acceptance commands; commit the changed files by name (never git add -A); push; open the pull request."
+  - "The branch exists with E1 to E18, the test file, and the changelog fragment (66bc802): switch to it and apply only the rework edits R1 to R17, in order, with the Edit tool."
+  - "Never try the tools on the .sdlc/ of the repository: the tests use temporary folders."
+  - "Run the acceptance commands; commit the changed files by name (never git add -A); push to the branch of pull request 138, and replace the open point in its description by what the rework does."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-452 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
-    expect: "success true, 7 tests"
+    expect: "success true, 9 tests; outside Windows 1 of them is skipped"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-452 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
     expect: "success true"
   - run: "python sdlc/tools/run_capture.py --id unit3-TASK-452 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests -k HandoffTests -k StopHookTests -k AutopilotTests"
@@ -466,13 +713,16 @@ acceptance:
 out_of_scope:
   - "the own atomic writes of state.py, questions.py, usage.py, runner.py, and run_capture.py: they work and need no lock here"
   - "stop-continuations.json: a lost count only sends a session back once more"
+  - "a file that is no JSON: the next save replaces it, as on main (Facts of the rework)"
+  - "a message of its own in the dashboard when the preferred harness cannot be saved: the request fails with status 500"
+  - "presence.save() still ignores a write that fails after a read that worked, as before"
   - "handoff.md itself: a person reads it, and each write replaces it as a whole"
 
 limits:
-  max_changed_lines: 270
+  max_changed_lines: 360
   max_files: 6
   max_turns: 60
   timeout_minutes: 45
 
 review: deep
-notes: "No new module: handoff.py imports presence.py, which imports only events.py and paths.py, so there is no import cycle (events.py imports handoff inside a function). About 263 changed lines: 115 are the new test file, and about half of the rest is existing code that moves into write_json or under the lock; a split would part the lock from its tests. Overlap: TASK-446 edits other lines of presence.py, handoff.py, and test_tools.py, TASK-435 to TASK-437 other lines of test_tools.py; any order works, but never run them in parallel."
+notes: "No new module: handoff.py imports presence.py, which imports only events.py and paths.py, so there is no import cycle (events.py imports handoff inside a function). 351 changed lines with the rework (263 without it), which raises the limit from 270 to 360: 163 are the new test file, and about half of the rest is existing code that moves into write_json or read_json or under the lock; a split would merge the data loss first. Mutants of the rework that the tests catch, for the review: to_change ignored in load_meta() or in presence.load(); the plain read in any one writer; take_finished() that raises; an error for a file that is no JSON; no message in one of the two main(). Overlap: TASK-446 edits other lines of presence.py, handoff.py, and test_tools.py, TASK-435 to TASK-437 other lines of test_tools.py; any order works, but never run them in parallel."
