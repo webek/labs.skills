@@ -1,0 +1,385 @@
+# Minor findings of the deep review of TASK-452 (pull requests 138 and 140, comment 8030440642 of 2026-12-24).
+# This repository has no Backlog board.
+
+id: TASK-457
+title: "Report a save that failed and shorten the wait for the lock of a dead process"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-452]
+branch: feature/TASK-457-handoff-follow-ups
+base: main
+goal: "No tool reports an unsaved change of active.json or handoff.json as done, and the lock of a dead process delays the hooks for 3 seconds at most."
+
+context:
+  - path: sdlc/tools/presence.py
+    why: "LOCK_STALE, read_json(), FileLock, write_json(), save(), main()"
+    lines: 16-160
+  - path: sdlc/tools/handoff.py
+    why: "load_meta(), save_meta(); further down cmd_write() and main(), find them by name"
+    lines: 60-74
+  - path: sdlc/tools/runner.py
+    why: "class Run: read() and run()"
+    lines: 432-513
+  - path: sdlc/tools/tests/test_handoff_file.py
+    why: "the test class and its setUp()"
+
+change:
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edits E1 to E8"
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edits E9 to E12"
+  - path: sdlc/tools/runner.py
+    action: modify
+    what: "edits E13 to E15"
+  - path: sdlc/tools/tests/test_handoff_file.py
+    action: modify
+    what: "edits E16 to E18"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edit E19"
+  - path: changes/unreleased/TASK-457-handoff-follow-ups.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts (each defect was reproduced on the tree of pull request 140, in temporary folders)
+  - A save that fails after a good read was reported as done: `presence.py use codex`, `release`, and `claim` exit 0, the
+    activity log gets harness.preferred, presence.release, or presence.claim, and the file keeps the old content.
+    The rule, in one place: write_json() raises OSError when nothing was saved, as read_json() does when nothing could be
+    read. PermissionError means that the file is in use. save() and save_meta() let it through; nobody checks a result.
+      presence.py use, claim, release      exit code 1 with the message, no event in the activity log
+      dashboard, preferred harness         status 500 instead of 200; the page shows that the switch failed
+      hooks (events.py), claim_presence(), runner.py
+                                           they catch it already; the next hook event or check-in tries again
+      handoff.py                           as before: note, next, taken, resume exit with 1, write() warns and goes on
+    A temporary file that vanished before the replace counts too: nothing was saved.
+  - write_json() waits 50, 100, 150, and 200 ms between its five tries and no longer after the last one, and removes its
+    temporary file in every case, also when the disk is full.
+  - The longest time a living process holds a lock is therefore about 0.6 s (60 ms for the read, 500 ms for the save).
+    LOCK_STALE was 10 s: after a killed holder each hook waited 2 s (LOCK_WAIT) and then went on without the lock, five
+    calls in a row in the probe. With 3 s the first call waits 2 s, the second one 1 s and takes the lock over.
+    Not below 2 s: a slow disk or a busy computer must not make a living holder look dead.
+  - A lock file with a date in the future (the clock was set back) was never stale until the clock had passed it. The age
+    counts in both directions.
+  - runner.py claimed its session once. When that failed, heartbeat() returned None for the whole run and the session never
+    appeared in active.json. check_in() asks for the heartbeat and claims when there is none, as events._presence() does.
+    presence_call() turns an error into None, so a heartbeat that could not be saved also leads to one more try.
+  - "run the command again" is printed only for PermissionError: failure() in presence.py owns that text for both tools. A
+    missing --last-message-file is a file of the caller, so cmd_write() reports it itself, without that advice, also when
+    it is a folder (PermissionError on Windows).
+  - A person can edit handoff.json. A note without `ts` or `text` made write() raise KeyError, and autopilot calls write()
+    without a guard. load_meta() is the only reader, so it gives every note both: an entry without a text is dropped, a
+    missing time becomes "". A byte order mark (Windows PowerShell 5.1 writes one) no longer reads as an empty file,
+    which the next save would replace.
+  - Every new test runs on every platform. The Windows-only test also checks that it got its handle.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to main (d8627e3) with pull request 140, and ran the tests there; TASK-453, TASK-437 to TASK-447, TASK-454, and
+  TASK-455 still fit after them. Find a place by its text, not by a line number. When a fragment does not match, main has
+  moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/presence.py
+    E1 - replace
+      import argparse
+      import datetime as dt
+    by
+      import argparse
+      import contextlib
+      import datetime as dt
+    E2 - replace
+      LOCK_STALE = 10.0
+    by
+      LOCK_STALE = 3.0  # nobody holds the lock longer than about 0.6 s: a read and a save that both have to wait
+    E3 - replace
+      data = json.loads(path.read_text(encoding="utf-8"))
+    by
+      data = json.loads(path.read_text(encoding="utf-8-sig"))  # an editor may have put a byte order mark first
+    E4 - replace
+          """Exclusive lock file; a lock older than LOCK_STALE seconds belongs to a dead writer and is taken over.
+    by
+          """Exclusive lock file; a lock older than LOCK_STALE seconds, or dated that far in the future (the clock was set
+          back), belongs to a dead writer and is taken over.
+    E5 - replace
+      if time.time() - self.path.stat().st_mtime > LOCK_STALE:
+    by
+      if abs(time.time() - self.path.stat().st_mtime) > LOCK_STALE:
+    E6 - replace
+      def write_json(path: Path, data: dict) -> bool:
+          """Replace a JSON file in one step, so a reader never sees half of it (on Windows it can get PermissionError
+          meanwhile). False when the file could not be replaced."""
+    by
+      def write_json(path: Path, data: dict) -> None:
+          """Replace a JSON file in one step, so a reader never sees half of it (on Windows it can get PermissionError
+          meanwhile). OSError when nothing was saved; the old file is then unchanged."""
+    E7 - replace
+          tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+          for attempt in range(5):
+              try:
+                  os.replace(tmp, path)
+                  return True
+              except PermissionError:  # Windows: a reader holds the file open for a moment
+                  time.sleep(0.05 * (attempt + 1))
+              except FileNotFoundError:  # the temporary file vanished (cleaned up elsewhere); nothing to save
+                  return False
+          tmp.unlink(missing_ok=True)
+          return False
+    by
+          try:
+              tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+              for attempt in range(5):
+                  try:
+                      os.replace(tmp, path)
+                      return
+                  except PermissionError:  # Windows: a reader holds the file open for a moment
+                      if attempt == 4:
+                          raise PermissionError(f"{path} could not be replaced; another program holds it open") from None
+                      time.sleep(0.05 * (attempt + 1))
+          finally:
+              with contextlib.suppress(OSError):  # already gone after a replace
+                  tmp.unlink()
+
+
+      def failure(e: OSError) -> str:
+          """The last line of a command that saved nothing. Only a file that is in use is worth another try."""
+          return f"error: {e}" + ("; run the command again" if isinstance(e, PermissionError) else "")
+    E8 - replace
+              sys.exit(f"error: {e}; run the command again")
+    by
+              sys.exit(failure(e))
+
+  sdlc/tools/handoff.py
+    E9 - replace
+          try:
+              return presence.read_json(META)
+          except OSError:
+              if to_change:
+                  raise
+              return {}
+    by
+          try:
+              data = presence.read_json(META)
+          except OSError:
+              if to_change:
+                  raise
+              return {}
+          if "notes" in data:  # a person may have edited the file: every note has a text and a time, maybe an empty one
+              notes = data["notes"] if isinstance(data["notes"], list) else []
+              data["notes"] = [{**n, "ts": str(n.get("ts") or ""), "text": str(n["text"])}
+                               for n in notes if isinstance(n, dict) and n.get("text")]
+          return data
+    E10 - replace
+          if not presence.write_json(META, data):
+              raise OSError(f"{META} could not be replaced; another program holds it open")
+    by
+          presence.write_json(META, data)
+    E11 - replace
+          message = Path(a.last_message_file).read_text(encoding="utf-8", errors="replace") if a.last_message_file else ""
+    by
+          try:
+              message = Path(a.last_message_file).read_text(encoding="utf-8", errors="replace") if a.last_message_file else ""
+          except OSError as e:  # the file of the caller, not one of ours: another try does not help
+              sys.exit(f"error: {e}")
+    E12 - replace
+              sys.exit(f"error: {e}; run the command again")
+    by
+              sys.exit(presence.failure(e))
+
+  sdlc/tools/runner.py
+    E13 - replace
+          def read(self, proc: subprocess.Popen, log) -> None:
+    by
+          def check_in(self) -> None:
+              """Show this session as working; claim it when no earlier claim was saved."""
+              if not presence_call("heartbeat", session=self.run_id, task=self.spec["id"]):
+                  presence_call("claim", harness=self.harness, session=self.run_id, role=self.spec["role"],
+                                task=self.spec["id"], source="runner", pid=self.record["pid"])
+
+          def read(self, proc: subprocess.Popen, log) -> None:
+    E14 - replace
+                  presence_call("claim", harness=self.harness, session=self.run_id, role=spec["role"], task=spec["id"],
+                                source="runner", pid=proc.pid)
+    by
+                  self.check_in()
+    E15 - replace
+                          presence_call("heartbeat", session=self.run_id, task=spec["id"])
+    by
+                          self.check_in()
+
+  sdlc/tools/tests/test_handoff_file.py
+    E16 - replace
+      import tempfile
+      import threading
+      import unittest
+    by
+      import tempfile
+      import threading
+      import time
+      import unittest
+    E17 - replace
+              def write_when_free(path: Path, data: dict) -> bool:  # the other program is done before the write
+                  kernel.CloseHandle(handle)
+                  return real(path, data)
+    by
+              self.assertNotEqual(handle.value, ctypes.c_void_p(-1).value, "CreateFileW failed")
+
+              def write_when_free(path: Path, data: dict) -> None:  # the other program is done before the write
+                  kernel.CloseHandle(handle)
+                  real(path, data)
+    E18 - replace
+          def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
+    by
+          def failed(self, tool, *args: str) -> str:
+              """The error of a command that must fail."""
+              with mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(SystemExit) as stop:
+                  tool.main()
+              return str(stop.exception.code)
+
+          def test_a_session_or_a_choice_that_was_not_saved_is_an_error(self) -> None:
+              active = self.folder / "active.json"
+              with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.folder / "active.json.lock"), \
+                      mock.patch("events.emit_event") as emit:
+                  presence.set_preferred("copilot")
+                  presence.claim("codex", "s2")
+                  before = active.read_bytes(), emit.call_count
+                  with mock.patch.object(presence.os, "replace", side_effect=PermissionError(13, "in use")), \
+                          mock.patch.object(presence.time, "sleep") as sleep:
+                      for args in (("use", "codex"), ("release", "--session", "s2"),
+                                   ("claim", "--by", "codex", "--session", "s3")):
+                          self.assertRegex(self.failed(presence, *args),
+                                           r"^error: .*could not be replaced.*; run the command again$")
+                      with self.assertRaises(PermissionError):
+                          presence.heartbeat("s2", task="TASK-002")
+                  self.assertEqual(sleep.call_count, 4 * 4)  # no wait after the last try
+                  self.assertEqual((active.read_bytes(), emit.call_count), before)  # and the activity log says nothing
+              self.assertEqual([p.name for p in self.folder.iterdir()], ["active.json"])
+
+          def test_only_a_file_in_use_is_worth_another_try(self) -> None:
+              def disk_full(path: Path, *_: object, **__: object) -> None:
+                  path.touch()
+                  raise OSError(28, "disk full")
+              with mock.patch.multiple(presence, ACTIVE=self.folder / "active.json", LOCK=self.folder / "active.json.lock"), \
+                      mock.patch.object(Path, "write_text", autospec=True, side_effect=disk_full):
+                  for tool, *args in ((handoff, "note", "new"), (presence, "use", "codex")):
+                      self.assertEqual(self.failed(tool, *args), "error: [Errno 28] disk full")
+              self.assertEqual(list(self.folder.iterdir()), [])  # no *.tmp left
+              self.assertRegex(self.failed(handoff, "write", "--from", "claude", "--last-message-file",
+                                           str(self.folder / "x")), r"^error: .*No such file[^;]*$")
+              with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")):
+                  self.assertEqual(self.failed(handoff, "write", "--from", "claude", "--last-message-file", "x"),
+                                   "error: [Errno 13] in use")
+
+          def test_a_file_edited_by_a_person_is_still_read(self) -> None:
+              notes = [{"text": "no time"}, {"ts": "2026-12-24T10:00:00+00:00"}, "no note", {"ts": None, "text": 7}]
+              for encoding in ("utf-8", "utf-8-sig"):
+                  handoff.META.write_text(json.dumps({"from": "codex", "notes": notes}), encoding=encoding)
+                  self.assertEqual([handoff.note_line(n) for n in handoff.deliver_notes()], ["-  · no time", "-  · 7"])
+                  handoff.note("new")
+                  self.assertEqual(handoff.load_meta()["from"], "codex", encoding)
+                  with mock.patch.object(handoff, "render", return_value="text"), mock.patch("events.emit_event"):
+                      handoff.write("claude-code")  # autopilot calls it without a guard
+                  self.assertEqual(handoff.load_meta()["notes"], [])
+              handoff.META.write_text('{"notes": 5}', encoding="utf-8")
+              self.assertEqual(handoff.load_meta(), {"notes": []})
+
+          def test_a_lock_that_was_left_behind_is_taken_over(self) -> None:
+              path = self.folder / "x.lock"
+              for age, held in ((1, False), (4, True), (-1, False), (-60, True)):  # negative: the clock was set back
+                  path.touch()
+                  os.utime(path, (time.time() - age,) * 2)
+                  with mock.patch.object(presence, "LOCK_WAIT", 0.3), presence.FileLock(path) as lock:
+                      self.assertEqual(lock.held, held, age)
+
+          def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
+
+  sdlc/tools/tests/test_tools.py
+    E19 - replace
+                      mock.patch.object(presence.os, "replace", side_effect=FileNotFoundError(2, "gone")):
+                  presence.save({"sessions": []})  # a vanished temporary file is not an error
+    by
+                      mock.patch.object(presence.os, "replace", side_effect=FileNotFoundError(2, "gone")), \
+                      self.assertRaises(FileNotFoundError):
+                  presence.save({"sessions": []})  # the temporary file vanished: nothing was saved
+
+          def test_a_runner_session_checks_in_until_it_is_claimed(self) -> None:
+              import presence
+              import runner
+              active = self.root / "active.json"
+              # the harness: exit code 0 as soon as it sees a session in active.json, 3 after 10 seconds without one
+              code = ("import json, sys, time\nfor _ in range(100):\n    try:\n        found = json.load(open(sys.argv[1]))\n"
+                      "    except (OSError, ValueError):\n        found = {}\n    if found.get('sessions'):\n"
+                      "        sys.exit(0)\n    time.sleep(0.1)\nsys.exit(3)")
+              spec = {"id": "TASK-007", "title": "Item", "role": "developer", "tier": "standard", "covers": [],
+                      "limits": {"max_turns": 40, "timeout_minutes": 1}}
+              for failures, seconds in (([], 60), ([PermissionError(13, "in use")], 0)):  # at the start, then with the next update
+                  with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.root / "active.json.lock"), \
+                          mock.patch.multiple(runner, RUNS=self.root / "runs", UPDATE_SECONDS=seconds), \
+                          mock.patch.object(runner, "emit"), mock.patch.object(presence, "_emit"), \
+                          mock.patch.object(runner.specs, "brief", return_value="text"), \
+                          mock.patch.object(presence, "claim", wraps=presence.claim,
+                                            side_effect=failures + [mock.DEFAULT] * 5) as claim:
+                      run = runner.Run(spec, "codex", {"task_command": [sys.executable, "-c", code, str(active)]}, self.root)
+                      run.run()
+                      self.assertEqual((run.record["exit"], claim.call_count), (0, len(failures) + 1))
+                      self.assertEqual(presence.active(), [])  # released at the end
+                      run.check_in()
+                      run.check_in()  # a known session is only kept alive
+                      self.assertEqual(claim.call_count, len(failures) + 2)
+                      self.assertEqual([(s["harness"], s["session"], s["role"], s["task"], s["source"], s["pid"])
+                                        for s in presence.active()],
+                                       [("codex", run.run_id, "developer", "TASK-007", "runner", run.record["pid"])])
+                      presence.release(run.run_id)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-457 handoff-follow-ups --type Fixed --text 'presence.py use, claim, and release fail when active.json could not be saved, instead of reporting success. A lock left by a killed process delays the hooks for 3 seconds at most instead of 10, a runner session that could not check in tries again, and only a file that is in use leads to the advice to run the command again.'
+
+  Commit message and pull request title: `fix(tools): report a failed save of the session files [TASK-457]`
+
+steps:
+  - "Check the base: sdlc/tools/presence.py of origin/main has read_json() (pull request 140 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
+  - "Apply the edits of the contract in order with the Edit tool; create the changelog fragment; commit the changed files by name (never git add -A)."
+  - "Test in a scratch copy only: `git archive HEAD` unpacked into a new folder outside every checkout. Run the unit commands there, one at a time. After a fix, commit and make a new copy."
+  - "Never write to the .sdlc/ of the repository: run no presence.py, handoff.py, or probe there. Never start autopilot, the runner, or a harness, also not in the copy."
+  - "Write a probe of your own into a file with the Write tool, not into a shell command: the guard refuses some texts."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-457 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
+    expect: "in the scratch copy: success true, 13 tests; outside Windows 1 of them is skipped"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-457 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests -k HandoffTests -k StopHookTests -k AutopilotTests"
+    expect: "in the scratch copy: success true, 33 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-457 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-457-handoff-follow-ups"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "two processes that take over the same stale lock at the same moment: the second one can delete the new lock of the first, and one of two changes is lost. It needs a killed holder first; in a probe where two to eight processes met a dead lock at once it happened in 0.2 to 2 of 100 takeovers (Windows and Linux). Only a lock of the operating system (msvcrt, fcntl) closes it, a bigger change with its own risks"
+  - "fsync before the replace: after a power cut no session is alive, and everything durable is in git; it would make every hook slower"
+  - "a `next` note belongs to no session (review of pull request 135): it can end one other session early when its writer was interrupted or killed and the next session skipped `handoff.py resume`. An owner needs the same session ID in the environment of the command and in the payload of the Stop hook, which is not proven for Codex and Copilot; where they differ, every finished session would be sent back. The cost today is one early end, and the next session goes on"
+  - "the answers block of the Stop hook is not counted against MAX_CONTINUATIONS (review of pull request 135): this is stop_check.py, not the files here. It repeats only on a harness that sends no stop_hook_active, until the agent applies the answers; counting it would let a session end with answers of a person unapplied"
+  - "a message of its own in the dashboard for status 500"
+  - "handoff.md: when another program holds it, write() fails as before"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  Two new functions, failure() in presence.py and Run.check_in() in runner.py; no new abstraction. The planner measured
+  180 changed lines in 6 files.
+  Order: directly after pull request 140 and before TASK-453. Not in parallel with a spec that changes the same files: TASK-446
+  (presence.py, handoff.py, test_tools.py), TASK-437, 442, 447, 453, 454, and 455 (test_tools.py), and the older open
+  specs TASK-372, 373, and 391 (test_tools.py).
+  The test edits alone fail on the old code: 4 of 13 tests of unit1 and 2 of PresenceTests.
+  Mutants that the tests catch, for the review: LOCK_STALE 10 or 0.5; the age without abs(); write_json() that returns
+  after the last try, waits after it, hides a vanished temporary file, or leaves the file behind; save() or save_meta()
+  that swallows the error; the advice always, never, or in one main() only, or for the message file; reading without
+  utf-8-sig; notes not checked, not a list, or kept without a text; a runner loop that only sends heartbeats, a check_in()
+  that always claims, or no check-in at the start.
