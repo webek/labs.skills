@@ -1,5 +1,7 @@
 # Minor findings of the deep review of TASK-433 (pull request 124, 2026-12-23), spec 2 of 2: the file. Spec 1: TASK-451.
 # This repository has no Backlog board.
+# Delivered: pull request 138 = d8627e3 (E1 to E18) and, after its merge, the rework as pull request 140 = 2b46bbe (R1 to R17).
+# The changelog check does not apply to the rework: it only edits the fragment that pull request 138 added.
 
 id: TASK-452
 title: "Write handoff.json under a lock and in one step"

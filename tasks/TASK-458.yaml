@@ -1,0 +1,485 @@
+# Follow-up of TASK-457 (its out_of_scope), from the reviews of pull requests 138, 140, and 142: spec 1 of 2, the state files.
+# Spec 2 of 2, the dashboard and the runner: TASK-459. This repository has no Backlog board.
+
+id: TASK-458
+title: "Never overwrite a change that another process saved in active.json or handoff.json"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-457]
+branch: fix/TASK-458-save-guard
+base: main
+goal: "A save of active.json or handoff.json that would overwrite the change of another process runs again with the new content or fails with an error."
+
+context:
+  - path: sdlc/tools/presence.py
+    why: "read_json(), load(), FileLock, write_json(), failure(), save(), and the four functions that save"
+    lines: 68-270
+  - path: sdlc/tools/handoff.py
+    why: "load_meta(), save_meta(); further down write() to taken(), find them by name"
+    lines: 60-82
+  - path: sdlc/tools/stop_check.py
+    why: "the two calls of take_finished(), and main(), which lets the session end after an exception; not changed"
+    lines: 78-150
+  - path: sdlc/tools/tests/test_handoff_file.py
+    why: "the test class, its setUp() and failed()"
+
+change:
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edits E1 to E15"
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edits E16 to E23"
+  - path: sdlc/tools/tests/test_handoff_file.py
+    action: modify
+    what: "edit E24"
+  - path: changes/unreleased/TASK-458-save-guard.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts (each defect was reproduced on the tree of pull request 142, in temporary folders)
+  - The lock has two gaps, and in both a writer overwrote the saved change of another one while every command exited 0:
+      a holder that stalls    for more than LOCK_WAIT (2 s, a waiter goes ahead without the lock) or LOCK_STALE (3 s, it is
+                              taken over). Stalled for 3.5 s between read and save, with notes saved meanwhile: two of
+                              three notes were lost on Windows, all three on Linux
+      a takeover by two       both see the dead lock; the second one removes the new lock of the first. Four processes
+                              at a dead lock at once, 1000 times: 13 lost changes on Windows, 9 on Linux
+  - The rule, in one place: write_json() reads the file again directly before each try to replace it, and raises
+    ChangedMeanwhile (an OSError) when the content is not what read_json() had read. Compare the content, not the stat: on
+    Linux, time and inode were the same after two quick saves in 2246 of 2998 cases.
+  - How the read reaches the save: read_json() returns FileData, a dict that also carries the text of the file. load() and
+    load_meta() change this object in place and return it, so save(), save_meta(), and their callers keep their signatures. A
+    copy ({**data}, dict(data)) is a plain dict and is saved without the check, as the tests do that write a first file.
+    One read allows one save. The test calls every function that saves, so a lost check does not stay unseen.
+      no file at the read             text is None; a file that exists at the save is a change
+      file deleted since the read     a change too
+      no JSON, empty, or a list       {} with its text: the save replaces it, as before
+      a byte that is no UTF-8         is read as a replacement character. Before, the whole file then counted as empty
+  - Who tries again: every function that saves reads the file afresh under the lock, and logs its event only after the save, so
+    running it again is safe. The decorator retry_when_changed does that once. A second change in a row goes to the caller:
+      presence.py use, claim, release; handoff.py note, next, taken, resume
+                                      exit code 1 and one line on every platform:
+                                      error: <file> was changed by another process at the same moment; run the command again
+      take_finished() (Stop hook)     False, as for a file that cannot be read: nothing is spent, and the hook decides as
+                                      without a step. Until now a failed save raised, and stop_check.py let the session end
+                                      while the step stayed for one more session. Now the session is sent back at most
+                                      once more: the agent saves its step again
+      write() (autopilot, usage hook) prints the warning and goes on, as for every failed save
+      events.py, claim_presence(), take_if_open() in usage.py, runner.py
+                                      they catch every error already; the next hook event or check-in tries again
+      dashboard, preferred harness    status 500 until TASK-459 answers 503
+    A hook waits for the lock twice at most, about 5 s together; its time limit is 10 s.
+  - write() read handoff.json before it wrote handoff.md and saved that object afterwards. save_handoff() now changes the
+    object that it reads under the lock, else each note saved in between would look like a foreign change.
+  - The lock file holds a token of its owner. __exit__() removes only its own lock: a stalled holder removed the lock of the
+    process that had taken over. An empty lock file counts as its own (the disk was full when it was written), else it
+    would delay every hook until it is stale.
+  - The comparison alone does not close the second gap: two processes that hold the lock at once also compare at once (3 to 9
+    lost changes in 1000 takeovers). So a process that has removed a dead lock waits 20 ms after it created its own, and
+    looks whether it is still there; if not, it waits for its turn. With that, 0 of 1000 on both.
+  - What remains, honestly: the time between the second read and the replace (median 3 ms on Windows and 0.2 ms on Linux, 30 ms at
+    most in 2000 saves). A change saved in it by a process that also passed the lock is still lost without an error, and
+    so is each one that is saved while a process stands still exactly there. No file system call replaces a file only
+    when its content is a given one.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to main (3575c03) with pull request 142 (f373127),
+  and ran the tests there; TASK-453, TASK-437 to TASK-447, TASK-454, and TASK-455 still fit after them. Find a place
+  by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it
+  in the pull request.
+
+  sdlc/tools/presence.py
+    E1 - replace
+      import datetime as dt
+      import json
+      import os
+      import socket
+    by
+      import datetime as dt
+      import functools
+      import json
+      import os
+      import socket
+    E2 - replace
+      def read_json(path: Path) -> dict:
+          """The object in a JSON file; {} when the file is missing or no JSON. OSError when it cannot be read: on Windows
+          another program can hold it, and a caller that saves the data again must not take that for an empty file."""
+          for attempt in range(4):
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8-sig"))  # an editor may have put a byte order mark first
+                  return data if isinstance(data, dict) else {}
+              except (FileNotFoundError, ValueError):
+                  break
+    by
+      class ChangedMeanwhile(OSError):
+          """Another process saved the file after this one had read it. Nothing was overwritten."""
+
+
+      class FileData(dict):
+          """The object in a JSON file; `text` is the file as it was read (None: no file), for the check in write_json()."""
+
+          def __init__(self, data: object, text: str | None) -> None:
+              super().__init__(data if isinstance(data, dict) else {})
+              self.text = text
+
+
+      def file_text(path: Path) -> str | None:
+          try:  # an editor may have put a byte order mark first, or saved the file in another encoding
+              return path.read_text(encoding="utf-8-sig", errors="replace")
+          except FileNotFoundError:
+              return None
+
+
+      def read_json(path: Path) -> FileData:
+          """The object in a JSON file; {} when the file is missing or no JSON. OSError when it cannot be read: on Windows
+          another program can hold it, and a caller that saves the data again must not take that for an empty file.
+          Change and save this object itself: a copy is saved without the check in write_json()."""
+          text = None
+          for attempt in range(4):
+              try:
+                  text = file_text(path)
+                  return FileData(json.loads(text or ""), text)
+              except ValueError:
+                  break
+    E3 - replace
+                  if attempt == 3:
+                      raise
+                  time.sleep(0.02)
+          return {}
+    by
+                  if attempt == 3:
+                      raise
+                  time.sleep(0.02)
+          return FileData({}, text)
+    E4 - replace
+          back), belongs to a dead writer and is taken over.
+          Without the lock after LOCK_WAIT the write goes ahead: losing one heartbeat beats blocking a hook."""
+
+          def __init__(self, path: Path) -> None:
+              self.path = path
+    by
+          back), belongs to a dead writer and is taken over.
+          Without the lock after LOCK_WAIT the write goes ahead: write_json() notices when another process saved meanwhile."""
+
+          def __init__(self, path: Path) -> None:
+              self.path = path
+              self.token = uuid.uuid4().hex.encode()  # the content of the lock file: whose lock it is
+    E5 - replace
+          def __enter__(self) -> FileLock:
+              deadline = time.monotonic() + LOCK_WAIT
+              self.held = False
+    by
+          def owned(self) -> bool:
+              with contextlib.suppress(OSError):
+                  return self.path.read_bytes() in (self.token, b"")  # empty: the disk was full
+              return False
+
+          def __enter__(self) -> FileLock:
+              deadline = time.monotonic() + LOCK_WAIT
+              self.held = dead = False
+    E6 - replace
+                      os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                      self.held = True
+                      return self
+    by
+                      fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                      self.held = True
+                      try:
+                          os.write(fd, self.token)
+                      finally:
+                          os.close(fd)
+                      if dead:  # a second waiter may be removing this lock, which it takes for the dead one
+                          time.sleep(0.02)
+                          self.held = self.owned()
+                      if self.held:
+                          return self
+    E7 - replace
+                              self.path.unlink(missing_ok=True)
+                              continue
+    by
+                              dead = True
+                              self.path.unlink(missing_ok=True)
+                              continue
+    E8 - replace
+              if self.held:
+                  try:
+                      self.path.unlink(missing_ok=True)
+                  except OSError:
+                      pass
+    by
+              if self.held and self.owned():  # not when another process has taken it over
+                  with contextlib.suppress(OSError):
+                      self.path.unlink()
+    E9 - replace
+          meanwhile). OSError when nothing was saved; the old file is then unchanged."""
+    by
+          meanwhile). OSError when nothing was saved; the old file is then unchanged. ChangedMeanwhile when the content is no
+          longer what read_json() read for this data (not the stat: two quick saves can have the same one on Linux)."""
+    E10 - replace
+                  try:
+                      os.replace(tmp, path)
+                      return
+    by
+                  try:
+                      if isinstance(data, FileData) and file_text(path) != data.text:
+                          raise ChangedMeanwhile(f"{path} was changed by another process at the same moment")
+                      os.replace(tmp, path)
+                      return
+    E11 - replace
+      def failure(e: OSError) -> str:
+          """The last line of a command that saved nothing. Only a file that is in use is worth another try, and only Windows
+          answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+          in_use = os.name == "nt" and isinstance(e, PermissionError)
+    by
+      def retry_when_changed(change):
+          """Decorator for a function that reads, changes, and saves a file: it runs once more after ChangedMeanwhile."""
+          @functools.wraps(change)
+          def run(*args: object, **kwargs: object) -> object:
+              try:
+                  return change(*args, **kwargs)
+              except ChangedMeanwhile:
+                  return change(*args, **kwargs)
+          return run
+
+
+      def failure(e: OSError) -> str:
+          """The last line of a command that saved nothing. Another try helps after ChangedMeanwhile and for a file in use.
+          Only Windows answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+          if isinstance(e, ChangedMeanwhile):
+              return f"error: {e}; run the command again"
+          in_use = os.name == "nt" and isinstance(e, PermissionError)
+    E12 - replace
+      def claim(harness: str, session: str, role: str
+    by
+      @retry_when_changed
+      def claim(harness: str, session: str, role: str
+    E13 - replace
+      def heartbeat(session: str
+    by
+      @retry_when_changed
+      def heartbeat(session: str
+    E14 - replace
+      def release(session: str
+    by
+      @retry_when_changed
+      def release(session: str
+    E15 - replace
+      def set_preferred(name:
+    by
+      @retry_when_changed
+      def set_preferred(name:
+
+  sdlc/tools/handoff.py
+    E16 - replace
+          meta.update({"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None,
+                       "taken_at": None})
+    by
+          fields = {"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None, "taken_at": None}
+          meta = {**load_meta(), **fields}
+    E17 - replace
+      def write(source: str, reason: str = "", message: str = "", session: str = "") -> Path:
+          meta = load_meta()
+    by
+      @presence.retry_when_changed
+      def save_handoff(fields: dict, delivered: set) -> None:
+          """A note saved while handoff.md was written is not in `delivered`: it waits for `resume`."""
+          with presence.FileLock(LOCK):
+              meta = load_meta(to_change=True)
+              meta.update(fields)
+              meta["notes"] = [n for n in meta.get("notes") or [] if (n["ts"], n["text"]) not in delivered]
+              save_meta(meta)
+
+
+      def write(source: str, reason: str = "", message: str = "", session: str = "") -> Path:
+    E18 - replace
+              with presence.FileLock(LOCK):  # a note saved while the file above was written waits for `resume`
+                  saved = load_meta(to_change=True).get("notes") or []
+                  meta["notes"] = [n for n in saved if (n["ts"], n["text"]) not in delivered]
+                  save_meta(meta)
+    by
+              save_handoff(fields, delivered)
+    E19 - replace
+      def note(text: str, kind
+    by
+      @presence.retry_when_changed
+      def note(text: str, kind
+    E20 - replace
+      def take_finished() -> bool:
+          """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session."""
+          with presence.FileLock(LOCK):
+              meta = load_meta()  # {} when it cannot be read: nothing is spent, the Stop hook decides as without a step
+    by
+      @presence.retry_when_changed
+      def spend_step() -> bool:
+          with presence.FileLock(LOCK):
+              meta = load_meta(to_change=True)
+    E21 - replace
+          return bool(fresh)
+    by
+          return bool(fresh)
+
+
+      def take_finished() -> bool:
+          """True once after `handoff.py next`: it lets one session end. The note itself stays for the next session.
+          False when the file cannot be read or saved: nothing is spent, and the Stop hook decides as without a step."""
+          try:
+              return spend_step()
+          except OSError:
+              return False
+    E22 - replace
+      def deliver_notes(
+    by
+      @presence.retry_when_changed
+      def deliver_notes(
+    E23 - replace
+      def taken(by: str) -> dict:
+    by
+      @presence.retry_when_changed
+      def taken(by: str) -> dict:
+
+  sdlc/tools/tests/test_handoff_file.py
+    E24 - replace
+          def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
+    by
+          def test_a_change_of_another_process_is_never_overwritten(self) -> None:
+              active, real, error = self.folder / "active.json", presence.write_json, presence.ChangedMeanwhile
+              meta = json.dumps({"notes": [{"ts": "2026-12-24T10:00:00+00:00", "kind": "next", "text": "step"}]})
+              state = json.dumps({"sessions": [{"session": "s1", "heartbeat": presence.utcnow().isoformat()}]})
+
+              def meanwhile(times: int):
+                  """write_json(), but another process saves the file just before it, `times` times."""
+                  left = [None] * times
+
+                  def write_json(path: Path, data: dict) -> None:
+                      if left:
+                          left.pop()
+                          old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                          path.write_text(json.dumps({**old, "other": old.get("other", 0) + 1}), encoding="utf-8")
+                      real(path, data)
+                  return mock.patch.object(presence, "write_json", write_json)
+              with mock.patch.multiple(presence, ACTIVE=active, LOCK=self.folder / "active.json.lock"), \
+                      mock.patch("events.emit_event"), mock.patch.object(handoff, "render", return_value="text"), \
+                      contextlib.redirect_stderr(io.StringIO()) as err:
+                  for path, before, action, failed, done in (  # failed: the result after two changes in a row
+                          (handoff.META, None, lambda: handoff.note("new"), error, lambda d: d["notes"][0]["text"] == "new"),
+                          (handoff.META, meta, lambda: handoff.note("new"), error, lambda d: len(d["notes"]) == 2),
+                          (handoff.META, meta, lambda: handoff.taken("codex"), error, lambda d: d.get("taken_by") == "codex"),
+                          (handoff.META, meta, handoff.deliver_notes, error, lambda d: d["notes"][0].get("seen")),
+                          (handoff.META, meta, handoff.take_finished, False, lambda d: d["notes"][0].get("used")),
+                          (handoff.META, meta, lambda: handoff.write("codex"), handoff.HANDOFF, lambda d: d.get("from")),
+                          (active, None, lambda: presence.claim("codex", "s2"), error, lambda d: d["sessions"]),
+                          (active, state, lambda: presence.heartbeat("s1", "T"), error, lambda d: d["sessions"][0]["task"]),
+                          (active, state, lambda: presence.release("s1"), error, lambda d: not d["sessions"]),
+                          (active, state, lambda: presence.set_preferred("codex"), error, lambda d: d.get("preferred"))):
+                      for times in (1, 2):
+                          path.unlink(missing_ok=True)
+                          if before:
+                              path.write_text(before, encoding="utf-8")
+                          with meanwhile(times):
+                              if times == 1:
+                                  self.assertIsNot(action(), False)
+                              elif failed is error:
+                                  self.assertRaises(error, action)
+                              else:
+                                  self.assertEqual(action(), failed)
+                          saved = json.loads(path.read_text(encoding="utf-8"))
+                          self.assertEqual(saved.pop("other"), times)
+                          self.assertTrue(done(saved) if times == 1 else saved == json.loads(before or "{}"), saved)
+                  self.assertRegex(err.getvalue(), r"^warning: .*changed by another process")  # of write()
+                  for tool, *args in ((handoff, "next", "new"), (presence, "use", "codex")):
+                      with meanwhile(2):
+                          self.assertRegex(self.failed(tool, *args), r"^error: .*json was changed .*; run the command again$")
+              with mock.patch.object(presence.os, "name", "posix"):
+                  self.assertEqual(presence.failure(error("x")), "error: x; run the command again")
+
+          def test_a_change_between_two_tries_to_save_is_kept(self) -> None:
+              handoff.note("old")
+              with mock.patch.object(presence.os, "replace", wraps=os.replace,
+                                     side_effect=[PermissionError(13, "in use"), mock.DEFAULT]), \
+                      mock.patch.object(presence.time, "sleep", side_effect=lambda _: handoff.META.write_text('{"by": 1}')):
+                  handoff.note("new")
+              meta = handoff.load_meta()
+              self.assertEqual((meta["by"], [n["text"] for n in meta["notes"]]), (1, ["new"]))
+
+          def test_a_file_that_is_no_json_is_replaced(self) -> None:
+              for content in (b"", b"no JSON", b"[1]", b"\xff\xfe{\x00"):  # the last one: UTF-16
+                  handoff.META.write_bytes(content)
+                  handoff.note("new")
+                  self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["new"], content)
+
+          def test_only_the_owner_removes_a_lock(self) -> None:
+              path = self.folder / "x.lock"
+              first, second = presence.FileLock(path), presence.FileLock(path)
+              first.__enter__()
+              os.utime(path, (time.time() - 4,) * 2)  # the first process stands still
+              second.__enter__()
+              first.__exit__()
+              self.assertTrue(second.held and path.exists())
+              second.__exit__()
+              self.assertFalse(path.exists())
+              with mock.patch.object(presence.os, "write", side_effect=OSError(28, "disk full")), presence.FileLock(path):
+                  self.assertTrue(path.exists())
+              self.assertFalse(path.exists())  # it delays no other process
+              path.touch()
+              os.utime(path, (time.time() - 4,) * 2)  # dead: a second process takes it over at the same moment
+              with mock.patch.object(presence, "LOCK_WAIT", 0.3), \
+                      mock.patch.object(presence.time, "sleep", side_effect=lambda _: path.write_bytes(b"second")), \
+                      presence.FileLock(path) as lock:
+                  self.assertFalse(lock.held)
+              self.assertEqual(path.read_bytes(), b"second")
+
+          def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-458 save-guard --type Fixed --text 'A process that stood still while it saved active.json or handoff.json no longer overwrites what other processes saved meanwhile: it runs again with the new content, or fails and says so. A process removes only its own lock file, and two processes that meet the lock of a killed process at the same moment no longer both take it.'
+
+  Commit message and pull request title: `fix(tools): never overwrite a change of another process [TASK-458]`
+
+steps:
+  - "Check the base: sdlc/tools/presence.py of origin/main has failure() (pull request 142 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
+  - "Apply E24 first and run the unit1 command: 3 of 17 tests fail. Then apply E1 to E23 in order with the Edit tool; create the changelog fragment; commit the changed files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, one command at a time. After a fix, commit and make a new copy."
+  - "Never write to the real .sdlc/: run no presence.py, handoff.py, dashboard, or probe in the repository. Never start autopilot, the runner, or a harness, not even in the copy."
+  - "Write your own probes and mutants into files with the Write tool: the guard refuses some texts in a shell command, and a cp or rm on a folder sdlc/tools in a copy too."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
+    expect: "in the scratch copy: success true, 17 tests; outside Windows 1 of them is skipped"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests -k HandoffTests -k StopHookTests"
+    expect: "in the scratch copy: success true, 16 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "in the scratch copy: success true, 13 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit4-TASK-458 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-458-save-guard"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "the window between the second read and the replace (Facts): it needs a lock of the operating system instead of a lock file, which behaves differently on Windows, on Linux, and on network folders"
+  - "a lock dated less than 3 s in the future costs up to 3 s plus the offset (5.5 s measured for 2.5 s). It needs a killed holder and a clock set back by 1 to 3 s right after it, and it costs a few seconds once; an own limit for the future would have to allow for the coarse clock of Windows"
+  - "status 503 in the dashboard, and the open pipe of the runner: TASK-459"
+  - "state.json, questions.py, usage.py, and the run records: they have their own writers"
+
+limits:
+  max_changed_lines: 230
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  One small exception, one dict subclass, and one decorator; no other abstraction, methods under 35 lines. Rejected: a second
+  value from load() and load_meta() (all callers and tests change); one update(lock, load, save, change) function (it
+  rewrites nine functions that later specs edit); a comparison without the retry (a stalled `next` would only fail).
+  The planner measured 223 changed lines in 4 files, 87 of them tests; the takeover check is about 20 of them and belongs to
+  the same class.
+  Order: directly after pull request 142, before TASK-459 and TASK-453. Not in parallel with a spec that changes the same
+  files: TASK-446 (presence.py, handoff.py). TASK-459 has no file in common, but its status 503 also shows the new error.
+  Mutants that the tests catch, for the review: no comparison, or one before the tries only; a missing file not compared;
+  strict decoding; the text dropped for a file that is no JSON; no retry, or two; the decorator missing on any of the nine
+  functions; a copy returned by load(), load_meta(), or used in save_handoff(); no advice in failure(); take_finished()
+  that raises or returns True; the lock removed by anyone, left behind on a full disk, or not checked after a takeover.
