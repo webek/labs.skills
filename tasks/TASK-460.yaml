@@ -1,0 +1,312 @@
+# Follow-up of TASK-457 (its out_of_scope) and of the review of pull request 143: spec 2 of 3, the lock of active.json and
+# handoff.json. Spec 1, the save: TASK-458. Spec 3, the dashboard and the runner: TASK-459. This repository has no Backlog board.
+
+id: TASK-460
+title: "Never write active.json or handoff.json without the lock"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-458]
+branch: fix/TASK-460-lock-owner
+base: main
+goal: "A process writes active.json or handoff.json only while it holds the lock, and it removes only its own lock or one older than 3 seconds."
+
+context:
+  - path: sdlc/tools/presence.py
+    why: "LOCK_WAIT, FileLock, and failure(), find them by name"
+  - path: sdlc/tools/tests/test_handoff_file.py
+    why: "failed() and the last tests, about the lock"
+
+change:
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edits E1 to E6"
+  - path: sdlc/tools/tests/test_handoff_file.py
+    action: modify
+    what: "edits E7 to E10"
+  - path: changes/unreleased/TASK-460-lock-owner.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts (each defect was reproduced with TASK-458 applied, in temporary folders, on Windows and on Linux)
+  - A waiter went ahead without the lock after LOCK_WAIT. Waiters that start together also stop waiting together and write in
+    the same few milliseconds, which the comparison of TASK-458 cannot separate. A holder that stalls for 5 s in the lock,
+    nine writers that start 0.5 s later, 4 runs: 8 of 36 notes lost on Windows, 7 on Linux, each one reported as saved.
+    Nine writers at the lock of a killed holder, 4 runs: 3 lost on Windows, 8 on Linux.
+    With this spec 0 lost in all of these; on Windows, where the stalled holder keeps the lock, the writers get the
+    error instead when it stalls for longer than they wait.
+  - The rule: nobody writes without the lock. FileLock raises TimeoutError (an OSError) after LOCK_WAIT; another error of
+    os.open() on Linux and macOS (no access, disk full) goes to the caller as it is. On Windows a PermissionError also means
+    that the holder is just deleting the file, so a folder without write access ends in the TimeoutError there. There is no
+    `held` any more: inside `with FileLock(...)` the lock is held.
+  - LOCK_WAIT is 4 s, longer than LOCK_STALE (3 s). With 2 s, the first command after a killed holder would now fail; with
+    4 s whoever meets a dead lock takes it over after 3 s at most, and a second is left for a queue. A test keeps the two
+    in this order. Nine writers at the lock of a killed holder, 25 runs: 0 lost and 0 errors on Windows and on Linux.
+  - Whose lock it is: the lock file stays open while the lock is held.
+      Windows     nobody can remove a file that a living process has open. So only the lock of a dead process is taken over;
+                  the system closes the files of a killed process at once
+      elsewhere   a living holder that stalls for 3 s is taken over. os.fstat(fd).st_nlink is then 0 (seen on ext4, tmpfs,
+                  and between Linux processes on a Windows drive in WSL; macOS was not tried)
+      WSL, /mnt/c a Windows process that takes over makes os.fstat() raise FileNotFoundError instead. owned() returns False
+                  for each OSError: else a note was saved and the command failed, and a second run saved it twice
+      not used    a token in the file: reading it back took 12 to 15 ms at each release on Windows. The inode alone: Linux
+                  gave it to the next lock file in 174 of 200 tries
+    __exit__() closes the file first (Windows removes no open file) and then removes it only when it is its own. Each path
+    closes the descriptor; only Ctrl+C in the middle of __enter__() leaves it to the end of the process.
+  - Several waiters at the same dead lock: a slower one can remove the new lock of a faster one, which it takes for the dead one
+    (not on Windows, where the faster one has it open). So outside Windows each process that gets the lock waits 20 ms, looks
+    whether it still owns it, and else waits for its turn. Each one, also when it met no lock before: it can slip in between
+    the unlink of the dead lock and the new file. Eight processes that start within 0.4 ms at a dead lock, two runs of
+    1000 rounds on Linux: when only those that had met a lock looked, 17 and 9 held it beside another one; with this rule 0.
+    The cost outside Windows is 20 ms for each lock. A hook call takes one lock (two when it claims a released session again),
+    so 20 to 40 ms of its 10 or 15 s; `resume` takes three.
+  - What each caller does on the TimeoutError. The retry of TASK-458 does not repeat it, and readers (load(), load_meta(),
+    preferred(), active(), is_open(), the first look of heartbeat()) take no lock, because each replace is one step:
+      presence.py use, claim, release; handoff.py note, next, taken, resume
+                                      exit code 1: error: <file>.lock is held by another process; run the command again
+      events.py, session start        no claim. The next hook event of the session claims it (SubagentStart, SubagentStop),
+                                      and so does `handoff.py resume`, the first step of each session
+      events.py, later events         no heartbeat; the next event sends it. Without one for 5 minutes the session is not shown
+      events.py, session end          no release: the session is shown for 5 minutes at most, a save after a day drops it
+      runner.py check_in()            tries again with the next update, every 10 s; release at the end as for a hook
+      claim_presence()                as for a session start; `resume` itself goes on
+      take_if_open() in usage.py      the handoff stays open; `resume` of the next session takes it
+      take_finished() (Stop hook)     False: the step is not spent, and the session is sent back as often as TASK-458 says,
+                                      once with stop_hook_active, never in a loop where the hook is bounded today
+      write() (autopilot, usage hook) handoff.md is written, a warning is printed and logged, and it goes on; the handoff
+                                      does not show as waiting, and `resume` offers its notes once more
+      dashboard, preferred harness    status 503 with TASK-459, 500 before it
+  - The longest wait of one saving call: 4 s for the lock and 0.6 s for the save. After ChangedMeanwhile the call runs once
+    more, 9.2 s together. The start of a hook adds 0.6 to 1.6 s on Windows (an events hook that waits once takes 4.5 to
+    5.8 s); the time limits are 10 s (events, usage) and 15 s (Stop). Two rare cases can pass 10 s, and the harness then ends
+    the hook and goes on: an events or usage call that runs once more after a full wait (up to 10.8 s), and a heartbeat that
+    finds its session released while it waited, with the claim after it.
+    An events hook that is ended there also loses its line in the activity log, because from_hook() calls _presence() before
+    emit_event(). Without the line of a subagent.start, its subagent.end is not logged either (agent_closed() is False).
+  - runner.py check_in() waits twice in one update while the lock stays held (8 s): presence_call() turns the error of the
+    heartbeat into None, so it also tries to claim.
+  - A release costs what it did before: on Windows 0.4 ms, and take_finished() 1 to 2 ms, note() 7 to 10 ms, claim()
+    6 to 8 ms, with and without this spec; on Linux 20 to 22 ms for such a call instead of less than
+    1 ms (the wait above), a release less than 0.1 ms.
+  - What can still be lost without an error, with TASK-458 and this spec:
+      Windows           only a change by a program that does not use the lock (an editor), in the 3 ms between the second
+                        read and the replace
+      Linux, macOS,     also the change of another process in that time (0.2 ms), and only after the lock of a living process was
+      Windows with WSL  taken over: its holder stalled for 3 s and goes on exactly there, or a waiter stood still for more
+                        than 20 ms between its look at a dead lock and the unlink, so that two hold the lock
+    A TimeoutError is no loss: nothing was saved, and the caller is told.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to main (3575c03) with pull request 142 (f373127) and TASK-458,
+  and ran the tests there; TASK-453, TASK-437 to TASK-447, TASK-454, and TASK-455 still fit after them. Find a place
+  by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it
+  in the pull request.
+
+  sdlc/tools/presence.py
+    E1 - replace
+      LOCK_WAIT = 2.0
+      LOCK_STALE = 3.0
+    by
+      LOCK_WAIT = 4.0  # longer than LOCK_STALE: whoever meets the lock of a dead process gets it, also in a queue
+      LOCK_STALE = 3.0
+    E2 - replace
+          Without the lock after LOCK_WAIT the write goes ahead: losing one heartbeat beats blocking a hook."""
+
+          def __init__(self, path: Path) -> None:
+              self.path = path
+
+          def __enter__(self) -> FileLock:
+              deadline = time.monotonic() + LOCK_WAIT
+              self.held = False
+    by
+          TimeoutError after LOCK_WAIT without the lock: nobody writes without it, and losing one heartbeat beats blocking a
+          hook. The file stays open while the lock is held: Windows then lets nobody remove it, elsewhere owned() notices."""
+
+          def __init__(self, path: Path) -> None:
+              self.path = path
+
+          def owned(self) -> bool:
+              try:
+                  return os.fstat(self.fd).st_nlink > 0  # 0: another process has removed the file
+              except OSError:  # the same on a Windows drive in WSL, when a Windows process has removed it
+                  return False
+
+          def __enter__(self) -> FileLock:
+              deadline = time.monotonic() + LOCK_WAIT
+    E3 - replace
+                      os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                      self.held = True
+                      return self
+    by
+                      self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                      if os.name != "nt":  # a waiter may be removing this lock, which it takes for the dead one before it
+                          time.sleep(0.02)
+                      if os.name == "nt" or self.owned():
+                          return self
+                      os.close(self.fd)
+    E4 - replace
+                          break
+                      time.sleep(0.02)  # Windows, while the holder deletes the lock file
+              return self
+    by
+                          raise
+                      time.sleep(0.02)  # Windows, while the holder deletes the lock file
+              raise TimeoutError(f"{self.path} is held by another process")
+    E5 - replace
+              if self.held:
+                  try:
+                      self.path.unlink(missing_ok=True)
+                  except OSError:
+                      pass
+    by
+              owned = self.owned()
+              with contextlib.suppress(OSError):
+                  os.close(self.fd)  # before the unlink: Windows removes no open file
+                  if owned:  # else it is the lock of the process that has taken over
+                      self.path.unlink()
+    E6 - replace
+      Another try helps after ChangedMeanwhile and for a file in use.
+          Only Windows answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+          if isinstance(e, ChangedMeanwhile):
+    by
+      Another try helps when another process was faster or has the
+          lock, and for a file in use. Only Windows answers PermissionError for one; elsewhere it is the mode or the owner."""
+          if isinstance(e, (ChangedMeanwhile, TimeoutError)):
+
+  sdlc/tools/tests/test_handoff_file.py
+    E7 - replace
+                      with self.assertRaises(PermissionError):
+                          presence.heartbeat("s2", task="TASK-002")
+    by
+                      with mock.patch.object(presence.os, "name", "nt"), self.assertRaises(PermissionError):
+                          presence.heartbeat("s2", task="TASK-002")
+    E8 - replace
+                  with mock.patch.object(presence, "LOCK_WAIT", 0.3), presence.FileLock(path) as lock:
+                      self.assertEqual(lock.held, held, age)
+    by
+                  with mock.patch.object(presence, "LOCK_WAIT", 0.3), \
+                          contextlib.nullcontext() if held else self.assertRaises(TimeoutError), presence.FileLock(path):
+                      self.assertTrue(held, age)
+    E9 - replace
+          def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
+    by
+          def test_nobody_writes_without_the_lock(self) -> None:
+              handoff.note("kept", "next")
+              with presence.FileLock(handoff.LOCK), mock.patch.object(presence, "LOCK_WAIT", 0.1), \
+                      mock.patch.object(handoff, "render", return_value="text"), mock.patch("events.emit_event"), \
+                      contextlib.redirect_stderr(io.StringIO()) as err:  # another process stands still in the lock
+                  self.assertRegex(self.failed(handoff, "note", "new"), r"^error: .*lock is held .*; run the command again$")
+                  self.assertFalse(handoff.take_finished())
+                  handoff.write("codex")  # autopilot goes on
+              self.assertRegex(err.getvalue(), r"^warning: .*lock is held by another process")
+              self.assertEqual([(n["text"], n.get("used")) for n in handoff.load_meta()["notes"]], [("kept", None)])
+              self.assertGreater(presence.LOCK_WAIT, presence.LOCK_STALE)  # else the lock of a dead process is an error
+              with mock.patch.object(presence.os, "name", "posix"):
+                  self.assertEqual(presence.failure(TimeoutError("x")), "error: x; run the command again")
+
+          def test_only_the_owner_removes_a_lock(self) -> None:
+              path, opened, real_open, real_close, real_unlink = self.folder / "x.lock", set(), os.open, os.close, os.unlink
+
+              def open_lock(*args: object) -> int:
+                  fd = real_open(*args)
+                  opened.add(fd)
+                  return fd
+
+              def unlink(file: object) -> None:
+                  if opened:  # on every system as on Windows, where nobody removes an open file
+                      raise PermissionError(13, "in use")
+                  real_unlink(file)
+              with mock.patch.multiple(presence.os, open=open_lock, unlink=unlink,
+                                       close=lambda fd: (opened.discard(fd), real_close(fd))), \
+                      mock.patch.object(presence.os, "fstat", wraps=os.fstat) as fstat, \
+                      mock.patch.object(presence.time, "sleep") as sleep, mock.patch.object(presence, "LOCK_WAIT", 0.3):
+                  with presence.FileLock(path):  # its process stands still
+                      os.utime(path, (time.time() - 4,) * 2)
+                      self.assertRaises(TimeoutError, presence.FileLock(path).__enter__)
+                  self.assertFalse(path.exists() or opened)
+                  for answer in (mock.Mock(st_nlink=0), FileNotFoundError(2, "as on a Windows drive in WSL")):
+                      with presence.FileLock(path):
+                          fstat.side_effect = [answer]  # another process has taken it over
+                      fstat.side_effect = None
+                      self.assertTrue(path.exists() and not opened, answer)
+                      real_unlink(path)
+                  with presence.FileLock(path):
+                      opened.add(-1)  # another process gets it between the close and the unlink: no error
+                  opened.clear()  # and `path` is a lock that is held
+                  # during the short wait another waiter removes the new lock: once its holder has removed the old one, and at the
+                  # first try, without a lock before it
+                  lost = {"side_effect": lambda fd: mock.Mock(st_nlink=0)}
+                  for steps in ([lambda: real_unlink(path), lambda: fstat.configure_mock(**lost)],
+                                [lambda: fstat.configure_mock(**lost)]):
+                      fstat.side_effect = None
+                      sleep.side_effect = lambda _, steps=steps: steps and steps.pop(0)()
+                      with mock.patch.object(presence.os, "name", "posix"):
+                          self.assertRaises(TimeoutError, presence.FileLock(path).__enter__)
+                      self.assertFalse(steps or opened)
+                      real_unlink(path)
+
+          def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
+    E10 - replace
+                  with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name):
+                      lock.__enter__()
+                  self.assertEqual(lock.held, held, name)
+                  lock.__exit__()
+    by
+                  with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name), \
+                          contextlib.nullcontext() if held else self.assertRaises(PermissionError), lock:
+                      self.assertTrue(held, name)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-460 lock-owner --type Fixed --text 'active.json and handoff.json are written only under their lock. A command that does not get it within 4 seconds fails and says so instead of writing anyway, hooks skip their update, and a process removes only its own lock or a lock older than 3 seconds (on Windows only when its process has ended).'
+
+  Commit message and pull request title: `fix(tools): never write the session files without the lock [TASK-460]`
+
+steps:
+  - "Check the base: sdlc/tools/presence.py of origin/main has ChangedMeanwhile (TASK-458 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
+  - "Apply E7 to E10 first and run the unit1 command: 4 of 18 tests fail. Then apply E1 to E6 in order with the Edit tool; create the changelog fragment; commit the files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, one command at a time. After a fix, commit and make a new copy."
+  - "Never write to the real .sdlc/: run no presence.py, handoff.py, dashboard, or probe in the repository. Never start autopilot, the runner, or a harness, not even in the copy."
+  - "Write your own probes and mutants into files with the Write tool: the guard refuses some texts in a shell command, and a cp or rm on a folder sdlc/tools in a copy too."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-460 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
+    expect: "in the scratch copy: success true, 18 tests; outside Windows 1 of them is skipped"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-460 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests -k HandoffTests -k StopHookTests"
+    expect: "in the scratch copy: success true, 16 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-460 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "in the scratch copy: success true, 13 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit4-TASK-460 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-460-lock-owner"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "follow-up: events.py from_hook() could log the event before _presence(), so that a hook ended by the harness keeps its line; a fourth file, which TASK-446 changes too, and the early returns of from_hook() must still run _presence()"
+  - "the error for a lock that stays held does not show the age of the lock, so on Windows it does not tell a stuck process from a busy one"
+  - "network folders (NFS, not tried): a removed file that is still open there is only renamed to .nfsXXXX and keeps its link count of 1, so owned() would stay True"
+  - "the time between the second read and the replace (Facts): no file system call replaces a file only when its content is a given one, and a lock of the operating system behaves differently on Windows, on Linux, and on network folders"
+  - "a longer wait for commands than for hooks: running the command again does the same"
+  - "a lock dated less than 3 s in the future (a clock set back right after a holder was killed) can now lead to one failed command; the next one takes the lock over"
+
+limits:
+  max_changed_lines: 200
+  max_files: 3
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  One new method, owned(); no new class. Rejected: going ahead without the lock with a random extra wait (the review measured 8
+  lost notes and 3 errors in 16 runs); a higher LOCK_WAIT without the error (it only moves the hole).
+  The planner measured 115 changed lines in 3 files (git diff --numstat), 69 of them tests.
+  Order: directly after TASK-458, before TASK-453. Not in parallel with TASK-446 (presence.py). TASK-459 has no file in common
+  and may run at the same time.
+  The tests imitate Windows (an open file cannot be removed) and WSL (os.fstat() raises), so CI on Linux catches these mutants:
+  the lock file removed before it is closed, or never closed; a lost second look that leaks its descriptor; an unlink error
+  that is not caught, in __enter__() or __exit__(); an error of os.fstat() that escapes. Others that the tests catch: a waiter
+  that goes ahead without the lock, or at once after a lost second look; no second look, none at the first try, only after an
+  own takeover, or one on Windows too; no 20 ms wait; the link count ignored; the lock of another process removed; no advice
+  for a held lock; LOCK_WAIT of 2 s; a hidden error of os.open().

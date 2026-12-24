@@ -1,0 +1,180 @@
+# Follow-up of TASK-457 (its out_of_scope), from the reviews of pull requests 138, 140, and 142: spec 3 of 3, the dashboard
+# and the runner. Specs 1 and 2, the save and the lock: TASK-458 and TASK-460. This repository has no Backlog board.
+
+id: TASK-459
+title: "Show why the preferred harness was not saved and close the output pipe of a run"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-457, TASK-458]
+branch: fix/TASK-459-panel-save-error
+base: main
+goal: "The dashboard answers 503 with the reason when active.json could not be saved, and a finished run leaves no open pipe."
+
+context:
+  - path: sdlc/dashboard/server/routes/live.py
+    why: "post_preferred()"
+    lines: 155-165
+  - path: sdlc/dashboard/tests/test_live.py
+    why: "the test of the preferred harness"
+    lines: 1-80
+  - path: sdlc/tools/runner.py
+    why: "Run.read() and its thread in Run.run()"
+    lines: 445-520
+  - path: sdlc/tools/tests/test_tools.py
+    why: "find test_a_runner_session_checks_in_until_it_is_claimed by name"
+
+change:
+  - path: sdlc/dashboard/server/routes/live.py
+    action: modify
+    what: "edit E1"
+  - path: sdlc/dashboard/tests/test_live.py
+    action: modify
+    what: "edits E2 and E3"
+  - path: sdlc/tools/runner.py
+    action: modify
+    what: "edit E4"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E5 and E6"
+  - path: changes/unreleased/TASK-459-panel-save-error.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts (both defects were reproduced on the tree of pull request 142)
+  - POST /api/presence/preferred catches only ValueError. Since TASK-457 a failed save raises OSError, so the answer is a
+    status 500 with the body "Internal Server Error", without the headers of the panel (Content-Security-Policy, nosniff,
+    no-store), and with a traceback in the log of uvicorn. The order of the answers now:
+      200 {"preferred": "codex"}    saved
+      400 {"detail": "unknown harness ..."}    a name that is no harness; nothing was read
+      503 {"detail": "active.json was not saved: <reason>"}    any OSError: the file is in use, another process changed it at
+                                  the same moment (ChangedMeanwhile of TASK-458) or has the lock (TimeoutError of TASK-460),
+                                  no access, or the disk is full
+    The reason is e.strerror, or the text of the error when it has none. Live.tsx shows `detail` after its own translated
+    text ("Could not change the harness"), and the selection stays on the saved value, so the page needs no change.
+  - Run.run() never closed the stdout pipe of its harness: ResourceWarning "unclosed file" for each run, on Windows and Linux.
+    The reader thread closes it at the end of the output. Not run() itself after the join, and not Popen as a context
+    manager: when a child process of the harness still holds the pipe, the reader is still in its read after the 30 s
+    of the join, and a close() from another thread then waits for it without a limit.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to main (3575c03) with pull request 142 (f373127) and TASK-458,
+  and ran the tests there; TASK-453, TASK-437 to TASK-447, TASK-454, and TASK-455 still fit after them. Find a place
+  by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it
+  in the pull request.
+
+  sdlc/dashboard/server/routes/live.py
+    E1 - replace
+              raise HTTPException(400, str(e)) from e
+          return {"preferred": value}
+    by
+              raise HTTPException(400, str(e)) from e
+          except OSError as e:  # in use, changed at the same moment, no access, or the disk is full: the page shows the reason
+              raise HTTPException(503, f"active.json was not saved: {e.strerror or e}") from e
+          return {"preferred": value}
+
+  sdlc/dashboard/tests/test_live.py
+    E2 - replace
+      import json
+      import os
+      import subprocess
+    by
+      import json
+      import os
+      import re
+      import subprocess
+    E3 - replace
+      def test_live_watch_topics(repo) -> None:
+    by
+      def test_a_preferred_harness_that_was_not_saved_is_reported(client, repo) -> None:
+          active = repo / ".sdlc" / "active.json"
+          active.unlink(missing_ok=True)
+          active.mkdir()  # a folder in its place cannot be read as a file on any platform
+          response = client.post("/api/presence/preferred", json={"harness": "codex"})
+          assert response.status_code == 503
+          assert re.fullmatch(r"active\.json was not saved: \w[\w ]+", response.json()["detail"])
+          assert response.headers["X-Content-Type-Options"] == "nosniff" and response.headers["Cache-Control"] == "no-store"
+          assert "Content-Security-Policy" in response.headers
+          active.rmdir()
+          assert client.post("/api/presence/preferred", json={"harness": "codex"}).json() == {"preferred": "codex"}
+
+
+      def test_live_watch_topics(repo) -> None:
+
+  sdlc/tools/runner.py
+    E4 - replace
+              for line in proc.stdout:
+                  log.write(line)
+                  log.flush()
+                  with self.lock:
+                      self.parser.feed(line)
+    by
+              with proc.stdout:  # closed by its reader: run() would wait here for a child process that still holds the pipe
+                  for line in proc.stdout:
+                      log.write(line)
+                      log.flush()
+                      with self.lock:
+                          self.parser.feed(line)
+
+  sdlc/tools/tests/test_tools.py
+    E5 - replace
+          def test_a_runner_session_checks_in_until_it_is_claimed(self) -> None:
+              import presence
+    by
+          def test_a_runner_session_checks_in_until_it_is_claimed(self) -> None:
+              import warnings
+
+              import presence
+    E6 - replace
+      {"task_command": [sys.executable, "-c", code, str(active)]}, self.root)
+                      run.run()
+    by
+      {"task_command": [sys.executable, "-c", code, str(active)]}, self.root)
+                      with warnings.catch_warnings(record=True) as caught:
+                          warnings.simplefilter("always", ResourceWarning)
+                          run.run()
+                      self.assertEqual([str(w.message) for w in caught if "TextIOWrapper" in str(w.message)], [])
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-459 panel-save-error --type Fixed --text 'The dashboard says why the preferred harness could not be saved instead of answering with an internal server error, and the runner closes the output pipe of a finished run.'
+
+  Commit message and pull request title: `fix(tools): report a failed panel save, close the run pipe [TASK-459]`
+
+steps:
+  - "Check the base: sdlc/tools/presence.py of origin/main has ChangedMeanwhile (TASK-458 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
+  - "Apply E2, E3, E5, and E6 first and run the first two acceptance commands: one test fails in each. Then apply E1 and E4; create the changelog fragment; commit the files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, one command at a time. After a fix, commit and make a new copy."
+  - "Never write to the real .sdlc/: run no presence.py, handoff.py, dashboard, or probe in the repository. Never start autopilot, the runner, or a harness, not even in the copy."
+  - "Write your own probes and mutants into files with the Write tool: the guard refuses some texts in a shell command, and a cp or rm on a folder sdlc/tools in a copy too."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id dash-TASK-459 -- python -m pytest sdlc/dashboard/tests/test_live.py -q"
+    expect: "in the scratch copy: success true, 5 passed (needs sdlc/dashboard/requirements-dev.txt installed in a virtual environment outside the repository; else the CI job dashboard proves it)"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-459 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests"
+    expect: "in the scratch copy: success true, 5 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-459 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "in the scratch copy: success true, 17 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-459-panel-save-error"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "a general handler for OSError in the dashboard: only this route saves through presence.py"
+  - "a translated reason: the page already puts its own translated text before it"
+  - "the stdin pipe of a harness that ends before it has read its prompt: it is closed when the Popen object is freed"
+
+limits:
+  max_changed_lines: 60
+  max_files: 5
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  No new function. The planner measured 39 changed lines in 5 files.
+  Order: after TASK-458 and before TASK-453. Not in parallel with a spec that changes test_tools.py: TASK-437, 442, 446, 447, 453,
+  454, and 455, and the older open specs TASK-372, 373, and 391.
+  The test puts a folder in the place of active.json: that fails on every platform without a mock. Mutants that the tests
+  catch: OSError not caught, status 500, and a reader that does not close the pipe.
