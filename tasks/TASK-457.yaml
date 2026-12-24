@@ -36,10 +36,10 @@ change:
     what: "edits E13 to E15"
   - path: sdlc/tools/tests/test_handoff_file.py
     action: modify
-    what: "edits E16 to E18"
+    what: "edits E16 to E19"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edit E19"
+    what: "edit E20"
   - path: changes/unreleased/TASK-457-handoff-follow-ups.md
     action: create
     what: "changelog fragment, written by the command of the contract"
@@ -49,7 +49,7 @@ contract: |
   - A save that fails after a good read was reported as done: `presence.py use codex`, `release`, and `claim` exit 0, the
     activity log gets harness.preferred, presence.release, or presence.claim, and the file keeps the old content.
     The rule, in one place: write_json() raises OSError when nothing was saved, as read_json() does when nothing could be
-    read. PermissionError means that the file is in use. save() and save_meta() let it through; nobody checks a result.
+    read. save() and save_meta() let it through; nobody checks a result.
       presence.py use, claim, release      exit code 1 with the message, no event in the activity log
       dashboard, preferred harness         status 500 instead of 200; the page shows that the switch failed
       hooks (events.py), claim_presence(), runner.py
@@ -62,12 +62,24 @@ contract: |
     LOCK_STALE was 10 s: after a killed holder each hook waited 2 s (LOCK_WAIT) and then went on without the lock, five
     calls in a row in the probe. With 3 s the first call waits 2 s, the second one 1 s and takes the lock over.
     Not below 2 s: a slow disk or a busy computer must not make a living holder look dead.
+  - What a living holder costs that stalls inside the lock (a suspended process), in a probe with a stall of 3.5 s and
+    notes saved at 0.1, 1.5, and 3.0 s: its late save overwrites all three. With 10 s it overwrote the first two as well,
+    because a waiter goes ahead without the lock after LOCK_WAIT; the third one waited and was kept. So a stall of more
+    than 2 s already lost notes; 3 s adds those that are saved near the end of a longer stall. Accepted here; the
+    guard against it is a follow-up (out_of_scope).
   - A lock file with a date in the future (the clock was set back) was never stale until the clock had passed it. The age
     counts in both directions.
   - runner.py claimed its session once. When that failed, heartbeat() returned None for the whole run and the session never
     appeared in active.json. check_in() asks for the heartbeat and claims when there is none, as events._presence() does.
     presence_call() turns an error into None, so a heartbeat that could not be saved also leads to one more try.
-  - "run the command again" is printed only for PermissionError: failure() in presence.py owns that text for both tools. A
+  - "run the command again" is printed only for a file that is in use: PermissionError on Windows. failure() in
+    presence.py owns that text for both tools. On Linux and macOS no program can hold a file against a read or a replace;
+    PermissionError is the mode or the owner of the file or the folder there, for example after a run with sudo, and another
+    try does not help. The command then prints only the error, which names the file and the reason:
+      read                            error: [Errno 13] Permission denied: '<file>'
+      folder without write access     the same with the temporary file: '<folder>/handoff.<...>.tmp'
+      replace (owner of the file)     error: <file> could not be replaced: Operation not permitted
+    write_json() no longer says itself that another program holds the file, also in the warning of write(). A
     missing --last-message-file is a file of the caller, so cmd_write() reports it itself, without that advice, also when
     it is a folder (PermissionError on Windows).
   - A person can edit handoff.json. A note without `ts` or `text` made write() raise KeyError, and autopilot calls write()
@@ -93,7 +105,7 @@ contract: |
     E2 - replace
       LOCK_STALE = 10.0
     by
-      LOCK_STALE = 3.0  # nobody holds the lock longer than about 0.6 s: a read and a save that both have to wait
+      LOCK_STALE = 3.0  # a holder needs about 0.6 s at most, unless its process is suspended
     E3 - replace
       data = json.loads(path.read_text(encoding="utf-8"))
     by
@@ -134,9 +146,9 @@ contract: |
                   try:
                       os.replace(tmp, path)
                       return
-                  except PermissionError:  # Windows: a reader holds the file open for a moment
+                  except PermissionError as e:  # Windows: a reader holds the file open for a moment
                       if attempt == 4:
-                          raise PermissionError(f"{path} could not be replaced; another program holds it open") from None
+                          raise PermissionError(f"{path} could not be replaced: {e.strerror}") from None
                       time.sleep(0.05 * (attempt + 1))
           finally:
               with contextlib.suppress(OSError):  # already gone after a replace
@@ -144,8 +156,10 @@ contract: |
 
 
       def failure(e: OSError) -> str:
-          """The last line of a command that saved nothing. Only a file that is in use is worth another try."""
-          return f"error: {e}" + ("; run the command again" if isinstance(e, PermissionError) else "")
+          """The last line of a command that saved nothing. Only a file that is in use is worth another try, and only Windows
+          answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
+          in_use = os.name == "nt" and isinstance(e, PermissionError)
+          return f"error: {e}" + ("; another program holds the file open; run the command again" if in_use else "")
     E8 - replace
               sys.exit(f"error: {e}; run the command again")
     by
@@ -220,6 +234,14 @@ contract: |
       import time
       import unittest
     E17 - replace
+                      with mock.patch.object(Path, "read_text", side_effect=busy), \
+                              mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(SystemExit) as stop:
+                          tool.main()
+                      self.assertRegex(str(stop.exception.code), r"^error: .*; run the command again$")
+    by
+                      with mock.patch.object(Path, "read_text", side_effect=busy):
+                          self.assertRegex(self.failed(tool, *args), r"^error: .*; run the command again$")
+    E18 - replace
               def write_when_free(path: Path, data: dict) -> bool:  # the other program is done before the write
                   kernel.CloseHandle(handle)
                   return real(path, data)
@@ -229,12 +251,13 @@ contract: |
               def write_when_free(path: Path, data: dict) -> None:  # the other program is done before the write
                   kernel.CloseHandle(handle)
                   real(path, data)
-    E18 - replace
+    E19 - replace
           def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
     by
           def failed(self, tool, *args: str) -> str:
-              """The error of a command that must fail."""
-              with mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(SystemExit) as stop:
+              """The error of a command that must fail, as on Windows."""
+              with mock.patch.object(sys, "argv", ["tool", *args]), mock.patch.object(presence.os, "name", "nt"), \
+                      mock.patch.object(handoff, "Path", type(self.folder)), self.assertRaises(SystemExit) as stop:
                   tool.main()
               return str(stop.exception.code)
 
@@ -258,6 +281,10 @@ contract: |
               self.assertEqual([p.name for p in self.folder.iterdir()], ["active.json"])
 
           def test_only_a_file_in_use_is_worth_another_try(self) -> None:
+              for name, advice in (("nt", "; another program holds the file open; run the command again"), ("posix", "")):
+                  with mock.patch.object(presence.os, "name", name):
+                      self.assertEqual(presence.failure(PermissionError(13, "denied")), "error: [Errno 13] denied" + advice)
+
               def disk_full(path: Path, *_: object, **__: object) -> None:
                   path.touch()
                   raise OSError(28, "disk full")
@@ -296,7 +323,7 @@ contract: |
           def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
 
   sdlc/tools/tests/test_tools.py
-    E19 - replace
+    E20 - replace
                       mock.patch.object(presence.os, "replace", side_effect=FileNotFoundError(2, "gone")):
                   presence.save({"sessions": []})  # a vanished temporary file is not an error
     by
@@ -357,8 +384,9 @@ acceptance:
     expect: "in the branch: ok"
 
 out_of_scope:
-  - "two processes that take over the same stale lock at the same moment: the second one can delete the new lock of the first, and one of two changes is lost. It needs a killed holder first; in a probe where two to eight processes met a dead lock at once it happened in 0.2 to 2 of 100 takeovers (Windows and Linux). Only a lock of the operating system (msvcrt, fcntl) closes it, a bigger change with its own risks"
-  - "fsync before the replace: after a power cut no session is alive, and everything durable is in git; it would make every hook slower"
+  - "two processes that take over the same stale lock at the same moment: the second one can delete the new lock of the first, and one of two changes is lost. It needs a killed holder first; in a probe where two to eight processes met a dead lock at once it happened in 0.2 to 2 of 100 takeovers (Windows and Linux). The follow-up below turns most of these cases into an error"
+  - "follow-up, a spec of its own: a save notices that the file changed since it was read, and raises instead of overwriting (a stalled holder, the takeover above). It needs a way from the read to the save through load(), load_meta(), and write(), an error with the advice on every platform, and a rule for take_finished(): about 40 lines or more, over the limit here. Compare the content, not the stat: on Linux the inode is used again and the time is coarse, so after two quick writes the stat was the same in 2246 of 2998 cases (Windows: 0). FileLock.__exit__ should then also delete only its own lock file"
+  - "fsync before the replace: after a power cut during a save, the notes in handoff.json can be lost (.sdlc/usage/ and active.json are not in git). That is rare, active.json fills itself again with the next hook events (only the preferred harness has to be chosen again), and an fsync would make every hook slower"
   - "a `next` note belongs to no session (review of pull request 135): it can end one other session early when its writer was interrupted or killed and the next session skipped `handoff.py resume`. An owner needs the same session ID in the environment of the command and in the payload of the Stop hook, which is not proven for Codex and Copilot; where they differ, every finished session would be sent back. The cost today is one early end, and the next session goes on"
   - "the answers block of the Stop hook is not counted against MAX_CONTINUATIONS (review of pull request 135): this is stop_check.py, not the files here. It repeats only on a harness that sends no stop_hook_active, until the agent applies the answers; counting it would let a session end with answers of a person unapplied"
   - "a message of its own in the dashboard for status 500"
@@ -373,13 +401,13 @@ limits:
 review: deep
 notes: |
   Two new functions, failure() in presence.py and Run.check_in() in runner.py; no new abstraction. The planner measured
-  180 changed lines in 6 files.
+  193 changed lines in 6 files.
   Order: directly after pull request 140 and before TASK-453. Not in parallel with a spec that changes the same files: TASK-446
   (presence.py, handoff.py, test_tools.py), TASK-437, 442, 447, 453, 454, and 455 (test_tools.py), and the older open
   specs TASK-372, 373, and 391 (test_tools.py).
   The test edits alone fail on the old code: 4 of 13 tests of unit1 and 2 of PresenceTests.
   Mutants that the tests catch, for the review: LOCK_STALE 10 or 0.5; the age without abs(); write_json() that returns
   after the last try, waits after it, hides a vanished temporary file, or leaves the file behind; save() or save_meta()
-  that swallows the error; the advice always, never, or in one main() only, or for the message file; reading without
+  that swallows the error; the advice always, never, on every platform, or in one main() only, or for the message file; reading without
   utf-8-sig; notes not checked, not a list, or kept without a text; a runner loop that only sends heartbeats, a check_in()
   that always claims, or no check-in at the start.
