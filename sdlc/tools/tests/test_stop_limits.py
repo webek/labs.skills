@@ -24,6 +24,9 @@ class StopLimitTests(ToolTestCase):
                 else:
                     os.environ[k] = v
 
+    def next_step(self, text: str = "dispatch TASK-002", env: dict | None = None) -> tuple[int, str]:
+        return self.run_tool("handoff.py", "next", text, env={**os.environ, **(env or {})})
+
     def setUp(self) -> None:
         super().setUp()
         self.init()
@@ -58,6 +61,66 @@ class StopLimitTests(ToolTestCase):
         self.assertIn("block", self.stop(session_id="s2"))
         self.assertIn("dispatch TASK-002", self.run_tool("handoff.py", "resume")[1])  # delivered twice
         self.assertNotIn("dispatch TASK-002", self.run_tool("handoff.py", "resume")[1])
+
+    def test_a_session_that_was_sent_back_spends_its_next_step(self) -> None:
+        self.assertIn("block", self.stop(session_id="s1"))
+        self.next_step()
+        self.assertEqual(self.stop(session_id="s1", stop_hook_active=True), "")
+        self.assertIn("block", self.stop(session_id="other"))
+
+    def test_a_runner_stop_does_not_spend_the_next_step(self) -> None:
+        self.next_step()
+        runner = {"SDLC_RUNNER_TASK": "TASK-001"}
+        self.assertEqual(self.stop(env=runner, session_id="r", stop_hook_active=True), "")
+        self.assertEqual(self.stop(env=runner, session_id="r"), "")
+        self.assertEqual(self.stop(session_id="s1"), "")  # the note is still there for the orchestrator
+        self.assertIn("block", self.stop(session_id="other"))
+
+    def test_a_stop_without_open_tasks_or_at_a_gate_spends_the_next_step(self) -> None:
+        self.task(1, "In Review", ["phase:requirements"])
+        self.next_step()
+        self.assertEqual(self.stop(session_id="s1"), "")
+        self.task(1, "To Do", ["phase:requirements"])
+        self.assertIn("block", self.stop(session_id="s1"))
+        self.run_tool("state.py", "set-phase", "ux")
+        self.task(1, "To Do", ["phase:ux"])
+        report = self.write("docs/gates/G1-report.md", "# G1")
+        self.next_step("wait for G1")
+        self.assertEqual(self.stop(session_id="s2"), "")
+        report.unlink()
+        self.assertIn("block", self.stop(session_id="s2"))
+
+    def test_a_step_that_was_read_does_not_end_the_reader(self) -> None:
+        self.next_step()
+        self.assertNotIn("an earlier session", self.run_tool("handoff.py", "resume")[1])
+        self.assertIn("block", self.stop(session_id="s2"))
+        self.assertIn("dispatch TASK-002 (an earlier session has read this)",
+                      self.run_tool("handoff.py", "resume")[1])
+
+    def test_answers_come_before_a_finished_work_item(self) -> None:
+        self.write(".sdlc/answers.json", json.dumps({"submitted": {"Q-001": {"answer": "A", "applied": None}}}))
+        self.next_step()
+        self.assertIn("answers to Q-001", self.stop(session_id="s1"))
+        self.run_tool("questions.py", "applied", "Q-001")
+        self.assertEqual(self.stop(session_id="s1"), "")  # the step was not spent on the way
+
+    def test_next_needs_a_text_and_keeps_it_on_one_line(self) -> None:
+        for text in ("", " \n\t "):
+            code, out = self.next_step(text)
+            self.assertEqual(code, 2, out)
+            self.assertIn("the text is empty", out)
+        self.assertIn("block", self.stop(session_id="s1"))  # nothing was saved
+        self.assertEqual(self.next_step("merge 124\n\n  then   TASK-436 " + "x" * 600)[0], 0)
+        line = next(x for x in self.run_tool("handoff.py", "resume")[1].splitlines() if "next step: " in x)
+        text = line.split("next step: ")[1]
+        self.assertTrue(text.startswith("merge 124 then TASK-436 xxx"), text)
+        self.assertEqual(len(text), 500)
+
+    def test_a_runner_session_cannot_save_a_next_step(self) -> None:
+        code, out = self.next_step(env={"SDLC_RUNNER_TASK": "TASK-001"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("a runner session ends by itself", out)
+        self.assertIn("block", self.stop(session_id="s1"))
 
     def test_continuations_are_capped_per_session(self) -> None:
         results = [self.stop(session_id="long") for _ in range(5)]
