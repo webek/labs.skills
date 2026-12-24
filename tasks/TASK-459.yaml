@@ -139,7 +139,7 @@ contract: |
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-459 panel-save-error --type Fixed --text 'The dashboard says why the preferred harness could not be saved instead of answering with an internal server error, and the runner closes the output pipe of a finished run.'
 
-  Commit message and pull request title: `fix(dashboard): show why the preferred harness was not saved [TASK-459]`
+  Commit message and pull request title: `fix(tools): report a failed panel save, close the run pipe [TASK-459]`
 
 steps:
   - "Check the base: sdlc/tools/presence.py of origin/main has ChangedMeanwhile (TASK-458 is merged). If not, stop and report blocked. If the branch exists, use it and bring it up to date."
@@ -162,7 +162,7 @@ acceptance:
 out_of_scope:
   - "a general handler for OSError in the dashboard: only this route saves through presence.py"
   - "a translated reason: the page already puts its own translated text before it"
-  - "the stdin pipe of a harness that ends before it has read its prompt: it is closed when the run object is freed"
+  - "the stdin pipe of a harness that ends before it has read its prompt: it is closed when the Popen object is freed"
 
 limits:
   max_changed_lines: 60
