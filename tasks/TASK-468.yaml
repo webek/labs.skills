@@ -1,0 +1,241 @@
+# Small findings of the reviews of TASK-453 (pull request 156) and TASK-462 (pull request 149), planned on 2026-12-25.
+# This repository has no Backlog board.
+
+id: TASK-468
+title: "Close small gaps the reviews found"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-453, TASK-462]
+branch: fix/TASK-468-review-minors
+base: main
+goal: "An empty entry or an unknown phase in the state file no longer ends a phase command in a traceback, and the usage report names every model without a price."
+
+context:
+  - path: sdlc/tools/state.py
+    why: "load(), validate(), reached(), cmd_set_phase(), cmd_complete_phase(), cmd_gate(); find them by name"
+  - path: sdlc/tools/tests/test_state_phases.py
+    why: "the helpers of CompletePhaseTests, and the two tests that E5 and E6 extend"
+  - path: sdlc/tools/usage.py
+    why: "PRICES, cost_of(), cmd_report(); find them by name"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "transcript_line() and UsageTests, find them by name"
+
+change:
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/tests/test_state_phases.py
+    action: modify
+    what: "edits E5 and E6"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit E7"
+  - path: sdlc/tools/usage.py
+    action: modify
+    what: "edits E8 to E11"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E12 to E14"
+  - path: changes/unreleased/TASK-468-review-minors.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - load() treats an empty entry ({} or null) like a missing one: a gate is pending, a phase is not-started. This repair can
+    only close a gate, never open one. An entry with content is never repaired. An unknown name stays, so validate() names it.
+  - set-phase and complete-phase call validate() before they read a status. This refuses nothing new: save() already refused
+    every state that validate() refuses, but the commands read the statuses before that and ended in a traceback.
+  - An unknown current phase is refused, not repaired: nobody can tell which phases the project has passed. A person corrects
+    `phase` in .sdlc/state.json.
+  - `state.py gate` does not call validate() first: a decision of a person replaces a broken entry of the same gate, and that
+    must go on working. For an unknown current phase reached() is False, so the decision is refused with the usual message.
+  - A later Haiku 5 gets the price of Haiku 5.5, with the higher price above 100,000 tokens of prompt, until it has its own
+    row. Opus, Sonnet, and Fable have such a family row already.
+  - A model without a price still counts as $0. The text report names it in one line; that includes Codex models, which
+    have no price here.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (b7cd977) with pull request 156. When a fragment does not match, main has moved: apply the same intent, and
+  name it in the pull request.
+
+  sdlc/tools/state.py
+    E1 - replace
+          # an entry that is missing was never decided or started: a gate stays closed
+          for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
+              state[key] = {name: {"status": status} for name in names} | (state.get(key) or {})
+    by
+          # an entry that is missing or empty was never decided or started: a gate stays closed
+          for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
+              entries = dict.fromkeys(names) | (state.get(key) or {})
+              state[key] = {name: entry or {"status": status} for name, entry in entries.items()}
+    E2 - replace
+          return PHASES.index(state["phase"]) >= PHASES.index(phase)
+    by
+          return state["phase"] in PHASES and PHASES.index(state["phase"]) >= PHASES.index(phase)
+    E3 - replace
+          s = load()
+          gate = blocking_gate(s, PHASES.index(a.phase))
+    by
+          s = load()
+          validate(s)
+          gate = blocking_gate(s, PHASES.index(a.phase))
+    E4 - replace
+          s = load()
+          if not reached(s, a.phase):
+    by
+          s = load()
+          validate(s)
+          if not reached(s, a.phase):
+
+  sdlc/tools/tests/test_state_phases.py
+    E5 - replace
+              self.run_tool("state.py", "gate", "G3", "approved", "--by", "Jan")
+              code, out = self.complete("deployment")
+    by
+              self.run_tool("state.py", "gate", "G3", "approved", "--by", "Jan")
+              self.run_tool("state.py", "gate", "G2", "rejected", "--by", "Jan")  # every gate counts, not only G3
+              self.assertIn("cannot complete 'deployment': gate G2 is rejected", self.complete("deployment")[1])
+              self.run_tool("state.py", "gate", "G2", "approved", "--by", "Jan")
+              code, out = self.complete("deployment")
+    E6 - replace
+              self.assertIn("phase -> verification", self.complete("implementation")[1])
+
+          def test_implementation_needs_the_merge(self) -> None:
+    by
+              self.assertIn("phase -> verification", self.complete("implementation")[1])
+              self.assertEqual(self.state()["phases"]["verification"]["status"], "in-progress")  # it was not done
+
+          def test_an_empty_entry_counts_as_missing(self) -> None:
+              self.reach("ux")
+              self.complete("ux")
+              for gates in (None, {}, {"G1": None}, {"G1": {}}):
+                  state = self.state()
+                  state["gates"], state["phases"]["implementation"] = gates, None
+                  self.write(".sdlc/state.json", json.dumps(state))
+                  self.assertEqual(self.run_tool("state.py", "validate"), (0, "state ok\n"), gates)
+                  code, out = self.run_tool("state.py", "set-phase", "implementation")
+                  self.assertEqual((code, self.state()["phase"]), (1, "ux"), out)
+                  self.assertIn("gate G1 (after 'ux') is pending", out)
+              self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              self.assertEqual(self.run_tool("state.py", "set-phase", "implementation")[0], 0)
+              self.assertEqual(self.state()["phases"]["implementation"]["status"], "in-progress")
+
+          def test_an_invalid_state_is_named_and_stays_as_it_is(self) -> None:
+              self.reach("ux")
+              state = self.state()
+              for change, error in (({"phase": "design"}, "unknown phase: design"),
+                                    ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+                                    ({"gates": {"G4": None}}, "invalid gate entry: G4")):
+                  path = self.write(".sdlc/state.json", json.dumps({**state, **change}))
+                  for command in ("set-phase", "complete-phase"):
+                      self.assertEqual(self.run_tool("state.py", command, "ux"), (1, f"state invalid:\n  {error}\n"))
+                  self.assertEqual(path.read_text(encoding="utf-8"), json.dumps({**state, **change}))
+              self.write(".sdlc/state.json", json.dumps({**state, "phase": "design"}))
+              code, out = self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+              self.assertEqual((code, self.state()["gates"]["G1"]["status"]), (1, "pending"))
+              self.assertIn("cannot decide G1: it follows 'ux' and the project is in 'design'", out)
+
+          def test_implementation_needs_the_merge(self) -> None:
+
+  sdlc/REFERENCE.md
+    E7 - replace
+      i dla `deployment`, dopóki G3 nie jest zatwierdzona.
+    by
+      i dla `deployment`, dopóki wszystkie bramki nie są zatwierdzone.
+
+  sdlc/tools/usage.py
+    E8 - replace
+          "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
+    by
+          "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-5": (0.10, 0.50, 0.01),
+          "claude-haiku-4-5": (1.0, 5.0, 0.10),
+    E9 - replace
+      every price of a Haiku 5.5 call is five times as high
+    by
+      every price of a Haiku 5 call is five times as high
+    E10 - replace
+          if model.startswith("claude-haiku-5-5") and prompt > HAIKU_LONG_PROMPT:
+    by
+          if model.startswith("claude-haiku-5") and prompt > HAIKU_LONG_PROMPT:
+    E11 - replace
+                    f"{fmt_tokens(row['output']):>8} {row['cost']:>8.2f}")
+    by
+                    f"{fmt_tokens(row['output']):>8} {row['cost']:>8.2f}")
+          if unpriced := [m["model"] for m in r["models"] if not price_of(m["model"])]:
+              print(f"\nno price, counted as $0: {', '.join(unpriced)}")
+
+  sdlc/tools/tests/test_tools.py
+    E12 - replace
+                                   "claude-haiku-4-5-20251001": (1.0, 5.0, 0.10)}.items():
+    by
+                                   "claude-haiku-5-6": (0.10, 0.50, 0.01),  # no row of its own: the family row
+                                   "claude-haiku-4-5-20251001": (1.0, 5.0, 0.10)}.items():
+    E13 - replace
+                  self.assertAlmostEqual(usage.cost_of("claude-haiku-5-5", tokens), cost, places=9)
+    by
+                  for model in ("claude-haiku-5-5", "claude-haiku-5-6"):
+                      self.assertAlmostEqual(usage.cost_of(model, tokens), cost, places=9)
+    E14 - replace
+          def test_prices_of_the_current_models(self) -> None:
+    by
+          def test_the_report_names_models_without_a_price(self) -> None:
+              command = ("usage.py", "report", "--days", "3650")
+              self.assertNotIn("no price", self.run_tool(*command, env=self.env)[1])
+              ts = "2026-10-10T10:00:00Z"
+              next(self.config.glob("projects/*/s1.jsonl")).with_name("s2.jsonl").write_text(
+                  transcript_line("m3", "claude-3-opus", ts, 1, 1) + transcript_line("m4", "gpt-6-astra", ts, 1, 1),
+                  encoding="utf-8")
+              self.assertIn("\nno price, counted as $0: claude-3-opus, gpt-6-astra\n",
+                            self.run_tool(*command, env=self.env)[1])
+
+          def test_prices_of_the_current_models(self) -> None:
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-468 review-minors --type Fixed --text 'state.py treats an empty gate or phase entry like a missing one, set-phase and complete-phase name an unknown phase or an invalid gate entry instead of ending in a traceback, and the usage report names the models without a price, which it counts as $0.'
+
+  Commit message and pull request title: `fix(tools): close small gaps the reviews found [TASK-468]`
+
+steps:
+  - "Check the base: sdlc/tools/state.py of origin/main has `def blocking_gate(` and `def enter(` (TASK-453 is merged). If not, stop and report blocked."
+  - "Apply the test edits E5, E6, and E12 to E14 first and run unit1 and unit2 in a scratch copy: 2 of 15 and 3 of 15 tests fail. Then apply the other edits in order with the Edit tool."
+  - "Create the changelog fragment; commit the six files by name (never git add -A)."
+  - "Test only in scratch copies: `git archive HEAD` in a new folder outside every checkout, one folder per command."
+  - "Never run a writing state.py command in the repository, never write to the real .sdlc/, and never start autopilot, the runner, or a harness."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-468 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
+    expect: "in the scratch copy: success true, 15 passed (about 100 s)"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-468 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k UsageTests -k StateTests"
+    expect: "in the scratch copy: success true, 15 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-468-review-minors"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "the old rule text (tier up or down) in sdlc/tools/models.py and Usage.tsx, and the effort of `intent` in models.py show: two more files, over the limit of six; a spec of its own"
+  - "an entry with wrong content that is not an object (`\"G1\": \"approved\"`) and a phase entry without a status: still a traceback, and nothing is saved or opened"
+  - "state.py status on a gate entry without a status: still a traceback; state.py validate names the entry"
+  - "tools and the dashboard that read state.json themselves"
+  - "the usage view of the dashboard and report --json: a model without a price stays at $0 there"
+  - "prices of models that have no price now, Codex models included"
+
+limits:
+  max_changed_lines: 90
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  No new function, class, or setting. Deep review, because load() decides what an undecided gate means.
+  Order: after TASK-453. Not in parallel with TASK-437, 442, 446, 447, 454, and 455 (test_tools.py) or TASK-439, 441, 444, and
+  467 (REFERENCE.md). TASK-438, 440, 443, 445, and 463 share no file with it. All of them still fit before and after it.
+  The planner measured 73 changed lines in 6 files, 48 of them tests.
+  Mutants that the tests catch, each tried: an empty gate approved; an empty phase done; only null or only {} replaced;
+  `"gates": null` not handled; an unknown empty name dropped; an entry without a status repaired; no validate() in set-phase
+  or in complete-phase; an unknown phase counted as reached, or reached() as before; deployment waiting only for G3, or its
+  message always naming G3; no family row, or one at the price of Haiku 4.5; the long-prompt price only for Haiku 5.5; the
+  report line always printed, never printed, or only for Claude models.
