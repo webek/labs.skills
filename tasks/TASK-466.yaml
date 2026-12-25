@@ -189,6 +189,11 @@ contract: |
                       events.from_hook({"hook_event_name": name, "session_id": "s1", "agent_id": "a1"})
                       events.from_hook({"hook_event_name": "PreToolUse"})  # without a session: no check-in
                   self.assertEqual(done, expected)
+              with mock.patch.object(events, "emit_event", side_effect=OSError(28, "disk full")), \
+                      mock.patch.object(events, "recently_logged", return_value=False), \
+                      mock.patch.object(events, "_presence") as check_in, self.assertRaises(OSError):
+                  events.from_hook({"hook_event_name": "SessionStart", "session_id": "s1"})
+              check_in.assert_called_once_with("SessionStart", "s1")
 
           def test_a_change_between_two_tries_to_save_is_kept(self) -> None:
     E10 - replace
@@ -204,8 +209,11 @@ contract: |
                   answers[:] = [error(13, "delete pending")]
                   lock = presence.FileLock(self.folder / "x.lock")
                   with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name), \
+                          mock.patch.object(presence.time, "sleep") as sleep, \
                           contextlib.nullcontext() if held else self.assertRaises(error), lock:
                       self.assertTrue(held, name)
+                  # one wait before the next try; outside Windows one more before the second look at the own lock
+                  self.assertEqual(sleep.call_count, held + (held and name == "posix"), (name, error))
 
           def test_a_lock_in_a_missing_folder_fails_at_once(self) -> None:
               lock = presence.FileLock(self.folder / "gone" / "x.lock")
@@ -253,9 +261,9 @@ notes: |
   One new function, log_hook(), which is the old body of from_hook(); no new class, no setting.
   Order: after TASK-460. Not in parallel with TASK-446 (events.py and presence.py). TASK-459, TASK-453, TASK-437 to TASK-445,
   TASK-447, TASK-454, TASK-455, and TASK-461 to TASK-465 share no file with it; all pending specs still fit before and
-  after it. The planner measured 89 changed lines (git diff --numstat), 49 of them tests, and ran unit1 and unit2 on
+  after it. The planner measured 97 changed lines (git diff --numstat), 57 of them tests, and ran unit1 and unit2 on
   Windows and on Linux.
   Mutations that the tests catch, each tried: the failed save counts as 1; a missing file counts as unchanged; TimeoutError
   tried again; no second try after a change; the FileNotFoundError of WSL not tried again, tried again without the look at
   the folder, or tried again on Windows; a PermissionError tried again outside Windows; the check-in before the event, only
-  with an event, or without a session.
+  with an event, without a session, or not after an error in log_hook(); no wait of 20 ms before the next try.
