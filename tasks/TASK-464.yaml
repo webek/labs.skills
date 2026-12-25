@@ -25,10 +25,10 @@ context:
 change:
   - path: sdlc/tools/human_input.py
     action: modify
-    what: "own_words() and the check of `source`, both used once in main()"
+    what: "own_words(), the check of `source`, and the line about a dropped decision"
   - path: sdlc/tools/tests/test_intent.py
     action: modify
-    what: "two tests of the hook, three of own_words()"
+    what: "three tests of the hook, three of own_words()"
   - path: sdlc/REFERENCE.md
     action: modify
     what: "the section on this hook"
@@ -79,6 +79,13 @@ contract: |
   intent check. REFERENCE.md says it.
   What still fails open: text without any tag, for example a scheduled prompt whose payload has no `source`, or a
   harness that sends a bare report; and a tag in the middle of a line that does not start with "[" or "@".
+  A dropped decision is named: main() prints NOT_RECORDED, one line, when record() returned nothing, but a line of the
+  full prompt matches one of the three decision patterns and the project has a state.json. The text does not repeat the
+  line. It appears only where a person may have written something: not for a turn with a machine `source`, and not when
+  the prompt starts with a tag that is no added block (no person wrote the report of an agent, and it may quote an open
+  question). It does appear for reminders followed by the event of a program, because the start is the same as in a
+  message of a person; that costs one line. Nothing appears when a decision of the same message was recorded, and
+  nothing for a person's message that starts with another tag, such as HTML.
   main() calls own_words() once, so record() and intent_check() get the same text. With "" nothing is recorded or
   classified; the context notice at the end of main() still works.
 
@@ -110,6 +117,11 @@ contract: |
       # such as [SYSTEM NOTIFICATION - NOT USER INPUT]. The tag of an added block counts anywhere in a line.
       NOT_TYPED = re.compile(r"^[^\S\n]*(?:(?:[@\[][^\n]*?\s)?(?=</?[A-Za-z])|\[[^\]\n]*NOT USER INPUT\])"
                              rf"|(?=</?{ADDED}[\s>])", re.M)
+      # A prompt that starts with any other tag comes from a program. In all others a person may have written something.
+      FROM_PROGRAM = re.compile(rf"\s*<(?!{ADDED}[\s>])[A-Za-z]")
+      NOT_RECORDED = ("Factory recorded no decision: a line in this message looks like one, but it is not clearly typed by "
+                      "a person. Nobody may treat it as decided. A person who meant it can send it again as a message of "
+                      "its own.")
     E3 - replace
           return p.returncode == 0, lines[-1] if lines else ""
     by
@@ -128,19 +140,34 @@ contract: |
                   return words.strip()
               rest = rest.partition(close)[2]
           return (words + rest).strip()
+
+
+      def has_decision(text: str) -> bool:
+          return any(p.match(line) for line in text.splitlines() for p in (GATE, CHECKPOINT, QUESTION))
     E4 - replace
+          prompt = ""
+    by
+          prompt = full = ""
+    E5 - replace
               prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
     by
               if isinstance(payload, dict) and payload.get("source") not in MACHINE_SOURCES:
-                  prompt = own_words(str(payload.get("prompt", "")))
+                  full = str(payload.get("prompt", ""))
+                  prompt = own_words(full)
+    E6 - replace
+                    "continue with the outcome steps):\n- " + "\n- ".join(results), flush=True)
+    by
+                    "continue with the outcome steps):\n- " + "\n- ".join(results), flush=True)
+          elif has_decision(full) and not FROM_PROGRAM.match(full) and (SDLC_DIR / "state.json").exists():
+              print(NOT_RECORDED, flush=True)
 
   sdlc/tools/tests/test_intent.py
-    E5 - replace
+    E7 - replace
       sys.path.insert(0, str(REPO / "sdlc" / "tools"))
     by
       sys.path.insert(0, str(REPO / "sdlc" / "tools"))
       import human_input  # noqa: E402
-    E6 - replace
+    E8 - replace
               self.assertIn("Intent check", self.prompt(LONG))
               self.assertEqual(self.calls(), 1)
 
@@ -158,13 +185,26 @@ contract: |
               for prompt in (f'<agent-message from="a0123456789abcdef">\n{report}\n</agent-message>',
                              f"<task-notification>\n{report}\n</task-notification>",
                              f'<channel source="chat">\n{report}\n</channel>',
-                             f"<system-reminder>\nnote\n</system-reminder>\n<side-sessions-event>\n{report}"):
+                             f"<system-reminder>\nnote\n</system-reminder>\n<side-sessions-event>\n{LONG}"):
                   self.assertEqual(self.prompt(prompt).strip(), "", prompt)  # nothing recorded, no intent check
               self.assertEqual(self.calls(), 0)
               self.assertFalse((self.root / "context" / "team").exists())
               state = json.loads(path.read_text(encoding="utf-8"))
               self.assertNotEqual((state["gates"].get("G1") or {}).get("status"), "approved")
               self.assertIn("recorded G1 approved", self.prompt("G1 approved"))
+
+          def test_a_decision_that_is_not_recorded_is_named(self) -> None:
+              note = "<system-reminder>\nnote\n</system-reminder>"
+              paste = '<pasted_content id="1f3e">\nQ-003: A\n</pasted_content id="1f3e">'
+              self.assertEqual(self.prompt(paste).strip(), "")  # no project, no decisions
+              self.run_py("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration", "solo",
+                          "--skip-backlog")
+              for prompt in (f"{note}\n{note}\nQ-003: A", paste, "Look:\n<b>\nCP-001 accepted", f"{note}\n<x>\nG1 approved"):
+                  self.assertEqual(self.prompt(prompt).strip(), human_input.NOT_RECORDED, prompt)
+              self.assertFalse(human_input.has_decision(human_input.NOT_RECORDED))
+              out = self.prompt(f"Q-004: B\n{paste}")
+              self.assertIn("recorded answer to Q-004", out)
+              self.assertNotIn(human_input.NOT_RECORDED, out)
 
           def test_a_turn_that_claude_code_started_does_nothing(self) -> None:
               self.run_py("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration", "solo",
@@ -179,7 +219,7 @@ contract: |
                   self.assertIn("recorded answer to Q-003", out, source)
 
           def test_failing_classifier_never_breaks_the_hook(self) -> None:
-    E7 - replace
+    E9 - replace
               self.assertTrue(cfg["enabled"])
 
 
@@ -238,14 +278,14 @@ contract: |
       class HarnessNoticeTests(IntentTestCase):
 
   sdlc/REFERENCE.md
-    E8 - replace
+    E10 - replace
       Claude Code i Codex pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
 
       ### Hooki gita
     by
       Claude Code i Codex pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
 
-      Liczą się tylko słowa człowieka. Claude Code uruchamia ten sam hook także dla raportu subagenta (`<agent-message from="…">`), wiadomości z innej sesji i powiadomienia o zadaniu w tle. Dlatego słowa człowieka kończą się na pierwszej linii, która zaczyna się od dowolnego znacznika `<nazwa`, także po `[…] ` albo `@… `: dalszego tekstu hook nie zapisuje i nie sprawdza jego intencji. Wyjątkiem są bloki dodawane obok słów człowieka (`<system-reminder>`, `<pasted_content>`, `<artifact-view-context>`): ich treść się nie liczy, a słowa przed nimi i za nimi tak. Decyzję trzeba więc wpisać, a nie wkleić, i to nad wklejonym raportem lub kodem HTML; wklejona lista zmian nie trafi do notatek bramki. Tury, które Claude Code zaczął sam (pole `source`: `loop_wakeup`, `schedule_wakeup`, `system`, `poll_event`), hook pomija w całości. Inny tekst bez znacznika uznaje za słowa człowieka.
+      Liczą się tylko słowa człowieka. Claude Code uruchamia ten sam hook także dla raportu subagenta (`<agent-message from="…">`), wiadomości z innej sesji i powiadomienia o zadaniu w tle. Dlatego słowa człowieka kończą się na pierwszej linii, która zaczyna się od dowolnego znacznika `<nazwa`, także po `[…] ` albo `@… `: dalszego tekstu hook nie zapisuje i nie sprawdza jego intencji. Wyjątkiem są bloki dodawane obok słów człowieka (`<system-reminder>`, `<pasted_content>`, `<artifact-view-context>`): ich treść się nie liczy, a słowa przed nimi i za nimi tak. Decyzję trzeba więc wpisać, a nie wkleić, i to nad wklejonym raportem lub kodem HTML; wklejona lista zmian nie trafi do notatek bramki. Tury, które Claude Code zaczął sam (pole `source`: `loop_wakeup`, `schedule_wakeup`, `system`, `poll_event`), hook pomija w całości. Inny tekst bez znacznika uznaje za słowa człowieka. Gdy w wiadomości, którą mógł napisać człowiek, pominie linię wyglądającą na decyzję, mówi o tym agentowi.
 
       ### Hooki gita
 
@@ -262,12 +302,12 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-464 -- python -m unittest discover -s sdlc/tools/tests -p test_intent.py"
-    expect: "in the scratch copy: success true, 20 passed"
+    expect: "in the scratch copy: success true, 21 passed"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-464 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k HumanInputTests -k HumanInputBudgetTests -k ContextBudgetTests -k HookPayloadTests -k ClaudeSourceUnderCopilotTests"
     expect: "in the scratch copy: success true, 11 passed"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-464-own-words-only"
     expect: "in the branch: ok"
-  - check: "Mutations, in the scratch copy, each undone afterwards: main() without own_words(); main() without the check of `source`; `rest.count(close) < 1` instead of `!= 1`; NOT_TYPED without its indentation, without the [label] or @name part, and without NOT USER INPUT; ADDED_BLOCK without the lookahead after the name; ADDED without pasted_content; own_words() on the prompt instead of its joined lines. Each one makes test_intent.py fail."
+  - check: "Mutations, in the scratch copy, each undone afterwards: main() without own_words(); main() without the check of `source`; main() without the `elif` for NOT_RECORDED, without its FROM_PROGRAM, and without its state.json; `rest.count(close) < 1` instead of `!= 1`; NOT_TYPED without its indentation, without the [label] or @name part, and without NOT USER INPUT; ADDED_BLOCK without the lookahead after the name; ADDED without pasted_content; own_words() on the prompt instead of its joined lines. Each one makes test_intent.py fail."
 
 out_of_scope:
   - "the wording of the advice (TASK-465)"
@@ -282,7 +322,7 @@ limits:
 
 review: deep
 notes: |
-  One new function and four constants; no new file, no setting. Rejected: a list of the wrappers of programs, because it
+  Two new functions and six constants; no new file, no setting. Rejected: a list of the wrappers of programs, because it
   fails open for every new one; reading the origin of the prompt from the transcript, because nothing says that it is
   written before the hook runs. Two changes of the code are no
   mutations, because they do the same: `rpartition` for `partition`, and `> 1` for `!= 1`.

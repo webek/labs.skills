@@ -131,7 +131,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-465 -- python -m unittest discover -s sdlc/tools/tests -p test_intent.py"
-    expect: "in the scratch copy: success true, 21 passed"
+    expect: "in the scratch copy: success true, 22 passed"
   - run: "python sdlc/tools/sync_adapters.py --check"
     expect: "in the branch: exit code 0"
   - run: "git grep -nE \"wait for the answer|Do not start work on a guess\" -- sdlc/tools/intent.py .claude/skills/sdlc-factory .agents/skills/sdlc-factory"
