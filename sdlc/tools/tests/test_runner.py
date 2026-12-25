@@ -82,7 +82,8 @@ class RunnerDryRunTests(RunnerCase):
         code, out = self.tool("runner.py", "run", "--dry-run", "--parallel", "1", "--tasks", "TA-7",
                               env=self.renv())
         self.assertEqual(code, 0, out)
-        self.assertIn("TA-7: harness fake, model claude-opus-5-5/high", out)
+        standard = runner.models.load()["tiers"]["standard"]["claude"]
+        self.assertIn(f"TA-7: harness fake, model {standard['model']}/{standard['effort']}", out)
         self.assertIn("(tier standard)", out)
         self.assertIn(f"cwd: {self.root}", out)
         self.assertRegex(out, r"<prompt: \d+ chars>")
@@ -143,7 +144,7 @@ class RunnerRunTests(RunnerCase):
         self.assertEqual(set(rec) - {"result"}, FIELDS)
         self.assertEqual(rec["status"], "ok")
         self.assertEqual((rec["task"], rec["role"], rec["harness"], rec["model"], rec["tier"]),
-                         ("TA-7", "developer", "fake", "claude-opus-5-5", "standard"))
+                         ("TA-7", "developer", "fake", runner.models.for_role("developer")["model"], "standard"))
         self.assertEqual(rec["tokens"], {"input": 30, "output": 15, "cache_read": 300, "cache_write": 60})
         self.assertEqual((rec["cost_usd"], rec["calls"], rec["exit"]), (0.25, 3, 0))
         self.assertEqual(rec["result"], {"status": "blocked", "pr": None, "branch": "feature/TA-7-x",
@@ -237,9 +238,11 @@ class RunnerUnitTests(unittest.TestCase):
         self.assertEqual((cmd, stdin), (["C:/bin/codex.exe", "exec", "p"], None))
 
     def test_model_of_the_spec_tier(self) -> None:
-        self.assertEqual(runner.model_for({"models": "claude"}, "deep")[0], "claude-opus-5-5")
-        self.assertEqual(runner.model_for({"models": "claude"}, "frontier")[0], "claude-fable-5-2")
-        self.assertEqual(runner.model_for({"task_models": "codex"}, "light")[0], "gpt-6-luna")
+        tiers = runner.models.load()["tiers"]
+        for family, tier in (("models", "deep"), ("models", "standard"), ("models", "frontier"), ("task_models", "light")):
+            platform = "claude" if family == "models" else "codex"
+            want = tiers[tier][platform]
+            self.assertEqual(runner.model_for({family: platform}, tier), (want["model"], want["effort"]), tier)
         self.assertEqual(runner.model_for({}, "deep"), ("", ""))
 
     def test_parser_codex_and_claude(self) -> None:
@@ -298,6 +301,10 @@ class RunnerUnitTests(unittest.TestCase):
             command = " ".join(runner.template(cfg))
             self.assertIsNone(runner.autopilot.BYPASS.search(command), name)
         self.assertIn("{max_turns}", config["harnesses"]["claude"]["task_command"])
+        with mock.patch.object(runner.autopilot, "executable", return_value="C:/bin/claude.exe"):
+            cmd, _ = runner.build_command(config["harnesses"]["claude"], "p", "m", "high", 40)
+            self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+            self.assertNotIn("--effort", runner.build_command(config["harnesses"]["claude"], "p", "m", "", 40)[0])
         self.assertEqual(config["order"], ["claude", "codex", "copilot"])
         self.assertEqual(set(config["harnesses"]), set(config["order"]))
 

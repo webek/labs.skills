@@ -44,19 +44,24 @@ STALE_TMP_SECONDS = 3600
 MODEL_FAMILIES = ("opus", "sonnet", "haiku", "fable", "mythos")
 
 # USD per million tokens: input, output, cache read. Cache writes cost 1.25x input (5 min) or 2x (1 hour).
-# Longest matching prefix wins. Source: Anthropic API list prices (claude-api skill, 2026-10).
+# Longest matching prefix wins, so every version needs its own row: without one it gets the price of an older model.
+# Source: Anthropic API list prices (5.x: pricing page, 2026-12-24; older: claude-api skill, 2026-10).
 PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-mythos-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, 1.0), "claude-mythos": (10.0, 50.0, 1.0),
-    "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50),
+    "claude-opus-5-6": (4.0, 20.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 0.20),
+    "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4-8": (5.0, 25.0, 0.50), "claude-opus-4-7": (5.0, 25.0, 0.50),
     "claude-opus-4-6": (5.0, 25.0, 0.50), "claude-opus-4-5": (5.0, 25.0, 0.50),
     "claude-opus-4": (15.0, 75.0, 1.50),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20), "claude-sonnet-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+    "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-sonnet-4": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
     "claude-3-5-haiku": (0.80, 4.0, 0.08),
 }
+HAIKU_LONG_PROMPT = 100_000  # above this prompt length every price of a Haiku 5.5 call is five times as high
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 LIMIT_TEXT = re.compile(r"hit your (?P<kind>[\w -]+?) limit", re.I)
 RESETS = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
@@ -96,6 +101,9 @@ def cost_of(model: str, usage: dict) -> float:
     w5, w1h = usage.get("cache_write_5m", 0), usage.get("cache_write_1h", 0)
     total = (usage.get("input", 0) * inp + usage.get("output", 0) * out + usage.get("cache_read", 0) * read
              + w5 * inp * 1.25 + w1h * inp * 2.0) / 1_000_000
+    prompt = usage.get("input", 0) + usage.get("cache_read", 0) + w5 + w1h
+    if model.startswith("claude-haiku-5-5") and prompt > HAIKU_LONG_PROMPT:
+        total *= 5
     return total * (2.0 if usage.get("fast") else 1.0)
 
 

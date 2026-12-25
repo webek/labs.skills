@@ -1631,6 +1631,12 @@ class ModelFallbackTests(ToolTestCase):
         self.assertEqual(code, 0)
         return json.loads(out) if out.strip() else {}
 
+    def policy(self, tier: str) -> tuple[str, str]:
+        """(model, effort) of a tier on Claude, as sdlc/models.json has them now."""
+        import models
+        spec = models.load()["tiers"][tier]["claude"]
+        return spec["model"], spec["effort"]
+
     def live(self, windows: dict) -> None:
         (self.root / "state").mkdir(exist_ok=True)
         (self.root / "state" / "live.json").write_text(json.dumps({"rate_limits": windows}), encoding="utf-8")
@@ -1639,17 +1645,18 @@ class ModelFallbackTests(ToolTestCase):
         call = {"tool_name": "Agent", "tool_input": {"subagent_type": "task-planner", "prompt": "plan TA-1"}}
         self.assertEqual(self.route("pre", call), {})
         code, out = self.run_tool("models.py", "fallback", "on", "--hours", "1", env=self.env())
-        self.assertIn("-> deep claude-opus-5-5/xhigh", out)
+        deep, effort = self.policy("deep")
+        self.assertIn(f"-> deep {deep}/{effort}", out)
         out = self.route("pre", call)["hookSpecificOutput"]
         self.assertEqual(out["updatedInput"], {**call["tool_input"], "model": "opus"})
         self.assertEqual(out["permissionDecision"], "allow")
-        self.assertIn("task-planner runs on claude-opus-5-5", out["permissionDecisionReason"])
+        self.assertIn(f"task-planner runs on {deep} (deep tier)", out["permissionDecisionReason"])
         for role in ("developer", "code-reviewer", "explorer"):  # other tiers keep their models
             self.assertEqual(self.route("pre", {"tool_name": "Agent", "tool_input": {"subagent_type": role}}), {})
         explicit = {"tool_name": "Agent", "tool_input": {"subagent_type": "developer", "model": "fable"}}
         self.assertEqual(self.route("pre", explicit)["hookSpecificOutput"]["updatedInput"]["model"], "opus")
         role = json.loads(self.run_tool("models.py", "for", "solution-architect", "--live", env=self.env())[1])
-        self.assertEqual((role["model"], role["policy_tier"]), ("claude-opus-5-5", "frontier"))
+        self.assertEqual((role["model"], role["policy_tier"]), (deep, "frontier"))
         self.run_tool("models.py", "fallback", "off", env=self.env())
         self.assertEqual(self.route("pre", call), {})
         self.assertEqual(self.run_tool("models.py", "check", env=self.env())[0], 0)  # agent files untouched
@@ -1706,13 +1713,14 @@ class ModelFallbackTests(ToolTestCase):
         import models
         import runner
         cfg = {"models": "claude"}
+        frontier, deep, standard = (self.policy(tier) for tier in ("frontier", "deep", "standard"))
         with mock.patch.dict(os.environ, {"SDLC_MODELS_STATE_DIR": str(self.root / "state")}):
-            self.assertEqual(runner.model_for(cfg, "frontier"), ("claude-fable-5-2", "high"))
-            self.assertTrue(runner.model_fallback(cfg, "claude-fable-5-2"))
-            self.assertFalse(runner.model_fallback(cfg, "claude-opus-5-5"))
-            models.mark_unavailable("claude-fable-5-2", None, "test")
-            self.assertEqual(runner.model_for(cfg, "frontier"), ("claude-opus-5-5", "xhigh"))
-            self.assertEqual(runner.model_for(cfg, "standard"), ("claude-opus-5-5", "high"))
+            self.assertEqual(runner.model_for(cfg, "frontier"), frontier)
+            self.assertTrue(runner.model_fallback(cfg, frontier[0]))
+            self.assertFalse(runner.model_fallback(cfg, deep[0]))
+            models.mark_unavailable(frontier[0], None, "test")
+            self.assertEqual(runner.model_for(cfg, "frontier"), deep)
+            self.assertEqual(runner.model_for(cfg, "standard"), standard)
 
 
 class ContextBudgetTests(unittest.TestCase):
@@ -2710,7 +2718,9 @@ def transcript_line(msg_id: str, model: str, ts: str, inp: int, out: int, read: 
 class UsageTests(ToolTestCase):
     def setUp(self) -> None:
         super().setUp()
+        import models
         import usage
+        self.light = models.for_role("technical-writer")["model"]
         self.config = self.root / "claude-home"
         project = self.config / "projects" / usage.encode(self.root.resolve())
         (project / "s1" / "subagents").mkdir(parents=True)
@@ -2724,7 +2734,7 @@ class UsageTests(ToolTestCase):
             + transcript_line("m1", "claude-opus-5-5", ts, 10, 1000, read=1_000_000)
             + json.dumps(limit) + "\n", encoding="utf-8")
         (project / "s1" / "subagents" / "agent-a7.jsonl").write_text(
-            transcript_line("m2", "claude-sonnet-5-5", ts, 100, 2000, write_1h=10_000), encoding="utf-8")
+            transcript_line("m2", self.light, ts, 100, 2000, write_1h=10_000), encoding="utf-8")
         self.write(".sdlc/events/2026-10.jsonl", json.dumps(
             {"ts": ts, "type": "subagent.start", "agent": "a7", "role": "technical-writer"}) + "\n")
         self.env = {**os.environ, "CLAUDE_CONFIG_DIR": str(self.config)}
@@ -2736,20 +2746,44 @@ class UsageTests(ToolTestCase):
         roles = {row["role"]: row for row in r["roles"]}
         self.assertEqual(roles["orchestrator"]["calls"], 1)
         self.assertEqual(roles["orchestrator"]["model"], "claude-opus-5-5")
-        self.assertEqual(roles["technical-writer"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(roles["technical-writer"]["model"], self.light)
         import models
+        import usage
         policy = models.load(self.root / "sdlc" / "models.json")
         self.assertEqual(roles["technical-writer"]["configured"],
                          models.for_role("technical-writer", "claude", data=policy)["model"])
         self.assertEqual(roles["code-reviewer"]["configured"],
                          models.for_role("code-reviewer", "claude", data=policy)["model"])
-        self.assertTrue(roles["technical-writer"]["matches"])  # the light tier runs claude-sonnet-5-5
+        self.assertTrue(roles["technical-writer"]["matches"])
         # opus: 10 in x $4 + 1000 out x $20 + 1M cache read x $0.20 per MTok
         self.assertAlmostEqual(roles["orchestrator"]["cost"], 0.22004, places=5)
-        # sonnet: 100 in x $2 + 2000 out x $10 + 10k 1-hour cache write x $4 per MTok
-        self.assertAlmostEqual(roles["technical-writer"]["cost"], 0.0602, places=5)
+        self.assertAlmostEqual(roles["technical-writer"]["cost"], usage.cost_of(
+            self.light, {"input": 100, "output": 2000, "cache_write_1h": 10_000}), places=5)
         self.assertEqual(r["sessions"][0]["agents"], 1)
         self.assertEqual(r["limit_hits"][0]["kind"], "session")
+
+    def test_prices_of_the_current_models(self) -> None:
+        import models
+        import usage
+        for model, price in {"claude-fable-5-2": (8.0, 40.0, 0.20), "claude-fable-5-1": (10.0, 50.0, 0.25),
+                             "claude-opus-5-6": (4.0, 20.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 0.20),
+                             "claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 0.10),
+                             "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-haiku-5-5": (0.10, 0.50, 0.01),
+                             "claude-haiku-4-5-20251001": (1.0, 5.0, 0.10)}.items():
+            self.assertEqual(usage.price_of(model), price, model)
+        for tier, spec in models.load()["tiers"].items():  # an older model's price would apply without a word
+            self.assertIn(spec["claude"]["model"], usage.PRICES, f"{tier}: add its price to usage.PRICES")
+        # sonnet: 100 in x $2 + 2000 out x $10 + 10k 1-hour cache write x $4 per MTok
+        self.assertAlmostEqual(usage.cost_of("claude-sonnet-5-6", {"input": 100, "output": 2000,
+                                                                   "cache_write_1h": 10_000}), 0.0602, places=9)
+
+    def test_haiku_costs_five_times_as_much_above_100k_tokens_of_prompt(self) -> None:
+        import usage
+        for tokens, cost in (({"input": 10, "cache_read": 99_990, "output": 1000}, 0.0015009),  # exactly 100,000
+                             ({"input": 11, "cache_read": 99_990, "output": 1000}, 0.007505),
+                             ({"input": 1, "cache_write_5m": 100_000}, 0.0625005),  # cache writes count too
+                             ({"input": 10, "output": 200_000}, 0.100001)):  # the output does not
+            self.assertAlmostEqual(usage.cost_of("claude-haiku-5-5", tokens), cost, places=9)
 
     def test_statusline_saves_limits_and_hook_records_pause(self) -> None:
         import time

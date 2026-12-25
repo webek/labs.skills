@@ -7,8 +7,8 @@
                         fallback marks it unavailable until its reset (or hold_hours), and tells the orchestrator
                         to delegate the same brief again
 
-Example: Fable 5.2 (frontier) hits its limit while the task-planner runs. The failed delegation is recorded, the
-next task-planner delegation runs on Opus 5.5 (deep), and Fable is used again after the reset. The agent files
+Example: Fable (frontier) hits its limit while the task-planner runs. The failed delegation is recorded, the
+next task-planner delegation runs on Opus (deep), and Fable is used again after the reset. The agent files
 keep the policy models; only the Agent call changes. Claude Code only: other platforms read their generated
 agent files (models.py fallback on + the platform's own model switch). Fails open: any error lets the call
 through unchanged.
