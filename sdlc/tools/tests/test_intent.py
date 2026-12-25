@@ -144,9 +144,27 @@ class ClassifyTests(IntentTestCase):
         result["source"] = "model"
         block = intent.format_block(result)
         self.assertLessEqual(len(block), intent.BLOCK_LIMIT)
-        self.assertIn("clarifying questions", block)
+        self.assertIn("The goal is not certain.", block)
         clear = intent.format_block({**result, "confidence": 0.9, "ambiguities": [], "intent": "instruction"})
         self.assertIn("Then proceed.", clear)
+
+    def test_advice_asks_only_for_what_a_person_must_answer(self) -> None:
+        low = {"intent": "instruction", "summary": "Rename the export.", "confidence": 0.74, "ambiguities": [],
+               "questions": [{"q": "Which export?", "options": ["CSV", "PDF"]}], "affects": [], "scope": "small"}
+        for result in (low, {**low, "questions": []}, {**low, "intent": "unclear", "confidence": 0.9}):
+            block = intent.format_block(result)
+            self.assertIn("Ask and wait only when a person has to answer: a one-way door", block)
+            self.assertIn("Otherwise take the most likely reading, name it, and go on.", block)
+            self.assertNotIn("Then proceed.", block)
+            self.assertEqual("1) Which export? [CSV / PDF]" in block, bool(result["questions"]))
+        # an open point alone is no reason to ask: it is named, and the work goes on
+        for sure in ({**low, "confidence": 0.75}, {**low, "confidence": 0.9, "ambiguities": ["which columns"]}):
+            block = intent.format_block(sure)
+            self.assertIn("Then proceed", block)
+            self.assertNotIn("Ask and wait", block)
+            self.assertNotIn("Which export?", block)
+            self.assertEqual("unless an open point is a one-way door" in block, bool(sure["ambiguities"]))
+        self.assertIn("Ambiguities: which columns.", block)
 
 
 class HookTests(IntentTestCase):
@@ -261,7 +279,17 @@ class HookTests(IntentTestCase):
             self.assertEqual(self.prompt(prompt).strip(), human_input.RECORDING_FAILED, prompt)
         state = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(state["gates"]["G1"]["status"], "approved")  # so "not recorded" would be wrong here
-        self.assertFalse(human_input.has_decision(human_input.RECORDING_FAILED))
+        for line in (human_input.NOT_RECORDED, human_input.RECORDING_FAILED):
+            self.assertFalse(human_input.has_decision(line))
+            self.assertNotIn("Factory recorded", line)  # the words of the success line
+        # a failure without a decision in the own words of the person: the dropped line is still named
+        (self.root / "sdlc" / "tools" / "failing.py").write_text(
+            "import human_input\ndef fail(prompt):\n    raise OSError\nhuman_input.record = fail\nhuman_input.main()\n",
+            encoding="utf-8")
+        paste = '<pasted_content id="1f3e">\nQ-003: A\n</pasted_content id="1f3e">'
+        for text, line in ((paste, human_input.NOT_RECORDED), ("Q-003: A", human_input.RECORDING_FAILED)):
+            out = self.run_py("failing.py", stdin=json.dumps({"prompt": text}))
+            self.assertEqual(out.strip(), line, text)
 
     def test_failing_classifier_never_breaks_the_hook(self) -> None:
         bad = self.root / "sdlc" / "intent.json"

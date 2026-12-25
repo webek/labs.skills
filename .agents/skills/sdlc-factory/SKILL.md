@@ -32,7 +32,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 
 The prompt hook adds an **Intent check** (a fast model classifies every human message: intent, summary, ambiguities, suggested questions). Before acting on a human message:
 1. Restate the intent in one sentence in the user's language.
-2. When the check says confidence below 0.75, lists ambiguities, or you see two plausible readings: ask the suggested questions (multiple choice; AskUser where the platform has it) and wait. Do not start work on a guess.
+2. When the check is not certain or you see two plausible readings: ask (multiple choice; AskUser where the platform has it) and wait only when a person has to answer, which means a one-way door (`sdlc/standards/decisions.md`) or a fact that only they know. Otherwise take the most likely reading, say in one sentence which one, and go on.
 3. Otherwise act: a new requirement or change after G1 goes through `sdlc-change-request`; a reported defect goes through `sdlc-bugfix` (locate, reproduce, root cause, spec, then code in a fresh session; never a direct fix here); a task from a person gets `source:human`.
 
 ### Session hygiene (tokens)
