@@ -6,7 +6,7 @@ title: "State one rule for ending a session in all agent instructions"
 covers: []
 role: developer
 tier: light
-depends_on: [TASK-428, TASK-429, TASK-433, TASK-434, TASK-437, TASK-449]
+depends_on: [TASK-428, TASK-429, TASK-433, TASK-434, TASK-437, TASK-449, TASK-471]
 branch: feature/TASK-438-one-item-per-session-rule
 base: main
 goal: "AGENTS.md, CLAUDE.md, process.md, and the sdlc-factory skill state the same rule: one finished work item per session."

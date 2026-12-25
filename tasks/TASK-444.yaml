@@ -27,7 +27,7 @@ context:
 change:
   - path: sdlc/tools/ci_preflight.py
     action: create
-    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E1 to E20"
+    what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E1 to E20 (no E8 and E15: TASK-469 and TASK-441 do that now)"
   - path: sdlc/tools/tests/test_ci_preflight.py
     action: create
     what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E21 to E26"
@@ -127,30 +127,18 @@ contract: |
           """(HTTP status, answer) of a GitHub API call: GET, or `method` with a body. Unreachable: no HTTP answer."""
           post = ["--method", method, "--input", "-"] if body is not None else []
     E6 - replace
-      def runners(host: str, slug: str) -> list[dict] | None:
-          """Self-hosted runners that may serve the repository; None when neither list may be read."""
-          own, shared = own_runners(host, slug), shared_runners(host, slug)
-          return None if own is None and shared is None else [*(own or []), *(shared or [])]
+          return {"runners": [*own, *shared], "hidden": hidden}
     by
-      def local_facts(host: str, slug: str) -> dict:
-          """The self-hosted runners of the repository (own) and its organization (shared); whether pull requests from forks
-          may start workflows (None: not known); when a `switch` was tried here ("": never, or undone)."""
-          own, shared = own_runners(host, slug), shared_runners(host, slug)
           code, data = api(host, f"repos/{slug}/actions/permissions/fork-pr-workflows-private-repos")
           record = load(RECORD)
-          return {"own": own, "shared": shared,
-                  "runners": None if own is None and shared is None else [*(own or []), *(shared or [])],
-                  "forks": data.get("run_workflows_from_fork_pull_requests") if code == 200 else None,
-                  "tried": record.get("at", "?") if record.get("repo") == slug else ""}
+          return {"runners": [*own, *shared], "hidden": hidden, "own": own,
+                  "shared": None if "the organization" in hidden else shared,  # None: not known
+                  "forks": data.get("run_workflows_from_fork_pull_requests") if code == 200 else None,  # None: not known
+                  "tried": record.get("at", "?") if record.get("repo") == slug else ""}  # when a `switch` was tried here
     E7 - replace
                    "branch": repo["default_branch"],
     by
                    "private": repo["visibility"] == "private", "branch": repo["default_branch"],
-    E8 - replace
-          facts["runners"] = runners(host, slug) if facts["hosted"][0] in ("unused", "refused") else []
-          return facts
-    by
-          return {**facts, **(local_facts(host, slug) if facts["hosted"][0] in ("unused", "refused") else {"runners": []})}
     E9 - replace
       def decide_self_hosted(f: dict, setup: str) -> dict:
     by
@@ -189,13 +177,13 @@ contract: |
       def decide_self_hosted(f: dict, setup: str) -> dict:
     E10 - replace
       a self-hosted runner must not serve a public repository", *usable_values(f))
-          if f["runners"] is None:
+          serving = [
     by
       a self-hosted runner must not serve a public repository", *usable_values(f))
           if f.get("forks"):
               return decision("blocked", f, "pull requests from forks may start jobs on the self-hosted runner",
                               *close_forks(f))
-          if f["runners"] is None:
+          serving = [
     E11 - replace
           if f["public"]:
               return decision("blocked", f, reason, billing, retry=True)
@@ -253,10 +241,6 @@ contract: |
       import time
       from collections.abc import Callable
       from pathlib import Path
-    E15 - replace
-              return decide({**f, "hosted": ["refused", why], "runners": runners(host, slug)})
-    by
-              return decide({**f, "hosted": ["refused", why], **local_facts(host, slug)})
     E16 - replace
       def show(d: dict) -> None:
     by
@@ -637,7 +621,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-444 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
-    expect: "success true, 40 tests"
+    expect: "success true, 42 tests"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-444 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
     expect: "success true"
   - run: "python sdlc/tools/ci_preflight.py switch --help"
