@@ -234,7 +234,7 @@ def claim(harness: str, session: str, role: str = "orchestrator", task: str | No
           pid: int | None = None) -> dict:
     """Mark a session of a harness as working. A known session is refreshed; a new one logs presence.claim, except
     from a hook, whose session.start already is in the log."""
-    harness = harness_name(harness)
+    harness = events.known_harness(harness)
     session = str(session or session_id(harness))[:40]
     now = utcnow().isoformat()
     with FileLock(LOCK):

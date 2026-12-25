@@ -83,17 +83,23 @@ def normalize_platform(name: object) -> str:
     return PLATFORM_ALIASES.get(text, text)
 
 
+def known_harness(name: object) -> str:
+    """Name of the harness that works now; "unknown" for a name that is none of HARNESSES, such as a retired alias
+    that normalize_platform only knows for old logs."""
+    harness = normalize_platform(name)
+    return harness if harness in HARNESSES else "unknown"
+
+
 def detect_platform() -> str:
     """The harness of the current process. SDLC_PLATFORM wins (hook commands and autopilot set it)."""
     env = os.environ
     if env.get("SDLC_PLATFORM"):
-        return normalize_platform(env["SDLC_PLATFORM"])
+        return known_harness(env["SDLC_PLATFORM"])
     if env.get("CLAUDECODE") or env.get("CLAUDE_PROJECT_DIR") or env.get("CLAUDE_CODE_SESSION_ID"):
         return "claude-code"
     if env.get("CODEX_THREAD_ID") or env.get("CODEX_SANDBOX"):
         return "codex"
-    agent = normalize_platform(env.get("AI_AGENT"))  # the AI_AGENT convention some harnesses follow
-    return agent if agent in HARNESSES else "unknown"
+    return known_harness(env.get("AI_AGENT"))  # the AI_AGENT convention some harnesses follow
 
 
 def copilot_payload(payload: dict) -> bool:

@@ -39,9 +39,10 @@ MAX_NOTES = 10
 
 
 def platform_name(name: str | None = None) -> str:
-    """Canonical harness name (claude -> claude-code, openai-codex -> codex); the current harness when not given."""
+    """Canonical harness name (claude -> claude-code, openai-codex -> codex); the current harness when not given;
+    "unknown" for a name that is not a harness."""
     import events  # noqa: PLC0415
-    return events.normalize_platform(name) if name else events.detect_platform()
+    return events.known_harness(name) if name else events.detect_platform()
 
 
 def now() -> str:
@@ -181,7 +182,8 @@ def save_handoff(fields: dict, delivered: set) -> None:
 
 
 def write(source: str, reason: str = "", message: str = "", session: str = "") -> Path:
-    source = platform_name(source)
+    import events  # noqa: PLC0415
+    source = events.normalize_platform(source)  # kept as given: harnesses.json may name another harness
     fields = {"ts": now(), "from": source, "reason": reason, "session": session, "taken_by": None, "taken_at": None}
     meta = {**load_meta(), **fields}
     HANDOFF.parent.mkdir(parents=True, exist_ok=True)
