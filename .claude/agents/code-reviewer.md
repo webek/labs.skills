@@ -2,8 +2,8 @@
 name: code-reviewer
 description: Deep independent code reviewer for risky pull requests - auth, permissions, crypto, personal data, migrations of existing data, concurrency, or anything quick-reviewer escalated. Checks correctness against the use case and spec, test coverage, security, and data handling, and publishes the PR comment and the sdlc/review status. Never reviews code it wrote; routine small PRs go to quick-reviewer.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
-effort: xhigh
+model: claude-opus-5-6
+effort: high
 memory: project
 color: red
 hooks:

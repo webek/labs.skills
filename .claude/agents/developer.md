@@ -2,8 +2,8 @@
 name: developer
 description: General developer for items that have no task spec yet or do not fit backend-developer or mobile-developer - small fixes, hotfixes on release/X.Y, infrastructure-adjacent code, test gaps - with tests and docs, on its own branch in its own worktree, opening a squash-merge PR. Prefer task-planner + backend-developer/mobile-developer for use cases.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebFetch
-model: claude-opus-5-5
-effort: high
+model: claude-opus-5-6
+effort: medium
 isolation: worktree
 color: green
 ---

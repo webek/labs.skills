@@ -3,6 +3,7 @@ name: explorer
 description: Fast read-only code-base search. Finds files, symbols, usages, existing helpers, and patterns, and answers "where is X / is there already Y / how is Z done here" with paths and line numbers. Use before planning, briefing, or reviewing whenever the answer needs more than two or three greps; never for design decisions or code changes.
 tools: Read, Grep, Glob
 model: claude-haiku-5-5
+effort: medium
 color: cyan
 ---
 
