@@ -2280,6 +2280,7 @@ class EventsTests(ToolTestCase):
         self.assertEqual(self.logged_platform(CODEX_THREAD_ID="t-1"), "codex")
         self.assertEqual(self.logged_platform(AI_AGENT="copilot"), "copilot")
         self.assertEqual(self.logged_platform(SDLC_PLATFORM="GitHub-Copilot", CLAUDECODE="1"), "copilot")
+        self.assertEqual(self.logged_platform(SDLC_PLATFORM="droid"), "unknown")  # retired: only read in old logs
         import events
         self.assertEqual({events.normalize_platform(n) for n in ("factory", "factory-droid", "droid")}, {"factory"})
         self.assertEqual({events.normalize_platform(n) for n in ("claude", "claude-code")}, {"claude-code"})
@@ -2538,11 +2539,18 @@ class PresenceTests(ToolTestCase):
         start = {"hook_event_name": "SessionStart", "session_id": "codex-session-1", "source": "startup"}
         self.run_tool("events.py", "hook", stdin=json.dumps(start), env=env)
         self.assertEqual([(s["harness"], s["session"]) for s in self.show()["sessions"]], [("codex", "codex-sessio")])
+        event = json.loads(self.run_tool("events.py", "tail", "-n", "1")[1])
+        self.assertEqual((event["type"], event["session"]), ("session.start", "codex-sessio"))  # the ID of presence
         # a harness that connected before presence existed checks in with its next hook event
         self.run_tool("events.py", "hook", stdin=json.dumps(
             {"hook_event_name": "SubagentStart", "session_id": "claude-1", "agent_id": "a1"}),
             env=EventsTests.bare_env(SDLC_PLATFORM="claude-code"))
         self.assertEqual({s["harness"] for s in self.show()["sessions"]}, {"codex", "claude-code"})
+        for hook in ("SessionStart", "SubagentStart"):  # a retired name is recorded like no name
+            self.run_tool("events.py", "hook", env=EventsTests.bare_env(SDLC_PLATFORM="droid"), stdin=json.dumps(
+                {"hook_event_name": hook, "session_id": "old-1", "agent_id": "a2"}))
+            self.assertEqual([s["harness"] for s in self.show()["sessions"] if s["session"] == "old-1"], ["unknown"])
+            self.run_tool("presence.py", "release", "--session", "old-1")
         self.run_tool("events.py", "hook", stdin=json.dumps({**start, "hook_event_name": "SessionEnd"}), env=env)
         self.assertEqual([s["harness"] for s in self.show()["sessions"]], ["claude-code"])
 
@@ -2572,6 +2580,7 @@ class PresenceTests(ToolTestCase):
                 presence.set_preferred("vim")
             self.assertTrue(presence.release("c-1"))
             self.assertFalse(presence.release("c-1"))
+            self.assertEqual(presence.claim("droid", "d-1")["harness"], "unknown")  # retired: no harness
 
     def test_save_uses_unique_temporary_files(self) -> None:
         import threading
@@ -3049,6 +3058,12 @@ class HandoffTests(ToolTestCase):
         self.assertIn("not recognised", out)
         self.assertIsNone(self.meta()["taken_by"])
         self.assertNotEqual(self.run_tool("handoff.py", "taken", env=env)[0], 0)  # no --by and nothing detected
+        for name in ("droid", "nobody"):  # names that are no harness: the same
+            self.assertNotEqual(self.run_tool("handoff.py", "taken", "--by", name, env=env)[0], 0)
+            self.assertIn("not recognised", self.run_tool("handoff.py", "resume", "--by", name, env=env)[1])
+        self.assertIsNone(self.meta()["taken_by"])
+        self.assertEqual([e["type"] for e in self.events()], ["handoff.written"])  # no switch, no session
+        self.assertFalse((self.root / ".sdlc" / "active.json").exists())
         self.assertEqual(self.run_tool("handoff.py", "resume", "--by", "codex", env=env)[0], 0)
         self.assertEqual(self.meta()["taken_by"], "codex")
 
