@@ -1,7 +1,7 @@
 {
-  "$comment": "Model policy of the factory: which model each role uses on each platform. Edit here, then run `python sdlc/tools/models.py apply` (updates model/effort in .claude/agents/*.md) and `python sdlc/tools/sync_adapters.py` (Codex and Copilot copies). The orchestrator may move one delegation up or down a tier (sdlc-factory, section 4). On Claude, Fable plans, Opus builds and reviews: a precise plan gives the simplest code, Fable as reviewer adds cost without a gain, and Sonnet as coder produces more complex code.",
+  "$comment": "Model policy of the factory: which model each role uses on each platform. Edit here, then run `python sdlc/tools/models.py apply` (updates model/effort in .claude/agents/*.md) and `python sdlc/tools/sync_adapters.py` (Codex and Copilot copies). For one harder or simpler task the orchestrator changes the effort of that delegation first, and its tier only when the model must change (AGENTS.md, Models). On Claude, Fable plans, Opus builds and reviews: a precise plan gives the simplest code, Fable as reviewer adds cost without a gain, and Sonnet as coder produces more complex code. effort: the lowest level that is enough for the tier. A new Claude model also needs its price in sdlc/tools/usage.py.",
   "fallback": {
-    "$comment": "When a tier's model is unavailable, its roles run on the tier named in that tier's \"fallback\" (frontier -> deep: Opus 5.5, whose plans work too, at somewhat more complex code). A model counts as unavailable while sdlc/tools/models.py has it marked (a usage limit seen by the model router hook or runner.py, or `models.py fallback on`), and pre-emptively while a Claude rate-limit window from the status line is at or above usage_threshold percent, so the remaining budget goes to building. hold_hours: how long a limit holds when its message names no reset time.",
+    "$comment": "When a tier's model is unavailable, its roles run on the tier named in that tier's \"fallback\" (frontier -> deep: Opus, whose plans work too, at somewhat more complex code). A model counts as unavailable while sdlc/tools/models.py has it marked (a usage limit seen by the model router hook or runner.py, or `models.py fallback on`), and pre-emptively while a Claude rate-limit window from the status line is at or above usage_threshold percent, so the remaining budget goes to building. hold_hours: how long a limit holds when its message names no reset time.",
     "usage_threshold": {
       "seven_day": 85,
       "five_hour": 90
@@ -24,8 +24,8 @@
     "deep": {
       "use": "Hard judgement on finished work where a miss is expensive: code review, security audits and threat models, risky changes (auth, migrations of existing data, concurrency, money).",
       "claude": {
-        "model": "claude-opus-5-5",
-        "effort": "xhigh"
+        "model": "claude-opus-5-6",
+        "effort": "high"
       },
       "codex": {
         "model": "gpt-6-astra",
@@ -35,8 +35,8 @@
     "standard": {
       "use": "Normal engineering from a precise spec: implementing a task spec with tests, review of a small PR against its spec, test plans, infrastructure, UX specs and prototypes, coordination.",
       "claude": {
-        "model": "claude-opus-5-5",
-        "effort": "high"
+        "model": "claude-opus-5-6",
+        "effort": "medium"
       },
       "codex": {
         "model": "gpt-6.1-sol",
@@ -46,7 +46,7 @@
     "light": {
       "use": "Clear, low-risk text work: documentation updates, formatting, changelog fragments, board bookkeeping. Never analysis, planning, or code with new logic.",
       "claude": {
-        "model": "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-6",
         "effort": "low"
       },
       "codex": {
@@ -58,7 +58,7 @@
       "use": "Mechanical lookups: finding files, symbols, usages, and patterns in the code base; summarising a log excerpt; classifying a short message.",
       "claude": {
         "model": "claude-haiku-5-5",
-        "effort": ""
+        "effort": "medium"
       },
       "codex": {
         "model": "gpt-6-luna",

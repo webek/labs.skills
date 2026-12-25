@@ -62,14 +62,14 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 
 `sdlc/models.json` gives every role a tier and every tier a model per platform (`python sdlc/tools/models.py show`). On Claude, Fable plans, Opus builds and reviews.
 - **frontier** (Claude `claude-fable-5-2`, Codex `gpt-6-astra`): thinking that shapes all later work - architecture and ADRs, module design, requirements and use cases, task specs (`solution-architect`, `business-analyst`, `task-planner`), and a root cause after two failed attempts.
-- **deep** (Claude `claude-opus-5-5` at xhigh effort): code review, security audits and threat models, risky changes (auth, migrations of existing data, concurrency, money).
-- **standard** (Claude `claude-opus-5-5`): implementing task specs, quick reviews against a spec, tests, infrastructure, UX, coordination (the orchestrator).
-- **light** (Claude `claude-sonnet-5-5` at low effort): documentation updates, formatting, changelog fragments, board bookkeeping. Never analysis, planning, or code with new logic.
-- **fast** (Claude `claude-haiku-5-5`): mechanical lookups - the `explorer` subagent for "where is X / is there already Y", and the intent check.
+- **deep** (Claude `claude-opus-5-6` at high effort): code review, security audits and threat models, risky changes (auth, migrations of existing data, concurrency, money).
+- **standard** (Claude `claude-opus-5-6` at medium effort): implementing task specs, quick reviews against a spec, tests, infrastructure, UX, coordination (the orchestrator).
+- **light** (Claude `claude-sonnet-5-6` at low effort): documentation updates, formatting, changelog fragments, board bookkeeping. Never analysis, planning, or code with new logic.
+- **fast** (Claude `claude-haiku-5-5` at medium effort): mechanical lookups - the `explorer` subagent for "where is X / is there already Y", and the intent check (its own effort, low, is in `sdlc/intent.json`).
 
-Do not use a frontier or deep model for light work, and never a light or fast model for planning, code, or review. When you delegate, keep the role's tier unless the task is clearly harder or simpler; then move that one delegation up or down a tier (Claude Code: the Agent tool's `model` and `effort` parameters) and say why in the brief. The role files carry the defaults; change models only in `sdlc/models.json`, then `models.py apply` and `sync_adapters.py`.
+Do not use a frontier or deep model for light work, and never a light or fast model for planning, code, or review. When you delegate, keep the role's tier and effort unless the task is clearly harder or simpler. Then change the effort of that one delegation first (Claude Code: the Agent tool's `effort` parameter, for example `xhigh`), and its tier (the `model` parameter) only when the model must change; say why in the brief. The role files carry the defaults; change models only in `sdlc/models.json`, then `models.py apply` and `sync_adapters.py`.
 
-**Fallback.** When the frontier model is unavailable (its usage limit, or the account's 7-day or 5-hour window above the threshold in `sdlc/models.json` → `fallback`), frontier roles run on the deep tier (Opus 5.5). In Claude Code the model router hook rewrites the delegation and, after a delegation fails on a limit, tells you to delegate the same brief again: do that, do not wait for the reset and do not do the work yourself. `runner.py` picks the fallback model for specs the same way. Status and manual switch: `python sdlc/tools/models.py fallback [status|on|off]`.
+**Fallback.** When the frontier model is unavailable (its usage limit, or the account's 7-day or 5-hour window above the threshold in `sdlc/models.json` → `fallback`), frontier roles run on the deep tier (Opus). In Claude Code the model router hook rewrites the delegation and, after a delegation fails on a limit, tells you to delegate the same brief again: do that, do not wait for the reset and do not do the work yourself. `runner.py` picks the fallback model for specs the same way. Status and manual switch: `python sdlc/tools/models.py fallback [status|on|off]`.
 
 ## Several harnesses, one factory
 
