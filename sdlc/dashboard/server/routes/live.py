@@ -161,4 +161,6 @@ def post_preferred(body: Preferred, s: Settings = Depends(settings)) -> dict:
         value = presence.set_preferred(body.harness or None)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    except OSError as e:  # in use, changed at the same moment, no access, or the disk is full: the page shows the reason
+        raise HTTPException(503, f"active.json was not saved: {e.strerror or e}") from e
     return {"preferred": value}

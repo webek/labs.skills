@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -74,6 +75,19 @@ def test_preferred_harness_can_be_set_from_the_panel(client, anon, repo) -> None
     assert state["preferred"] is None
     client.headers["Origin"] = "http://evil.example"
     assert client.post("/api/presence/preferred", json={"harness": "codex"}).status_code == 403
+
+
+def test_a_preferred_harness_that_was_not_saved_is_reported(client, repo) -> None:
+    active = repo / ".sdlc" / "active.json"
+    active.unlink(missing_ok=True)
+    active.mkdir()  # a folder in its place cannot be read as a file on any platform
+    response = client.post("/api/presence/preferred", json={"harness": "codex"})
+    assert response.status_code == 503
+    assert re.fullmatch(r"active\.json was not saved: \w[\w ]+", response.json()["detail"])
+    assert response.headers["X-Content-Type-Options"] == "nosniff" and response.headers["Cache-Control"] == "no-store"
+    assert "Content-Security-Policy" in response.headers
+    active.rmdir()
+    assert client.post("/api/presence/preferred", json={"harness": "codex"}).json() == {"preferred": "codex"}
 
 
 def test_live_watch_topics(repo) -> None:

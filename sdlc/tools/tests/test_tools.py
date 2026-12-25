@@ -2593,6 +2593,8 @@ class PresenceTests(ToolTestCase):
             presence.save({"sessions": []})  # the temporary file vanished: nothing was saved
 
     def test_a_runner_session_checks_in_until_it_is_claimed(self) -> None:
+        import warnings
+
         import presence
         import runner
         active = self.root / "active.json"
@@ -2610,7 +2612,10 @@ class PresenceTests(ToolTestCase):
                     mock.patch.object(presence, "claim", wraps=presence.claim,
                                       side_effect=failures + [mock.DEFAULT] * 5) as claim:
                 run = runner.Run(spec, "codex", {"task_command": [sys.executable, "-c", code, str(active)]}, self.root)
-                run.run()
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", ResourceWarning)
+                    run.run()
+                self.assertEqual([str(w.message) for w in caught if "TextIOWrapper" in str(w.message)], [])
                 self.assertEqual((run.record["exit"], claim.call_count), (0, len(failures) + 1))
                 self.assertEqual(presence.active(), [])  # released at the end
                 run.check_in()
