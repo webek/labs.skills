@@ -18,7 +18,7 @@ It never blocks when:
     duplicate hook call (events.duplicate_hook) end without spending it; so do supervised mode and a missing
     state.json, unless the session already continues after a Stop hook (stop_hook_active);
   - it already sent this session back MAX_CONTINUATIONS times (a fresh session is cheaper than a long one;
-    counted per session_id or sessionId, not applied when the payload has neither);
+    counted per session_id or sessionId, not applied when the payload has neither), or it cannot save that count;
   - the session is a runner task session (SDLC_RUNNER_TASK).
 Answers that people handed over in the dashboard (questions.py pending) always send the session back first,
 also at a gate, so they are applied before the session stops.
@@ -59,7 +59,8 @@ def open_tasks(phase: str, unattended: bool = False) -> list[dict]:
 
 
 def continuations(session: str) -> int:
-    """Count this hook's continuations per session (kept for the last 20 sessions)."""
+    """Count this hook's continuations per session (kept for the last 20 sessions). A count that cannot be saved is over
+    the limit: it would be 1 at every stop, and the session would never end."""
     try:
         data = json.loads(COUNTER.read_text(encoding="utf-8"))
         data = data if isinstance(data, dict) else {}
@@ -72,7 +73,7 @@ def continuations(session: str) -> int:
         COUNTER.parent.mkdir(parents=True, exist_ok=True)
         COUNTER.write_text(json.dumps(data), encoding="utf-8")
     except OSError:
-        pass
+        return MAX_CONTINUATIONS + 1
     return count
 
 

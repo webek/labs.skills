@@ -445,11 +445,19 @@ def _presence(name: str, session: str) -> None:
 
 
 def from_hook(payload: dict) -> dict | None:
-    """SubagentStart and SubagentStop carry the same agent_id, so the dashboard pairs start and end."""
+    """Write the event first and check in after it, also when there is no event: the check-in can wait for the lock of
+    active.json, and a hook that the harness ends meanwhile keeps its line."""
     name = payload.get("hook_event_name", "")
     session = str(payload.get("session_id", ""))[:12]
-    if session and name:
-        _presence(name, session)
+    try:
+        return log_hook(name, session, payload)
+    finally:
+        if session and name:
+            _presence(name, session)
+
+
+def log_hook(name: str, session: str, payload: dict) -> dict | None:
+    """SubagentStart and SubagentStop carry the same agent_id, so the dashboard pairs start and end."""
     if name not in HOOK_TYPES:
         return None
     agent = payload.get("agent_id")

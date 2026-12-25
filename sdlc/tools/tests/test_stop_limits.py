@@ -148,5 +148,10 @@ class StopLimitTests(ToolTestCase):
         self.assertEqual(results[3:], ["", ""])
         self.assertIn("block", self.stop(session_id="fresh"))
 
+    def test_a_count_that_cannot_be_saved_ends_the_session(self) -> None:
+        (self.root / ".sdlc" / "usage" / "stop-continuations.json").mkdir(parents=True)  # no file can be written there
+        self.assertEqual(self.stop(session_id="s1"), "")
+        self.assertIn("block", self.stop())  # without a session ID nothing is counted
+
     def test_runner_sessions_are_never_sent_back(self) -> None:
         self.assertEqual(self.stop(env={"SDLC_RUNNER_TASK": "TASK-001"}, session_id="r"), "")
