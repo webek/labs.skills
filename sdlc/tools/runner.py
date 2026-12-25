@@ -444,11 +444,12 @@ class Run(threading.Thread):
 
     def read(self, proc: subprocess.Popen, log) -> None:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            log.write(line)
-            log.flush()
-            with self.lock:
-                self.parser.feed(line)
+        with proc.stdout:  # closed by its reader: run() would wait here for a child process that still holds the pipe
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                with self.lock:
+                    self.parser.feed(line)
 
     def run(self) -> None:  # noqa: C901 - one linear lifecycle
         spec = self.spec
