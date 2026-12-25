@@ -57,7 +57,7 @@ contract: |
     by
       Do not end a turn in any of these ways while the current work item is unfinished:
     E3 - replace
-      saves the next step (`handoff.py note`), and asks the person for `/clear`.
+      saves the next step (`handoff.py next`), and asks the person for `/clear`.
     by
       saves the next step (`handoff.py next "<step>"`), and ends the turn (Operating mode above).
     E4 - replace
@@ -77,7 +77,7 @@ contract: |
     by
       and the open questions (`python sdlc/tools/questions.py list`; never the whole `.sdlc/decisions-pending.md`), then continue the current phase.
     E7 - replace
-      save the next step with `handoff.py note "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue".
+      save the next step with `handoff.py next "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue".
     by
       save the next step with `python sdlc/tools/handoff.py next "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". Under autopilot (`SDLC_AUTOPILOT` set) ask for nothing: the next round is a fresh session.
     E8 - replace
