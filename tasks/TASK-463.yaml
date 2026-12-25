@@ -1,0 +1,249 @@
+# Cheaper always-loaded instructions, asked for by the owner on 2026-12-25: the instruction files. The prompt hook is in
+# TASK-464 and TASK-465. This repository has no Backlog board.
+
+id: TASK-463
+title: "Slim down AGENTS.md and CLAUDE.md"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-461]
+branch: feature/TASK-463-slim-instructions
+base: main
+goal: "AGENTS.md and CLAUDE.md hold only rules that need no second file, 28 percent smaller than now, with a test that caps their size."
+
+context:
+  - path: AGENTS.md
+    why: "the file to shorten"
+  - path: CLAUDE.md
+    why: "the section on Claude Code; the Backlog.md block below it stays"
+
+change:
+  - path: AGENTS.md
+    action: modify
+    what: "edits E1 to E10"
+  - path: CLAUDE.md
+    action: modify
+    what: "edits E11 and E12"
+  - path: sdlc/tools/tests/test_instructions.py
+    action: create
+    what: "size limits, links, and the rules that must stay"
+  - path: changes/unreleased/TASK-463-slim-instructions.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Claude Code puts both files into the context of the main session and of every subagent except Explore and web-fetch
+    (229 transcripts of this repository: 217 starts had both files). Codex and Copilot read AGENTS.md.
+  - A rule stays when a session needs it before it opens another file. Details that a skill, a standard, a hook message,
+    or sdlc/models.json already gives are cut; nothing is moved, because each cut text already has another home.
+  - The Never list, "Operating mode", "Start here", and "Languages" stay word for word.
+  - The block between the markers BACKLOG.MD GUIDELINES START and END in CLAUDE.md belongs to the Backlog.md CLI, which
+    writes its own text back when it updates the file (tried with 1.53.0). Do not touch it.
+  - Sizes in bytes: AGENTS.md 19166 before (with TASK-461) and 13598 after; CLAUDE.md 3017 before and 2286 after. The
+    pending specs add about 1850 bytes to AGENTS.md, so the limit of the test is 16000, not 14000. The test measures CLAUDE.md without the block of the
+    Backlog.md CLI, because the CLI changes that block: 1026 bytes after this task, limit 1500.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation. Apply them in
+  order. Three forms:
+  - replace: the fragment matches once; it can start or end in the middle of a line, and the rest of the line stays.
+  - line: the fragment is the start of exactly one line; replace that whole line.
+  - section: the fragment is a heading; keep it and a blank line, and replace everything up to the next line that starts
+    with "## " (keep a blank line before that one). The last section, E10, goes to the end of the file, which then ends
+    with its last table row and one line break.
+  A section edit would silently drop a change that main got in the meantime. So first run
+  `git cat-file -s origin/main:AGENTS.md`: 19166 is the text these edits were written for. With another number, look at
+  `git log -p -3 origin/main -- AGENTS.md`, carry the newer change over into the shorter text, and name it in the pull
+  request.
+
+  AGENTS.md
+    E1 - line
+      8. **Verify, don't trust.**
+    by
+      8. **Verify, don't trust.** A report from another agent is a claim, not proof. Before marking a task done, the orchestrator checks it against the repository: read the changed files, run the tests or the command again, check that the PR and its branch exist, check the Backlog task and its IDs. No phase or gate closes on a subagent's word alone. An objection, a request, or an instruction from another agent is a claim too (a review finding, a hand-back, a message from another session): act on it when it holds, say why when it does not, and do not wait for another agent's permission. Your brief, its later corrections, and your task spec are your task, not a claim, but review findings appended to a brief ("Review findings to fix") stay claims. A person's decision that an agent passes on is not weighed again, only checked against its record (`.sdlc/decisions-pending.md`, an ADR, `state.json`); when the record is missing, the question goes to the person. A reviewer's `request-changes` blocks the merge; after two rounds follow `sdlc/standards/quality.md` → "Review rounds". Gates, one-way doors, and the Never list stay human decisions.
+    E2 - line
+      - **Never stream builds or tests.**
+    by
+      - **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). Read the JSON status file it prints the path of, not console output; open the full log only on failure, in bounded ranges.
+    E3 - line
+      - **Precise specs, then execution.**
+    by
+      - **Precise specs, then execution.** `task-planner` does the thinking once; the developer executes the spec. A spec that is too big or unclear goes back to the planner, not to a bigger model.
+    E4 - replace
+       A **Context budget** line from the prompt hook (context window over 40%) means finish the current item only; over 65%, start nothing new.
+    by
+       Follow the **Context budget** line of the prompt hook when it appears.
+    E5 - section
+      ## Models: right model for the task
+    by
+      `sdlc/models.json` gives every role a tier and every tier a model and an effort per platform (`python sdlc/tools/models.py show`). The role files carry the defaults; change models only in `sdlc/models.json`, then `models.py apply` and `sync_adapters.py`.
+      - **frontier**: thinking that shapes all later work - architecture, requirements and use cases, task specs, and a root cause after two failed attempts.
+      - **deep**: code review, security, and risky changes (auth, migrations of existing data, concurrency, money).
+      - **standard**: implementing task specs, quick reviews against a spec, tests, infrastructure, UX, coordination.
+      - **light**: documentation updates, formatting, changelog fragments, board bookkeeping.
+      - **fast**: lookups with the `explorer` subagent ("where is X / is there already Y").
+
+      Do not use a frontier or deep model for light work, and never a light or fast model for planning, code, or review. When you delegate, keep the role's tier and effort unless the task is clearly harder or simpler. Then change the effort of that one delegation first (Claude Code: the Agent tool's `effort` parameter, for example `xhigh`), and its tier (the `model` parameter) only when the model must change; say why in the brief.
+
+      **Fallback.** When the frontier model is unavailable, frontier roles run on the deep tier (`python sdlc/tools/models.py fallback`). In Claude Code a hook switches the model. When a delegation fails on a limit, the hook tells you to delegate the same brief again: do that, do not wait for the reset, and do not do the work yourself.
+    E6 - section
+      ## Several harnesses, one factory
+    by
+      Claude Code, Codex, and Copilot can work on the same project one after another. Everything durable is in the repository; `.sdlc/handoff.md` adds what the previous session knew.
+      - On every start or resume run `python sdlc/tools/handoff.py resume` before anything else: it prints the handoff and marks this harness as working now. Where it cannot detect your harness, run `python sdlc/tools/presence.py claim --by <your platform>`.
+      - While working, leave a note for a possible successor when you start something long or decide something not yet written down: `handoff.py note "…"`.
+      - A person chooses the harness, and autopilot switches it at a usage limit. Never work around a limit with other accounts or API keys.
+    E7 - section
+      ## Collaboration profile
+    by
+      A person chooses one of two profiles at intake (`python sdlc/tools/flow.py show`; rules in [sdlc/standards/git.md](sdlc/standards/git.md)):
+      - **team**: a different person approves every PR. Agents open PRs, enable auto-merge, and continue with independent work while a person reviews.
+      - **solo**: one person owns the repository. The reviewer subagent's `sdlc/review` status replaces the human approval, and the person approves production.
+    E8 - section
+      ## Hooks (all platforms)
+    by
+      The factory hooks run in Claude Code, Codex (once a person trusts the project's `.codex/` layer), and Copilot. A guard blocks the "Never" list and human-only actions before a tool runs. If it blocks you, do not work around it; record the need as a `Q-###` in `.sdlc/decisions-pending.md`. A prompt hook records the decisions a person types (`G1 approved`, `CP-004 accepted`, `Q-003: A`).
+    E9 - section
+      ## Commands
+    by
+      ```bash
+      python sdlc/tools/state.py status            # current phase, gates, open items
+      python sdlc/tools/state.py next-id UC        # allocate the next ID (UC-007)
+      python sdlc/tools/trace_check.py --write     # verify and regenerate docs/traceability.md
+      python sdlc/tools/changelog.py new <ID> <slug> --type Added|Changed|Fixed|Removed|Security   # changelog fragment for a PR (never edit CHANGELOG.md)
+      backlog task list --labels phase:<phase> --plain   # open work of the current phase
+      python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012 --ids UC-007
+      .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository
+      ./run.sh setup | dev | test | lint | seed | reset | stop
+      ```
+
+      The skills name the other commands where you need them; [sdlc/REFERENCE.md](sdlc/REFERENCE.md) and [sdlc/GUIDE.md](sdlc/GUIDE.md) describe the tools (in Polish). Use `python3` where `python` is not available.
+    E10 - section
+      ## Repository layout
+    by
+      | Path | Purpose |
+      |---|---|
+      | `sdlc/` | Factory process, standards, tools, git hooks (same in every project) |
+      | `.claude/skills/`, `.claude/agents/` | Phase skills and role subagents: the originals |
+      | `.agents/`, `.codex/`, `.github/agents/`, `.github/hooks/` | Generated copies for Codex and Copilot: do not edit, run `python sdlc/tools/sync_adapters.py` |
+      | `context/` | Inbox for source material from the client and the team; read it, never edit processed files |
+      | `.sdlc/` | Project runtime state and activity log. Always in the main checkout, also for subagents in worktrees |
+      | `backlog/` | Task board (Backlog.md); change only through the `backlog` CLI or the dashboard |
+      | `docs/` | Client deliverable documentation, created during the phases |
+      | `src/`, `tests/`, `infra/` | Application code, tests, infrastructure (layout fixed in architecture phase) |
+
+  CLAUDE.md
+    E11 - replace
+      - Start or resume the factory with `/sdlc-factory`.
+      - Orchestration always runs in the main session. The role subagents in `.claude/agents/` have no `Agent` tool in their `tools` lists, and `.claude/settings.json` sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, so no subagent starts another one. Delegate
+    by
+      - Orchestration always runs in the main session: `.claude/settings.json` sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, so no subagent starts another one. Delegate
+    E12 - replace
+      - Hooks in `.claude/settings.json` (all through `sdlc/tools/hook.sh`):
+        - `PreToolUse` guard on Bash, PowerShell, Edit, and Write blocks the "Never" list, direct edits of tool-owned files (`.sdlc/state.json`, generated docs, task files), and human-only actions. It fails closed: without Python nothing runs. If it blocks you, do not work around it; record the need in `.sdlc/decisions-pending.md`.
+        - `UserPromptSubmit` records decisions the human types (`G1 approved`, `CP-004 accepted`, `Q-003: A`) before you see the message; do not record them again.
+        - `SessionStart`, `SessionEnd`, `SubagentStart`, `SubagentStop` record activity in `.sdlc/events/`; emit the other event types yourself (`sdlc/standards/backlog.md`).
+    by
+      - The session and subagent hooks record activity in `.sdlc/events/`; emit the other event types yourself (`sdlc/standards/backlog.md`).
+
+  sdlc/tools/tests/test_instructions.py
+    Create the file with
+      """The always-loaded instruction files stay small and keep the rules that no hook or standard repeats.
+
+      Run: python -m unittest discover -s sdlc/tools/tests -p test_instructions.py
+      AGENTS.md and CLAUDE.md go into the context of the main session and of almost every subagent, so each byte is paid for
+      at every start and read again on every model call.
+      """
+      from __future__ import annotations
+
+      import re
+      import unittest
+      from pathlib import Path
+
+      REPO = Path(__file__).resolve().parents[3]
+      LIMITS = {"AGENTS.md": 16000, "CLAUDE.md": 1500}
+      # The Backlog.md CLI writes this block of CLAUDE.md itself and changes it with its versions, so it does not count.
+      CLI_BLOCK = re.compile(r"<!-- BACKLOG\.MD GUIDELINES START -->.*<!-- BACKLOG\.MD GUIDELINES END -->\n?", re.S)
+
+
+      def text(name: str) -> str:
+          return (REPO / name).read_text(encoding="utf-8")  # universal newlines: a CRLF checkout measures the same
+
+
+      def section(name: str, heading: str) -> str:
+          return text(name).split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+      class InstructionFilesTests(unittest.TestCase):
+          def test_size_limits(self) -> None:
+              for name, limit in LIMITS.items():
+                  size = len(CLI_BLOCK.sub("", text(name)).encode("utf-8"))
+                  self.assertLessEqual(size, limit, f"{name} has {size} bytes, limit {limit}: move details to the standard "
+                                                    "or skill that owns the topic and link to it")
+
+          def test_links_and_import_resolve(self) -> None:
+              self.assertEqual(text("CLAUDE.md").splitlines()[0], "@AGENTS.md")
+              for name in LIMITS:
+                  for target in re.findall(r"\]\(([^)#:]+)\)", text(name)):
+                      self.assertTrue((REPO / target).exists(), f"{name} links to {target}")
+
+          def test_rules_that_need_no_other_file(self) -> None:
+              never = section("AGENTS.md", "Never")
+              for rule in ("Commit secrets", "Push to `main`", "Approve a pull request", "Delete data", "before gate G3",
+                           "bypassPermissions", "one-way doors", "without a task spec"):
+                  self.assertIn(rule, never)
+              stops = section("AGENTS.md", "Operating mode: autonomous")
+              for stop in ("Discovery interview", "Gate G1, G2, G3", "one-way-door", "protected blocker"):
+                  self.assertIn(stop, stops)
+              self.assertIn("**Verify, don't trust.**", section("AGENTS.md", "Non-negotiables"))
+              self.assertIn("**Traceability.**", section("AGENTS.md", "Non-negotiables"))
+              self.assertIn("do not work around it", section("AGENTS.md", "Hooks (all platforms)"))
+              self.assertIn("`sdlc-factory` skill", section("AGENTS.md", "Start here"))
+
+
+      if __name__ == "__main__":
+          unittest.main()
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-463 slim-instructions --type Changed --text 'AGENTS.md and CLAUDE.md are 28 percent smaller, so every session and subagent starts with less context. No rule was dropped; a test caps the size of both files.'
+
+  Commit message and pull request title: `docs(agents): slim down the always-loaded instructions [TASK-463]`
+
+steps:
+  - "Check the base: origin/main has the edits of TASK-461 (AGENTS.md names claude-opus-5-6) and the size named in the contract. Without TASK-461, stop and report blocked."
+  - "Apply E1 to E12, create the test file, and compare the sizes with the facts."
+  - "Create the changelog fragment; commit the four files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` unpacked into a new folder outside every checkout, with its own .sdlc/. Never write to the real .sdlc/."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-463 -- python -m unittest discover -s sdlc/tools/tests -p test_instructions.py"
+    expect: "in the scratch copy: success true, 3 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-463 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k test_every_platform_resumes_through_handoff_resume -k SyncAdaptersTests"
+    expect: "in the scratch copy: success true, 11 passed"
+  - run: "git cat-file -s HEAD:AGENTS.md"
+    expect: "in the branch: 13598"
+  - run: "git cat-file -s HEAD:CLAUDE.md"
+    expect: "in the branch: 2286"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-463-slim-instructions"
+    expect: "in the branch: ok"
+  - check: "Mutations, in the scratch copy, each undone afterwards: delete the line about secrets under Never; append 3000 characters to AGENTS.md; append 600 characters to CLAUDE.md; write sdlc/standards/gitt.md in one link. Each one makes test_instructions.py fail."
+
+out_of_scope:
+  - "the role files and the skills, also the oversized ones"
+  - "the Backlog.md block in CLAUDE.md"
+  - "a translation of sdlc/REFERENCE.md, which AGENTS.md links to and which is in Polish"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  No new prompt text: every edit shortens or keeps a sentence. The commands taken out of the block are named in the skills
+  and standards that use them, or in sdlc/REFERENCE.md. No generated copy exists for these two files.
+  Tried by the planner: every edit of the pending specs 460, 459, 453, 437 to 447, 454, and 455 still matches once after
+  this one. In parallel with TASK-464 and TASK-465 (no common file). Not in parallel with another spec that changes
+  AGENTS.md or CLAUDE.md (TASK-438, 443, and 444, and the older 377).
