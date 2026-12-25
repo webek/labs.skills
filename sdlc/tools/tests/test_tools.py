@@ -50,8 +50,15 @@ class ToolTestCase(unittest.TestCase):
         return target
 
     def init(self, collaboration: str = "solo") -> int:
-        return self.run_tool("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration",
+        """A new project in intake. Every phase counts as done, so a test can enter any phase with set-phase."""
+        code = self.run_tool("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration",
                              collaboration, "--skip-backlog")[0]
+        path = self.root / ".sdlc" / "state.json"
+        if path.exists():
+            state = json.loads(path.read_text(encoding="utf-8"))
+            state["phases"] = {phase: {"status": "done"} for phase in state["phases"]}
+            path.write_text(json.dumps(state), encoding="utf-8")
+        return code
 
     def task(self, number: int, status: str, labels: list[str], covers: str = "") -> None:
         label_lines = "".join(f"  - {label}\n" for label in labels)
