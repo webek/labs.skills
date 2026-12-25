@@ -1,0 +1,269 @@
+# Follow-ups of the reviews of TASK-458 (pull request 144) and TASK-460 (pull request 146), planned on 2026-12-25.
+# This repository has no Backlog board.
+
+id: TASK-466
+title: "Close the gaps the lock reviews found"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-460]
+branch: fix/TASK-466-lock-follow-ups
+base: main
+goal: "A stop count or a lock that fails for a moment neither traps a session nor fails a command, and a hook logs its event before it waits."
+
+context:
+  - path: sdlc/tools/stop_check.py
+    why: "the module docstring and continuations()"
+    lines: 1-77
+  - path: sdlc/tools/presence.py
+    why: "FileLock, write_json(), and retry_when_changed(), find them by name"
+  - path: sdlc/tools/events.py
+    why: "_presence() and from_hook(), find them by name"
+  - path: sdlc/tools/tests/test_handoff_file.py
+    why: "the last tests, about the lock"
+  - path: sdlc/tools/tests/test_stop_limits.py
+    why: "stop() and test_continuations_are_capped_per_session"
+
+change:
+  - path: sdlc/tools/stop_check.py
+    action: modify
+    what: "edits E1 to E3"
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edits E4 and E5"
+  - path: sdlc/tools/events.py
+    action: modify
+    what: "edit E6"
+  - path: sdlc/tools/tests/test_stop_limits.py
+    action: modify
+    what: "edit E7"
+  - path: sdlc/tools/tests/test_handoff_file.py
+    action: modify
+    what: "edits E8 to E10"
+  - path: changes/unreleased/TASK-466-lock-follow-ups.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts (each defect was reproduced on main c2c3b72 with pull request 146, in scratch copies)
+  - The limit of the Stop hook. continuations() returns 1 when it cannot save the count, so the limit of 3 never applies: with
+    a counter file that cannot be written, 5 of 5 stops of one session were sent back. A harness that sends no
+    stop_hook_active never gets out. Now a count that cannot be saved is over the limit, and the session ends. The answers
+    that people handed over still send it back first; that is decided before the count.
+  - A payload without a session ID keeps no limit, on purpose: test_continuation_cap_counts_per_session_only asserts it, a
+    shared count would end unrelated sessions, and all three harnesses send an ID (Copilot calls it sessionId).
+  - A lock on a Windows drive that WSL and Windows processes want at the same time. os.open(O_CREAT | O_EXCL) in WSL then
+    raises FileNotFoundError although the folder is there. 4 Windows and 4 WSL processes on one lock for 10 s, 3 runs: 163
+    of 450 WSL tries failed that way, no Windows try did. It is now tried again until LOCK_WAIT, like the PermissionError on
+    Windows (with this spec: 0 of 506 WSL tries failed). When the folder really is missing, the error goes to the caller at once, as before.
+  - The event hook. from_hook() checks in with presence.py first and waits up to 4 s for the lock of active.json. A hook that
+    the harness ended during that wait wrote no event; a lost subagent.start also dropped its subagent.end, because
+    agent_closed() knows no open agent. Now the event is written first. The check-in runs in a `finally`, so it also happens
+    for a hook without an event of its own, a repeated event, and an orphan SubagentStop.
+    A side effect: with SessionEnd the log now has session.end before presence.release. No reader depends on that order.
+  - Two rules had no test: a file deleted between the read and the save counts as changed (write_json), and a TimeoutError is
+    not tried again (retry_when_changed; a second wait of 4 s would pass the 10 s limit of the hooks).
+  - The comment in owned() was wrong: os.fstat() in WSL fails only after the Windows process has also removed its own lock.
+    While it holds the lock, the link count stays 1 and owned() stays True; the unlink then fails, because Windows
+    removes no open file. Nothing is lost, so only the wording changes.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (c2c3b72) with pull request 146. When a fragment does not match, main has moved: apply the same intent, and
+  name it in the pull request.
+
+  sdlc/tools/stop_check.py
+    E1 - replace
+      not applied when the payload has neither);
+    by
+      not applied when the payload has neither), or it cannot save that count;
+    E2 - replace
+          """Count this hook's continuations per session (kept for the last 20 sessions)."""
+    by
+          """Count this hook's continuations per session (kept for the last 20 sessions). A count that cannot be saved is over
+          the limit: it would be 1 at every stop, and the session would never end."""
+    E3 - replace
+          except OSError:
+              pass
+          return count
+    by
+          except OSError:
+              return MAX_CONTINUATIONS + 1
+          return count
+
+  sdlc/tools/presence.py
+    E4 - replace
+              except OSError:  # the same on a Windows drive in WSL, when a Windows process has removed it
+                  return False
+    by
+              except OSError:  # on a Windows drive in WSL, once a Windows process has taken it over and removed it again;
+                  return False  # while that process still holds it, the answer is True, and Windows refuses the unlink
+    E5 - replace
+                  except OSError as e:
+                      if os.name != "nt" or not isinstance(e, PermissionError):
+                          raise
+                      time.sleep(0.02)  # Windows, while the holder deletes the lock file
+    by
+                  except OSError as e:  # while the holder deletes the lock file: PermissionError on Windows,
+                      if os.name == "nt":  # FileNotFoundError in WSL when that is a Windows process
+                          busy = isinstance(e, PermissionError)
+                      else:
+                          busy = isinstance(e, FileNotFoundError) and self.path.parent.is_dir()
+                      if not busy:
+                          raise
+                      time.sleep(0.02)
+
+  sdlc/tools/events.py
+    E6 - replace
+      def from_hook(payload: dict) -> dict | None:
+          """SubagentStart and SubagentStop carry the same agent_id, so the dashboard pairs start and end."""
+          name = payload.get("hook_event_name", "")
+          session = str(payload.get("session_id", ""))[:12]
+          if session and name:
+              _presence(name, session)
+          if name not in HOOK_TYPES:
+    by
+      def from_hook(payload: dict) -> dict | None:
+          """Write the event first and check in after it, also when there is no event: the check-in can wait for the lock of
+          active.json, and a hook that the harness ends meanwhile keeps its line."""
+          name = payload.get("hook_event_name", "")
+          session = str(payload.get("session_id", ""))[:12]
+          try:
+              return log_hook(name, session, payload)
+          finally:
+              if session and name:
+                  _presence(name, session)
+
+
+      def log_hook(name: str, session: str, payload: dict) -> dict | None:
+          """SubagentStart and SubagentStop carry the same agent_id, so the dashboard pairs start and end."""
+          if name not in HOOK_TYPES:
+
+  sdlc/tools/tests/test_stop_limits.py
+    E7 - replace
+              self.assertIn("block", self.stop(session_id="fresh"))
+    by
+              self.assertIn("block", self.stop(session_id="fresh"))
+
+          def test_a_count_that_cannot_be_saved_ends_the_session(self) -> None:
+              (self.root / ".sdlc" / "usage" / "stop-continuations.json").mkdir(parents=True)  # no file can be written there
+              self.assertEqual(self.stop(session_id="s1"), "")
+              self.assertIn("block", self.stop())  # without a session ID nothing is counted
+
+  sdlc/tools/tests/test_handoff_file.py
+    E8 - replace
+      sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+      import handoff  # noqa: E402
+    by
+      sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+      import events  # noqa: E402
+      import handoff  # noqa: E402
+    E9 - replace
+          def test_a_change_between_two_tries_to_save_is_kept(self) -> None:
+    by
+          def test_a_file_deleted_since_the_read_is_not_written_back(self) -> None:
+              handoff.note("old")
+              data = handoff.load_meta()
+              handoff.META.unlink()
+              self.assertRaises(presence.ChangedMeanwhile, presence.write_json, handoff.META, data)
+              self.assertEqual(list(self.folder.iterdir()), [])
+
+          def test_only_a_change_is_worth_a_second_try(self) -> None:
+              for error, tries in ((presence.ChangedMeanwhile, 2), (TimeoutError, 1), (PermissionError, 1)):
+                  change = mock.Mock(side_effect=error("x"), __name__="change")
+                  self.assertRaises(error, presence.retry_when_changed(change))
+                  self.assertEqual(change.call_count, tries, error)
+
+          def test_a_hook_writes_its_event_before_it_checks_in(self) -> None:
+              for name, known, expected in (("SessionStart", False, ["session.start", "SessionStart"]),
+                                            ("SessionEnd", False, ["session.end", "SessionEnd"]),
+                                            ("SubagentStart", False, ["subagent.start", "opened", "SubagentStart"]),
+                                            ("SubagentStart", True, ["SubagentStart"]),  # a repeated event
+                                            ("SubagentStop", False, ["SubagentStop"]),  # an orphan
+                                            ("PreToolUse", False, ["PreToolUse"])):
+                  done = []
+                  with mock.patch.multiple(events, emit_event=lambda kind, **_: done.append(kind),
+                                           recently_logged=lambda *_: known, agent_closed=lambda _: False,
+                                           agent_opened=lambda *_: done.append("opened"),
+                                           _presence=lambda hook, _: done.append(hook)):
+                      events.from_hook({"hook_event_name": name, "session_id": "s1", "agent_id": "a1"})
+                      events.from_hook({"hook_event_name": "PreToolUse"})  # without a session: no check-in
+                  self.assertEqual(done, expected)
+              with mock.patch.object(events, "emit_event", side_effect=OSError(28, "disk full")), \
+                      mock.patch.object(events, "recently_logged", return_value=False), \
+                      mock.patch.object(events, "_presence") as check_in, self.assertRaises(OSError):
+                  events.from_hook({"hook_event_name": "SessionStart", "session_id": "s1"})
+              check_in.assert_called_once_with("SessionStart", "s1")
+
+          def test_a_change_between_two_tries_to_save_is_kept(self) -> None:
+    E10 - replace
+              for name, held in (("nt", True), ("posix", False)):
+                  answers[:] = [PermissionError(13, "delete pending")]
+                  lock = presence.FileLock(self.folder / "x.lock")
+                  with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name), \
+                          contextlib.nullcontext() if held else self.assertRaises(PermissionError), lock:
+                      self.assertTrue(held, name)
+    by
+              for name, error, held in (("nt", PermissionError, True), ("posix", PermissionError, False),
+                                        ("nt", FileNotFoundError, False), ("posix", FileNotFoundError, True)):  # WSL
+                  answers[:] = [error(13, "delete pending")]
+                  lock = presence.FileLock(self.folder / "x.lock")
+                  with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name), \
+                          mock.patch.object(presence.time, "sleep") as sleep, \
+                          contextlib.nullcontext() if held else self.assertRaises(error), lock:
+                      self.assertTrue(held, name)
+                  # one wait before the next try; outside Windows one more before the second look at the own lock
+                  self.assertEqual(sleep.call_count, held + (held and name == "posix"), (name, error))
+
+          def test_a_lock_in_a_missing_folder_fails_at_once(self) -> None:
+              lock = presence.FileLock(self.folder / "gone" / "x.lock")
+              with mock.patch.object(Path, "mkdir"), mock.patch.object(presence.os, "name", "posix"), \
+                      mock.patch.object(presence.time, "sleep") as sleep, self.assertRaises(FileNotFoundError):
+                  lock.__enter__()
+              sleep.assert_not_called()
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-466 lock-follow-ups --type Fixed --text 'A session ends when the Stop hook cannot save how often it sent it back, a command in WSL waits for a lock that a Windows process is just removing instead of failing, and the activity log keeps the event of a hook that is ended while it waits for a lock.'
+
+  Commit message and pull request title: `fix(tools): close the gaps the lock reviews found [TASK-466]`
+
+steps:
+  - "Check the base: sdlc/tools/presence.py of origin/main has `def owned(` (TASK-460 is merged). If not, stop and report blocked."
+  - "Apply E7 to E10 first and run unit1 and unit2 in a scratch copy: 2 of 22 and 1 of 14 tests fail. Then apply E1 to E6 in order with the Edit tool."
+  - "Create the changelog fragment; commit the six files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` in a new folder outside every checkout, one command at a time."
+  - "Never write to the real .sdlc/, and never start autopilot, the runner, or a harness."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-466 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
+    expect: "in the scratch copy: success true, 22 tests; outside Windows 1 of them is skipped"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-466 -- python -m unittest discover -s sdlc/tools/tests -p test_stop_limits.py"
+    expect: "in the scratch copy: success true, 14 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-466 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k EventsTests -k PresenceTests -k HandoffTests -k StopHookTests"
+    expect: "in the scratch copy: success true, 30 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-466-lock-follow-ups"
+    expect: "in the branch: ok"
+
+out_of_scope:
+  - "a limit for a payload without a session ID (Facts)"
+  - "a lock around stop-continuations.json: two sessions that stop at the same moment can lose one count, which costs one more continuation"
+  - "a living holder outside Windows that stalls for 3 s is still taken over (TASK-460)"
+
+limits:
+  max_changed_lines: 150
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  One new function, log_hook(), which is the old body of from_hook(); no new class, no setting.
+  Order: after TASK-460. Not in parallel with TASK-446 (events.py and presence.py). TASK-459, TASK-453, TASK-437 to TASK-445,
+  TASK-447, TASK-454, TASK-455, and TASK-461 to TASK-465 share no file with it; all pending specs still fit before and
+  after it. The planner measured 97 changed lines (git diff --numstat), 57 of them tests, and ran unit1 and unit2 on
+  Windows and on Linux.
+  Mutations that the tests catch, each tried: the failed save counts as 1; a missing file counts as unchanged; TimeoutError
+  tried again; no second try after a change; the FileNotFoundError of WSL not tried again, tried again without the look at
+  the folder, or tried again on Windows; a PermissionError tried again outside Windows; the check-in before the event, only
+  with an event, without a session, or not after an error in log_hook(); no wait of 20 ms before the next try.
