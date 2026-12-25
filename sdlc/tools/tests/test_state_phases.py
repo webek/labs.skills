@@ -101,6 +101,16 @@ class CompletePhaseTests(ToolTestCase):
         self.assertEqual(self.state()["phases"]["requirements"]["status"], "done")
         self.assertIn("phase -> ux", self.run_tool("state.py", "set-phase", "ux")[1])  # the rest is still done
 
+    def test_an_open_phase_before_the_current_one_does_not_stop_set_phase(self) -> None:
+        self.reach("ux")
+        self.complete("ux")
+        state = self.state()
+        state["phases"]["discovery"]["status"] = "in-progress"  # skipped under the old rule
+        self.write(".sdlc/state.json", json.dumps(state))
+        self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
+        code, out = self.run_tool("state.py", "set-phase", "implementation")
+        self.assertEqual((code, self.state()["phase"]), (0, "implementation"), out)
+
     def test_the_rework_after_a_rejected_gate_is_not_skipped(self) -> None:
         self.reach("ux")
         before, log = self.state(), self.run_tool("events.py", "tail")[1]
