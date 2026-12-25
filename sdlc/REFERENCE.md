@@ -333,7 +333,7 @@ Sekrety i zmienne: `BACKPORT_TOKEN`, `RELEASE_APP_KEY` (sekrety), `RELEASE_APP_I
 
 ### Własny runner: `sdlc/actions-runner/`
 
-Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykietą przejmuje ich zadania bez zmian w plikach. Standard: [standards/self-hosted-runner.md](standards/self-hosted-runner.md). Skrypty PowerShell (5.1 i 7) dla Windows z WSL2. Host GitHuba: `-GhHost`, potem zmienna `GH_HOST`, potem `github.com`.
+Wszystkie zadania linuksowe mają `runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}`; zmienna `SDLC_RUNS_ON=self-hosted` przenosi je na własny runner bez zmian w plikach. Standard: [standards/self-hosted-runner.md](standards/self-hosted-runner.md). Skrypty PowerShell (5.1 i 7) dla Windows z WSL2. Host GitHuba: `-GhHost`, potem zmienna `GH_HOST`, potem `github.com`.
 
 | Komenda | Kto | Co robi |
 |---|---|---|
@@ -344,6 +344,12 @@ Wszystkie workflowy mają `runs-on: ubuntu-latest`; własny runner z tą etykiet
 | `setup-runner-wsl.sh` | — | Pomocnik, który `setup-runner.ps1` uruchamia wewnątrz WSL; nie uruchamia się go ręcznie. |
 
 Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie `<nazwa komputera>-wsl`), `-Labels` (domyślnie `ubuntu-latest`, tylko `setup-runner.ps1`).
+
+### Czy CI może działać: `ci_preflight.py`
+
+| Komenda | Kto | Co robi |
+|---|---|---|
+| `ci_preflight.py check [--json]` | A, C | Tylko odczyt przez `gh`: czy Actions są włączone, który runner biorą zadania (`SDLC_RUNS_ON`), czy własny runner jest online, czy GitHub uruchamia zadania na swoich runnerach. Gdy czegoś nie da się sprawdzić, mówi to wprost. Wypisuje komendy naprawcze dla człowieka. Kody: `1` zablokowane, `3` można używać, ale brak potwierdzenia przebiegiem próbnym, `4` nie wiadomo (GitHub nie odpowiedział; spróbuj ponownie). |
 
 ## 16. Komendy gh i git używane w procesie
 
