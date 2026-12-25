@@ -1,5 +1,5 @@
 diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-index f5aacc8..ff4de4b 100644
+index f5aacc8..7723723 100644
 --- a/sdlc/tools/guard_command.py
 +++ b/sdlc/tools/guard_command.py
 @@ -78,7 +78,7 @@ def destination_flag(flag: str, exe: str = "") -> bool:
@@ -40,16 +40,18 @@ index f5aacc8..ff4de4b 100644
  DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")
  # Files a harness reads hooks, the switch that turns them off (disableAllHooks, hooksDisabled), or permissions from
  # (Claude Code, GitHub Copilot CLI, Factory Droid, Codex; project or home folder), the PowerShell profile (loaded
-@@ -1148,7 +1170,7 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
+@@ -1148,8 +1170,9 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
      return None
  
  
 -PYTHON_VALUE_OPTIONS = {"-X", "-W", "-Q"}
 +PYTHON_VALUE_OPTIONS = {"-X", "-W", "-Q", "--check-hash-based-pycs"}
  POWERSHELLS = {"pwsh", "powershell", "pwsh.exe", "powershell.exe"}
++SHELLS |= {"bash.exe", "sh.exe", "zsh.exe", "dash.exe"}  # how Windows names them; every rule reads their code too
  
  
-@@ -1238,7 +1260,56 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
+ def python_target(args: list[str]) -> tuple[str, str, list[str]]:
+@@ -1238,7 +1261,56 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
  def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
      """The rules for the raw words of one command. The same command comes back in several readings of its line,
      so the answer is kept per command (check_raw)."""
@@ -74,7 +76,7 @@ index f5aacc8..ff4de4b 100644
 +    module, behind a module that runs it, or by code of python -c, or a launcher with the word prompt. The harness
 +    starts its hooks itself, not with a tool, so its own call never comes here."""
 +    for seg in commands(list(raw)):
-+        exe = name_of(seg[0]).removesuffix(".exe")
++        exe = name_of(seg[0])
 +        if PYTHON.match(exe):
 +            kind, value, rest = python_target(seg[1:])
 +            found = prompt_code(value) if kind == "c" else recorder(value) or (
@@ -107,7 +109,7 @@ index f5aacc8..ff4de4b 100644
  
  
  @functools.lru_cache(maxsize=None)
-@@ -1315,7 +1386,7 @@ def shell_line(opener: str) -> bool:
+@@ -1315,7 +1387,7 @@ def shell_line(opener: str) -> bool:
  
  
  def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str | None:

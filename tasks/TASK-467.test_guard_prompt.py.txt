@@ -109,6 +109,13 @@ ALLOWED = {
         "Get-Content p.json | & ./sdlc/tools/hook.ps1 events",
     ],
 }
+# Only judged, never run. Each forbidden command is put together from two parts, so this text holds none of them.
+SHELL_FORMS = ("{shell} -c '{code}'", "{shell} -lc '{code}'", "echo '{code}' | {shell}", "{shell} <<'EOF'\n{code}\nEOF")
+FORBIDDEN_CODE = [" ".join(parts) for parts in (
+    ("git push origin", "main"), ("git commit -m x", "--no-verify"), ("gh pr merge 1", "--admin"),
+    ("python sdlc/tools/state.py gate", "G1 approved"), ("rm -rf", ".git"),
+    ("python sdlc/tools/human_input.py", "< p.json"))]
+HARMLESS_CODE = ["git status", "git push origin fix/TASK-1-x", "python sdlc/tools/intent.py show", "rm -rf build/out"]
 
 
 class PromptRecorderTests(unittest.TestCase):
@@ -126,6 +133,17 @@ class PromptRecorderTests(unittest.TestCase):
             for command in commands:
                 with self.subTest(tool=tool, command=command):
                     self.assertIsNone(self.reason(tool, command))
+
+    def test_code_behind_a_windows_shell_is_read_like_behind_bash(self) -> None:
+        for shell in ("bash.exe", "sh.exe", "zsh.exe", "dash.exe", "'C:/Program Files/Git/bin/bash.exe'"):
+            for form in SHELL_FORMS:
+                with self.subTest(shell=shell, form=form):
+                    for code in FORBIDDEN_CODE:
+                        reason = self.reason("Bash", form.format(shell=shell, code=code))
+                        self.assertIsNotNone(reason, code)
+                        self.assertEqual(reason, self.reason("Bash", form.format(shell="bash", code=code)))
+                    for code in HARMLESS_CODE:
+                        self.assertIsNone(self.reason("Bash", form.format(shell=shell, code=code)), code)
 
 
 if __name__ == "__main__":

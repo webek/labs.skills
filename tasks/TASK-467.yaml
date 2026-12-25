@@ -9,11 +9,11 @@ tier: deep
 depends_on: []
 branch: fix/TASK-467-prompt-recorder
 base: main
-goal: "The guard refuses a shell command of an agent that runs human_input.py or the prompt hook; reading, editing, and testing them stays allowed."
+goal: "The guard refuses an agent's shell command that runs human_input.py or the prompt hook, also behind bash.exe, sh.exe, zsh.exe, or dash.exe; reading, editing, testing them stays allowed."
 
 context:
   - path: tasks/TASK-467.guard.patch
-    why: "the change of the guard (index f5aacc8..ff4de4b, 75 lines added, 4 removed); applied only in a scratch copy, never retyped"
+    why: "the change of the guard (index f5aacc8..7723723, 76 lines added, 4 removed); applied only in a scratch copy, never retyped"
   - path: tasks/TASK-467.test_guard_prompt.py.txt
     why: "the test file; copied unchanged"
   - path: sdlc/tools/guard_command.py
@@ -55,6 +55,8 @@ contract: |
     recorder(word)           the name of the file or of the module, cleaned by config_form(), which the guard already has
     Two shared lists of the guard grow: PYTHON knows pythonw and pyw, and PYTHON_VALUE_OPTIONS knows
     --check-hash-based-pycs, whose value was taken for the script. Both also close a way around the rules for questions.py.
+    SHELLS also holds bash.exe, sh.exe, zsh.exe, and dash.exe, so every rule reads their code (-c, -lc, a pipe, a heredoc) as
+    for bash. It is a statement of its own after POWERSHELLS, because TASK-413 has the line of SHELLS in its first hunk.
     The refusal says that reading and editing are free and names test_intent.py for tests.
   Allowed on purpose: every command that only names the file or the hook (cat, grep, git, sed -i, cp, py_compile), its unit
   tests, a call of another function (own_words), writing a test or a script, and hook.sh with another word.
@@ -62,11 +64,15 @@ contract: |
   - running the recorder in a scratch copy: the guard cannot tell a copy from the repository. A test in test_intent.py does
     the same.
   - code for python that imports human_input and later calls main() or record() of something else, for example
-    pytest.main([]); unittest.main() is allowed. Also `bash -n sdlc/tools/hook.sh prompt`.
+    pytest.main([]); unittest.main() is allowed
+  - a heredoc that writes a test with such code, when another command of the same call is `python -`
+  - a bash array of bare names after `cd sdlc/tools`: files=(human_input.py intent.py)
+  - `bash -n sdlc/tools/hook.sh prompt` and `sh sdlc/tools/hook.sh stop < prompt`
 
   How it was measured
-  - 18437 different shell commands from the transcripts of this repository, 671 of them name the recorder or a launcher: the
-    patched guard refuses four more than main's guard, and all four really ran the recorder, in scratch copies.
+  - 18586 different shell commands from the transcripts of this repository, 695 of them name the recorder or a launcher: the
+    patched guard refuses four more than main's guard, and all four really ran the recorder, in scratch copies. The four Windows shells
+    in SHELLS change no result.
   - The 38 GuardTests pass.
   - Time of one check, main's guard in brackets: 2000 words 0.2 s (0.2), 2000 redirects 0.3 s (0.2), 2000 import lines
     0.04 s (0.04), 20000 of them 0.31 s, 20000 opening parentheses 1.6 s. The guard has 5 s.
@@ -74,13 +80,12 @@ contract: |
   What still gets through (for the pull request body; a text guard stops the obvious forms, see its docstring)
   - a script that runs the recorder: written by the Write tool, by an earlier command, or by the same command. The last form
     was dropped on purpose, because two commands get past it anyway
-  - a copy of the recorder under another name; a name in a variable or with a wildcard; ./human_input.py with a path behind
-    it, which reads like a bash array of files
-  - joined options (python -Pc), a runner that is not listed (coverage run), wsl, Start-Process, a git alias, and code behind
-    run_capture.py (a pipe does not work there: it gives its command no stdin)
+  - a copy of the recorder under another name, its compiled .pyc, or its 8.3 short name (HUMAN_~1.PY); a name in a
+    variable or with a wildcard; ./human_input.py with a path behind it, which reads like a bash array of files
+  - joined options (python -Pc), a runner that is not listed (coverage run), pypy3w, wsl, Start-Process, a git alias,
+    and code behind run_capture.py (a pipe does not work there: it gives its command no stdin)
   - Python that hides the call: exec() of the file, os.system(), import_module() into a variable, getattr(),
     __import__() with more arguments, the function in a variable, a subprocess that starts hook.sh
-  - `bash.exe -c '...'` and `sh.exe -c '...'`: the guard does not read their code for any rule, older than this task
   - state.py called from Python code instead of the command line: also older
   - tools that the hook matcher in .claude/settings.json does not name, such as a terminal of an MCP server
   - a scheduled prompt: the harness itself hands its text to the hook, so no rule for shell commands can see it
@@ -91,24 +96,24 @@ contract: |
   and the line counts of the guard change; until they are replaced, TASK-412 stops as blocked in its first step, on purpose.
   Not this developer but the orchestrator replaces them, in a pull request of its own (docs(tasks)), after this one is merged and
   before TASK-412 starts, in TASK-412 to TASK-417.yaml, the five patches, and TASK-417.GUARD-HANDOVER.md, full and short:
-      main            f5aacc824d36be10d95d4417caa5d182fe2d9a9e -> ff4de4b86e2acb7ad8bffda96ee5c3629da3bb15   1757 -> 1828 lines
-      after TASK-412  260385c1823c29a48bbea72d6e1cd1fc466b443c -> e398ad3ec36b09ce718eb2dbb952fc9ef54dd88b   1880 -> 1951
-      after TASK-413  abb3f27929067fdb0a7dc552a1aa6489f2bb4cfe -> 734c0288adec89a25d04a4e488628cdcf5a5758a   1986 -> 2057
-      after TASK-414  72f6b7cb98582b1489f0581a1dd9b23556ba311b -> 0ca2aa08293c24547962b566c41f51387507051c   2069 -> 2140
-      after TASK-415  32810ccdbf81ebe94ae85724942ceae296e82928 -> fe399a7bb9645cad5f9f851c74697fc8ecf7a7a0   2112 -> 2183
-      after TASK-416  d7be55982c2e85addc41ad302cabb9228b04f70f -> 878cad2cd851518596c05b39cf0a093ec903d654   2224 -> 2295
+      main            f5aacc824d36be10d95d4417caa5d182fe2d9a9e -> 77237236bc01da515960bdcb2f25b01eb2097c68   1757 -> 1829 lines
+      after TASK-412  260385c1823c29a48bbea72d6e1cd1fc466b443c -> 00c3117e9f41a8d02b2eec0b4bcfa3aefd05b0c9   1880 -> 1952
+      after TASK-413  abb3f27929067fdb0a7dc552a1aa6489f2bb4cfe -> 3a9bccaf4fed4f286d552b3c5230b2dd3903a6ed   1986 -> 2058
+      after TASK-414  72f6b7cb98582b1489f0581a1dd9b23556ba311b -> 9aa6ea24dc29ca627946e9d3729d00c7256e251e   2069 -> 2141
+      after TASK-415  32810ccdbf81ebe94ae85724942ceae296e82928 -> 5eb51720304921cc28d48eb7e8c345b74314faeb   2112 -> 2184
+      after TASK-416  d7be55982c2e85addc41ad302cabb9228b04f70f -> 682ebcb0e97f312cbcf3dbc2976ac6171461194d   2224 -> 2296
       then, in TASK-417.yaml, the blob of the changed handover file: 437bc1e559eb6171d007fcf957d703137f22cc4f
-                      -> f2a0db7da82b48b8e00908b0784fbd1973759dc7
-  The line numbers next to function names in those specs are then up to 71 too low; the names still find the place.
+                      -> 7e52903d67736450ffc332f46d8225754bab9270
+  The line numbers next to function names in those specs are then up to 72 too low; the names still find the place.
 
   sdlc/REFERENCE.md
     E1 - replace
       sekretów, uprawnień i refów |
     by
-      sekretów, uprawnień i refów; uruchomienie `human_input.py` albo `hook.sh prompt` przez agenta (decyzje z wiadomości człowieka zapisuje tylko hook; czytanie, edycja i testy są dozwolone) |
+      sekretów, uprawnień i refów; uruchomienie `human_input.py` albo `hook.sh prompt` przez agenta (decyzje z wiadomości człowieka zapisuje tylko hook; czytanie, edycja i testy są dozwolone); kod za `bash.exe`, `sh.exe`, `zsh.exe` i `dash.exe` guard czyta tak samo jak za `bash` |
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-467 prompt-recorder --type Security --text 'The guard refuses a shell command of an agent that runs the prompt hook or human_input.py, so an agent cannot record a decision with a made-up message. Reading, editing, and testing them stays allowed.'
+    python sdlc/tools/changelog.py new TASK-467 prompt-recorder --type Security --text 'The guard refuses a shell command of an agent that runs the prompt hook or human_input.py, so an agent cannot record a decision with a made-up message. Reading, editing, and testing them stays allowed. It also reads the code behind bash.exe, sh.exe, zsh.exe, and dash.exe as it does for bash.'
 
   Commit message of the developer and pull request title: `fix(guard): refuse agents that run the prompt hook [TASK-467]`
 
@@ -127,7 +132,7 @@ contract: |
 
 steps:
   - "Copy the test file with cp; apply E1 with the Edit tool; create the changelog fragment."
-  - "Commit the three files by name (never git add -A); run the changelog check in the branch."
+  - "`git add` the three files by name (never git add -A) and commit them; run the changelog check in the branch."
   - "Unpack `git archive HEAD` into two new folders outside every checkout: copy a stays as it is; in copy b run `git init`, then `git apply tasks/TASK-467.guard.patch`."
   - "Run unit1 in both copies and unit2 in copy b, one at a time. Test only there."
   - "Push; open a draft pull request without auto-merge: the person's part first, then what still gets through."
@@ -136,11 +141,11 @@ steps:
 
 acceptance:
   - run: "git hash-object sdlc/tools/tests/test_guard_prompt.py"
-    expect: "01a4f5d21fdcc7b526b47f92bb17c161efb1e65c, the planner's file"
+    expect: "db8f11f42302f992aa9b8ea32faa37a96f502e8f, the planner's file"
   - run: "git hash-object --path=sdlc/tools/guard_command.py <copy b>/sdlc/tools/guard_command.py"
-    expect: "ff4de4b86e2acb7ad8bffda96ee5c3629da3bb15; another hash is fine only when main's guard is no longer f5aacc8"
+    expect: "77237236bc01da515960bdcb2f25b01eb2097c68; another hash is fine only when main's guard is no longer f5aacc8"
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-467 -- python -B -m unittest discover -s sdlc/tools/tests -p test_guard_prompt.py"
-    expect: "copy b: success true, 2 passed. Copy a: success false, the log ends with FAILED (failures=43)"
+    expect: "copy b: success true, 3 passed. Copy a: success false, the log ends with FAILED (failures=63)"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-467 -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
     expect: "copy b: success true, 38 passed (a few minutes)"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-467-prompt-recorder"
@@ -154,23 +159,23 @@ out_of_scope:
   - "changing the patch or the test file: a wrong one is reported, not repaired"
 
 limits:
-  max_changed_lines: 230
+  max_changed_lines: 250
   max_files: 4
   max_turns: 40
   timeout_minutes: 60
 
 review: deep
 notes: |
-  Four small functions and eight constants in the guard; no new module. The rule reads the parsed commands of the guard and not
-  the line as text, because a pattern on the text would also refuse commands that only name the file.
-  Size: 138 lines by the developer (132 of them the test file) and 79 by the person's patch.
+  Four small functions, eight constants, and four names in SHELLS; no new module. The rule reads the
+  parsed commands of the guard and not the line as text, because a pattern on the text would also refuse commands that only name the file.
+  Size: 156 lines by the developer (150 of them the test file) and 80 by the person's patch.
   Rejected: a list of folders that count as scratch copies, because a command can name any folder; a check inside
   human_input.py, because an agent can imitate everything that the harness hands to it.
   Order: best after TASK-464, which closes the more likely way, and before TASK-412 (contract). Not in parallel with a spec
   that changes sdlc/REFERENCE.md (TASK-439, TASK-441, TASK-444, TASK-453, TASK-464).
   Mutations of the guard that the tests catch, each tried in memory: no rule per command; none for the line; no PowerShell
   form with parentheses; no text from stdin; a heredoc or a word judged although nothing feeds it to python; no package before
-  the module; the spelling not cleaned; a launcher with any word, without -Kind:prompt, behind any command, only alone, or not
-  behind bash.exe; the file not run directly, only without a word, or also in a bash array; no module that runs a file, every
-  module, or any file behind it; an import without a call, or in the middle of a text; unittest.main() as a call; no list of
+  the module; the spelling not cleaned; a launcher with any word, without -Kind:prompt, behind any command, or only alone;
+  each of the four Windows shells not read; the file not run directly, only without a word, or also in a bash array; no module
+  that runs a file, every module, or any file behind it; an import without a call, or in the middle of a text; unittest.main() as a call; no list of
   words with the interpreter; no pythonw; the value of --check-hash-based-pycs not skipped.
