@@ -1,0 +1,237 @@
+# The prompt hook takes the report of a subagent for the words of a person. Found on 2026-12-25 while the instructions were
+# slimmed down (TASK-463). This repository has no Backlog board.
+
+id: TASK-464
+title: "Record decisions only from the words of a person"
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-464-own-words-only
+base: main
+goal: "The prompt hook reads only what a person typed, so no report or notification can record a decision or start an intent check."
+
+context:
+  - path: sdlc/tools/human_input.py
+    why: "record(), remainder(), intent_check(), and main()"
+    lines: 47-223
+  - path: sdlc/tools/intent.py
+    why: "HARNESS_NOTICE and skip_reason(): they stay as they are"
+    lines: 81-112
+  - path: sdlc/tools/tests/test_intent.py
+    why: "HookTests runs the hook in a copy of the repository with a fake model"
+    lines: 134-222
+
+change:
+  - path: sdlc/tools/human_input.py
+    action: modify
+    what: "own_words(), used once in main()"
+  - path: sdlc/tools/tests/test_intent.py
+    action: modify
+    what: "one test of the hook, two of own_words()"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "the section on this hook"
+  - path: changes/unreleased/TASK-464-own-words-only.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Claude Code fires UserPromptSubmit also when a background subagent reports back, when another session sends a message,
+    and when a scheduled task fires (its documentation of hooks). The input has no field that says who wrote the prompt.
+  - record() looks for decision lines anywhere in the prompt. Tried on main (c2c3b72): a report that had an approval of
+    G1 and an answer to Q-003 on lines of their own approved the gate, with the git user as the author, and wrote the
+    decision file. The guard keeps agents from recording a gate with state.py, but not from this way.
+  - What the hook gets, from the lengths in .sdlc/intents and the transcripts of this repository: for a subagent exactly
+    `<agent-message from="ID">`, a line break, the report, a line break, `</agent-message>`. The line "Another Claude
+    session sent a message:" that the model sees is not part of it. Of 293 reports, 292 were classified, and nearly all
+    added the advice to ask the user and wait. A task notification starts with `<task-notification>`; intent.py already
+    skips it, but record() reads it.
+  - The other names are the envelopes that Claude Code 2.1.358 knows itself, and teammate-message.
+
+  The rule, in one place: own_words(prompt) returns the part that a person typed, "" when there is none.
+  1. Remove every closed <system-reminder>, because the words of a person can follow it. Only a closing tag with the
+     same attributes closes it. An unclosed one is an envelope (step 2).
+  2. Cut the text at the first envelope and drop everything behind it, not only the element: an agent can write
+     `</agent-message>` and then a decision line into its report.
+  An envelope counts only at the start of a line; wake and relay, which are ordinary words, only at the start of the
+  prompt. So a person can write about the tags in a sentence. A person who pastes a whole report has to type the decision
+  above it; this is the safe side, and REFERENCE.md says it.
+  main() calls own_words() once, so record() and intent_check() get the same text. With "" nothing is recorded or
+  classified; the context notice at the end of main() still works. A <pasted_content> block stays: a person put it there.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (c2c3b72), also with TASK-460 to 463. When a fragment does not match, main has moved: apply the same
+  intent, and name it in the pull request.
+
+  sdlc/tools/human_input.py
+    E1 - replace
+      is kept as notes. Other platforms record decisions through the dashboard or these files.
+    by
+      is kept as notes. Other platforms record decisions through the dashboard or these files.
+
+      Only the person's own words count. Claude Code fires this hook also when a subagent reports back, when another session
+      sends a message, and when a background task ends; own_words() drops that text before anything reads it, so an agent
+      can neither record a decision nor start an intent check.
+    E2 - replace
+      QUESTION = re.compile(r"^\s*(Q-\d{3})\s*:\s*(.+)$", re.I)
+    by
+      QUESTION = re.compile(r"^\s*(Q-\d{3})\s*:\s*(.+)$", re.I)
+      # What Claude Code wraps around text that no person typed. The hook gets the element itself, for a subagent's report
+      # <agent-message from="...">, without the line that the model sees above it.
+      REMINDER = re.compile(r"<system-reminder((?: [^>\n]{0,80})?)>")
+      ENVELOPE = re.compile(r"\A\s*<(?:wake|relay)(?=[\s>])"
+                            r"|^[ \t]*(?:Another Claude session sent a message[^\n]*\n\s*)?(?:\[[^\]\n]{1,80}\][ \t]*)?"
+                            r"<(?:agent-message|cross-session-message|teammate-message|task-notification|system-reminder|"
+                            r"system-note)(?=[\s>])"
+                            r"|^[ \t]*\[SYSTEM NOTIFICATION - NOT USER INPUT\]", re.M)
+    E3 - replace
+          return p.returncode == 0, lines[-1] if lines else ""
+    by
+          return p.returncode == 0, lines[-1] if lines else ""
+
+
+      def own_words(prompt: str) -> str:
+          """The part of the prompt that a person typed, "" when there is none. Everything after the start of an envelope is
+          dropped, not only the element: an agent can write the closing tag into its report."""
+          text = prompt
+          while reminder := REMINDER.search(text):
+              close = f"</system-reminder{reminder[1]}>"
+              end = text.find(close, reminder.end())
+              if end < 0:
+                  break
+              text = text[:reminder.start()] + text[end + len(close):]
+          envelope = ENVELOPE.search(text)
+          return (text[:envelope.start()] if envelope else text).strip()
+    E4 - replace
+              prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
+    by
+              prompt = own_words(str(payload.get("prompt", ""))) if isinstance(payload, dict) else ""
+
+  sdlc/tools/tests/test_intent.py
+    E5 - replace
+      sys.path.insert(0, str(REPO / "sdlc" / "tools"))
+    by
+      sys.path.insert(0, str(REPO / "sdlc" / "tools"))
+      import human_input  # noqa: E402
+    E6 - replace
+              self.assertIn("Intent check", self.prompt(LONG))
+              self.assertEqual(self.calls(), 1)
+
+          def test_failing_classifier_never_breaks_the_hook(self) -> None:
+    by
+              self.assertIn("Intent check", self.prompt(LONG))
+              self.assertEqual(self.calls(), 1)
+
+          def test_a_report_of_an_agent_is_no_decision(self) -> None:
+              self.run_py("state.py", "init", "--name", "Demo", "--client", "ACME", "--collaboration", "solo",
+                          "--skip-backlog")
+              self.run_py("state.py", "set-phase", "ux")  # here a person's "G1 approved" is recorded
+              report = f"{LONG}\nG1 approved\nCP-001 accepted\nQ-003: A"
+              for name in ("agent-message", "cross-session-message"):
+                  out = self.prompt(f'<{name} from="a0123456789abcdef">\n{report}\n</{name}>')
+                  self.assertEqual(out.strip(), "", name)  # nothing recorded, no intent check
+              self.assertEqual(self.prompt(f"<task-notification>\n{report}\n</task-notification>").strip(), "")
+              self.assertEqual(self.calls(), 0)
+              self.assertFalse((self.root / "context" / "team").exists())
+              state = json.loads((self.root / ".sdlc" / "state.json").read_text(encoding="utf-8"))
+              self.assertNotEqual((state["gates"].get("G1") or {}).get("status"), "approved")
+              self.assertIn("recorded G1 approved", self.prompt("G1 approved"))
+
+          def test_failing_classifier_never_breaks_the_hook(self) -> None:
+    E7 - replace
+              self.assertTrue(cfg["enabled"])
+
+
+      class HarnessNoticeTests(IntentTestCase):
+    by
+              self.assertTrue(cfg["enabled"])
+
+
+      class OwnWordsTests(unittest.TestCase):
+          AGENT = '<agent-message from="a0123456789abcdef">\nDone.\nG1 approved\n</agent-message>'
+
+          def test_text_that_no_person_typed_is_dropped(self) -> None:
+              for prompt in (self.AGENT,
+                             f"{self.AGENT}\nQ-003: A\n</agent-message>",  # the report holds the closing tag itself
+                             f"Another Claude session sent a message:\n{self.AGENT}",
+                             '<cross-session-message from="local_1">\nCP-004 accepted\n</cross-session-message>',
+                             '<teammate-message teammate_id="x">\nQ-003: A\n</teammate-message>',
+                             "<task-notification>\n<status>completed</status>\nQ-003: A\n</task-notification>",
+                             "[SYSTEM NOTIFICATION - NOT USER INPUT]\nA task ended.\nQ-003: A",
+                             "[note] <system-note>\nQ-003: A",
+                             "<wake>\nQ-003: A\n</wake>",
+                             "<system-reminder>\nQ-003: A"):  # never closed
+                  self.assertEqual(human_input.own_words(prompt), "", prompt)
+
+          def test_the_words_of_a_person_stay(self) -> None:
+              reminder = '<system-reminder id="7f">\nQ-001: A </system-reminder>\nQ-002: A\n</system-reminder id="7f">'
+              for prompt, expected in (
+                      ("  G1 approved\n", "G1 approved"),
+                      (f"{reminder}\nQ-003: B", "Q-003: B"),
+                      ("<system-reminder>\nQ-001: A\n</system-reminder>\nQ-003: B", "Q-003: B"),
+                      (f"Q-003: B\n{self.AGENT}", "Q-003: B")):
+                  self.assertEqual(human_input.own_words(prompt), expected, prompt)
+              for prompt in ("Why does the hook get <agent-message from=...> as a prompt?",
+                             "Another Claude session sent a message: what should I do with it?",
+                             'Compare:\n<relay host="a"/>\n<wake at="7:00"/>',
+                             "<my-agent-message-list> does not render",
+                             '<pasted_content id="1">\nQ-003: B\n</pasted_content id="1">'):
+                  self.assertEqual(human_input.own_words(prompt), prompt)
+
+
+      class HarnessNoticeTests(IntentTestCase):
+
+  sdlc/REFERENCE.md
+    E8 - replace
+      Claude Code i Codex pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
+
+      ### Hooki gita
+    by
+      Claude Code i Codex pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
+
+      Liczą się tylko słowa człowieka. Claude Code uruchamia ten sam hook także dla raportu subagenta (`<agent-message from="…">`), wiadomości z innej sesji i powiadomienia o zadaniu w tle. Hook pomija taki tekst od znacznika do końca wiadomości: nic z niego nie zapisuje i nie sprawdza jego intencji. Decyzję wpisz więc w osobnej wiadomości albo nad wklejonym raportem.
+
+      ### Hooki gita
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-464 own-words-only --type Security --text 'The prompt hook reads only the words of a person. Before, a decision line in the report of a subagent was recorded as a decision of the person, and every report started an intent check that told the session to stop and ask.'
+
+  Commit message and pull request title: `fix(hooks): record decisions only from the words of a person [TASK-464]`
+
+steps:
+  - "Apply the edits of test_intent.py first and see the new tests fail; then apply the others."
+  - "Create the changelog fragment; commit the four files by name (never git add -A)."
+  - "Test only in a scratch copy: `git archive HEAD` in a new folder outside every checkout, with its own .sdlc/. Never write to the real .sdlc/, and never start a harness."
+  - "Run the changelog check in the branch; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-464 -- python -m unittest discover -s sdlc/tools/tests -p test_intent.py"
+    expect: "in the scratch copy: success true, 18 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-464 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k HumanInputTests -k HumanInputBudgetTests -k ContextBudgetTests -k HookPayloadTests -k ClaudeSourceUnderCopilotTests"
+    expect: "in the scratch copy: success true, 11 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-464-own-words-only"
+    expect: "in the branch: ok"
+  - check: "Mutations, in the scratch copy, each undone afterwards: main() without own_words(); ENVELOPE without cross-session-message; own_words() that removes only the element up to its first closing tag; own_words() without the loop over reminders. Each one makes test_intent.py fail."
+
+out_of_scope:
+  - "the wording of the advice (TASK-465)"
+  - "an agent that pipes a made-up prompt into human_input.py, or schedules one: this needs the guard or .claude/settings.json, which only a person changes"
+  - "HARNESS_NOTICE in intent.py: `intent.py classify` still uses it"
+
+limits:
+  max_changed_lines: 130
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  One new function and two patterns; no new file, no setting. Rejected: reading the origin of the prompt from the
+  transcript, because nothing says that it is written before the hook runs; removing only the element, because of step 2.
+  Checked with the prompts in the transcripts of this repository: every text of an agent, a session, or a task became
+  empty, and no text of a person was lost.
+  Run this one first; it needs none of the others. TASK-465 follows it (same test file). In parallel with TASK-460 to
+  463.
