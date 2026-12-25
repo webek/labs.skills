@@ -37,7 +37,7 @@ LOCK = SDLC_DIR / "active.json.lock"
 STALE_SECONDS = 300
 HEARTBEAT_EVERY = 30
 FORGET_AFTER = dt.timedelta(days=1)
-LOCK_WAIT = 2.0
+LOCK_WAIT = 4.0  # longer than LOCK_STALE: whoever meets the lock of a dead process gets it, also in a queue
 LOCK_STALE = 3.0  # a holder needs about 0.6 s at most, unless its process is suspended
 SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_SESSION_ID")
 
@@ -121,20 +121,29 @@ def load(*, to_change: bool = False) -> dict:
 class FileLock:
     """Exclusive lock file; a lock older than LOCK_STALE seconds, or dated that far in the future (the clock was set
     back), belongs to a dead writer and is taken over.
-    Without the lock after LOCK_WAIT the write goes ahead: losing one heartbeat beats blocking a hook."""
+    TimeoutError after LOCK_WAIT without the lock: nobody writes without it, and losing one heartbeat beats blocking a
+    hook. The file stays open while the lock is held: Windows then lets nobody remove it, elsewhere owned() notices."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
+    def owned(self) -> bool:
+        try:
+            return os.fstat(self.fd).st_nlink > 0  # 0: another process has removed the file
+        except OSError:  # the same on a Windows drive in WSL, when a Windows process has removed it
+            return False
+
     def __enter__(self) -> FileLock:
         deadline = time.monotonic() + LOCK_WAIT
-        self.held = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         while time.monotonic() < deadline:
             try:
-                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-                self.held = True
-                return self
+                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                if os.name != "nt":  # a waiter may be removing this lock, which it takes for the dead one before it
+                    time.sleep(0.02)
+                if os.name == "nt" or self.owned():
+                    return self
+                os.close(self.fd)
             except FileExistsError:
                 try:
                     if abs(time.time() - self.path.stat().st_mtime) > LOCK_STALE:
@@ -145,16 +154,16 @@ class FileLock:
                 time.sleep(0.02)
             except OSError as e:
                 if os.name != "nt" or not isinstance(e, PermissionError):
-                    break
+                    raise
                 time.sleep(0.02)  # Windows, while the holder deletes the lock file
-        return self
+        raise TimeoutError(f"{self.path} is held by another process")
 
     def __exit__(self, *exc: object) -> None:
-        if self.held:
-            try:
-                self.path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        owned = self.owned()
+        with contextlib.suppress(OSError):
+            os.close(self.fd)  # before the unlink: Windows removes no open file
+            if owned:  # else it is the lock of the process that has taken over
+                self.path.unlink()
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -193,9 +202,9 @@ def retry_when_changed(change):
 
 
 def failure(e: OSError) -> str:
-    """The last line of a command that saved nothing. Another try helps after ChangedMeanwhile and for a file in use.
-    Only Windows answers PermissionError for one; elsewhere it is the mode or the owner of the file."""
-    if isinstance(e, ChangedMeanwhile):
+    """The last line of a command that saved nothing. Another try helps when another process was faster or has the
+    lock, and for a file in use. Only Windows answers PermissionError for one; elsewhere it is the mode or the owner."""
+    if isinstance(e, (ChangedMeanwhile, TimeoutError)):
         return f"error: {e}; run the command again"
     in_use = os.name == "nt" and isinstance(e, PermissionError)
     return f"error: {e}" + ("; another program holds the file open; run the command again" if in_use else "")

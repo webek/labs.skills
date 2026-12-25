@@ -164,7 +164,7 @@ class HandoffFileTests(unittest.TestCase):
                              ("claim", "--by", "codex", "--session", "s3")):
                     self.assertRegex(self.failed(presence, *args),
                                      r"^error: .*could not be replaced.*; run the command again$")
-                with self.assertRaises(PermissionError):
+                with mock.patch.object(presence.os, "name", "nt"), self.assertRaises(PermissionError):
                     presence.heartbeat("s2", task="TASK-002")
             self.assertEqual(sleep.call_count, 4 * 4)  # no wait after the last try
             self.assertEqual((active.read_bytes(), emit.call_count), before)  # and the activity log says nothing
@@ -207,8 +207,9 @@ class HandoffFileTests(unittest.TestCase):
         for age, held in ((1, False), (4, True), (-1, False), (-60, True)):  # negative: the clock was set back
             path.touch()
             os.utime(path, (time.time() - age,) * 2)
-            with mock.patch.object(presence, "LOCK_WAIT", 0.3), presence.FileLock(path) as lock:
-                self.assertEqual(lock.held, held, age)
+            with mock.patch.object(presence, "LOCK_WAIT", 0.3), \
+                    contextlib.nullcontext() if held else self.assertRaises(TimeoutError), presence.FileLock(path):
+                self.assertTrue(held, age)
 
     def test_a_change_of_another_process_is_never_overwritten(self) -> None:
         active, real, error = self.folder / "active.json", presence.write_json, presence.ChangedMeanwhile
@@ -276,6 +277,61 @@ class HandoffFileTests(unittest.TestCase):
             handoff.note("new")
             self.assertEqual([n["text"] for n in handoff.load_meta()["notes"]], ["new"], content)
 
+    def test_nobody_writes_without_the_lock(self) -> None:
+        handoff.note("kept", "next")
+        with presence.FileLock(handoff.LOCK), mock.patch.object(presence, "LOCK_WAIT", 0.1), \
+                mock.patch.object(handoff, "render", return_value="text"), mock.patch("events.emit_event"), \
+                contextlib.redirect_stderr(io.StringIO()) as err:  # another process stands still in the lock
+            self.assertRegex(self.failed(handoff, "note", "new"), r"^error: .*lock is held .*; run the command again$")
+            self.assertFalse(handoff.take_finished())
+            handoff.write("codex")  # autopilot goes on
+        self.assertRegex(err.getvalue(), r"^warning: .*lock is held by another process")
+        self.assertEqual([(n["text"], n.get("used")) for n in handoff.load_meta()["notes"]], [("kept", None)])
+        self.assertGreater(presence.LOCK_WAIT, presence.LOCK_STALE)  # else the lock of a dead process is an error
+        with mock.patch.object(presence.os, "name", "posix"):
+            self.assertEqual(presence.failure(TimeoutError("x")), "error: x; run the command again")
+
+    def test_only_the_owner_removes_a_lock(self) -> None:
+        path, opened, real_open, real_close, real_unlink = self.folder / "x.lock", set(), os.open, os.close, os.unlink
+
+        def open_lock(*args: object) -> int:
+            fd = real_open(*args)
+            opened.add(fd)
+            return fd
+
+        def unlink(file: object) -> None:
+            if opened:  # on every system as on Windows, where nobody removes an open file
+                raise PermissionError(13, "in use")
+            real_unlink(file)
+        with mock.patch.multiple(presence.os, open=open_lock, unlink=unlink,
+                                 close=lambda fd: (opened.discard(fd), real_close(fd))), \
+                mock.patch.object(presence.os, "fstat", wraps=os.fstat) as fstat, \
+                mock.patch.object(presence.time, "sleep") as sleep, mock.patch.object(presence, "LOCK_WAIT", 0.3):
+            with presence.FileLock(path):  # its process stands still
+                os.utime(path, (time.time() - 4,) * 2)
+                self.assertRaises(TimeoutError, presence.FileLock(path).__enter__)
+            self.assertFalse(path.exists() or opened)
+            for answer in (mock.Mock(st_nlink=0), FileNotFoundError(2, "as on a Windows drive in WSL")):
+                with presence.FileLock(path):
+                    fstat.side_effect = [answer]  # another process has taken it over
+                fstat.side_effect = None
+                self.assertTrue(path.exists() and not opened, answer)
+                real_unlink(path)
+            with presence.FileLock(path):
+                opened.add(-1)  # another process gets it between the close and the unlink: no error
+            opened.clear()  # and `path` is a lock that is held
+            # during the short wait another waiter removes the new lock: once its holder has removed the old one, and at the
+            # first try, without a lock before it
+            lost = {"side_effect": lambda fd: mock.Mock(st_nlink=0)}
+            for steps in ([lambda: real_unlink(path), lambda: fstat.configure_mock(**lost)],
+                          [lambda: fstat.configure_mock(**lost)]):
+                fstat.side_effect = None
+                sleep.side_effect = lambda _, steps=steps: steps and steps.pop(0)()
+                with mock.patch.object(presence.os, "name", "posix"):
+                    self.assertRaises(TimeoutError, presence.FileLock(path).__enter__)
+                self.assertFalse(steps or opened)
+                real_unlink(path)
+
     def test_the_lock_waits_while_windows_deletes_the_file(self) -> None:
         real, answers = os.open, []
 
@@ -286,10 +342,9 @@ class HandoffFileTests(unittest.TestCase):
         for name, held in (("nt", True), ("posix", False)):
             answers[:] = [PermissionError(13, "delete pending")]
             lock = presence.FileLock(self.folder / "x.lock")
-            with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name):
-                lock.__enter__()
-            self.assertEqual(lock.held, held, name)
-            lock.__exit__()
+            with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name), \
+                    contextlib.nullcontext() if held else self.assertRaises(PermissionError), lock:
+                self.assertTrue(held, name)
 
 
 if __name__ == "__main__":
