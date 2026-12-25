@@ -1,0 +1,143 @@
+# Follow-up of TASK-464 (its out_of_scope): an agent can pipe a made-up prompt into the recorder. Planned on 2026-12-25.
+# Only a person changes the guard, so its change is a patch, as in TASK-412 to TASK-416. This repository has no Backlog board.
+
+id: TASK-467
+title: "Refuse agents that run the prompt hook themselves"
+covers: []
+role: developer
+tier: deep
+depends_on: []
+branch: fix/TASK-467-prompt-recorder
+base: main
+goal: "The guard refuses a shell command of an agent that runs human_input.py or the prompt hook; reading, editing, and testing them stays allowed."
+
+context:
+  - path: tasks/TASK-467.guard.patch
+    why: "the change of the guard (index f5aacc8..b2661f8, 77 lines added, 2 removed); applied only in a scratch copy, never retyped"
+  - path: tasks/TASK-467.test_guard_prompt.py.txt
+    why: "the test file; copied unchanged"
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY: check_segment(), check_command(), and python_target(), find them by name"
+  - path: sdlc/REFERENCE.md
+    why: "the row `Decyzje ludzi` of the table of guard rules; the last row of that table is very long, never print it whole"
+    lines: 235-246
+
+change:
+  - path: sdlc/tools/tests/test_guard_prompt.py
+    action: create
+    what: "a copy of tasks/TASK-467.test_guard_prompt.py.txt"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit E1"
+  - path: changes/unreleased/TASK-467-prompt-recorder.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - human_input.py reads a prompt from stdin and records its decision lines with the git user as the author. The guard keeps
+    agents from `state.py gate` with a decision and from writing decision files, but it allowed all 41 commands of the test
+    file that run the recorder.
+  - The harness starts its hooks itself and not with a tool. The guard sees only tool calls, so the harness's own call of
+    `hook.sh prompt` never comes to it. hook.sh, hook.ps1, and .claude/settings.json do not change.
+
+  The guard change (tasks/TASK-467.guard.patch; a person applies it)
+    prompt_hook(raw)         called by check_segment() for every single command, in every reading of the line. Refused:
+                             python with a script named human_input.py in any folder, `python -m` with a module that ends in
+                             human_input, `python -c` with PROMPT_CODE, the file run directly, and hook.sh or hook.ps1
+                             (alone or behind a shell) with the word prompt after it
+    fed_prompt_hook(command) called by check_command() for the whole line. Refused: PowerShell with the path in parentheses
+                             (PROMPT_JOINED), and an interpreter that gets such code from a heredoc, a pipe, or a script
+                             that the same command writes and runs
+    PROMPT_CODE              Python that imports human_input at the start of a statement and calls main, record,
+                             write_decision, or state_tool; runpy on it; a list of words with the interpreter and the file
+    The refusal says that reading and editing are free and names test_intent.py for tests.
+  Allowed on purpose: every command that only names the file or the hook (cat, grep, git, sed -i, cp, py_compile), its unit
+  tests, a call of another function (own_words), writing a test or a script without running it, and hook.sh with another word.
+  Refused although harmless: running the recorder in a scratch copy, because the guard cannot tell a copy from the
+  repository. A test in test_intent.py does the same.
+
+  How it was measured
+  - 18080 shell commands from the transcripts of this repository, 604 of them name the recorder or a launcher: the patched
+    guard refuses two more than main's guard, and both really ran the recorder, in scratch copies.
+  - The 38 GuardTests pass. The patch applies to main and after TASK-412 to TASK-416, in both orders with the same result, and
+    the recorded cases of TASK-412 to TASK-417 pass with it. After it, the blobs that those specs name no longer match.
+  - Time of one check, main's guard in brackets: 2000 words 0.19 s (0.17), 2000 redirects 0.32 s (0.24), 2000 import lines
+    1.05 s (0.04). The guard has 5 s.
+
+  What still gets through (for the pull request body; a text guard stops the obvious forms, see its docstring)
+  - a script that an earlier command or the Write tool wrote, a copy of the recorder under another name, a name in a
+    variable or with a wildcard, joined options (python -Pc), exec() of the file, os.system(), a script written by Python
+    code, wsl, Start-Process, and code behind run_capture.py (a pipe does not work there: it gives its command no stdin)
+  - state.py called from Python code instead of the command line: older than this task, and the same kind of gap
+  - tools that the hook matcher in .claude/settings.json does not name, such as a terminal of an MCP server
+  - a scheduled prompt: the harness itself hands its text to the hook, so no rule for shell commands can see it
+
+  sdlc/REFERENCE.md
+    E1 - replace
+      sekretów, uprawnień i refów |
+    by
+      sekretów, uprawnień i refów; uruchomienie `human_input.py` albo `hook.sh prompt` przez agenta (decyzje z wiadomości człowieka zapisuje tylko hook; czytanie, edycja i testy są dozwolone) |
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-467 prompt-recorder --type Security --text 'The guard refuses a shell command of an agent that runs the prompt hook or human_input.py, so an agent cannot record a decision with a made-up message. Reading, editing, and testing them stays allowed.'
+
+  Commit message of the developer and pull request title: `fix(guard): refuse agents that run the prompt hook [TASK-467]`
+
+  The person's part, word for word at the top of the pull request body. The tests fail on the branch until it is done:
+    The guard change is a patch that only a person applies. In a terminal in the repository, without open changes:
+      git fetch origin
+      git switch fix/TASK-467-prompt-recorder
+      git pull --ff-only
+      git apply tasks/TASK-467.guard.patch
+      git commit -m "fix(guard): apply the prompt hook patch [TASK-467]" sdlc/tools/guard_command.py
+      git push
+    Then the checks turn green, and the pull request can be reviewed and merged.
+
+steps:
+  - "Copy the test file with cp; apply E1 with the Edit tool; create the changelog fragment."
+  - "Commit the three files by name (never git add -A); run the changelog check in the branch."
+  - "Unpack `git archive HEAD` into two new folders outside every checkout: copy a stays as it is; in copy b run `git init`, then `git apply tasks/TASK-467.guard.patch`."
+  - "Run unit1 in both copies and unit2 in copy b, one at a time. Test only there."
+  - "Push; open a draft pull request without auto-merge: the person's part first, then what still gets through."
+  - "Report that the pull request waits for a person. Never apply the patch in a checkout, and never edit the guard."
+
+acceptance:
+  - run: "git hash-object sdlc/tools/tests/test_guard_prompt.py"
+    expect: "90464caed2ef660f4de551097b91c7dc6d717dd9, the planner's file"
+  - run: "git hash-object --path=sdlc/tools/guard_command.py <copy b>/sdlc/tools/guard_command.py"
+    expect: "b2661f8486ea5f49c34e66afea6ed3ace1d9ff63; another hash is fine only when main's guard is no longer f5aacc8"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-467 -- python -B -m unittest discover -s sdlc/tools/tests -p test_guard_prompt.py"
+    expect: "copy b: success true, 2 passed. Copy a: success false, the log ends with FAILED (failures=41)"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-467 -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 passed (a few minutes)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-467-prompt-recorder"
+    expect: "in the branch: ok"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the three files of change and nothing else, before the person's commit"
+
+out_of_scope:
+  - "scheduled prompts, and every form listed under What still gets through"
+  - "hook.sh, hook.ps1, human_input.py, and .claude/settings.json"
+  - "changing the patch or the test file: a wrong one is reported, not repaired"
+
+limits:
+  max_changed_lines: 230
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Two functions and four constants in the guard; no new module. The rule reads the parsed commands of the guard and not the
+  line as text, because a pattern on the text would also refuse commands that only name the file.
+  Size: 135 lines by the developer (129 of them the test file) and 79 by the person's patch.
+  Rejected: a list of folders that count as scratch copies, because a command can name any folder; a check inside
+  human_input.py, because an agent can imitate everything that the harness hands to it.
+  Order: any time, best after TASK-464, which closes the more likely way. Not in parallel with a spec that changes
+  sdlc/REFERENCE.md (TASK-439, TASK-441, TASK-444, TASK-453, TASK-464, and TASK-412 to TASK-416).
+  Mutations of the guard that the tests catch, each tried in memory: no rule per command; none for the whole line; no
+  PowerShell form with parentheses; no module, or only one without a package; a launcher with any word, only behind a shell, or
+  only alone; the file anywhere among the words, or not run directly; an import without a call, or in the middle of a text;
+  unittest.main() as a call; redirects or write verbs not read; every script taken as written; no text from stdin; no shell
+  scripts; no list of words with the interpreter.

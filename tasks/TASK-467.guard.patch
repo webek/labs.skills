@@ -1,0 +1,104 @@
+diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
+index f5aacc8..b2661f8 100644
+--- a/sdlc/tools/guard_command.py
++++ b/sdlc/tools/guard_command.py
+@@ -102,6 +102,27 @@ HUMAN_ANSWERS = ("answers come from people (dashboard Questions view, chat, deci
+ HUMAN_FILES = ("decision files and .sdlc/answers.json are written for people by the dashboard, the chat hook, or "
+                "questions.py, not by shell writes or copies")
+ HUMAN_AUTOPILOT = "autopilot is started by a person from a terminal, never by an agent"
++HUMAN_PROMPT = ("human_input.py records the decisions of a person from what the person types, so only the prompt hook "
++                "of the harness runs it; read or edit it freely, and test it with test_intent.py")
++# The recorder of a person's decisions (prompt_hook): the launchers that start it with the word prompt, and Python code
++# that imports it at the start of a statement and calls it, or runs its file. Code that only names it does not match.
++PROMPT_LAUNCHERS = {"hook.sh", "hook.ps1"}
++PROMPT_NAME = re.compile(r"human_input|hook\.(?:sh|ps1)", re.I)
++PROMPT_CODE = re.compile(
++    r"(?:^|[;:\n])\s*(?:import\s+(?:[\w.]+\s*,\s*)*(?:[\w.]+\.)?human_input\b"
++    r"|from\s+[\w.]+\s+import\s+(?:\w+\s*,\s*)*human_input\b)"
++    r"[\s\S]*(?<!unittest)\.\s*(?:main|record|write_decision|state_tool)\s*\("
++    r"|(?:^|[;:\n])\s*from\s+(?:[\w.]+\.)?human_input\s+import\b[^\n;]*"
++    r"(?:\b(?:main|record|write_decision|state_tool)\b|\*)"
++    r"|\b(?:import_module|__import__)\s*\(\s*['\"](?:[\w.]+\.)?human_input['\"]\s*\)\s*\.\s*"
++    r"(?:main|record|write_decision|state_tool)\s*\("
++    r"|\brun_(?:path|module)\s*\([^\n]*\bhuman_input\b"
++    r"|(?:\bexecutable|['\"]python[\d.]*(?:\.exe)?['\"])\s*,\s*(?:['\"]-[^'\"\n]*['\"]\s*,\s*)*"
++    r"[^,\n]*\bhuman_input\.py\b")
++# PowerShell with the path in parentheses, as in .claude/settings.json: & (Join-Path $root 'sdlc/tools/hook.ps1') prompt
++PROMPT_JOINED = re.compile(r"&\s*\([^\n;|]*\bhook\.ps1['\"]?\s*\)\s+(?:-kind\s+)?['\"]?prompt\b"
++                           r"|\b(?:python[\d.]*(?:\.exe)?|py)['\"]?\s+(?:-\S+\s+)*"
++                           r"\([^\n;|()]*\bhuman_input\.py['\"]?\s*\)", re.I)
+ DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")
+ # Files a harness reads hooks, the switch that turns them off (disableAllHooks, hooksDisabled), or permissions from
+ # (Claude Code, GitHub Copilot CLI, Factory Droid, Codex; project or home folder), the PowerShell profile (loaded
+@@ -1238,7 +1259,61 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
+ def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
+     """The rules for the raw words of one command. The same command comes back in several readings of its line,
+     so the answer is kept per command (check_raw)."""
+-    return check_raw(tuple(raw), cwd, depth)
++    return check_raw(tuple(raw), cwd, depth) or prompt_hook(tuple(raw))
++
++
++@functools.lru_cache(maxsize=None)
++def prompt_hook(raw: tuple[str, ...]) -> str | None:
++    """HUMAN_PROMPT when one command starts the recorder of a person's decisions: human_input.py as a script, as a
++    module, or by code of python -c (PROMPT_CODE), or a launcher with the word prompt. The harness starts its hooks
++    itself, not with a tool, so its own call never comes here."""
++    for seg in commands(list(raw)):
++        names = [name_of(word) for word in seg]
++        if PYTHON.match(names[0]):
++            kind, value, _ = python_target(seg[1:])
++            found = PROMPT_CODE.search(value) if kind == "c" else (
++                value.split(".")[-1] == "human_input" if kind == "m" else value == "human_input.py")
++        else:
++            at = next((i for i, name in enumerate(names) if name in PROMPT_LAUNCHERS), len(names))
++            found = names == ["human_input.py"] or (
++                "prompt" in names[at + 1:] and (at == 0 or names[0] in SHELLS))
++        if found:
++            return HUMAN_PROMPT
++    return None
++
++
++def fed_prompt_hook(command: str) -> str | None:
++    """HUMAN_PROMPT when a command line hands an interpreter text that starts the recorder: python - with a heredoc or
++    a pipe, or a script that the same command line writes (a redirect or a write verb) and runs. Only the text is
++    judged, so writing such a script without running it stays allowed, and so does running one that only reads."""
++    if not PROMPT_NAME.search(command):
++        return None
++    line, bodies = split_heredocs(command)
++    if PROMPT_JOINED.search(line):
++        return HUMAN_PROMPT
++    try:
++        raws = [raw for _, raw in raw_segments(line)]
++        runs = [seg for raw in raws for seg in commands(raw)]
++    except OverflowError:  # check_raw refuses this command
++        return None
++    written = {name_of(t) for raw in raws for t in redirect_targets(raw)} | {
++        name_of(word) for seg in runs if name_of(seg[0]) in WRITE_VERBS for word in seg[1:]}
++    python = shell = False
++    for seg in runs:
++        exe, first = name_of(seg[0]), next((word for word in seg[1:] if not word.startswith("-")), "")
++        if PYTHON.match(exe):
++            kind, value, _ = python_target(seg[1:])
++            python |= kind == "stdin" or (value + ".py" if kind == "m" else value) in written
++        else:
++            script = name_of(first) if exe in SHELLS else exe
++            python |= script in written and script.endswith(".py")
++            shell |= script in written and not script.endswith(".py")
++    texts = [body for _, body in bodies] + [unquote(word) for raw in raws for word in raw]
++    texts = [text for text in texts if PROMPT_NAME.search(text) and text != command]
++    if python and any(PROMPT_CODE.search(text) for text in texts) or shell and any(
++            check_command(text, None, 1) == HUMAN_PROMPT for text in texts):
++        return HUMAN_PROMPT
++    return None
+ 
+ 
+ @functools.lru_cache(maxsize=None)
+@@ -1315,7 +1390,7 @@ def shell_line(opener: str) -> bool:
+ 
+ 
+ def check_command(command: str, cwd: str | None = None, depth: int = 0) -> str | None:
+-    reason = check_patterns(command)
++    reason = check_patterns(command) or fed_prompt_hook(command)
+     if reason:
+         return reason
+     command, bodies = split_heredocs(command)
