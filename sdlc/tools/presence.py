@@ -130,8 +130,8 @@ class FileLock:
     def owned(self) -> bool:
         try:
             return os.fstat(self.fd).st_nlink > 0  # 0: another process has removed the file
-        except OSError:  # the same on a Windows drive in WSL, when a Windows process has removed it
-            return False
+        except OSError:  # on a Windows drive in WSL, once a Windows process has taken it over and removed it again;
+            return False  # while that process still holds it, the answer is True, and Windows refuses the unlink
 
     def __enter__(self) -> FileLock:
         deadline = time.monotonic() + LOCK_WAIT
@@ -152,10 +152,14 @@ class FileLock:
                 except OSError:
                     pass
                 time.sleep(0.02)
-            except OSError as e:
-                if os.name != "nt" or not isinstance(e, PermissionError):
+            except OSError as e:  # while the holder deletes the lock file: PermissionError on Windows,
+                if os.name == "nt":  # FileNotFoundError in WSL when that is a Windows process
+                    busy = isinstance(e, PermissionError)
+                else:
+                    busy = isinstance(e, FileNotFoundError) and self.path.parent.is_dir()
+                if not busy:
                     raise
-                time.sleep(0.02)  # Windows, while the holder deletes the lock file
+                time.sleep(0.02)
         raise TimeoutError(f"{self.path} is held by another process")
 
     def __exit__(self, *exc: object) -> None:

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import events  # noqa: E402
 import handoff  # noqa: E402
 import presence  # noqa: E402
 
@@ -262,6 +263,40 @@ class HandoffFileTests(unittest.TestCase):
         with mock.patch.object(presence.os, "name", "posix"):
             self.assertEqual(presence.failure(error("x")), "error: x; run the command again")
 
+    def test_a_file_deleted_since_the_read_is_not_written_back(self) -> None:
+        handoff.note("old")
+        data = handoff.load_meta()
+        handoff.META.unlink()
+        self.assertRaises(presence.ChangedMeanwhile, presence.write_json, handoff.META, data)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_only_a_change_is_worth_a_second_try(self) -> None:
+        for error, tries in ((presence.ChangedMeanwhile, 2), (TimeoutError, 1), (PermissionError, 1)):
+            change = mock.Mock(side_effect=error("x"), __name__="change")
+            self.assertRaises(error, presence.retry_when_changed(change))
+            self.assertEqual(change.call_count, tries, error)
+
+    def test_a_hook_writes_its_event_before_it_checks_in(self) -> None:
+        for name, known, expected in (("SessionStart", False, ["session.start", "SessionStart"]),
+                                      ("SessionEnd", False, ["session.end", "SessionEnd"]),
+                                      ("SubagentStart", False, ["subagent.start", "opened", "SubagentStart"]),
+                                      ("SubagentStart", True, ["SubagentStart"]),  # a repeated event
+                                      ("SubagentStop", False, ["SubagentStop"]),  # an orphan
+                                      ("PreToolUse", False, ["PreToolUse"])):
+            done = []
+            with mock.patch.multiple(events, emit_event=lambda kind, **_: done.append(kind),
+                                     recently_logged=lambda *_: known, agent_closed=lambda _: False,
+                                     agent_opened=lambda *_: done.append("opened"),
+                                     _presence=lambda hook, _: done.append(hook)):
+                events.from_hook({"hook_event_name": name, "session_id": "s1", "agent_id": "a1"})
+                events.from_hook({"hook_event_name": "PreToolUse"})  # without a session: no check-in
+            self.assertEqual(done, expected)
+        with mock.patch.object(events, "emit_event", side_effect=OSError(28, "disk full")), \
+                mock.patch.object(events, "recently_logged", return_value=False), \
+                mock.patch.object(events, "_presence") as check_in, self.assertRaises(OSError):
+            events.from_hook({"hook_event_name": "SessionStart", "session_id": "s1"})
+        check_in.assert_called_once_with("SessionStart", "s1")
+
     def test_a_change_between_two_tries_to_save_is_kept(self) -> None:
         handoff.note("old")
         with mock.patch.object(presence.os, "replace", wraps=os.replace,
@@ -339,12 +374,23 @@ class HandoffFileTests(unittest.TestCase):
             if answers:
                 raise answers.pop()
             return real(*args, **kwargs)
-        for name, held in (("nt", True), ("posix", False)):
-            answers[:] = [PermissionError(13, "delete pending")]
+        for name, error, held in (("nt", PermissionError, True), ("posix", PermissionError, False),
+                                  ("nt", FileNotFoundError, False), ("posix", FileNotFoundError, True)):  # WSL
+            answers[:] = [error(13, "delete pending")]
             lock = presence.FileLock(self.folder / "x.lock")
             with mock.patch.object(presence.os, "open", busy_once), mock.patch.object(presence.os, "name", name), \
-                    contextlib.nullcontext() if held else self.assertRaises(PermissionError), lock:
+                    mock.patch.object(presence.time, "sleep") as sleep, \
+                    contextlib.nullcontext() if held else self.assertRaises(error), lock:
                 self.assertTrue(held, name)
+            # one wait before the next try; outside Windows one more before the second look at the own lock
+            self.assertEqual(sleep.call_count, held + (held and name == "posix"), (name, error))
+
+    def test_a_lock_in_a_missing_folder_fails_at_once(self) -> None:
+        lock = presence.FileLock(self.folder / "gone" / "x.lock")
+        with mock.patch.object(Path, "mkdir"), mock.patch.object(presence.os, "name", "posix"), \
+                mock.patch.object(presence.time, "sleep") as sleep, self.assertRaises(FileNotFoundError):
+            lock.__enter__()
+        sleep.assert_not_called()
 
 
 if __name__ == "__main__":
