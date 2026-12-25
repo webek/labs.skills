@@ -400,7 +400,7 @@ def classify(prompt: str, platform: str, cfg: dict | None = None) -> dict:
 
 def needs_questions(result: dict, cfg: dict | None = None) -> bool:
     threshold = float((cfg or {}).get("confidence_threshold", 0.75))
-    return result["intent"] == "unclear" or result["confidence"] < threshold or bool(result["ambiguities"])
+    return result["intent"] == "unclear" or result["confidence"] < threshold
 
 
 def format_block(result: dict, cfg: dict | None = None, limit: int = BLOCK_LIMIT) -> str:
@@ -421,14 +421,12 @@ def format_block(result: dict, cfg: dict | None = None, limit: int = BLOCK_LIMIT
             qs = [f"{i}) {clip(q['q'], text_len)}" + (f" [{' / '.join(clip(o, 40) for o in q['options'])}]"
                                                       if q.get("options") else "")
                   for i, q in enumerate(result.get("questions", [])[:items], 1)]
-            if qs:
-                parts.append("Confidence is low or the request is ambiguous: ask the user these clarifying questions "
-                             "(multiple choice; AskUser tool where available) and wait for the answers: " + " ".join(qs))
-            else:
-                parts.append("Confidence is low or the request is ambiguous: ask the user what they mean "
-                             "(2-4 concrete options; AskUser tool where available) and wait for the answer.")
+            parts.append("The goal is not certain. Ask and wait only when a person has to answer: a one-way door "
+                         "(sdlc/standards/decisions.md) or a fact that only they know. Otherwise take the most likely "
+                         "reading, name it, and go on." + (" Possible questions: " + " ".join(qs) if qs else ""))
         else:
-            parts.append("Then proceed.")
+            parts.append("Then proceed with the most likely reading, unless an open point is a one-way door "
+                         "(sdlc/standards/decisions.md)." if result["ambiguities"] else "Then proceed.")
         if result["intent"] in ("new-requirement", "change-request"):
             parts.append("After G1, new-requirement/change-request goes through sdlc-change-request.")
         if result["intent"] == "bug-report":

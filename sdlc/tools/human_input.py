@@ -253,9 +253,8 @@ def main() -> None:
     if results:
         print("Factory recorded human decisions from this message (do not record them again; "
               "continue with the outcome steps):\n- " + "\n- ".join(results), flush=True)
-    elif failed:
-        if has_decision(prompt):
-            print(RECORDING_FAILED, flush=True)
+    elif failed and has_decision(prompt):
+        print(RECORDING_FAILED, flush=True)
     elif has_decision(full) and not FROM_PROGRAM.match(full) and (SDLC_DIR / "state.json").exists():
         print(NOT_RECORDED, flush=True)
     try:
