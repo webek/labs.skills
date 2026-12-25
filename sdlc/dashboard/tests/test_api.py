@@ -29,9 +29,17 @@ def test_docs_tree_skips_ignored_and_reads_files(client) -> None:
     assert f["kind"] == "markdown" and "Covers: REQ-001" in f["content"]
 
 
+def reach(repo, phase: str) -> None:
+    """Complete every phase before `phase`: set-phase does not skip one."""
+    for before in ("intake", "discovery", "requirements", "use-cases", "architecture"):
+        if before == phase:
+            return
+        subprocess.run([sys.executable, "sdlc/tools/state.py", "complete-phase", before], cwd=repo, check=True,
+                       capture_output=True)
+
+
 def test_trace_graph_marks_gaps(client, repo) -> None:
-    subprocess.run([sys.executable, "sdlc/tools/state.py", "set-phase", "use-cases"], cwd=repo, check=True,
-                   capture_output=True)
+    reach(repo, "use-cases")
     t = client.get("/api/trace").json()
     assert t["phase"] == "use-cases"
     assert "REQ-002 is not covered by any use case" in t["errors"]
@@ -78,8 +86,7 @@ def test_decisions(client, repo) -> None:
     assert not d["gates"][0]["ready"] and d["waiting"] == 1  # the project is still in intake
     r = client.post("/api/decisions/gates/G1", json={"status": "approved"})
     assert r.status_code == 400 and "follows 'ux'" in r.text
-    subprocess.run([sys.executable, "sdlc/tools/state.py", "set-phase", "ux"], cwd=repo, check=True,
-                   capture_output=True)
+    reach(repo, "ux")
     d = client.get("/api/decisions").json()
     q = d["questions"][0]
     assert q["id"] == "Q-001" and [o["key"] for o in q["options"]] == ["A", "B"] and q["status"] == "open"
