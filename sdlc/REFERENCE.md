@@ -282,6 +282,8 @@ Rozpoznaje w wiadomości człowieka:
 
 Claude Code i Codex pokazują agentowi potwierdzenie zapisu. Copilot zapisuje bez potwierdzenia.
 
+Liczą się tylko słowa człowieka. Claude Code uruchamia ten sam hook także dla raportu subagenta (`<agent-message from="…">`), wiadomości z innej sesji i powiadomienia o zadaniu w tle. Dlatego słowa człowieka kończą się na pierwszej linii, która zaczyna się od dowolnego znacznika `<nazwa`, także po `[…] ` albo `@… `: dalszego tekstu hook nie zapisuje i nie sprawdza jego intencji. Wyjątkiem są bloki dodawane obok słów człowieka (`<system-reminder>`, `<pasted_content>`, `<artifact-view-context>`): ich treść się nie liczy, a słowa przed nimi i za nimi tak. Decyzję trzeba więc wpisać, a nie wkleić, i to nad wklejonym raportem lub kodem HTML; wklejona lista zmian nie trafi do notatek bramki. Tury, które Claude Code zaczął sam (pole `source`: `loop_wakeup`, `schedule_wakeup`, `system`, `poll_event`), hook pomija w całości. Inny tekst bez znacznika uznaje za słowa człowieka. Gdy w wiadomości, którą mógł napisać człowiek, pominie linię wyglądającą na decyzję, mówi o tym agentowi. Gdy zapis decyzji przerwie błąd, hook też to mówi: do sprawdzenia stanu (`python sdlc/tools/state.py status` i pliki w `context/team/`) nikt nie może uznać decyzji ani za zapisaną, ani za odrzuconą.
+
 ### Hooki gita
 
 | Hook | Sprawdza |
