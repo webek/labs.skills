@@ -48,8 +48,11 @@ contract: |
   The rule, in needs_questions() and format_block()
     intent is unclear, or confidence below confidence_threshold (0.75; exactly 0.75 is sure)
         -> "The goal is not certain. Ask and wait only when ... Otherwise ... go on.", then the possible questions, if any
-    otherwise, also with ambiguities
-        -> the ambiguities are listed as before, then "Then proceed."
+    otherwise, with ambiguities
+        -> they are listed as before, then "Then proceed with the most likely reading, unless an open point is a one-way
+           door (sdlc/standards/decisions.md)."
+    otherwise
+        -> "Then proceed." as before
   Everything else in the block stays: the intent, the summary, the IDs, and the hints for sdlc-change-request and
   sdlc-bugfix.
 
@@ -70,10 +73,15 @@ contract: |
                   else:
                       parts.append("Confidence is low or the request is ambiguous: ask the user what they mean "
                                    "(2-4 concrete options; AskUser tool where available) and wait for the answer.")
+              else:
+                  parts.append("Then proceed.")
     by
                   parts.append("The goal is not certain. Ask and wait only when a person has to answer: a one-way door "
                                "(sdlc/standards/decisions.md) or a fact that only they know. Otherwise take the most likely "
                                "reading, name it, and go on." + (" Possible questions: " + " ".join(qs) if qs else ""))
+              else:
+                  parts.append("Then proceed with the most likely reading, unless an open point is a one-way door "
+                               "(sdlc/standards/decisions.md)." if result["ambiguities"] else "Then proceed.")
 
   sdlc/tools/tests/test_intent.py
     E3 - replace
@@ -97,9 +105,10 @@ contract: |
               # an open point alone is no reason to ask: it is named, and the work goes on
               for sure in ({**low, "confidence": 0.75}, {**low, "confidence": 0.9, "ambiguities": ["which columns"]}):
                   block = intent.format_block(sure)
-                  self.assertIn("Then proceed.", block)
+                  self.assertIn("Then proceed", block)
                   self.assertNotIn("Ask and wait", block)
                   self.assertNotIn("Which export?", block)
+                  self.assertEqual("unless an open point is a one-way door" in block, bool(sure["ambiguities"]))
               self.assertIn("Ambiguities: which columns.", block)
 
   .claude/skills/sdlc-factory/SKILL.md
@@ -122,14 +131,14 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-465 -- python -m unittest discover -s sdlc/tools/tests -p test_intent.py"
-    expect: "in the scratch copy: success true, 19 passed"
+    expect: "in the scratch copy: success true, 21 passed"
   - run: "python sdlc/tools/sync_adapters.py --check"
     expect: "in the branch: exit code 0"
   - run: "git grep -nE \"wait for the answer|Do not start work on a guess\" -- sdlc/tools/intent.py .claude/skills/sdlc-factory .agents/skills/sdlc-factory"
     expect: "in the branch: no line (git grep then ends with exit code 1)"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-465-intent-advice"
     expect: "in the branch: ok"
-  - check: "Mutations, in the scratch copy, each undone afterwards: needs_questions() true for any ambiguity again; `<=` instead of `<` for the threshold; the advice without the possible questions. Each one makes test_intent.py fail."
+  - check: "Mutations, in the scratch copy, each undone afterwards: needs_questions() true for any ambiguity again; `<=` instead of `<` for the threshold; the advice without the possible questions; the plain 'Then proceed.' also with ambiguities. Each one makes test_intent.py fail."
 
 out_of_scope:
   - "the classifier: its instructions, its model, the threshold, and the time limit"

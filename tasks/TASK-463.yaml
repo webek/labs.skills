@@ -9,7 +9,7 @@ tier: standard
 depends_on: [TASK-461]
 branch: feature/TASK-463-slim-instructions
 base: main
-goal: "AGENTS.md and CLAUDE.md hold only rules that need no second file, 29 percent smaller than now, with a test that caps their size."
+goal: "AGENTS.md and CLAUDE.md hold only rules that need no second file, 28 percent smaller than now, with a test that caps their size."
 
 context:
   - path: AGENTS.md
@@ -40,15 +40,17 @@ contract: |
   - The Never list, "Operating mode", "Start here", and "Languages" stay word for word.
   - The block between the markers BACKLOG.MD GUIDELINES START and END in CLAUDE.md belongs to the Backlog.md CLI, which
     writes its own text back when it updates the file (tried with 1.53.0). Do not touch it.
-  - Sizes in bytes: AGENTS.md 19166 before (with TASK-461) and 13546 after; CLAUDE.md 3017 before and 2286 after. The
-    pending specs add about 1850 bytes to AGENTS.md, so the limit of the test is 16000, not 14000.
+  - Sizes in bytes: AGENTS.md 19166 before (with TASK-461) and 13598 after; CLAUDE.md 3017 before and 2286 after. The
+    pending specs add about 1850 bytes to AGENTS.md, so the limit of the test is 16000, not 14000. The test measures CLAUDE.md without the block of the
+    Backlog.md CLI, because the CLI changes that block: 1026 bytes after this task, limit 1500.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation. Apply them in
   order. Three forms:
   - replace: the fragment matches once; it can start or end in the middle of a line, and the rest of the line stays.
   - line: the fragment is the start of exactly one line; replace that whole line.
   - section: the fragment is a heading; keep it and a blank line, and replace everything up to the next line that starts
-    with "## " (keep a blank line before that one).
+    with "## " (keep a blank line before that one). The last section, E10, goes to the end of the file, which then ends
+    with its last table row and one line break.
   A section edit would silently drop a change that main got in the meantime. So first run
   `git cat-file -s origin/main:AGENTS.md`: 19166 is the text these edits were written for. With another number, look at
   `git log -p -3 origin/main -- AGENTS.md`, carry the newer change over into the shorter text, and name it in the pull
@@ -100,7 +102,7 @@ contract: |
     E8 - section
       ## Hooks (all platforms)
     by
-      The factory hooks run in Claude Code, Codex, and Copilot. A guard blocks the "Never" list and human-only actions before a tool runs. If it blocks you, do not work around it; record the need as a `Q-###` in `.sdlc/decisions-pending.md`. A prompt hook records the decisions a person types (`G1 approved`, `CP-004 accepted`, `Q-003: A`).
+      The factory hooks run in Claude Code, Codex (once a person trusts the project's `.codex/` layer), and Copilot. A guard blocks the "Never" list and human-only actions before a tool runs. If it blocks you, do not work around it; record the need as a `Q-###` in `.sdlc/decisions-pending.md`. A prompt hook records the decisions a person types (`G1 approved`, `CP-004 accepted`, `Q-003: A`).
     E9 - section
       ## Commands
     by
@@ -159,7 +161,9 @@ contract: |
       from pathlib import Path
 
       REPO = Path(__file__).resolve().parents[3]
-      LIMITS = {"AGENTS.md": 16000, "CLAUDE.md": 2700}
+      LIMITS = {"AGENTS.md": 16000, "CLAUDE.md": 1500}
+      # The Backlog.md CLI writes this block of CLAUDE.md itself and changes it with its versions, so it does not count.
+      CLI_BLOCK = re.compile(r"<!-- BACKLOG\.MD GUIDELINES START -->.*<!-- BACKLOG\.MD GUIDELINES END -->\n?", re.S)
 
 
       def text(name: str) -> str:
@@ -173,7 +177,7 @@ contract: |
       class InstructionFilesTests(unittest.TestCase):
           def test_size_limits(self) -> None:
               for name, limit in LIMITS.items():
-                  size = len(text(name).encode("utf-8"))
+                  size = len(CLI_BLOCK.sub("", text(name)).encode("utf-8"))
                   self.assertLessEqual(size, limit, f"{name} has {size} bytes, limit {limit}: move details to the standard "
                                                     "or skill that owns the topic and link to it")
 
@@ -201,7 +205,7 @@ contract: |
           unittest.main()
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-463 slim-instructions --type Changed --text 'AGENTS.md and CLAUDE.md are 29 percent smaller, so every session and subagent starts with less context. No rule was dropped; a test caps the size of both files.'
+    python sdlc/tools/changelog.py new TASK-463 slim-instructions --type Changed --text 'AGENTS.md and CLAUDE.md are 28 percent smaller, so every session and subagent starts with less context. No rule was dropped; a test caps the size of both files.'
 
   Commit message and pull request title: `docs(agents): slim down the always-loaded instructions [TASK-463]`
 
@@ -218,12 +222,12 @@ acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-463 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k test_every_platform_resumes_through_handoff_resume -k SyncAdaptersTests"
     expect: "in the scratch copy: success true, 11 passed"
   - run: "git cat-file -s HEAD:AGENTS.md"
-    expect: "in the branch: 13546"
+    expect: "in the branch: 13598"
   - run: "git cat-file -s HEAD:CLAUDE.md"
     expect: "in the branch: 2286"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-463-slim-instructions"
     expect: "in the branch: ok"
-  - check: "Mutations, in the scratch copy, each undone afterwards: delete the line about secrets under Never; append 3000 characters to AGENTS.md; write sdlc/standards/gitt.md in one link. Each one makes test_instructions.py fail."
+  - check: "Mutations, in the scratch copy, each undone afterwards: delete the line about secrets under Never; append 3000 characters to AGENTS.md; append 600 characters to CLAUDE.md; write sdlc/standards/gitt.md in one link. Each one makes test_instructions.py fail."
 
 out_of_scope:
   - "the role files and the skills, also the oversized ones"
