@@ -15,10 +15,12 @@ this repository, then:
   - open unblocked tasks in the phase, also specs nobody has implemented -> continue;
   - only pull requests are left -> a round when one needs a review or a repair, else wait until one changes or a
     person answers;
-  - nothing left -> stop.
+  - no open task in the phase -> a round completes the phase and enters the next one;
+  - only tasks that wait for a person are left, or the last phase is done and G3 approved -> stop.
 Before every round the first available harness in the order is chosen (the one `presence.py use <harness>`
-prefers comes first), so work returns to the preferred one as soon as its limit resets. A harness that takes over starts a fresh session with the handoff; the same
-harness in consecutive rounds resumes its session. When every harness is limited, autopilot sleeps until the
+prefers comes first), so work returns to the preferred one as soon as its limit resets. Every round is a fresh
+session that reads .sdlc/handoff.md and takes one work item (SDLC_AUTOPILOT=1 tells it so); only a session that a
+usage limit interrupted is resumed, by the same harness. When every harness is limited, autopilot sleeps until the
 earliest reset. Interactive Claude Code sessions wait for a 5-hour reset by themselves; autopilot is for
 unattended runs, weekly limits, and switching between subscriptions.
 
@@ -85,7 +87,7 @@ CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subty
 # start autopilot or the runner again).
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
                "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
-               "SDLC_INTENT_CHILD")
+               "SDLC_INTENT_CHILD", "SDLC_AUTOPILOT")
 # Flags and values that switch a harness's permission checks off. The factory guard (hooks) and the permission
 # rules must stay in force, so autopilot refuses to run a command that contains one.
 BYPASS = re.compile(r"dangerously|bypass[-_ ]?(?:permissions|approvals)|skip[-_]permissions|\byolo\b"
@@ -101,16 +103,25 @@ ISO_TIME = re.compile(r"\b(20\d\d-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+
 RESUME = {
     "takeover": "You are taking over the software factory from {prev} ({reason}). Read .sdlc/handoff.md first, "
                 "run `python sdlc/tools/handoff.py resume --by {name}`, then continue from Orient.",
-    "limit": "Your usage limit has reset. Read .sdlc/handoff.md if another harness worked meanwhile, then "
-             "continue the factory where it stopped.",
+    "limit": "Your usage limit has reset. Continue the interrupted work item.",
+    "error": "The previous round ended with an error; .sdlc/handoff.md has its last message. Check how far its work "
+             "item got, then continue it.",
     "answers": "People answered in the dashboard or the chat. Run `python sdlc/tools/questions.py pending` and "
                "`python sdlc/tools/state.py status`, apply what arrived, then continue the factory.",
     "tasks": "Continue the factory: the current phase still has open, unblocked tasks.",
+    "phase": "Continue the factory: the current phase has no open task. Check its Definition of Done in "
+             "sdlc/process.md. When something is missing, plan it as tasks. Otherwise run `python sdlc/tools/state.py "
+             "complete-phase <phase>`: it enters the next phase, whose tasks you plan, or names the gate whose package "
+             "you prepare.",
     "review": "Continue the factory: only pull requests are left, and one was merged or closed or needs work. Check "
               "them once (sdlc-factory, Orient): move merged tasks to Done, have every pull request without a "
               "successful sdlc/review status reviewed by the reviewer subagent, and fix failed checks, "
               "merge conflicts, and requested changes.",
 }
+
+
+ONE_ITEM = ("Take one work item. When it is finished, save the next step with `python sdlc/tools/handoff.py next "
+            "\"<step>\"` and end the turn: autopilot starts the next item in a fresh session.")
 
 
 def inside_agent_session() -> bool:
@@ -494,7 +505,8 @@ def run_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             p = subprocess.Popen(windows_command(cmd), cwd=STATE_ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                 env={**os.environ, **env, "SDLC_INTENT": "off"}, start_new_session=os.name != "nt")
+                                 env={**os.environ, **env, "SDLC_INTENT": "off", "SDLC_AUTOPILOT": "1"},
+                                 start_new_session=os.name != "nt")
         except (OSError, ValueError) as e:
             return "", str(e), 127
         try:
@@ -532,8 +544,20 @@ def held_specs() -> set[str]:
     return {row["id"] for row in spec.overview() if row["running"] or not row["deps_done"]}
 
 
+def held_tasks(state: dict) -> list[str]:
+    """Tasks of the phase that wait for a person: label needs-decision, or an open task with the label blocked."""
+    return [t["id"] for t in stop_check.read_tasks(stop_check.TREE) if f"phase:{state.get('phase')}" in t["labels"]
+            and (t["status"] in stop_check.OPEN and stop_check.WAITING_LABELS & set(t["labels"])
+                 or t["status"] == "In Review" and "needs-decision" in t["labels"])]
+
+
+def round_prompt(kind: str, start: str, resumed: bool) -> str:
+    """The skill call of the harness, the reason of this round, and the one-item rule; a resumed session has them."""
+    return RESUME[kind] if resumed else "\n\n".join(part for part in (start, RESUME[kind], ONE_ITEM) if part)
+
+
 def next_step() -> str:
-    """What the next round is for: answers | tasks | review | people | done."""
+    """What the next round is for: answers | tasks | review | people | blocked | phase | done."""
     if questions.pending(STATE_ROOT):
         return "answers"
     state = project_state()
@@ -545,7 +569,15 @@ def next_step() -> str:
         return "tasks"
     if in_review(state):
         return "review"
-    return "people" if waiting else "tasks" if tasks else "done"
+    if waiting:
+        return "people"
+    if held_tasks(state):
+        return "blocked"  # the specs that are left depend on them or run elsewhere
+    if tasks:
+        return "tasks"
+    released = (state.get("phases", {}).get("deployment", {}).get("status") == "done"
+                and str(state.get("gates", {}).get("G3", {}).get("status", "")).startswith("approved"))
+    return "done" if released else "phase"
 
 
 # ---------- commands ----------
@@ -586,6 +618,7 @@ def cmd_run(a: argparse.Namespace) -> None:
             save_state(state)
             print(f"[autopilot] cleared billing errors: {', '.join(billed)}", flush=True)
     previous = a.from_harness  # harness that worked last (for the takeover prompt)
+    interrupted = a.resume  # the session the person names, or the one a usage limit stopped; all others start fresh
     prompt_kind, reason, note_reason = ("first", "", "")  # note_reason: no CLI text, safe for the shared event log
     failures, last_mark = 0, None  # consecutive failed or stalled rounds
     for n in range(1, a.max_runs + 1):
@@ -604,14 +637,14 @@ def cmd_run(a: argparse.Namespace) -> None:
         cfg = config["harnesses"][name]
         s = state.setdefault(name, {})
         takeover = previous is not None and previous != name
-        session = None if takeover else (a.resume if n == 1 and a.resume else s.get("session"))
+        session, interrupted = None if takeover else interrupted, None
         if prompt_kind == "first" and not takeover:
-            prompt = a.prompt or cfg.get("start_prompt", "/sdlc-factory continue")
+            prompt = a.prompt or cfg.get("start_prompt", "/sdlc-factory continue") + "\n\n" + ONE_ITEM
         elif takeover:
             prompt = (cfg.get("start_prompt", "") + "\n\n" + RESUME["takeover"].format(
-                prev=previous, reason=note_reason or "round finished", name=name)).strip()
+                prev=previous, reason=note_reason or "round finished", name=name) + "\n\n" + ONE_ITEM).strip()
         else:
-            prompt = RESUME[prompt_kind]
+            prompt = round_prompt(prompt_kind, cfg.get("start_prompt", ""), bool(session))
         cmd = build_command(cfg, prompt, session)
         flags = " ".join(part for part in cmd[1:] if part != prompt)
         if BYPASS.search(flags):
@@ -672,12 +705,13 @@ def cmd_run(a: argparse.Namespace) -> None:
             failures += 1
         stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
         if limited or result["is_error"]:
-            prompt_kind = "limit"
+            prompt_kind = "limit" if limited else "error"
+            interrupted = s.get("session") if limited else None
             continue
         reason = note_reason = ""
         step = next_step()
         usage.emit("note", role="orchestrator", platform=name, note=f"autopilot round {n} ({name}): {step}")
-        mark = None if step in ("people", "done") else progress_mark()
+        mark = None if step in ("people", "blocked", "done") else progress_mark()
         stalled = mark is not None and mark == last_mark
         last_mark = mark
         failures = failures + 1 if stalled else 0
@@ -686,6 +720,12 @@ def cmd_run(a: argparse.Namespace) -> None:
             write_status(state="done", round=n, harness=name, session=s.get("session"))
             print("[autopilot] nothing left to do")
             return
+        if step == "blocked":
+            held = ", ".join(held_tasks(project_state()))
+            write_status(state="stopped", round=n, harness=name, reason=f"only blocked tasks are left: {held}")
+            print(f"[autopilot] stopped: what is left waits for a person: {held}; resolve them, remove the "
+                  "label blocked or needs-decision, and start autopilot again", flush=True)
+            sys.exit(1)
         if step == "people":
             write_status(state="waiting-people", round=n, harness=name, waiting=waiting_for_people())
             print(f"[autopilot] waiting for people: {', '.join(waiting_for_people())}", flush=True)

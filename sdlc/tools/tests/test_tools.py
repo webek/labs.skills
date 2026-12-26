@@ -3148,7 +3148,8 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(code, 0, out)
         import models
         model = models.for_role("orchestrator", "claude", data=models.load(self.root / "sdlc" / "models.json"))["model"]
-        self.assertIn(f"-p /sdlc-factory continue --output-format json --model {model} --permission-mode auto", out)
+        import autopilot
+        self.assertIn(f"-p /sdlc-factory continue\n\n{autopilot.ONE_ITEM} --output-format json --model {model} --permission-mode auto", out)
 
     def test_pick_prefers_the_harness_chosen_with_presence_use(self) -> None:
         import autopilot
@@ -3289,12 +3290,14 @@ class AutopilotTests(ToolTestCase):
 
     def run_autopilot(self, results: list[dict], marks: list[str], step: str = "tasks", harness: str = "claude",
                       limits: dict | None = None,
-                      wait_code: int = 0, billing: bool = False, max_errors: int = 99) -> tuple[int, int, str, list]:
+                      wait_code: int = 0, billing: bool = False, max_errors: int = 99, resume: bool = False) -> tuple[int, int, str, list]:
         """Run cmd_run in-process with fake rounds. Returns (exit code, rounds run, final status state, wait calls)."""
         import autopilot
         config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
-            "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go"}}}))
+            "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go",
+            **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})}}}))
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+        self.rounds = rounds
 
         def fake_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
             self.timeout = timeout
@@ -3347,6 +3350,20 @@ class AutopilotTests(ToolTestCase):
                 status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
                 self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
         self.assertEqual(state, "stopped")
+
+    def test_every_round_is_a_fresh_session(self) -> None:
+        ok = {"is_error": False, "result": "done"}
+        limit = {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
+        self.run_autopilot([ok, ok, ok], ["a", "b", "c"], resume=True)
+        self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "x", "x"])
+        self.assertIn("Take one work item", self.rounds[1][-1])
+        with mock.patch("autopilot.pick", lambda config, state, allowed: ("claude", None)):  # the limit is over
+            self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)
+        self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "s1", "x"])  # only the interrupted one is resumed
+        self.assertIn("Continue the interrupted work item", self.rounds[1][-1])
+
+    def test_stops_when_only_blocked_tasks_are_left(self) -> None:
+        self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
 
     def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
         error = {"is_error": True, "result": "API Error: 500"}
