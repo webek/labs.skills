@@ -6,6 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qsl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ci_preflight as pre  # noqa: E402
@@ -14,6 +15,12 @@ FACTS = {"host": "github.com", "repo": "acme/app", "public": False, "org": True,
          "hosted": ["unknown", "not known"], "runners": []}
 SETUP = ".\\sdlc\\actions-runner\\setup-runner.ps1 -GhHost github.com -Org acme"
 USE_LOCAL = "gh variable set SDLC_RUNS_ON --body self-hosted -R github.com/acme/app"
+USE_HOSTED = "gh variable set SDLC_RUNS_ON --body ubuntu-latest -R github.com/acme/app"
+LABEL_PATH = "repos/acme/app/actions/variables/SDLC_RUNS_ON"
+SHARED_LABELS = "repos/acme/app/actions/organization-variables"
+OWN_RUNNERS = "repos/acme/app/actions/runners"
+SHARED_RUNNERS = "orgs/acme/actions/runners"
+GROUPS = "orgs/acme/actions/runner-groups"
 
 
 def runner(status: str, *labels: str) -> dict:
@@ -47,13 +54,27 @@ class DecideTests(unittest.TestCase):
         local = {"hosted": ["unused", ""], "label": "self-hosted"}
         self.assertEqual(self.decide(**local, runners=[runner("offline"), runner("online")]),
                          ("confirm", "self-hosted", []))
-        self.assertEqual(self.decide(**local, runners=None)[0], "confirm")  # the test run gives the proof
+        self.assertEqual(self.decide(**local, hidden=["the organization"])[0], "confirm")  # the test run decides
         self.assertEqual(self.decide(**local, runners=[runner("offline")])[2], [f"{SETUP} -KeepAliveOnly"])
         self.assertEqual(self.decide(**local)[2], [f"{SETUP} -Repo app"])
-        self.assertEqual(self.decide(**{**local, "label": "ci"}, runners=[runner("online")])[2],
-                         [f"{SETUP} -Repo app -Labels ubuntu-latest,ci"])
+        register = f"{SETUP} -Repo app -Labels 'ubuntu-latest,ci'"  # quoted: PowerShell makes an array of a,b
+        self.assertEqual(self.decide(**{**local, "label": "ci"})[2], [register])
+        self.assertEqual(self.decide(**{**local, "label": "ci"}, runners=[runner("online")])[2],  # one is registered
+                         ["add the label ci to a runner: https://github.com/acme/app/settings/actions/runners",
+                          f"or, on a machine without a runner: {register}"])
+        named = {**runner("offline"), "name": "x; $(calc)\n"}
+        self.assertEqual(pre.decide({**FACTS, **local, "runners": [named]})["reason"],
+                         "the self-hosted runner x????calc?? is offline")
+        self.assertEqual(pre.decide({**FACTS, **local, "runners": [{**named, "status": "online"}]})["reason"],
+                         "the self-hosted runner x????calc?? is online")
         self.assertEqual(self.decide(**local, public=True, runners=[runner("online")]),
-                         ("blocked", "self-hosted", ["gh variable delete SDLC_RUNS_ON -R github.com/acme/app"]))
+                         ("blocked", "self-hosted", [USE_HOSTED]))  # right for a value of the organization too
+
+    def test_labels_are_compared_without_case(self) -> None:
+        for label in ("Self-Hosted", "linux"):
+            self.assertEqual(self.decide(hosted=["unused", ""], label=label, runners=[runner("online", "Linux")]),
+                             ("confirm", "self-hosted", []))
+        self.assertEqual(self.decide(label="Ubuntu-24.04")[1], "hosted")
 
 
 class GitHubCase(unittest.TestCase):
@@ -62,12 +83,23 @@ class GitHubCase(unittest.TestCase):
     def setUp(self) -> None:
         self.answers: dict = {
             "repos/acme/app": {"visibility": "private", "default_branch": "main", "owner": {"type": "Organization"}},
+            SHARED_LABELS: {"variables": []}, OWN_RUNNERS: {"runners": []}, SHARED_RUNNERS: {"runners": []},
+            GROUPS: {"runner_groups": []},
             "repos/acme/app/actions/permissions": {"enabled": True}}
         self.calls: list[tuple[str, dict | None]] = []
         for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app"))):
             patch = mock.patch.object(pre, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    def pages(self, path: str, key: str, entries: list[dict], most: int) -> None:
+        """Answer `path` like GitHub: never more than `most` entries on a page, whatever per_page asks for."""
+        def answer() -> dict:
+            query = dict(parse_qsl(self.calls[-1][0].partition("?")[2]))
+            size = min(int(query["per_page"]), most)
+            start = size * (int(query.get("page", 1)) - 1)
+            return {"total_count": len(entries), key: entries[start:start + size]}
+        self.answers[path] = answer
 
     def api(self, host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
         self.calls.append((path, body))
@@ -84,18 +116,121 @@ class CheckTests(GitHubCase):
         self.answers["orgs/acme/actions/runners"] = {"runners": [runner("online")]}
         found = pre.check()
         self.assertEqual((found["status"], found["label"]), ("confirm", "self-hosted"))
+        self.assertIn("is online", found["reason"])  # the runner of the organization was found
         self.answers["repos/acme/app/actions/variables/SDLC_RUNS_ON"] = {"value": "ubuntu-latest"}
         self.assertEqual(pre.check()["runner"], "hosted")
 
     def test_a_user_repository_without_rights(self) -> None:
         self.answers["repos/acme/app"]["owner"]["type"] = "User"
         self.answers["repos/acme/app/actions/permissions"] = (403, {})
-        self.answers["repos/acme/app/actions/organization-variables"] = (422, {})
-        self.assertEqual(pre.check()["status"], "confirm")
+        found = pre.check()
+        self.assertEqual((found["status"], found["runner"]), ("confirm", "hosted"))
+        self.answers[LABEL_PATH] = {"value": "self-hosted"}
+        found = pre.check()  # no organization, so no list is missing
+        self.assertEqual((found["status"], found["fix"]), ("blocked", [f"{SETUP} -Repo app"]))
+        self.assertFalse([path for path, _ in self.calls if path.startswith(("orgs/", SHARED_LABELS))])
 
     def test_only_reads(self) -> None:
         pre.check()
         self.assertEqual({body for _, body in self.calls}, {None})
+
+    def test_a_label_on_a_later_page_counts(self) -> None:
+        self.answers["repos/acme/app"]["visibility"] = "public"
+        others = [{"name": f"A{n}", "value": "x"} for n in range(60)]
+        for shared, status, pages in (([*others, {"name": "SDLC_RUNS_ON", "value": "self-hosted"}], "blocked", 3),
+                                      (others, "confirm", 2)):  # exactly two full pages
+            self.calls.clear()
+            self.pages(SHARED_LABELS, "variables", shared, 30)
+            self.assertEqual(pre.check()["status"], status)
+            self.assertEqual(sum(path.startswith(SHARED_LABELS) for path, _ in self.calls), pages)
+
+    def test_a_list_that_is_not_whole_is_not_read(self) -> None:
+        full = [{"name": f"A{n}", "value": "x"} for n in range(30)]
+        for pages in ([{"total_count": 31, "variables": full}, (403, {})],  # the second page may not be read
+                      [{"total_count": 70, "variables": full}, {"total_count": 70, "variables": []},
+                       {"total_count": 70, "variables": []}],
+                      [{"variables": full}], [(404, {})]):  # a full page without its total; no list at all
+            answers = iter(pages)
+            self.answers[SHARED_LABELS] = lambda: next(answers)  # noqa: B023 - used in this round only
+            self.assertEqual(pre.check()["runner"], "unknown")
+
+    def test_a_runner_on_a_later_page_counts(self) -> None:
+        self.answers[LABEL_PATH] = {"value": "ci"}
+        for path in (OWN_RUNNERS, SHARED_RUNNERS):
+            self.pages(path, "runners", [runner("online")] * 100 + [runner("online", "ci")], 100)
+            self.assertIn("is online", pre.check()["reason"])
+            self.answers[path] = {"runners": []}
+
+    def test_a_list_of_runners_that_cannot_be_read_never_blocks(self) -> None:
+        self.answers[LABEL_PATH] = {"value": "self-hosted"}
+        none, on, off = ({"runners": found} for found in ([], [runner("online")], [runner("offline")]))
+        for own, shared, status, reason in (
+                (none, (403, {}), "confirm", "runners of the organization"),
+                (none, (404, {}), "confirm", "runners of the organization"),
+                ((403, {}), none, "confirm", "runners of the repository"),
+                ((403, {}), (403, {}), "confirm", "runners of the repository and the organization"),
+                (off, (403, {}), "confirm", "runners of the organization"),
+                ((403, {}), off, "confirm", "runners of the repository"),
+                (on, (403, {}), "confirm", "is online"), ((403, {}), on, "confirm", "is online"),
+                (off, none, "blocked", "is offline"), (none, none, "blocked", "no self-hosted runner has the label")):
+            self.answers[OWN_RUNNERS], self.answers[SHARED_RUNNERS] = own, shared
+            found = pre.check()
+            self.assertEqual((found["status"], bool(found["fix"])), (status, status == "blocked"), (own, shared))
+            self.assertIn(reason, found["reason"])
+        for groups in ({"runner_groups": [{"id": 1}, {"id": 7, "inherited": True}]}, (403, {})):
+            self.answers[GROUPS] = groups
+            self.assertIn("runners of the enterprise", pre.check()["reason"])
+
+    def test_a_runner_in_a_group_closed_to_the_repository_does_not_count(self) -> None:
+        self.answers[LABEL_PATH] = {"value": "self-hosted"}
+        self.answers[SHARED_RUNNERS] = {"runners": [{**runner("online"), "runner_group_id": 2}]}
+        for groups, status in (({"runner_groups": [{"id": 1}]}, "blocked"),
+                               ({"runner_groups": [{"id": 1}, {"id": 2}]}, "confirm"), ((403, {}), "confirm")):
+            self.answers[GROUPS] = groups
+            self.assertEqual(pre.check()["status"], status, groups)
+        self.assertIn("orgs/acme/actions/runner-groups?visible_to_repository=app&per_page=100&page=1",
+                      [path for path, _ in self.calls])
+
+    def test_a_value_that_is_no_label_is_refused_and_not_printed(self) -> None:
+        for value, shown in (("ci; Write-Output X\n  person: forged", "ci??Write-Output?X???person??forged"),
+                             ('["self-hosted","linux"]', "??self-hosted???linux??"), ("$(calc)", "??calc?"),
+                             (" self-hosted", "?self-hosted"), ("ci\n", "ci?"), ("a" * 101, "a" * 40)):
+            self.answers[LABEL_PATH] = {"value": value}
+            found = pre.check()
+            self.assertEqual((found["status"], found["label"], found["reason"], found["fix"]),
+                             ("blocked", "unknown", f"SDLC_RUNS_ON is not one runner label: {shown}",
+                              [USE_HOSTED, f"or: {USE_LOCAL}"]))
+        self.answers["repos/acme/app"]["visibility"] = "public"
+        self.assertEqual(pre.check()["fix"], [USE_HOSTED])
+        self.answers["repos/acme/app"]["visibility"] = "private"
+        self.answers[LABEL_PATH] = {"value": "a" * 100}  # the longest label
+        self.assertIn("no self-hosted runner has the label", pre.check()["reason"])
+
+    def test_enterprise_server_has_no_hosted_runners(self) -> None:
+        setup = SETUP.replace("github.com", "ghe.acme.com") + " -Repo app"
+        with mock.patch.object(pre, "repository", lambda: ("ghe.acme.com", "acme/app")):
+            found = pre.check()
+            self.assertEqual((found["status"], found["runner"], found["label"], found["fix"]),
+                             ("blocked", "self-hosted", "ubuntu-latest", [setup]))
+            self.answers["repos/acme/app/actions/runners"] = {"runners": [runner("online", "ubuntu-latest")]}
+            self.assertEqual(pre.check()["status"], "confirm")
+            self.answers["repos/acme/app"]["visibility"] = "public"
+            self.assertEqual(pre.check()["fix"],
+                             ["make the repository private: https://ghe.acme.com/acme/app/settings"])
+            self.answers[LABEL_PATH] = (403, {})  # no value of the variable could be right
+            self.assertEqual((pre.check()["status"], pre.check()["label"]), ("blocked", "unknown"))
+            self.answers["repos/acme/app"]["visibility"] = "private"
+            self.assertIn("may not read SDLC_RUNS_ON", pre.check()["reason"])
+            del self.answers[LABEL_PATH]
+        with mock.patch.object(pre, "repository", lambda: ("acme.ghe.com", "acme/app")):
+            self.assertEqual(pre.check()["runner"], "hosted")
+
+    def test_a_policy_without_actions_checkout_blocks(self) -> None:
+        for allowed, status in (("local_only", "blocked"), ("selected", "confirm"), ("all", "confirm")):
+            self.answers["repos/acme/app/actions/permissions"] = {"enabled": True, "allowed_actions": allowed}
+            self.assertEqual(pre.check()["status"], status)
+        server = {**FACTS, "host": "ghe.acme.com", "allowed": "local_only"}  # there the test run decides
+        self.assertEqual(pre.decide(server)["status"], "confirm")
 
     def test_a_variable_that_may_not_be_read_is_not_an_unset_one(self) -> None:
         for path in ("variables/SDLC_RUNS_ON", "organization-variables"):
@@ -128,9 +263,44 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(answer(1, "", "gh: Not Found (HTTP 404)"), (404, {}))
         with self.assertRaises(pre.Unreachable):
             answer(1, "", "error connecting to api.github.com")
-        for err in ("gh: Bad Gateway (HTTP 502)", "gh: API rate limit exceeded (HTTP 403)"):
+        for err in ("gh: Bad Gateway (HTTP 502)", "gh: Too Many (HTTP 429)", "gh: API rate limit exceeded (HTTP 403)"):
             with self.assertRaises(pre.Unreachable):
                 answer(1, "", err)
+
+    def test_every_command_only_reads(self) -> None:
+        answers = {"nameWithOwner,url": {"nameWithOwner": "acme/app", "url": "https://github.com/acme/app"},
+                   "repos/acme/app": {"visibility": "private", "default_branch": "main",
+                                      "owner": {"type": "Organization"}},
+                   LABEL_PATH: {"value": "self-hosted"}}
+        sent = []
+
+        def run(cmd: list[str], **options: object) -> mock.Mock:
+            sent.append((cmd, options.get("input")))
+            return mock.Mock(returncode=0, stdout=pre.json.dumps(answers.get(cmd[-1], {})), stderr="")
+        with mock.patch.object(subprocess, "run", run):
+            pre.check()
+            self.assertEqual(sent[0][0], ["gh", "repo", "view", "--json", "nameWithOwner,url"])
+            self.assertGreater(len(sent), 5)
+            for cmd, _ in sent[1:]:  # no --method and no --input: gh sends a GET
+                self.assertEqual(cmd[:-1], ["gh", "api", "--hostname", "github.com"])
+            self.assertEqual({given for _, given in sent}, {None})
+            pre.api("github.com", "x", {"a": 1})
+        self.assertEqual(sent[-1], (["gh", "api", "--hostname", "github.com", "x", "--method", "POST", "--input", "-"],
+                                    '{"a": 1}'))
+
+    def test_why_gh_does_not_see_the_repository(self) -> None:
+        for err, status, reason in (
+                ("HTTP 401: Bad credentials (https://api.github.com/graphql)", "blocked", "has no access"),
+                ("GraphQL: Could not resolve to a Repository with the name 'acme/app'.", "blocked", "has no access"),
+                ("GraphQL: Resource protected by organization SAML enforcement.", "blocked", "has no access"),
+                ("unknown flag: --json\n\nUsage:  gh repo view", "blocked", "too old"),
+                ("HTTP 403: API rate limit exceeded for user ID 1234567.", "unknown", "rate limit is reached"),
+                ("HTTP 502: Bad Gateway", "unknown", "HTTP 502")):
+            with mock.patch.object(subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr=err)):
+                found = pre.check()
+            self.assertEqual(found["status"], status, err)
+            self.assertIn(reason, found["reason"])
+            self.assertNotIn("1234567", str(found))
 
     def test_what_a_person_sets_up_first(self) -> None:
         with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("gh")):

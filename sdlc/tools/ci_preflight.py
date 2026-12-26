@@ -22,7 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import TREE  # noqa: E402
 
 VARIABLE = "SDLC_RUNS_ON"
-HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-")
+HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-", re.I)
+DEFAULT_LABEL = "ubuntu-latest"  # the workflows ask for it while the variable is not set; setup-runner.ps1 gives it
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # one runner label; any other value is refused
+NO_ACCESS = re.compile(r"HTTP 40[134]\b|could not resolve to a repository|saml enforcement", re.I)
 EXIT = {"ready": 0, "blocked": 1, "confirm": 3, "unknown": 4}
 CALL_SECONDS = 30  # one gh call
 
@@ -60,7 +63,19 @@ def run_gh(args: list[str], stdin: str | None = None) -> tuple[int, str, str]:
     return p.returncode, p.stdout, p.stderr
 
 
+def shown(text: str) -> str:
+    """Text from GitHub that is safe to print: no character that a shell or a terminal could act on."""
+    return re.sub(r"[^A-Za-z0-9._-]", "?", text)[:40]
+
+
+def sign_in(host: str) -> tuple[str, str]:
+    return (f"gh auth login --hostname {host}",
+            f"or add the missing rights: gh auth refresh --hostname {host} --scopes repo,workflow")
+
+
 def first_line(err: str) -> str:
+    if "rate limit" in err.lower():  # GitHub's own text names the user ID of the account
+        return "GitHub's API rate limit is reached; ask again after its reset"
     return err.strip().splitlines()[0] if err.strip() else "gh failed"
 
 
@@ -71,7 +86,7 @@ def api(host: str, path: str, body: dict | None = None) -> tuple[int, dict | lis
     if code == 0:
         return 200, json.loads(out) if out.strip() else {}
     status = re.search(r"HTTP (\d{3})", err)
-    if not status or int(status[1]) >= 500 or "rate limit" in err.lower():
+    if not status or status[1] == "429" or int(status[1]) >= 500 or "rate limit" in err.lower():
         raise Unreachable(first_line(err))
     return int(status[1]), {}
 
@@ -85,6 +100,10 @@ def repository() -> tuple[str, str]:
     if "no git remotes found" in err:
         raise NeedsPerson("this checkout has no repository on GitHub yet",
                           "gh repo create <owner>/<name> --private --source . --remote origin --push")
+    if "unknown flag" in err:
+        raise NeedsPerson("the GitHub CLI is too old", "install the newest gh: https://cli.github.com")
+    if NO_ACCESS.search(err) and "rate limit" not in err.lower():
+        raise NeedsPerson("the GitHub CLI has no access to the repository of this checkout", *sign_in(origin_host()))
     if code != 0:
         raise Unreachable(first_line(err))
     data = json.loads(out)
@@ -93,46 +112,72 @@ def repository() -> tuple[str, str]:
 
 # ---------- facts ----------
 
-def runner_label(host: str, slug: str) -> str | None:
-    """Value of SDLC_RUNS_ON: the repository's, else the organization's; "" when it is not set, None when this account
-    may not read it."""
+def listed(host: str, path: str, key: str, size: int = 100) -> tuple[int, list[dict]]:
+    """(200, entries) of a whole list, or another code without entries. size: the most GitHub puts on one page of it."""
+    found, page, total = [], 1, 1
+    while (page - 1) * size < total:
+        code, data = api(host, f"{path}{'&' if '?' in path else '?'}per_page={size}&page={page}")
+        if code != 200:
+            return code, []
+        found += data.get(key, [])
+        total, page = data.get("total_count", 0), page + 1
+    whole = len(found) >= total and (len(found) < size or "total_count" in data)
+    return (200, found) if whole else (0, [])  # the list changed while it was read, or its length is not known
+
+
+def runner_label(host: str, slug: str, org: bool) -> str | None:
+    """Value of SDLC_RUNS_ON as the workflows get it: the repository's, else the organization's; "" when it is not set,
+    None when this account may not read it."""
     code, data = api(host, f"repos/{slug}/actions/variables/{VARIABLE}")
     if code == 200:
-        return str(data.get("value", "")).strip()
+        return str(data.get("value", ""))
     if code != 404:
         return None
-    code, data = api(host, f"repos/{slug}/actions/organization-variables?per_page=100")
-    if code not in (200, 404, 422):  # 422: a user's repository
+    if not org:
+        return ""
+    code, shared = listed(host, f"repos/{slug}/actions/organization-variables", "variables", 30)
+    if code != 200:  # also a 404: an organization always has this list
         return None
-    shared = data.get("variables", []) if code == 200 else []
-    return next((str(v.get("value", "")).strip() for v in shared if v.get("name") == VARIABLE), "")
+    return next((str(v.get("value", "")) for v in shared if v.get("name") == VARIABLE), "")
 
 
-def runners(host: str, slug: str) -> list[dict] | None:
-    """Self-hosted runners of the repository and its organization; None when neither list may be read."""
-    scopes = (f"repos/{slug}", f"orgs/{slug.split('/')[0]}")
-    answers = [api(host, f"{scope}/actions/runners?per_page=100") for scope in scopes]
-    read = [data for code, data in answers if code == 200]
-    return [r for data in read for r in data.get("runners", [])] if read else None
+def local_facts(host: str, slug: str, org: bool) -> dict:
+    """The self-hosted runners that may serve the repository, and in `hidden` whose runners this account cannot see."""
+    owner, name = slug.split("/")
+    code, own = listed(host, f"repos/{slug}/actions/runners", "runners")
+    hidden, shared = [] if code == 200 else ["the repository"], []
+    if org:
+        code, shared = listed(host, f"orgs/{owner}/actions/runners", "runners")
+        hidden += [] if code == 200 else ["the organization"]
+    if org and code == 200:
+        code, groups = listed(host, f"orgs/{owner}/actions/runner-groups?visible_to_repository={name}", "runner_groups")
+        if code == 200:  # a runner in a group closed to the repository cannot serve it; None: the answer names no group
+            shared = [r for r in shared if r.get("runner_group_id") in (None, *(g["id"] for g in groups))]
+        if code != 200 or any(g.get("inherited") for g in groups):  # a group of the enterprise, or not known
+            hidden.append("the enterprise")
+    return {"runners": [*own, *shared], "hidden": hidden}
 
 
 def gather(host: str, slug: str) -> dict:
     """Everything decide() needs, read from GitHub."""
     code, repo = api(host, f"repos/{slug}")
     if code != 200:
-        raise NeedsPerson(f"no access to {slug} on {host} (HTTP {code})", f"gh auth login --hostname {host}",
-                          f"or add the missing rights: gh auth refresh --hostname {host} --scopes repo,workflow")
+        raise NeedsPerson(f"no access to {slug} on {host} (HTTP {code})", *sign_in(host))
     org = repo["owner"]["type"] == "Organization"
     facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
-             "label": runner_label(host, slug), "hosted": ["unused", ""]}
+             "label": runner_label(host, slug, org), "hosted": ["unused", ""]}
     code, data = api(host, f"repos/{slug}/actions/permissions")
     facts["enabled"] = data.get("enabled") if code == 200 else None  # None: not an admin of the repository
-    if facts["label"] is None:
+    facts["allowed"] = data.get("allowed_actions")
+    if facts["label"] is None and (has_hosted(host) or not facts["public"]):  # else no value can be right
         facts["hosted"] = ["unknown", f"this account may not read {VARIABLE}, so the runner is not known"]
-    elif is_hosted(facts["label"]):
+    elif facts["label"] and not LABEL.fullmatch(facts["label"]):
+        raise NeedsPerson(f"{VARIABLE} is not one runner label: {shown(facts['label'])}", *usable_values(facts))
+    elif is_hosted(facts["label"]) and has_hosted(host):
         facts["hosted"] = ["unknown", "whether GitHub-hosted minutes are left is not known"]
-    facts["runners"] = runners(host, slug) if facts["hosted"][0] in ("unused", "refused") else []
-    return facts
+    if facts["hosted"][0] in ("unused", "refused"):
+        return {**facts, **local_facts(host, slug, org)}
+    return {**facts, "runners": []}
 
 
 # ---------- decision ----------
@@ -141,12 +186,28 @@ def is_hosted(label: str) -> bool:
     return not label or bool(HOSTED_LABEL.match(label))
 
 
+def has_hosted(host: str) -> bool:
+    """GitHub-hosted runners exist on github.com and GHE.com, not on GitHub Enterprise Server."""
+    return host == "github.com" or host.endswith(".ghe.com")
+
+
+def usable_values(f: dict) -> list[str]:
+    """What a person runs to give the variable a value this repository may use. The repository's value wins over the
+    organization's, so this also helps when the wrong value comes from there."""
+    target = f"{f['host']}/{f['repo']}"
+    labels = [DEFAULT_LABEL] * has_hosted(f["host"]) + ["self-hosted"] * (not f["public"])
+    commands = [f"gh variable set {VARIABLE} --body {label} -R {target}" for label in labels]
+    return [*commands[:1], *(f"or: {c}" for c in commands[1:])] or [
+        f"make the repository private: https://{target}/settings"]
+
+
 def decision(status: str, facts: dict, reason: str, *fix: str, owner: str = "person", retry: bool = False) -> dict:
     """retry: the evidence is an old run, so a new test run may prove that the block is gone."""
     label = facts.get("label")
     known = label is not None
-    return {"status": status, "runner": "unknown" if not known else "hosted" if is_hosted(label) else "self-hosted",
-            "label": (label or "ubuntu-latest") if known else "unknown", "reason": reason, "fix": list(fix),
+    hosted = known and is_hosted(label) and facts.get("hosted", [""])[0] != "unused"  # unused: Enterprise Server
+    return {"status": status, "runner": "unknown" if not known else "hosted" if hosted else "self-hosted",
+            "label": (label or DEFAULT_LABEL) if known else "unknown", "reason": reason, "fix": list(fix),
             "owner": owner if fix else "", "retry": retry, "facts": facts}
 
 
@@ -157,21 +218,27 @@ def not_known(e: Exception) -> dict:
 
 
 def decide_self_hosted(f: dict, setup: str) -> dict:
-    """The variable names a label of a self-hosted runner: one that carries it has to be online."""
+    """Only a self-hosted runner can take the jobs: one that carries the label has to be online. Blocked only when every
+    list was read; else the test run decides."""
+    label = (f["label"] or DEFAULT_LABEL).lower()  # GitHub compares labels without regard to case
     if f["public"]:
-        return decision("blocked", f, "a self-hosted runner must not serve a public repository",
-                        f"gh variable delete {VARIABLE} -R {f['host']}/{f['repo']}")
-    if f["runners"] is None:
-        return decision("confirm", f, "this account may not list the self-hosted runners")
-    serving = [r for r in f["runners"] if f["label"] in [x["name"] for x in r.get("labels", [])]]
+        return decision("blocked", f, "a self-hosted runner must not serve a public repository", *usable_values(f))
+    serving = [r for r in f["runners"] if label in [x["name"].lower() for x in r.get("labels", [])]]
     online = [r["name"] for r in serving if r["status"] == "online"]
     if online:
-        return decision("confirm", f, f"the self-hosted runner {online[0]} is online")
+        return decision("confirm", f, f"the self-hosted runner {shown(online[0])} is online")
+    if f.get("hidden"):
+        return decision("confirm", f, f"no online runner with the label {label} is visible, and this account cannot "
+                        f"list the self-hosted runners of {' and '.join(f['hidden'])}")
     if serving:
-        return decision("blocked", f, f"the self-hosted runner {serving[0]['name']} is offline",
+        return decision("blocked", f, f"the self-hosted runner {shown(serving[0]['name'])} is offline",
                         f"{setup.split(' -Repo')[0]} -KeepAliveOnly")
-    labels = "" if f["label"] == "self-hosted" else f" -Labels ubuntu-latest,{f['label']}"
-    return decision("blocked", f, f"no self-hosted runner has the label {f['label']}", setup + labels)
+    register = setup if label in ("self-hosted", DEFAULT_LABEL) else f"{setup} -Labels '{DEFAULT_LABEL},{label}'"
+    if f["runners"]:  # setup-runner.ps1 leaves the labels of a registered runner as they are
+        page = f"https://{f['host']}/{f['repo']}/settings/actions/runners"
+        return decision("blocked", f, f"no self-hosted runner has the label {label}",
+                        f"add the label {label} to a runner: {page}", f"or, on a machine without a runner: {register}")
+    return decision("blocked", f, f"no self-hosted runner has the label {label}", register)
 
 
 def decide(f: dict) -> dict:
@@ -180,9 +247,11 @@ def decide(f: dict) -> dict:
     setup = f".\\sdlc\\actions-runner\\setup-runner.ps1 -GhHost {f['host']} -Org {owner} -Repo {name}"
     use_local = f"gh variable set {VARIABLE} --body self-hosted -R {f['host']}/{f['repo']}"
     billing = f"https://{f['host']}/" + (f"organizations/{owner}/settings/billing" if f["org"] else "settings/billing")
+    settings = f"https://{f['host']}/{f['repo']}/settings/actions"
     if f["enabled"] is False:
-        return decision("blocked", f, "GitHub Actions is switched off for the repository",
-                        f"https://{f['host']}/{f['repo']}/settings/actions")
+        return decision("blocked", f, "GitHub Actions is switched off for the repository", settings)
+    if f.get("allowed") == "local_only" and has_hosted(f["host"]):  # elsewhere the test run decides
+        return decision("blocked", f, "only actions of the repository's owner may run, not actions/checkout", settings)
     status, detail = f["hosted"]
     if status == "unused":
         return decide_self_hosted(f, setup)
