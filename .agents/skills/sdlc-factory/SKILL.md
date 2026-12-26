@@ -11,9 +11,10 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 
 ## 1. Orient (every start or resume)
 
-0. Handoff first, on every platform and every start or resume: `python sdlc/tools/handoff.py resume`. It prints `.sdlc/handoff.md` (written when another harness stopped, for example at a usage limit) and marks it taken by this harness, so the dashboard shows who works now. Read what it prints before anything else. Prints "this harness is not recognised": run `python sdlc/tools/handoff.py taken --by <claude-code|codex|factory|copilot>` yourself. No handoff yet: continue.
+0. Handoff first, on every platform and every start or resume: `python sdlc/tools/handoff.py resume`. It prints `.sdlc/handoff.md` (written when another harness stopped, for example at a usage limit) and marks it taken by this harness, so the dashboard shows who works now. Read what it prints before anything else. Prints "this harness is not recognised": run `python sdlc/tools/handoff.py taken --by <claude-code|codex|copilot>` yourself. No handoff yet: continue.
 1. Run `python sdlc/tools/state.py status` and `python sdlc/tools/flow.py show`.
    - No state file → go to **Intake**.
+   - Every clone needs the git hooks once: `git config core.hooksPath sdlc/hooks` (running it again changes nothing).
    - Otherwise read the open tasks of the current phase (`backlog task list --labels phase:<phase> --plain`) and `.sdlc/decisions-pending.md`, then continue the current phase. Task board rules: [sdlc/standards/backlog.md](../../../sdlc/standards/backlog.md).
    - `python sdlc/tools/events.py emit --type session.start --role orchestrator` (skip it: the hooks of Claude Code, OpenAI Codex, and GitHub Copilot record it; emit it only on a platform without hooks).
 2. Check for human input that arrived since the last run and record it before doing anything else:
@@ -38,7 +39,7 @@ The prompt hook adds an **Intent check** (a fast model classifies every human me
 ### Session hygiene (tokens)
 
 - This session plans, routes, and verifies; it does not implement. Implementation runs in fresh sessions per task spec (`sdlc-implementation` → 3).
-- One work item per session: a bug (`sdlc-bugfix`), a batch of specs, or one phase step. When it is dispatched, save the next step with `handoff.py note "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". The prompt hook adds a **Context budget** line when the context window passes 40%: then finish only the current item; past 65% start nothing new.
+- One work item per session: a bug (`sdlc-bugfix`), a batch of specs, or one phase step. When it is dispatched, save the next step with `handoff.py next "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". The prompt hook adds a **Context budget** line when the context window passes 40%: then finish only the current item; past 65% start nothing new.
 - Delegate reading: `explorer` (fast tier) searches the code and returns file:line lists; ask every subagent for a summary of at most 20 lines with paths, never pasted code or logs.
 - Keep it short: after planning a batch of specs or reaching a stop, end the turn. The next session starts from the repository state, not from this conversation. The `Stop` hook sends you back at most three times.
 - Read summaries, not dumps: `backlog task list --plain` filtered by label, `grep -n` and line ranges, `tail -n 40` on long outputs. Read `.sdlc/decisions-pending.md` by heading (`grep -n '^## Q-'`) and only the questions you act on.

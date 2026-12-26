@@ -56,7 +56,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). Read the JSON status file it prints the path of, not console output; open the full log only on failure, in bounded ranges.
 - **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start.
 - **Precise specs, then execution.** `task-planner` does the thinking once; the developer executes the spec. A spec that is too big or unclear goes back to the planner, not to a bigger model.
-- **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py note`), and asks the person for `/clear`. Follow the **Context budget** line of the prompt hook when it appears.
+- **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py next`), and asks the person for `/clear`. Follow the **Context budget** line of the prompt hook when it appears.
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
 ## Models: right model for the task
 
@@ -67,9 +67,9 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **light**: documentation updates, formatting, changelog fragments, board bookkeeping.
 - **fast**: lookups with the `explorer` subagent ("where is X / is there already Y").
 
-Do not use a frontier or deep model for light work, and never a light or fast model for planning, code, or review. When you delegate, keep the role's tier and effort unless the task is clearly harder or simpler. Then change the effort of that one delegation first (Claude Code: the Agent tool's `effort` parameter, for example `xhigh`), and its tier (the `model` parameter) only when the model must change; say why in the brief.
+Do not use a frontier or deep model for light work, and never a light or fast model for analysis, planning, code, or review. When you delegate, keep the role's tier and effort unless the task is clearly harder or simpler. Then change the effort of that one delegation first (Claude Code: the Agent tool's `effort` parameter, for example `xhigh`), and its tier (the `model` parameter) only when the model must change; say why in the brief.
 
-**Fallback.** When the frontier model is unavailable, frontier roles run on the deep tier (`python sdlc/tools/models.py fallback`). In Claude Code a hook switches the model. When a delegation fails on a limit, the hook tells you to delegate the same brief again: do that, do not wait for the reset, and do not do the work yourself.
+**Fallback.** When the frontier model is unavailable, frontier roles run on the deep tier (`python sdlc/tools/models.py fallback`). In Claude Code a hook switches the model; on other platforms run `models.py fallback on|off` yourself. When a delegation fails on a limit, the hook tells you to delegate the same brief again: do that, do not wait for the reset, and do not do the work yourself.
 
 ## Several harnesses, one factory
 
@@ -118,7 +118,7 @@ python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012
 ./run.sh setup | dev | test | lint | seed | reset | stop
 ```
 
-The skills name the other commands where you need them; [sdlc/REFERENCE.md](sdlc/REFERENCE.md) and [sdlc/GUIDE.md](sdlc/GUIDE.md) describe the tools (in Polish). Use `python3` where `python` is not available.
+The skills name the other commands where you need them; [sdlc/REFERENCE.md](sdlc/REFERENCE.md) describes the tools (in Polish). Use `python3` where `python` is not available.
 
 ## Repository layout
 

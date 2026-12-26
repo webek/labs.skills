@@ -421,6 +421,6 @@ Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie
 |---|---|---|
 | `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` | `.claude/settings.json` | subagenci nie uruchamiają kolejnych subagentów |
 | `CLAUDE_PROJECT_DIR` | Claude Code | katalog projektu w hookach |
-| `SDLC_PLATFORM` | hooki Copilota i Codexa, autopilot, profil powłoki | etykieta platformy w dzienniku (`claude-code`, `codex`, `copilot`); ma pierwszeństwo przed wykrywaniem |
+| `SDLC_PLATFORM` | hooki Copilota i Codexa, autopilot, `runner.py`, terminal, w którym startuje narzędzie | etykieta platformy w dzienniku (`claude-code`, `codex`, `copilot`; inna wartość, także wycofana, np. `droid`, liczy się jako `unknown`); ma pierwszeństwo przed wykrywaniem, więc nie ustawiaj jej w profilu powłoki |
 | `SDLC_DASHBOARD_TOKEN`, `SDLC_DASHBOARD_DEV_ORIGIN` | ustawia `dashboard.py` | token sesji panelu i adres Vite w trybie dev (nie ustawiaj ręcznie) |
 | `DASHBOARD_API` | `dashboard.py dev` | adres API dla Vite |
