@@ -2279,6 +2279,7 @@ class EventsTests(ToolTestCase):
         self.assertEqual(self.logged_platform(FACTORY_SESSION_ID="s-1"), "unknown")  # Droid is no longer detected
         self.assertEqual(self.logged_platform(CODEX_THREAD_ID="t-1"), "codex")
         self.assertEqual(self.logged_platform(AI_AGENT="copilot"), "copilot")
+        self.assertEqual(self.logged_platform(AI_AGENT="droid"), "unknown")  # retired, like SDLC_PLATFORM below
         self.assertEqual(self.logged_platform(SDLC_PLATFORM="GitHub-Copilot", CLAUDECODE="1"), "copilot")
         self.assertEqual(self.logged_platform(SDLC_PLATFORM="droid"), "unknown")  # retired: only read in old logs
         import events
@@ -2981,6 +2982,20 @@ class ModelsTests(ToolTestCase):
         self.assertIn(f"model: {deep['model']}\neffort: {deep['effort']}\n", agent)
         self.assertEqual(json.loads(self.run_tool("models.py", "for", "technical-writer", "--platform", "codex")[1])
                          ["model"], policy["tiers"]["deep"]["codex"]["model"])
+
+    def test_show_prints_the_effort_the_intent_check_runs_with(self) -> None:
+        tiers = json.loads((self.root / "sdlc" / "models.json").read_text(encoding="utf-8"))["tiers"]["fast"]
+        settings = json.loads((self.root / "sdlc" / "intent.json").read_text(encoding="utf-8"))
+        env = {k: v for k, v in os.environ.items() if k != "SDLC_INTENT_CONFIG"}
+        for effort in ("xhigh", None):  # None: the effort of the tier
+            self.write("sdlc/intent.json", json.dumps({**settings, "effort": effort}))
+            code, out = self.run_tool("models.py", "show", env=env)
+            self.assertEqual(code, 0, out)
+            rows = {line.split()[0]: line.split()[1:] for line in out.splitlines() if line.strip()}
+            fast = [f"{tiers[p]['model']}/{tiers[p]['effort']}" for p in ("claude", "codex")]
+            self.assertEqual(rows["explorer"], ["fast", *fast])
+            self.assertEqual(rows["intent"], ["fast", *(f"{tiers[p]['model']}/{effort or tiers[p]['effort']}"
+                                                        for p in ("claude", "codex"))])
 
     def test_rejects_unknown_tier(self) -> None:
         policy = json.loads((self.root / "sdlc" / "models.json").read_text(encoding="utf-8"))

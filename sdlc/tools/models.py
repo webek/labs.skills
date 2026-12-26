@@ -10,9 +10,10 @@
 
 Tiers, strongest first: frontier (thinking that shapes later work: architecture, requirements, task specs),
 deep (hard judgement: reviews, security, risky changes), standard (implementation from a precise spec), light
-(low-risk text work), fast (mechanical lookups). Roles get a default tier; the orchestrator moves a single delegation up or down a tier when the task
-is harder or simpler than usual (sdlc-factory, section 4). Codex files are generated from the
-same policy by sync_adapters.py.
+(low-risk text work), fast (mechanical lookups). Roles get a default tier. For a single
+task that is harder or simpler than usual the orchestrator changes the effort of that delegation first, and its tier
+only when the model must change (AGENTS.md, Models). Codex files are generated from the same policy by
+sync_adapters.py. The intent check takes its effort from sdlc/intent.json, and `show` prints that one.
 
 Fallback: a tier may name a weaker "fallback" tier (frontier -> deep). While its model is unavailable, its roles
 run there: the Claude Code model router hook (model_route.py) rewrites the Agent delegation, and runner.py picks
@@ -242,10 +243,14 @@ def drift(data: dict | None = None) -> list[str]:
 
 
 def cmd_show(_: argparse.Namespace) -> None:
+    import intent  # noqa: PLC0415 - intent.py imports this module
     data = load()
     print(f"{'role':<20} {'tier':<9} {'claude':<16} {'codex':<22}")
     for role in sorted(set(data["roles"]) | set(agent_names())):
         c, x = for_role(role, "claude", data=data), for_role(role, "codex", data=data)
+        if role == "intent":  # sdlc/intent.json goes before the tier
+            for spec in (c, x):
+                spec["model"], spec["effort"] = intent.light_model(spec["platform"], intent.load_config())
         print(f"{role:<20} {c['tier']:<9} {c['model'] + '/' + (c['effort'] or '-'):<16} "
               f"{x['model'] + '/' + (x['effort'] or '-'):<22}")
     print()

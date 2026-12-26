@@ -196,7 +196,6 @@ def write(source: str, reason: str = "", message: str = "", session: str = "") -
         print(f"warning: {e}", file=sys.stderr)
         logged += f" (warning: {META.name} was not updated, so this handoff may not show as waiting)"
     try:  # the dashboard builds its harness timeline (and the reason of each switch) from the activity log
-        import events  # noqa: PLC0415
         events.emit_event("handoff.written", platform=source, session=(session or "")[:12], note=logged)
     except Exception:  # noqa: BLE001 - the handoff file is what counts
         pass
