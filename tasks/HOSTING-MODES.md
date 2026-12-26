@@ -1,5 +1,7 @@
 # Tryby pracy fabryki bez GitHub Actions i bez GitHuba (TASK-307 … TASK-321)
 
+> **Niezrealizowany plan.** Specyfikacje TASK-307 … TASK-321 usunięto 2026-12-26 bez wdrożenia; ostatnia wersja jest w commicie 4c449fd.
+
 Plan gotowy do realizacji w innym narzędziu (GitHub Copilot CLI, OpenAI Codex, Claude Code). Tu nic nie jest
 zaimplementowane; są tylko specyfikacje zadań w tym katalogu.
 

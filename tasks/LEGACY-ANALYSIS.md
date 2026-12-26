@@ -1,5 +1,7 @@
 # Analiza istniejącego kodu (legacy): etap 1
 
+> **Niezrealizowany plan.** Specyfikacje TASK-394 … TASK-411 usunięto 2026-12-26 bez wdrożenia; ostatnia wersja jest w commicie 4c449fd.
+
 Projekt, nic z niego nie jest jeszcze zaimplementowane. Wymagania właściciela z 2026-12-15:
 
 1. Fabryka czyta cały kod starej aplikacji (pierwszy przypadek: Fortran), rozumie go i pisze do niego specyfikację.
