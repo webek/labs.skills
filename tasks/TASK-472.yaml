@@ -1,0 +1,320 @@
+# Autonomy of the factory (owner request 2026-12-22): minor findings of the reviews of TASK-437 (pull request 167) and
+# TASK-468 (pull request 161). This repository has no Backlog board.
+
+id: TASK-472
+title: "Let autopilot finish a whole project and stop with an error on a damaged state"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-455]
+branch: fix/TASK-472-autopilot-state-minors
+base: main
+goal: "Autopilot reports done only for a released project, does not count sleeping as rounds, and state.py names every broken entry."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "project_state(), next_step(), the start of the loop in run_rounds(), its step blocked; find them by name"
+  - path: sdlc/tools/state.py
+    why: "validate(), cmd_status(), cmd_gate(); find them by name"
+  - path: sdlc/tools/tests/test_autopilot.py
+    why: "NextStepTests: setUp() and test_the_phase_boundary"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "AutopilotTests.run_autopilot() and the tests after it; UsageTests, the test of the Haiku price"
+  - path: sdlc/tools/tests/test_state_phases.py
+    why: "test_an_invalid_state_is_named_and_stays_as_it_is"
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E8"
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "edits E9 to E12"
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: modify
+    what: "edits E13 to E17"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E18 to E27"
+  - path: sdlc/tools/tests/test_state_phases.py
+    action: modify
+    what: "edits E28 to E32"
+  - path: changes/unreleased/TASK-472-autopilot-state-minors.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - A released project can go back (`set-phase implementation`). Its phase deployment stays done and G3 stays approved,
+    so next_step() also needs `phase` to be deployment before it says done.
+  - A state.json that is no JSON, no object, or has no phase needs a person: agents may not edit the file, and state.py
+    has no command that repairs it. next_step() then returns "blocked", which already ends autopilot with exit code 1.
+    A missing file still means that there is no project yet: "done".
+  - project_state() reads an entry of a gate or phase that is empty or no object as pending, like state.py reads an empty
+    one. That can only close a gate, never open one.
+  - Sleeping until a reset is no round. A weekly limit can take 168 naps of one hour, more than the old limit of 100
+    rounds. The new default of 500 is a last resort: a loop without progress ends after max_failed_rounds (3), and a
+    simulated project with one task per phase needed 58 rounds.
+  - The clock of the test helper moves when autopilot sleeps. Without that the inner loop would never end in a test.
+  - state.py refuses a phase entry that is no object. Until now such a file ended in a traceback in some commands.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (4c449fd) with the pull requests 163 to 167 and the edits of TASK-438, 440 to 445, 447, 454,
+  and 455, and ran the tests there. Find a place by its text, not by a line number. When a fragment does not match, main
+  has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+      [--max-runs 100]
+    by
+      [--max-runs 500]
+    E2 - replace
+      def project_state() -> dict:
+          try:
+              return json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              return {}
+    by
+      def project_state() -> dict:
+          """The state; {} without a readable one. An entry of a gate or phase without content counts as pending."""
+          try:
+              state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+              for key in ("gates", "phases"):
+                  state[key] = {name: entry if entry and isinstance(entry, dict) else {"status": "pending"}
+                                for name, entry in (state.get(key) or {}).items()}
+          except (OSError, ValueError, AttributeError):  # AttributeError: the file or `gates` is no object
+              return {}
+          return state
+    E3 - replace
+          state = project_state()
+          waiting = waiting_for_people()
+    by
+          state = project_state()
+          if not state.get("phase") and (SDLC_DIR / "state.json").exists():
+              return "blocked"  # only a person may repair the file
+          waiting = waiting_for_people()
+    E4 - replace
+          released = (state.get("phases", {}).get("deployment", {}).get("status") == "done"
+    by
+          released = (state.get("phase") == "deployment"  # a released project can go back to an earlier phase
+                      and state.get("phases", {}).get("deployment", {}).get("status") == "done"
+    E5 - replace
+              if not name:
+                  if not earliest:
+    by
+              while not name:  # sleeping until a reset is no round
+                  if not earliest:
+    E6 - replace
+                  time.sleep(max(60, min(earliest + 60 - now(), 3600)))
+                  state = load_state()
+                  continue
+    by
+                  time.sleep(max(60, min(earliest + 60 - now(), 3600)))
+                  state = load_state()
+                  name, earliest = pick(config, state, allowed)
+    E7 - replace
+                  held = ", ".join(held_tasks(project_state()))
+                  write_status(state="stopped", round=n, harness=name, reason=f"only blocked tasks are left: {held}")
+    by
+                  held = ", ".join(held_tasks(project_state())) or ".sdlc/state.json, which is damaged or has no phase"
+                  write_status(state="stopped", round=n, harness=name, reason=f"a person has to act: {held}")
+    E8 - replace
+          sp.add_argument("--max-runs", type=int, default=100)
+    by
+          sp.add_argument("--max-runs", type=int, default=500, help="rounds; sleeping until a reset is none (default 500)")
+
+  sdlc/tools/state.py
+    E9 - replace
+              errors.append(f"unknown phase: {state.get('phase')}; set `phase` in .sdlc/state.json to one of: "
+    by
+              errors.append(f"unknown phase: {state.get('phase')}; a person sets `phase` in .sdlc/state.json to one of: "
+    E10 - replace
+              if gate not in GATES or info.get("status") not in GATE_STATUSES:
+                  errors.append(f"invalid gate entry: {gate}")
+    by
+              if gate not in GATES or not isinstance(info, dict) or info.get("status") not in GATE_STATUSES:
+                  errors.append(f"invalid gate entry: {gate}")
+          errors += [f"invalid phase entry: {phase}" for phase, info in state.get("phases", {}).items()
+                     if not isinstance(info, dict)]
+    E11 - replace
+          print(f"Phase:   {s['phase']}")
+    by
+          print(f"Phase:   {s.get('phase')}")
+    E12 - replace
+              sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'")
+    by
+              sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'"
+                       + ("" if s.get("phase") in PHASES else "; `state.py validate` says what a person has to repair"))
+
+  sdlc/tools/tests/test_autopilot.py
+    E13 - replace
+          held_specs = staticmethod(autopilot.held_specs)  # the real one; setUp replaces it
+    by
+          held_specs = staticmethod(autopilot.held_specs)  # the real one; setUp replaces it
+          project_state = staticmethod(autopilot.project_state)
+    E14 - replace
+                      (autopilot.stop_check, "TREE", self.root),
+    by
+                      (autopilot.stop_check, "TREE", self.root), (autopilot, "SDLC_DIR", self.root),
+    E15 - replace
+              self.tasks = [self.task("TASK-1", "To Do", "blocked"), self.task("TASK-2", "Done")]
+              self.assertEqual(autopilot.next_step(), "blocked")
+    by
+              self.tasks = [{**self.task("TASK-8", "To Do", "blocked"), "labels": ["phase:discovery", "blocked"]}]
+              self.assertEqual(autopilot.next_step(), "phase")  # a task of another phase holds nothing up
+              self.tasks += [self.task("TASK-1", "To Do", "blocked"), self.task("TASK-2", "Done")]
+              self.assertEqual(autopilot.next_step(), "blocked")
+    E16 - replace
+              self.assertEqual(autopilot.next_step(), "done")
+              self.state = {}
+    by
+              self.assertEqual(autopilot.next_step(), "done")
+              self.state["phases"]["deployment"]["status"] = "in-progress"
+              self.assertEqual(autopilot.next_step(), "phase")  # approved, but not released yet
+              self.state = {}
+    E17 - replace
+          def test_people_before_the_end(self) -> None:
+    by
+          def test_a_state_that_is_damaged_or_went_back_is_not_done(self) -> None:
+              path = self.root / "state.json"
+              released = {"phase": "deployment", "phases": {"deployment": {"status": "done"}},
+                          "gates": {"G3": {"status": "approved"}}}
+              with mock.patch.object(autopilot, "project_state", self.project_state):
+                  self.assertEqual(autopilot.next_step(), "done")  # no file: no project yet
+                  for text in ('{"phase": "depl', "[]", "{}", '{"phase": "ux", "gates": ["G1"]}'):
+                      path.write_text(text, encoding="utf-8")
+                      self.assertEqual(autopilot.next_step(), "blocked", text)
+                  for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "phase"),
+                                       ({"phases": {"deployment": None}}, "phase"), ({"gates": {"G3": None}}, "phase"),
+                                       ({"gates": {"G3": "approved"}}, "phase")):
+                      path.write_text(json.dumps({**released, **change}), encoding="utf-8")
+                      self.assertEqual(autopilot.next_step(), step, change)
+
+          def test_people_before_the_end(self) -> None:
+
+  sdlc/tools/tests/test_tools.py
+    E18 - replace
+              for tokens, cost in (({"input": 10, "cache_read": 99_990, "output": 1000}, 0.0015009),  # exactly 100,000
+    by
+              self.assertAlmostEqual(usage.cost_of("claude-haiku-4-5", {"input": 200_000}), 0.2, places=9)  # one price
+              for tokens, cost in (({"input": 10, "cache_read": 99_990, "output": 1000}, 0.0015009),  # exactly 100,000
+    E19 - replace
+              queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+    by
+              queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+              start, slept = autopilot.now(), []  # the clock moves when autopilot sleeps
+    E20 - replace
+                      mock.patch.object(autopilot.time, "sleep", lambda s: None):
+                  try:
+                      autopilot.cmd_run(args)
+    by
+                      mock.patch.object(autopilot, "now", lambda: start + sum(slept)), \
+                      mock.patch.object(autopilot.time, "sleep", slept.append):
+                  try:
+                      autopilot.cmd_run(args)
+    E21 - replace
+              with mock.patch("autopilot.pick", lambda config, state, allowed: ("claude", None)):  # the limit is over
+                  self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)
+    by
+              self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)  # it sleeps until the limit is over
+    E22 - replace
+              self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex")
+    by
+              self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex", resume=True, session="s0")
+              self.assertEqual(self.rounds[0][1], "x")  # the session belongs to codex
+    E23 - replace
+              self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
+    by
+              self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
+              with mock.patch("autopilot.held_tasks", lambda state: []):  # none: the state cannot be read
+                  self.run_autopilot([{"result": "done"}], [], step="blocked")
+              self.assertIn("a person has to act: .sdlc/state.json", self.written[-1]["reason"])
+    E24 - replace
+              self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6)[:3], (1, 4, "error"))
+    by
+              for step in ("tasks", "phase"):
+                  self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
+    E25 - replace
+              self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[1], 2)
+    by
+              self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[:3], (1, 3, "error"))
+              self.assertIn("paused-limit", [w["state"] for w in self.written])
+    E26 - replace
+              self.assertEqual(rounds, 1)  # the only harness is limited: it sleeps until the reset
+    by
+              self.assertEqual(rounds, 4)  # the only harness is limited: it sleeps until each reset, which is no round
+    E27 - replace
+              self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3)
+    by
+              self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3 * 3)  # one nap per hour
+
+  sdlc/tools/tests/test_state_phases.py
+    E28 - replace
+      ({"phase": "design"}, "unknown phase: design; set `phase` in .sdlc/state.json to one of: "
+    by
+      ({"phase": "design"},
+                                     "unknown phase: design; a person sets `phase` in .sdlc/state.json to one of: "
+    E29 - replace
+                                    ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+    by
+                                    ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+                                    ({"gates": {"G1": "approved"}}, "invalid gate entry: G1"),
+                                    ({"phases": {"ux": "done"}}, "invalid phase entry: ux"),
+    E30 - replace
+                  for command in ("set-phase", "complete-phase"):
+                      self.assertEqual(self.run_tool("state.py", command, "ux"), (1, f"state invalid:\n  {error}\n"))
+    by
+                  for command, phase in (("set-phase", "implementation"), ("complete-phase", "ux")):
+                      self.assertEqual(self.run_tool("state.py", command, phase), (1, f"state invalid:\n  {error}\n"))
+    E31 - replace
+                  self.write(".sdlc/state.json", json.dumps(broken))
+    by
+                  self.write(".sdlc/state.json", json.dumps(broken))
+                  self.assertIn(f"Phase:   {phase}\n", self.run_tool("state.py", "status")[1])
+    E32 - replace
+      and the project is in '{phase}'", out)
+    by
+      and the project is in '{phase}'; `state.py", out)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-472 autopilot-state-minors --type Fixed --text 'autopilot does not count sleeping until a limit resets as a round, runs up to 500 rounds by default, goes on when a released project returns to an earlier phase, and stops with an error when .sdlc/state.json is damaged. state.py names entries of the wrong kind.'
+
+  Commit message and pull request title: `fix(autopilot): count only real rounds [TASK-472]`
+
+steps:
+  - "Check the base: TASK-454 and TASK-455 are merged. If not, stop and report blocked."
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Never start autopilot or a harness, and never run a writing state.py command in the repository."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-472 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true, 24 tests: on Windows 22 passed and 2 skipped"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-472 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests -k test_haiku_costs"
+    expect: "success true, 27 passed (on Linux this class alone has one error, test_batch_shims_get_safe_arguments_on_windows, also without this change; the whole suite passes there)"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-472 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
+    expect: "success true, 15 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-472-autopilot-state-minors"
+    expect: "ok"
+
+out_of_scope:
+  - "the other readers of an empty gate entry: handoff.state_summary(), questions.decisions_snapshot(), and the dashboard routes decisions.py and project.py. Only an edit by hand leaves such an entry, and the next state.py command that saves repairs it"
+  - "the exit code 0 after --max-runs: the status says stopped with the reason since TASK-454"
+  - "repairing a damaged state.json"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  No new function or class. Not in parallel with a spec that changes test_tools.py (TASK-372, 373) or state.py (TASK-373).
+  Mutants that the tests catch, for the review: done without looking at the phase, or without a finished deployment; a
+  damaged state, or one without a phase, that ends as done; a missing file that blocks; an empty entry or one that is no
+  object kept as it is; held_tasks() of every phase; `phase` rounds that never count as stalled; a takeover that resumes
+  the session of the other harness; the interrupted session forgotten while every harness is limited; a nap that counts
+  as a round; the higher price for every Haiku; validate() after blocking_gate(); no check of the kind of a gate or phase
+  entry; `status` that needs a phase; the two messages without their new part.

@@ -423,7 +423,7 @@ acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-454 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
     expect: "success true, 23 tests: on Windows 21 passed and 2 skipped (the signal tests; CI runs them on Linux)"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-454 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
-    expect: "success true, 24 passed (on Linux this class alone has one error, test_batch_shims_get_safe_arguments_on_windows, also without this change; the whole suite passes there)"
+    expect: "success true, 26 passed (on Linux this class alone has one error, test_batch_shims_get_safe_arguments_on_windows, also without this change; the whole suite passes there)"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-454-autopilot-follow-ups"
     expect: "ok"
 
