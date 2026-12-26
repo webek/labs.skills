@@ -288,7 +288,7 @@ contract: |
           if saved["conclusion"] == "success":
               return decision("ready", f, f"the test run was green on {saved['runner']}: {saved['url']}")
           if why:  # the newest evidence: check now names the billing reason and the way to the other runner
-              return decide({**f, "hosted": ["refused", why], "runners": runners(host, slug)})
+              return decide({**f, "hosted": ["refused", why], **local_facts(host, slug, f["org"])})
           owner, name = slug.split("/")
           look = f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"
           return decision("blocked", f, f"the test run ended with: {saved['conclusion']}", saved["url"],

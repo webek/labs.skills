@@ -1,0 +1,165 @@
+# Leftovers of the reviews of TASK-461 and TASK-446 (pull request 158, comment 8078451864), planned on 2026-12-26.
+# This repository has no Backlog board.
+
+id: TASK-470
+title: "Close small leftovers in models.py, the usage view, and the platform tests"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-446, TASK-461, TASK-468]
+branch: fix/TASK-470-review-leftovers
+base: main
+goal: "The model texts say effort before tier, models.py show prints the real effort of the intent check, and a retired AI_AGENT name is tested."
+
+context:
+  - path: sdlc/tools/models.py
+    why: "the module docstring and cmd_show()"
+  - path: sdlc/tools/intent.py
+    why: "light_model() and load_config(): which model and effort the intent check really gets"
+    lines: 71-158
+  - path: sdlc/tools/tests/test_tools.py
+    why: "EventsTests.logged_platform and ModelsTests; find them by name, the file has 3000 lines"
+
+change:
+  - path: sdlc/tools/models.py
+    action: modify
+    what: "edits E1 and E2"
+  - path: sdlc/dashboard/web/src/views/Usage.tsx
+    action: modify
+    what: "edits E3 and E4: one text in two languages"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E5 and E6"
+  - path: sdlc/tools/handoff.py
+    action: modify
+    what: "edit E7: a repeated import goes"
+  - path: changes/unreleased/TASK-470-review-leftovers.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The rule since TASK-461 (AGENTS.md, Models): for one harder or simpler delegation change its effort first, and its tier
+    only when the model must change.
+  - intent.light_model() gives the intent check the model and effort of sdlc/intent.json, and the fast tier's only where the
+    file has none. `models.py show` asks that function, so the rule stays in one place. for_role() stays as it is, because
+    light_model() calls it. The import is inside the function for the same reason: intent.py imports models.
+  - events.detect_platform() already logs an AI_AGENT that is no working harness as `unknown`; only the test was missing.
+  - write() in handoff.py imports events at its start, so the import 14 lines further down does nothing.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (ce76203), before and after TASK-468. Find a place by its text, not by a line number. When a fragment does
+  not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/models.py
+    E1 - replace
+      Roles get a default tier; the orchestrator moves a single delegation up or down a tier when the task
+      is harder or simpler than usual (sdlc-factory, section 4). Codex files are generated from the
+      same policy by sync_adapters.py.
+    by
+      Roles get a default tier. For a single
+      task that is harder or simpler than usual the orchestrator changes the effort of that delegation first, and its tier
+      only when the model must change (AGENTS.md, Models). Codex files are generated from the same policy by
+      sync_adapters.py. The intent check takes its effort from sdlc/intent.json, and `show` prints that one.
+    E2 - replace
+      def cmd_show(_: argparse.Namespace) -> None:
+          data = load()
+          print(f"{'role':<20} {'tier':<9} {'claude':<16} {'codex':<22}")
+          for role in sorted(set(data["roles"]) | set(agent_names())):
+              c, x = for_role(role, "claude", data=data), for_role(role, "codex", data=data)
+    by
+      def cmd_show(_: argparse.Namespace) -> None:
+          import intent  # noqa: PLC0415 - intent.py imports this module
+          data = load()
+          print(f"{'role':<20} {'tier':<9} {'claude':<16} {'codex':<22}")
+          for role in sorted(set(data["roles"]) | set(agent_names())):
+              c, x = for_role(role, "claude", data=data), for_role(role, "codex", data=data)
+              if role == "intent":  # sdlc/intent.json goes before the tier
+                  for spec in (c, x):
+                      spec["model"], spec["effort"] = intent.light_model(spec["platform"], intent.load_config())
+
+  sdlc/dashboard/web/src/views/Usage.tsx
+    E3 - replace
+      Rola ma domyślny poziom; orkiestrator może podnieść lub obniżyć poziom pojedynczego zlecenia.
+    by
+      Rola ma domyślny poziom i wysiłek. Dla pojedynczego trudniejszego lub prostszego zlecenia orkiestrator zmienia najpierw wysiłek, a poziom tylko wtedy, gdy potrzebny jest inny model.
+    E4 - replace
+      Each role has a default tier; the orchestrator may move a single delegation up or down a tier.
+    by
+      Each role has a default tier and effort. For a single harder or simpler delegation the orchestrator changes the effort first, and the tier only when another model is needed.
+
+  sdlc/tools/tests/test_tools.py
+    E5 - replace
+              self.assertEqual(self.logged_platform(AI_AGENT="copilot"), "copilot")
+    by
+              self.assertEqual(self.logged_platform(AI_AGENT="copilot"), "copilot")
+              self.assertEqual(self.logged_platform(AI_AGENT="droid"), "unknown")  # retired, like SDLC_PLATFORM below
+    E6 - replace
+          def test_rejects_unknown_tier(self) -> None:
+    by
+          def test_show_prints_the_effort_the_intent_check_runs_with(self) -> None:
+              tiers = json.loads((self.root / "sdlc" / "models.json").read_text(encoding="utf-8"))["tiers"]["fast"]
+              settings = json.loads((self.root / "sdlc" / "intent.json").read_text(encoding="utf-8"))
+              env = {k: v for k, v in os.environ.items() if k != "SDLC_INTENT_CONFIG"}
+              for effort in ("xhigh", None):  # None: the effort of the tier
+                  self.write("sdlc/intent.json", json.dumps({**settings, "effort": effort}))
+                  code, out = self.run_tool("models.py", "show", env=env)
+                  self.assertEqual(code, 0, out)
+                  rows = {line.split()[0]: line.split()[1:] for line in out.splitlines() if line.strip()}
+                  fast = [f"{tiers[p]['model']}/{tiers[p]['effort']}" for p in ("claude", "codex")]
+                  self.assertEqual(rows["explorer"], ["fast", *fast])
+                  self.assertEqual(rows["intent"], ["fast", *(f"{tiers[p]['model']}/{effort or tiers[p]['effort']}"
+                                                              for p in ("claude", "codex"))])
+
+          def test_rejects_unknown_tier(self) -> None:
+
+  sdlc/tools/handoff.py
+    E7 - replace
+          try:  # the dashboard builds its harness timeline (and the reason of each switch) from the activity log
+              import events  # noqa: PLC0415
+              events.emit_event(
+    by
+          try:  # the dashboard builds its harness timeline (and the reason of each switch) from the activity log
+              events.emit_event(
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-470 review-leftovers --type Fixed --text 'python sdlc/tools/models.py show prints the effort the intent check really uses (sdlc/intent.json), and the texts of models.py and of the usage view in the dashboard say to change the effort of a delegation before its tier.'
+
+  Commit message and pull request title: `fix(models): show the effort of the intent check [TASK-470]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits)."
+  - "Try the mutations of the notes in a scratch copy, each must fail the named test; then push and open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-470 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k ModelsTests -k EventsTests"
+    expect: "success true, 17 tests"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-470 -- python -m unittest discover -s sdlc/tools/tests -p test_handoff_file.py"
+    expect: "success true, 22 tests"
+  - run: "git grep -c -F 'import events' -- sdlc/tools/handoff.py"
+    expect: "4 (5 before)"
+  - run: "git grep -c 'policy_note.*effort first\\|policy_note.*najpierw wysiłek' -- sdlc/dashboard/web/src/views/Usage.tsx"
+    expect: "2; the dashboard check of CI builds the page"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-470-review-leftovers"
+    expect: "ok"
+
+out_of_scope:
+  - "AGENTS.md, the sdlc-factory skill, sdlc/standards/backlog.md, and sdlc/REFERENCE.md: TASK-471"
+  - "models.py for intent: it prints the policy, which intent.py itself reads"
+
+limits:
+  max_changed_lines: 80
+  max_files: 5
+  max_turns: 50
+  timeout_minutes: 45
+
+review: quick
+notes: |
+  No new function; cmd_show() stays under 20 lines.
+  Mutations, each must fail the named test: cmd_show() without the `if role == "intent"` block ->
+  test_show_prints_the_effort_the_intent_check_runs_with; events.detect_platform() ending in
+  `return normalize_platform(env.get("AI_AGENT")) or "unknown"` -> test_detects_every_harness_and_reads_retired_droid_aliases.
+  E3, E4 and E7 change no behaviour;
+  git grep and test_handoff_file.py check them.

@@ -1,0 +1,140 @@
+# Review minors of TASK-463 (pull request 160, comment 8078769987) and TASK-446 (pull request 158, comment 8078451864),
+# and two findings of the developer of TASK-463, planned on 2026-12-26. This repository has no Backlog board.
+
+id: TASK-471
+title: "Correct the instructions that send agents the wrong way"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-446, TASK-463]
+branch: fix/TASK-471-agent-instructions
+base: main
+goal: "Agents read the command that really ends a session, how to enable the git hooks in a new clone, and where SDLC_PLATFORM may be set."
+
+context:
+  - path: sdlc/tools/tests/test_instructions.py
+    why: "the size limit of AGENTS.md: 16000 bytes"
+
+change:
+  - path: AGENTS.md
+    action: modify
+    what: "edits E1 to E4"
+  - path: .claude/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "edits E5 to E7"
+  - path: .agents/skills/sdlc-factory/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
+  - path: sdlc/standards/backlog.md
+    action: modify
+    what: "edit E8"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit E9"
+  - path: changes/unreleased/TASK-471-agent-instructions.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - `handoff.py next` saves the next step and lets the Stop hook end the session once (handoff.py, take_finished). A
+    `handoff.py note` does not: an agent that follows the text of today is sent back to work. The other line of AGENTS.md,
+    "leave a note for a possible successor", is about something else and keeps `note`.
+  - `factory` (Factory Droid) is retired: since TASK-446 `handoff.py taken --by factory` is refused.
+  - The guard lets an agent run exactly `git config core.hooksPath sdlc/hooks` (test_allows_normal_work in test_tools.py) and
+    refuses other values, also when another command follows a bare question for the value. So the text has the one command
+    and no check before it; running it again changes nothing.
+  - GUIDE.md says in its third line that agents do not read it.
+  - Only Claude Code has the hook that switches the model at a limit; elsewhere `models.py fallback on` does it.
+  - SDLC_PLATFORM wins over the detection on purpose: the hook commands of Copilot and Codex, autopilot, and runner.py set it
+    for the process they start. In a shell profile it also reaches a Claude Code session, which is then logged as another
+    harness. Letting the detected harness win is not a small change: Codex started from a Claude Code terminal inherits
+    CLAUDECODE. So the advice changes, not the code.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (ce76203) with pull request 160 (TASK-463). Find a place by its text, not by a line number. When a fragment
+  does not match, main has moved: apply the same intent, and name it in the pull request.
+
+  AGENTS.md
+    E1 - replace
+      saves the next step (`handoff.py note`), and asks
+    by
+      saves the next step (`handoff.py next`), and asks
+    E2 - replace
+      never a light or fast model for planning, code, or review.
+    by
+      never a light or fast model for analysis, planning, code, or review.
+    E3 - replace
+      In Claude Code a hook switches the model. When a delegation
+    by
+      In Claude Code a hook switches the model; on other platforms run `models.py fallback on|off` yourself. When a delegation
+    E4 - replace
+      [sdlc/REFERENCE.md](sdlc/REFERENCE.md) and [sdlc/GUIDE.md](sdlc/GUIDE.md) describe the tools (in Polish).
+    by
+      [sdlc/REFERENCE.md](sdlc/REFERENCE.md) describes the tools (in Polish).
+
+  .claude/skills/sdlc-factory/SKILL.md
+    E5 - replace
+      taken --by <claude-code|codex|factory|copilot>`
+    by
+      taken --by <claude-code|codex|copilot>`
+    E6 - replace
+         - No state file → go to **Intake**.
+    by
+         - No state file → go to **Intake**.
+         - Every clone needs the git hooks once: `git config core.hooksPath sdlc/hooks` (running it again changes nothing).
+    E7 - replace
+      save the next step with `handoff.py note "..."` and end the turn
+    by
+      save the next step with `handoff.py next "..."` and end the turn
+
+  sdlc/standards/backlog.md
+    E8 - replace
+      set `SDLC_PLATFORM=copilot` in the shell profile where nothing is detected.
+    by
+      where nothing is detected, set `SDLC_PLATFORM=copilot` only in the terminal that starts that harness. Never set it in a shell profile: it wins over the detection, so a Claude Code session would be logged as Copilot.
+
+  sdlc/REFERENCE.md
+    E9 - replace
+      autopilot, profil powłoki | etykieta platformy w dzienniku (`claude-code`, `codex`, `copilot`); ma pierwszeństwo przed wykrywaniem |
+    by
+      autopilot, `runner.py`, terminal, w którym startuje narzędzie | etykieta platformy w dzienniku (`claude-code`, `codex`, `copilot`; inna wartość, także wycofana, np. `droid`, liczy się jako `unknown`); ma pierwszeństwo przed wykrywaniem, więc nie ustawiaj jej w profilu powłoki |
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-471 agent-instructions --type Fixed --text 'AGENTS.md and the sdlc-factory skill name handoff.py next as the command that saves the next step and lets a session end, and the skill enables the git hooks in every clone. SDLC_PLATFORM no longer belongs in a shell profile.'
+
+  Commit message and pull request title: `docs(agents): correct misleading instructions [TASK-471]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run `python sdlc/tools/sync_adapters.py`; it may change only .agents/skills/sdlc-factory/SKILL.md."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits); push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-471 -- python -m unittest discover -s sdlc/tools/tests -p test_instructions.py"
+    expect: "success true, 3 tests; AGENTS.md has 13635 bytes of the allowed 16000"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "exit code 0"
+  - run: "git grep -n -e 'next step.*handoff.py note' -e 'codex|factory' -e 'sdlc/GUIDE.md' -- AGENTS.md .claude/skills/sdlc-factory .agents/skills/sdlc-factory"
+    expect: "no output and exit code 1"
+  - run: "git grep -c -F 'handoff.py next' -- AGENTS.md .claude/skills/sdlc-factory/SKILL.md .agents/skills/sdlc-factory/SKILL.md"
+    expect: "3 lines, each with the count 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-471-agent-instructions"
+    expect: "ok"
+
+out_of_scope:
+  - "sdlc/tools/events.py: which source of the platform name wins stays as it is"
+  - "a warning of handoff.py resume when the git hooks are off"
+  - "the rest of the session rules: TASK-438, whose E3 and E7 need the new text as their first half"
+
+limits:
+  max_changed_lines: 60
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  Text only; one long line stays one long line. No behaviour of a program changes, so there is no new test. Mutation for the
+  acceptance: leave out E1, E4, E5 or E7 and the first git grep prints the line; leave out sync_adapters.py and --check fails.

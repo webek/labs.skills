@@ -1,0 +1,594 @@
+# Findings of the deep review of TASK-439 (pull request 159, comment 8078491677), planned on 2026-12-26.
+# This repository has no Backlog board.
+
+id: TASK-469
+title: "Make the CI preflight check safe against wrong answers and unsafe values"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-439]
+branch: fix/TASK-469-ci-preflight-findings
+base: main
+goal: "ci_preflight.py check calls no runner usable that cannot take the jobs, and prints no unchecked value of SDLC_RUNS_ON."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "the tool; all of it is short"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    why: "GitHubCase answers for gh; ApiTests replaces subprocess.run"
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "The variable SDLC_RUNS_ON, the list below the commands"
+    lines: 61-92
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: modify
+    what: "edits E1 to E14"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: modify
+    what: "edits E15 to E25"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "edits E26 to E28"
+  - path: changes/unreleased/TASK-469-ci-preflight-findings.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts about GitHub (docs.github.com, read on 2026-12-26)
+  - rest/actions/variables, "List repository organization variables": per_page is at most 30, and the answer has
+    total_count. So a variable can be on a later page.
+  - rest/actions/self-hosted-runners: at most 100 runners a page, with total_count; a runner can have a runner_group_id.
+  - rest/actions/self-hosted-runner-groups, "List self-hosted runner groups for an organization": visible_to_repository
+    returns only the groups the repository may use. Its value is the name without the owner (so says the source of
+    GitHub's actions-runner-controller; the page does not say it). `inherited` marks a group of the enterprise, whose
+    runners are in neither list.
+  - The list of the organization's runners needs an organization admin and the scope admin:org, which `gh auth login` does
+    not give. So for a usual account it is not readable, and an organization runner may still take the jobs.
+  - rest/using-the-rest-api/rate-limits-for-the-rest-api: a rate limit is a 403 or a 429.
+  - actions/how-tos/manage-runners/self-hosted-runners/apply-labels: "Labels are case-insensitive."
+  - actions/reference/workflows-and-actions/variables, "Configuration variable precedence": the repository's value wins over
+    the organization's.
+  - enterprise-server@3.19, "Getting started with GitHub Actions for GitHub Enterprise Server": GitHub-hosted runners are not
+    supported there. GHE.com (hosts *.ghe.com) has them.
+  - "Managing GitHub Actions settings for a repository": the policy that allows only actions of the owner (allowed_actions
+    local_only) blocks actions/checkout, which the workflows of the factory use.
+  - gh 2.92.0 exits 1 with "HTTP 401: Bad credentials", "GraphQL: Could not resolve to a Repository", and "unknown flag:".
+
+  Rules, one place each
+  - The workflows hand `vars.SDLC_RUNS_ON || 'ubuntu-latest'` to runs-on as ONE label, as it is: only an empty value counts as
+    not set, nothing is trimmed, and a JSON list is one label that no runner has. So the tool no longer trims either, and
+    gather() refuses (blocked) every value that is not LABEL.
+  - LABEL: a letter or digit, then at most 99 letters, digits, `.`, `_`, `-`. A refused value goes through shown(): `?` for
+    every other character, cut at 40, so neither a shell nor a terminal reads anything in it.
+  - usable_values() owns the commands that give the variable an allowed value. They set the REPOSITORY variable and never
+    delete one: that is right for a value of the organization too, which a delete would leave or even uncover.
+  - listed() owns paging. A page that cannot be read, fewer entries than total_count, or a full page without total_count
+    makes the whole list "not readable" (no code 200), never a shorter list.
+  - "Blocked" needs proof. local_facts() names in `hidden` whose runners this account cannot see: the repository, the
+    organization, the enterprise. decide_self_hosted() goes in this order: an online runner with the label -> confirm;
+    something hidden -> confirm, and the reason names it; a known runner with the label is offline -> blocked; no runner has
+    the label -> blocked. A user has no organization: nothing is asked and nothing is hidden.
+  - The same for the variable: in an organization a list of variables that is not readable, also with a 404, is "not known",
+    not "not set". For a user's repository the list is not asked.
+  - setup-runner.ps1 takes -Labels as one string, so the value is quoted (without quotes PowerShell makes an array and stops).
+    It never changes the labels of a runner that is registered already: when runners are known, the first advice is to add
+    the label on GitHub.
+  - shown() makes text from GitHub safe to print: the refused value and the names of runners.
+  - On a host without GitHub-hosted runners every label goes through decide_self_hosted(); not set means ubuntu-latest, a
+    label that setup-runner.ps1 gives its runners.
+  - No text of gh about a rate limit is printed: it names the user ID of the account.
+  - What a person must fix (no access, gh too old) is blocked; a rate limit, a server error, or no network stays unknown.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (ce76203). Find a place by its text, not by a line number. When a fragment does not match, main has moved:
+  apply the same intent, and name it in the pull request.
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+      HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-")
+    by
+      HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-", re.I)
+      DEFAULT_LABEL = "ubuntu-latest"  # the workflows ask for it while the variable is not set; setup-runner.ps1 gives it
+      LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # one runner label; any other value is refused
+      NO_ACCESS = re.compile(r"HTTP 40[134]\b|could not resolve to a repository|saml enforcement", re.I)
+    E2 - replace
+      def first_line(err: str) -> str:
+    by
+      def shown(text: str) -> str:
+          """Text from GitHub that is safe to print: no character that a shell or a terminal could act on."""
+          return re.sub(r"[^A-Za-z0-9._-]", "?", text)[:40]
+
+
+      def sign_in(host: str) -> tuple[str, str]:
+          return (f"gh auth login --hostname {host}",
+                  f"or add the missing rights: gh auth refresh --hostname {host} --scopes repo,workflow")
+
+
+      def first_line(err: str) -> str:
+          if "rate limit" in err.lower():  # GitHub's own text names the user ID of the account
+              return "GitHub's API rate limit is reached; ask again after its reset"
+    E3 - replace
+          if code != 0:
+              raise Unreachable(first_line(err))
+          data = json.loads(out)
+    by
+          if "unknown flag" in err:
+              raise NeedsPerson("the GitHub CLI is too old", "install the newest gh: https://cli.github.com")
+          if NO_ACCESS.search(err) and "rate limit" not in err.lower():
+              raise NeedsPerson("the GitHub CLI has no access to the repository of this checkout", *sign_in(origin_host()))
+          if code != 0:
+              raise Unreachable(first_line(err))
+          data = json.loads(out)
+    E4 - replace
+          if not status or int(status[1]) >= 500 or "rate limit" in err.lower():
+    by
+          if not status or status[1] == "429" or int(status[1]) >= 500 or "rate limit" in err.lower():
+    E5 - replace
+      def runner_label(host: str, slug: str) -> str | None:
+          """Value of SDLC_RUNS_ON: the repository's, else the organization's; "" when it is not set, None when this account
+          may not read it."""
+    by
+      def listed(host: str, path: str, key: str, size: int = 100) -> tuple[int, list[dict]]:
+          """(200, entries) of a whole list, or another code without entries. size: the most GitHub puts on one page of it."""
+          found, page, total = [], 1, 1
+          while (page - 1) * size < total:
+              code, data = api(host, f"{path}{'&' if '?' in path else '?'}per_page={size}&page={page}")
+              if code != 200:
+                  return code, []
+              found += data.get(key, [])
+              total, page = data.get("total_count", 0), page + 1
+          whole = len(found) >= total and (len(found) < size or "total_count" in data)
+          return (200, found) if whole else (0, [])  # the list changed while it was read, or its length is not known
+
+
+      def runner_label(host: str, slug: str, org: bool) -> str | None:
+          """Value of SDLC_RUNS_ON as the workflows get it: the repository's, else the organization's; "" when it is not set,
+          None when this account may not read it."""
+    E6 - replace
+              return str(data.get("value", "")).strip()
+          if code != 404:
+              return None
+          code, data = api(host, f"repos/{slug}/actions/organization-variables?per_page=100")
+          if code not in (200, 404, 422):  # 422: a user's repository
+              return None
+          shared = data.get("variables", []) if code == 200 else []
+          return next((str(v.get("value", "")).strip() for v in shared if v.get("name") == VARIABLE), "")
+    by
+              return str(data.get("value", ""))
+          if code != 404:
+              return None
+          if not org:
+              return ""
+          code, shared = listed(host, f"repos/{slug}/actions/organization-variables", "variables", 30)
+          if code != 200:  # also a 404: an organization always has this list
+              return None
+          return next((str(v.get("value", "")) for v in shared if v.get("name") == VARIABLE), "")
+    E7 - replace
+      def runners(host: str, slug: str) -> list[dict] | None:
+          """Self-hosted runners of the repository and its organization; None when neither list may be read."""
+          scopes = (f"repos/{slug}", f"orgs/{slug.split('/')[0]}")
+          answers = [api(host, f"{scope}/actions/runners?per_page=100") for scope in scopes]
+          read = [data for code, data in answers if code == 200]
+          return [r for data in read for r in data.get("runners", [])] if read else None
+    by
+      def local_facts(host: str, slug: str, org: bool) -> dict:
+          """The self-hosted runners that may serve the repository, and in `hidden` whose runners this account cannot see."""
+          owner, name = slug.split("/")
+          code, own = listed(host, f"repos/{slug}/actions/runners", "runners")
+          hidden, shared = [] if code == 200 else ["the repository"], []
+          if org:
+              code, shared = listed(host, f"orgs/{owner}/actions/runners", "runners")
+              hidden += [] if code == 200 else ["the organization"]
+          if org and code == 200:
+              code, groups = listed(host, f"orgs/{owner}/actions/runner-groups?visible_to_repository={name}", "runner_groups")
+              if code == 200:  # a runner in a group closed to the repository cannot serve it; None: the answer names no group
+                  shared = [r for r in shared if r.get("runner_group_id") in (None, *(g["id"] for g in groups))]
+              if code != 200 or any(g.get("inherited") for g in groups):  # a group of the enterprise, or not known
+                  hidden.append("the enterprise")
+          return {"runners": [*own, *shared], "hidden": hidden}
+    E8 - replace
+      (HTTP {code})", f"gh auth login --hostname {host}",
+                                f"or add the missing rights: gh auth refresh --hostname {host} --scopes repo,workflow")
+    by
+      (HTTP {code})", *sign_in(host))
+    E9 - replace
+                   "label": runner_label(host, slug), "hosted": ["unused", ""]}
+    by
+                   "label": runner_label(host, slug, org), "hosted": ["unused", ""]}
+    E10 - replace
+          if facts["label"] is None:
+              facts["hosted"] = ["unknown", f"this account may not read {VARIABLE}, so the runner is not known"]
+          elif is_hosted(facts["label"]):
+    by
+          facts["allowed"] = data.get("allowed_actions")
+          if facts["label"] is None:
+              facts["hosted"] = ["unknown", f"this account may not read {VARIABLE}, so the runner is not known"]
+          elif facts["label"] and not LABEL.fullmatch(facts["label"]):
+              raise NeedsPerson(f"{VARIABLE} is not one runner label: {shown(facts['label'])}", *usable_values(facts))
+          elif is_hosted(facts["label"]) and has_hosted(host):
+    E11 - replace
+          facts["runners"] = runners(host, slug) if facts["hosted"][0] in ("unused", "refused") else []
+          return facts
+    by
+          if facts["hosted"][0] in ("unused", "refused"):
+              return {**facts, **local_facts(host, slug, org)}
+          return {**facts, "runners": []}
+    E12 - replace
+      def decision(status: str, facts: dict, reason: str, *fix: str, owner: str = "person", retry: bool = False) -> dict:
+          """retry: the evidence is an old run, so a new test run may prove that the block is gone."""
+          label = facts.get("label")
+          known = label is not None
+          return {"status": status, "runner": "unknown" if not known else "hosted" if is_hosted(label) else "self-hosted",
+                  "label": (label or "ubuntu-latest") if known else "unknown", "reason": reason, "fix": list(fix),
+    by
+      def has_hosted(host: str) -> bool:
+          """GitHub-hosted runners exist on github.com and GHE.com, not on GitHub Enterprise Server."""
+          return host == "github.com" or host.endswith(".ghe.com")
+
+
+      def usable_values(f: dict) -> list[str]:
+          """What a person runs to give the variable a value this repository may use. The repository's value wins over the
+          organization's, so this also helps when the wrong value comes from there."""
+          target = f"{f['host']}/{f['repo']}"
+          labels = [DEFAULT_LABEL] * has_hosted(f["host"]) + ["self-hosted"] * (not f["public"])
+          commands = [f"gh variable set {VARIABLE} --body {label} -R {target}" for label in labels]
+          return [*commands[:1], *(f"or: {c}" for c in commands[1:])] or [
+              f"make the repository private: https://{target}/settings"]
+
+
+      def decision(status: str, facts: dict, reason: str, *fix: str, owner: str = "person", retry: bool = False) -> dict:
+          """retry: the evidence is an old run, so a new test run may prove that the block is gone."""
+          label = facts.get("label")
+          known = label is not None
+          hosted = known and is_hosted(label) and facts.get("hosted", [""])[0] != "unused"  # unused: Enterprise Server
+          return {"status": status, "runner": "unknown" if not known else "hosted" if hosted else "self-hosted",
+                  "label": (label or DEFAULT_LABEL) if known else "unknown", "reason": reason, "fix": list(fix),
+    E13 - replace
+          """The variable names a label of a self-hosted runner: one that carries it has to be online."""
+          if f["public"]:
+              return decision("blocked", f, "a self-hosted runner must not serve a public repository",
+                              f"gh variable delete {VARIABLE} -R {f['host']}/{f['repo']}")
+          if f["runners"] is None:
+              return decision("confirm", f, "this account may not list the self-hosted runners")
+          serving = [r for r in f["runners"] if f["label"] in [x["name"] for x in r.get("labels", [])]]
+          online = [r["name"] for r in serving if r["status"] == "online"]
+          if online:
+              return decision("confirm", f, f"the self-hosted runner {online[0]} is online")
+          if serving:
+              return decision("blocked", f, f"the self-hosted runner {serving[0]['name']} is offline",
+                              f"{setup.split(' -Repo')[0]} -KeepAliveOnly")
+          labels = "" if f["label"] == "self-hosted" else f" -Labels ubuntu-latest,{f['label']}"
+          return decision("blocked", f, f"no self-hosted runner has the label {f['label']}", setup + labels)
+    by
+          """Only a self-hosted runner can take the jobs: one that carries the label has to be online. Blocked only when every
+          list was read; else the test run decides."""
+          label = (f["label"] or DEFAULT_LABEL).lower()  # GitHub compares labels without regard to case
+          if f["public"]:
+              return decision("blocked", f, "a self-hosted runner must not serve a public repository", *usable_values(f))
+          serving = [r for r in f["runners"] if label in [x["name"].lower() for x in r.get("labels", [])]]
+          online = [r["name"] for r in serving if r["status"] == "online"]
+          if online:
+              return decision("confirm", f, f"the self-hosted runner {shown(online[0])} is online")
+          if f.get("hidden"):
+              return decision("confirm", f, f"no online runner with the label {label} is visible, and this account cannot "
+                              f"list the self-hosted runners of {' and '.join(f['hidden'])}")
+          if serving:
+              return decision("blocked", f, f"the self-hosted runner {shown(serving[0]['name'])} is offline",
+                              f"{setup.split(' -Repo')[0]} -KeepAliveOnly")
+          register = setup if label in ("self-hosted", DEFAULT_LABEL) else f"{setup} -Labels '{DEFAULT_LABEL},{label}'"
+          if f["runners"]:  # setup-runner.ps1 leaves the labels of a registered runner as they are
+              page = f"https://{f['host']}/{f['repo']}/settings/actions/runners"
+              return decision("blocked", f, f"no self-hosted runner has the label {label}",
+                              f"add the label {label} to a runner: {page}", f"or, on a machine without a runner: {register}")
+          return decision("blocked", f, f"no self-hosted runner has the label {label}", register)
+    E14 - replace
+          if f["enabled"] is False:
+              return decision("blocked", f, "GitHub Actions is switched off for the repository",
+                              f"https://{f['host']}/{f['repo']}/settings/actions")
+    by
+          settings = f"https://{f['host']}/{f['repo']}/settings/actions"
+          if f["enabled"] is False:
+              return decision("blocked", f, "GitHub Actions is switched off for the repository", settings)
+          if f.get("allowed") == "local_only":
+              return decision("blocked", f, "only actions of the repository's owner may run, not actions/checkout", settings)
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E15 - replace
+      from unittest import mock
+    by
+      from unittest import mock
+      from urllib.parse import parse_qsl
+    E16 - replace
+      USE_LOCAL = "gh variable set SDLC_RUNS_ON --body self-hosted -R github.com/acme/app"
+    by
+      USE_LOCAL = "gh variable set SDLC_RUNS_ON --body self-hosted -R github.com/acme/app"
+      USE_HOSTED = "gh variable set SDLC_RUNS_ON --body ubuntu-latest -R github.com/acme/app"
+      LABEL_PATH = "repos/acme/app/actions/variables/SDLC_RUNS_ON"
+      SHARED_LABELS = "repos/acme/app/actions/organization-variables"
+      OWN_RUNNERS = "repos/acme/app/actions/runners"
+      SHARED_RUNNERS = "orgs/acme/actions/runners"
+      GROUPS = "orgs/acme/actions/runner-groups"
+    E17 - replace
+              self.assertEqual(self.decide(**local, runners=None)[0], "confirm")  # the test run gives the proof
+    by
+              self.assertEqual(self.decide(**local, hidden=["the organization"])[0], "confirm")  # the test run decides
+    E18 - replace
+              self.assertEqual(self.decide(**{**local, "label": "ci"}, runners=[runner("online")])[2],
+                               [f"{SETUP} -Repo app -Labels ubuntu-latest,ci"])
+    by
+              register = f"{SETUP} -Repo app -Labels 'ubuntu-latest,ci'"  # quoted: PowerShell makes an array of a,b
+              self.assertEqual(self.decide(**{**local, "label": "ci"})[2], [register])
+              self.assertEqual(self.decide(**{**local, "label": "ci"}, runners=[runner("online")])[2],  # one is registered
+                               ["add the label ci to a runner: https://github.com/acme/app/settings/actions/runners",
+                                f"or, on a machine without a runner: {register}"])
+              named = {**runner("offline"), "name": "x; $(calc)\n"}
+              self.assertEqual(pre.decide({**FACTS, **local, "runners": [named]})["reason"],
+                               "the self-hosted runner x????calc?? is offline")
+    E19 - replace
+                           ("blocked", "self-hosted", ["gh variable delete SDLC_RUNS_ON -R github.com/acme/app"]))
+    by
+                           ("blocked", "self-hosted", [USE_HOSTED]))  # right for a value of the organization too
+
+          def test_labels_are_compared_without_case(self) -> None:
+              for label in ("Self-Hosted", "linux"):
+                  self.assertEqual(self.decide(hosted=["unused", ""], label=label, runners=[runner("online", "Linux")]),
+                                   ("confirm", "self-hosted", []))
+              self.assertEqual(self.decide(label="Ubuntu-24.04")[1], "hosted")
+    E20 - replace
+                  "repos/acme/app": {"visibility": "private", "default_branch": "main", "owner": {"type": "Organization"}},
+    by
+                  "repos/acme/app": {"visibility": "private", "default_branch": "main", "owner": {"type": "Organization"}},
+                  SHARED_LABELS: {"variables": []}, OWN_RUNNERS: {"runners": []}, SHARED_RUNNERS: {"runners": []},
+                  GROUPS: {"runner_groups": []},
+    E21 - replace
+          def api(self, host: str, path: str, body: dict | None = None)
+    by
+          def pages(self, path: str, key: str, entries: list[dict], most: int) -> None:
+              """Answer `path` like GitHub: never more than `most` entries on a page, whatever per_page asks for."""
+              def answer() -> dict:
+                  query = dict(parse_qsl(self.calls[-1][0].partition("?")[2]))
+                  size = min(int(query["per_page"]), most)
+                  start = size * (int(query.get("page", 1)) - 1)
+                  return {"total_count": len(entries), key: entries[start:start + size]}
+              self.answers[path] = answer
+
+          def api(self, host: str, path: str, body: dict | None = None)
+    E22 - replace
+              self.answers["repos/acme/app/actions/organization-variables"] = (422, {})
+              self.assertEqual(pre.check()["status"], "confirm")
+
+          def test_only_reads(self) -> None:
+              pre.check()
+              self.assertEqual({body for _, body in self.calls}, {None})
+    by
+              found = pre.check()
+              self.assertEqual((found["status"], found["runner"]), ("confirm", "hosted"))
+              self.answers[LABEL_PATH] = {"value": "self-hosted"}
+              found = pre.check()  # no organization, so no list is missing
+              self.assertEqual((found["status"], found["fix"]), ("blocked", [f"{SETUP} -Repo app"]))
+              self.assertFalse([path for path, _ in self.calls if path.startswith(("orgs/", SHARED_LABELS))])
+
+          def test_only_reads(self) -> None:
+              pre.check()
+              self.assertEqual({body for _, body in self.calls}, {None})
+
+          def test_a_label_on_a_later_page_counts(self) -> None:
+              self.answers["repos/acme/app"]["visibility"] = "public"
+              others = [{"name": f"A{n}", "value": "x"} for n in range(60)]
+              for shared, status, pages in (([*others, {"name": "SDLC_RUNS_ON", "value": "self-hosted"}], "blocked", 3),
+                                            (others, "confirm", 2)):  # exactly two full pages
+                  self.calls.clear()
+                  self.pages(SHARED_LABELS, "variables", shared, 30)
+                  self.assertEqual(pre.check()["status"], status)
+                  self.assertEqual(sum(path.startswith(SHARED_LABELS) for path, _ in self.calls), pages)
+          def test_a_list_that_is_not_whole_is_not_read(self) -> None:
+              full = [{"name": f"A{n}", "value": "x"} for n in range(30)]
+              for pages in ([{"total_count": 31, "variables": full}, (403, {})],  # the second page may not be read
+                            [{"total_count": 70, "variables": full}, {"total_count": 70, "variables": []},
+                             {"total_count": 70, "variables": []}],
+                            [{"variables": full}], [(404, {})]):  # a full page without its total; no list at all
+                  answers = iter(pages)
+                  self.answers[SHARED_LABELS] = lambda: next(answers)  # noqa: B023 - used in this round only
+                  self.assertEqual(pre.check()["runner"], "unknown")
+
+          def test_a_runner_on_a_later_page_counts(self) -> None:
+              self.answers[LABEL_PATH] = {"value": "ci"}
+              for path in (OWN_RUNNERS, SHARED_RUNNERS):
+                  self.pages(path, "runners", [runner("online")] * 100 + [runner("online", "ci")], 100)
+                  self.assertIn("is online", pre.check()["reason"])
+                  self.answers[path] = {"runners": []}
+
+          def test_a_list_of_runners_that_cannot_be_read_never_blocks(self) -> None:
+              self.answers[LABEL_PATH] = {"value": "self-hosted"}
+              none, on, off = ({"runners": found} for found in ([], [runner("online")], [runner("offline")]))
+              for own, shared, status, reason in (
+                      (none, (403, {}), "confirm", "runners of the organization"),
+                      (none, (404, {}), "confirm", "runners of the organization"),
+                      ((403, {}), none, "confirm", "runners of the repository"),
+                      ((403, {}), (403, {}), "confirm", "runners of the repository and the organization"),
+                      (off, (403, {}), "confirm", "runners of the organization"),
+                      ((403, {}), off, "confirm", "runners of the repository"),
+                      (on, (403, {}), "confirm", "is online"), ((403, {}), on, "confirm", "is online"),
+                      (off, none, "blocked", "is offline"), (none, none, "blocked", "no self-hosted runner has the label")):
+                  self.answers[OWN_RUNNERS], self.answers[SHARED_RUNNERS] = own, shared
+                  found = pre.check()
+                  self.assertEqual((found["status"], bool(found["fix"])), (status, status == "blocked"), (own, shared))
+                  self.assertIn(reason, found["reason"])
+              for groups in ({"runner_groups": [{"id": 1}, {"id": 7, "inherited": True}]}, (403, {})):
+                  self.answers[GROUPS] = groups
+                  self.assertIn("runners of the enterprise", pre.check()["reason"])
+
+          def test_a_runner_in_a_group_closed_to_the_repository_does_not_count(self) -> None:
+              self.answers[LABEL_PATH] = {"value": "self-hosted"}
+              self.answers[SHARED_RUNNERS] = {"runners": [{**runner("online"), "runner_group_id": 2}]}
+              for groups, status in (({"runner_groups": [{"id": 1}]}, "blocked"),
+                                     ({"runner_groups": [{"id": 1}, {"id": 2}]}, "confirm"), ((403, {}), "confirm")):
+                  self.answers[GROUPS] = groups
+                  self.assertEqual(pre.check()["status"], status, groups)
+              self.assertIn("orgs/acme/actions/runner-groups?visible_to_repository=app&per_page=100&page=1",
+                            [path for path, _ in self.calls])
+
+          def test_a_value_that_is_no_label_is_refused_and_not_printed(self) -> None:
+              for value, shown in (("ci; Write-Output X\n  person: forged", "ci??Write-Output?X???person??forged"),
+                                   ('["self-hosted","linux"]', "??self-hosted???linux??"), ("$(calc)", "??calc?"),
+                                   (" self-hosted", "?self-hosted"), ("ci\n", "ci?"), ("a" * 101, "a" * 40)):
+                  self.answers[LABEL_PATH] = {"value": value}
+                  found = pre.check()
+                  self.assertEqual((found["status"], found["label"], found["reason"], found["fix"]),
+                                   ("blocked", "unknown", f"SDLC_RUNS_ON is not one runner label: {shown}",
+                                    [USE_HOSTED, f"or: {USE_LOCAL}"]))
+              self.answers["repos/acme/app"]["visibility"] = "public"
+              self.assertEqual(pre.check()["fix"], [USE_HOSTED])
+              self.answers["repos/acme/app"]["visibility"] = "private"
+              self.answers[LABEL_PATH] = {"value": "a" * 100}  # the longest label
+              self.assertIn("no self-hosted runner has the label", pre.check()["reason"])
+
+          def test_enterprise_server_has_no_hosted_runners(self) -> None:
+              setup = SETUP.replace("github.com", "ghe.acme.com") + " -Repo app"
+              with mock.patch.object(pre, "repository", lambda: ("ghe.acme.com", "acme/app")):
+                  found = pre.check()
+                  self.assertEqual((found["status"], found["runner"], found["label"], found["fix"]),
+                                   ("blocked", "self-hosted", "ubuntu-latest", [setup]))
+                  self.answers["repos/acme/app/actions/runners"] = {"runners": [runner("online", "ubuntu-latest")]}
+                  self.assertEqual(pre.check()["status"], "confirm")
+                  self.answers["repos/acme/app"]["visibility"] = "public"
+                  self.assertEqual(pre.check()["fix"],
+                                   ["make the repository private: https://ghe.acme.com/acme/app/settings"])
+              with mock.patch.object(pre, "repository", lambda: ("acme.ghe.com", "acme/app")):
+                  self.assertEqual(pre.check()["runner"], "hosted")
+
+          def test_a_policy_without_actions_checkout_blocks(self) -> None:
+              for allowed, status in (("local_only", "blocked"), ("selected", "confirm"), ("all", "confirm")):
+                  self.answers["repos/acme/app/actions/permissions"] = {"enabled": True, "allowed_actions": allowed}
+                  self.assertEqual(pre.check()["status"], status)
+    E23 - replace
+              for err in ("gh: Bad Gateway (HTTP 502)", "gh: API
+    by
+              for err in ("gh: Bad Gateway (HTTP 502)", "gh: Too Many (HTTP 429)", "gh: API
+    E24 - replace
+              self.assertEqual((found["status"], found["label"]), ("confirm", "self-hosted"))
+    by
+              self.assertEqual((found["status"], found["label"]), ("confirm", "self-hosted"))
+              self.assertIn("is online", found["reason"])  # the runner of the organization was found
+    E25 - replace
+          def test_what_a_person_sets_up_first(self) -> None:
+    by
+          def test_every_command_only_reads(self) -> None:
+              answers = {"nameWithOwner,url": {"nameWithOwner": "acme/app", "url": "https://github.com/acme/app"},
+                         "repos/acme/app": {"visibility": "private", "default_branch": "main",
+                                            "owner": {"type": "Organization"}},
+                         LABEL_PATH: {"value": "self-hosted"}}
+              sent = []
+
+              def run(cmd: list[str], **options: object) -> mock.Mock:
+                  sent.append((cmd, options.get("input")))
+                  return mock.Mock(returncode=0, stdout=pre.json.dumps(answers.get(cmd[-1], {})), stderr="")
+              with mock.patch.object(subprocess, "run", run):
+                  pre.check()
+                  self.assertEqual(sent[0][0], ["gh", "repo", "view", "--json", "nameWithOwner,url"])
+                  self.assertGreater(len(sent), 5)
+                  for cmd, _ in sent[1:]:  # no --method and no --input: gh sends a GET
+                      self.assertEqual(cmd[:-1], ["gh", "api", "--hostname", "github.com"])
+                  self.assertEqual({given for _, given in sent}, {None})
+                  pre.api("github.com", "x", {"a": 1})
+              self.assertEqual(sent[-1], (["gh", "api", "--hostname", "github.com", "x", "--method", "POST", "--input", "-"],
+                                          '{"a": 1}'))
+
+          def test_why_gh_does_not_see_the_repository(self) -> None:
+              for err, status, reason in (
+                      ("HTTP 401: Bad credentials (https://api.github.com/graphql)", "blocked", "has no access"),
+                      ("GraphQL: Could not resolve to a Repository with the name 'acme/app'.", "blocked", "has no access"),
+                      ("GraphQL: Resource protected by organization SAML enforcement.", "blocked", "has no access"),
+                      ("unknown flag: --json\n\nUsage:  gh repo view", "blocked", "too old"),
+                      ("HTTP 403: API rate limit exceeded for user ID 1234567.", "unknown", "rate limit is reached"),
+                      ("HTTP 502: Bad Gateway", "unknown", "HTTP 502")):
+                  with mock.patch.object(subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr=err)):
+                      found = pre.check()
+                  self.assertEqual(found["status"], status, err)
+                  self.assertIn(reason, found["reason"])
+                  self.assertNotIn("1234567", str(found))
+
+          def test_what_a_person_sets_up_first(self) -> None:
+
+  sdlc/standards/self-hosted-runner.md
+    E26 - replace
+      - The value is one label, not a list.
+    by
+      - The value is one label, not a list: at most 100 letters, digits, `.`, `_`, and `-`, and the first one is a letter or a digit. The workflows take it as it is, so a blank or a line break at its end makes it another label. `ci_preflight.py` refuses any other value. GitHub Enterprise Server has no GitHub-hosted runners: there the jobs always need a self-hosted runner, also while the variable is not set.
+
+    E27 - replace
+      (`setup-runner.ps1 -Labels ubuntu-latest,factory-wsl`)
+    by
+      (`setup-runner.ps1 -Labels 'ubuntu-latest,factory-wsl'`, with the quotes; a runner that is registered already gets the label on GitHub, in Settings > Actions > Runners)
+    E28 - replace
+      (`-Labels ubuntu-latest,<label>`)
+    by
+      (`-Labels 'ubuntu-latest,<label>'`)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-469 ci-preflight-findings --type Fixed --text 'python sdlc/tools/ci_preflight.py check reads every page of variables and runners, names the lists it may not read instead of calling the runner missing, refuses a value of SDLC_RUNS_ON that is not one runner label, knows that GitHub Enterprise Server has no hosted runners, and says when gh has no access to the repository.'
+
+  Commit message and pull request title: `fix(ci): close the gaps of the ci preflight check [TASK-469]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Never change a variable or a setting on GitHub while working on this spec; the commands in the texts are for a person."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands (the changelog check reads commits)."
+  - "Try the mutations of the notes one by one in a scratch copy, each must fail the named test; then push and open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-469 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true, 21 tests"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-469 -- python -m unittest discover -s sdlc/tools/tests -p test_workflows.py"
+    expect: "success true"
+  - run: "git grep -c -F 'gh variable delete' -- sdlc/tools/ci_preflight.py"
+    expect: "no output and exit code 1: the tool no longer advises to delete the variable"
+  - run: "python sdlc/tools/ci_preflight.py check"
+    expect: "one real, read-only check of this repository: exit code 3, CONFIRM (hosted runner, label ubuntu-latest)"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-469-ci-preflight-findings"
+    expect: "ok"
+
+out_of_scope:
+  - "larger runners, which cost money in a public repository too: the reason then says 'free', but the status is confirm either way, and the test run of TASK-441 decides"
+  - "allowed_actions selected: the list of allowed actions is not compared with the workflows; the test run shows it"
+  - "a self-hosted runner whose own label starts with ubuntu-, macos-, or windows- counts as hosted on github.com"
+  - "idle runner scale sets (Actions Runner Controller): no list shows them, so check says blocked although a job would start one; the factory's standard does not use them"
+  - "sha_pinning_required: the workflows name actions by tag, so their jobs would fail; the status is confirm, and the test run of TASK-441 shows it"
+  - "a label with a blank or another special character, although GitHub may accept one: the tool refuses it"
+  - "a public repository on GitHub Enterprise Server: check says blocked although a self-hosted runner could take the jobs, because the standard forbids such a runner for a public repository"
+
+limits:
+  max_changed_lines: 350
+  max_files: 4
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  Complexity budget: no new file or class; every new function stays under 20 lines. About 330 changed lines, more than half
+  of them tests: one file with one job, and TASK-440, 441 and 444 wait for it, so it is not split.
+  Rejected: remembering whether the value comes from the repository or the organization. Setting the repository variable is
+  right in both cases. Rejected: `gh api --paginate`: it needs --slurp to print one JSON value, and older gh versions lack it.
+  TASK-441 and TASK-444 call local_facts() too, and their fragments are written for the text of this spec.
+  Mutations, each must fail the named test:
+  listed(): stop after page 1 -> test_a_label_on_a_later_page_counts and test_a_runner_on_a_later_page_counts.
+  runner_label(): page size 100 instead of 30 -> test_a_label_on_a_later_page_counts.
+  listed(): without the total_count part of `whole`, or without its other part -> test_a_list_that_is_not_whole_is_not_read.
+  runner_label(): without `if not org`, or accepting a 404 of the list -> test_a_user_repository_without_rights,
+  test_a_list_that_is_not_whole_is_not_read.
+  local_facts(): without the group filter -> test_a_runner_in_a_group_closed_to_the_repository_does_not_count.
+  local_facts(): any of the three names left out of `hidden` -> test_a_list_of_runners_that_cannot_be_read_never_blocks.
+  local_facts(): `if org` always true -> test_a_user_repository_without_rights.
+  decide_self_hosted(): the `hidden` branch before the online one, after the offline one, or left out ->
+  test_a_list_of_runners_that_cannot_be_read_never_blocks.
+  decide_self_hosted(): -Labels without quotes, or without the advice for a registered runner -> test_self_hosted.
+  api(): without the 429 -> test_http_status_and_missing_answers.
+  gather(): LABEL.match instead of LABEL.fullmatch -> test_a_value_that_is_no_label_is_refused_and_not_printed.
+  shown(): return the text as it is -> the same test and test_self_hosted.
+  decide_self_hosted(): without .lower() on the runner's labels -> test_labels_are_compared_without_case.
+  has_hosted(): return True -> test_enterprise_server_has_no_hosted_runners.
+  decide(): without the local_only branch -> test_a_policy_without_actions_checkout_blocks.
+  repository(): without the NO_ACCESS branch, or first_line() without the rate limit branch -> test_why_gh_does_not_see_the_repository.
+  api(): always send --method POST -> test_every_command_only_reads.

@@ -6,7 +6,7 @@ title: "Detect that GitHub refuses hosted jobs for a billing reason"
 covers: []
 role: developer
 tier: standard
-depends_on: [TASK-439]
+depends_on: [TASK-439, TASK-469]
 branch: feature/TASK-440-ci-preflight-hosted-evidence
 base: main
 goal: "The check reports a refused hosted job or a used-up Actions budget as the reason, and says so when it cannot know."
