@@ -80,9 +80,10 @@ def load() -> dict:
         sys.exit(f"error: {STATE.relative_to(ROOT)} not found; run: python sdlc/tools/state.py init "
                  "--name <app> --client <client> --collaboration team|solo")
     state = json.loads(STATE.read_text(encoding="utf-8"))
-    # an entry that is missing was never decided or started: a gate stays closed
+    # an entry that is missing or empty was never decided or started: a gate stays closed
     for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
-        state[key] = {name: {"status": status} for name in names} | (state.get(key) or {})
+        entries = dict.fromkeys(names) | (state.get(key) or {})
+        state[key] = {name: entry or {"status": status} for name, entry in entries.items()}
     return state
 
 
@@ -97,7 +98,8 @@ def save(state: dict) -> None:
 def validate(state: dict) -> None:
     errors = []
     if state.get("phase") not in PHASES:
-        errors.append(f"unknown phase: {state.get('phase')}")
+        errors.append(f"unknown phase: {state.get('phase')}; set `phase` in .sdlc/state.json to one of: "
+                      + ", ".join(PHASES))
     for gate, info in state.get("gates", {}).items():
         if gate not in GATES or info.get("status") not in GATE_STATUSES:
             errors.append(f"invalid gate entry: {gate}")
@@ -112,7 +114,7 @@ def validate(state: dict) -> None:
 
 
 def reached(state: dict, phase: str) -> bool:
-    return PHASES.index(state["phase"]) >= PHASES.index(phase)
+    return state.get("phase") in PHASES and PHASES.index(state["phase"]) >= PHASES.index(phase)
 
 
 def unfinished(phase: str) -> list[str]:
@@ -209,6 +211,7 @@ def cmd_status(_: argparse.Namespace) -> None:
 @mutating
 def cmd_set_phase(a: argparse.Namespace) -> None:
     s = load()
+    validate(s)
     gate = blocking_gate(s, PHASES.index(a.phase))
     if gate:
         sys.exit(f"cannot enter '{a.phase}': gate {gate} (after '{GATES[gate]}') is {s['gates'][gate]['status']}")
@@ -223,6 +226,7 @@ def cmd_set_phase(a: argparse.Namespace) -> None:
 @mutating
 def cmd_complete_phase(a: argparse.Namespace) -> None:
     s = load()
+    validate(s)
     if not reached(s, a.phase):
         sys.exit(f"cannot complete '{a.phase}': the project is in '{s['phase']}'")
     tasks = unfinished(a.phase)
@@ -276,7 +280,7 @@ def cmd_project(a: argparse.Namespace) -> None:
 def cmd_gate(a: argparse.Namespace) -> None:
     s = load()
     if a.status != "pending" and not reached(s, GATES[a.gate]):
-        sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s['phase']}'")
+        sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'")
     s["gates"][a.gate] = {"status": a.status, "by": a.by, "date": now(), "notes": a.notes}
     save(s)
     if a.status != "pending":  # a ready package is reported with its report path (sdlc-gate-review)

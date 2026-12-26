@@ -2783,6 +2783,17 @@ class UsageTests(ToolTestCase):
         self.assertEqual(r["sessions"][0]["agents"], 1)
         self.assertEqual(r["limit_hits"][0]["kind"], "session")
 
+    def test_the_report_names_models_without_a_price(self) -> None:
+        command = ("usage.py", "report", "--days", "3650")
+        self.assertNotIn("no price", self.run_tool(*command, env=self.env)[1])
+        ts = "2026-10-10T10:00:00Z"
+        next(self.config.glob("projects/*/s1.jsonl")).with_name("s2.jsonl").write_text(
+            transcript_line("m3", "claude-3-opus", ts, 1, 1) + transcript_line("m4", "gpt-6-astra", ts, 1, 1)
+            + transcript_line("m5", "claude-haiku-5-5", ts, 0, 0),  # it has a price, so $0 does not list it
+            encoding="utf-8")
+        self.assertIn("\nno price, counted as $0: claude-3-opus, gpt-6-astra\n",
+                      self.run_tool(*command, env=self.env)[1])
+
     def test_prices_of_the_current_models(self) -> None:
         import models
         import usage
@@ -2790,6 +2801,7 @@ class UsageTests(ToolTestCase):
                              "claude-opus-5-6": (4.0, 20.0, 0.20), "claude-opus-5-5": (4.0, 20.0, 0.20),
                              "claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 0.10),
                              "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-haiku-5-5": (0.10, 0.50, 0.01),
+                             "claude-haiku-5-6": (0.10, 0.50, 0.01),  # no row of its own: the family row
                              "claude-haiku-4-5-20251001": (1.0, 5.0, 0.10)}.items():
             self.assertEqual(usage.price_of(model), price, model)
         for tier, spec in models.load()["tiers"].items():  # an older model's price would apply without a word
@@ -2804,7 +2816,8 @@ class UsageTests(ToolTestCase):
                              ({"input": 11, "cache_read": 99_990, "output": 1000}, 0.007505),
                              ({"input": 1, "cache_write_5m": 100_000}, 0.0625005),  # cache writes count too
                              ({"input": 10, "output": 200_000}, 0.100001)):  # the output does not
-            self.assertAlmostEqual(usage.cost_of("claude-haiku-5-5", tokens), cost, places=9)
+            for model in ("claude-haiku-5-5", "claude-haiku-5-6"):
+                self.assertAlmostEqual(usage.cost_of(model, tokens), cost, places=9)
 
     def test_statusline_saves_limits_and_hook_records_pause(self) -> None:
         import time

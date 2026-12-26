@@ -58,10 +58,11 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-sonnet-5-6": (2.0, 10.0, 0.10), "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-sonnet-4": (3.0, 15.0, 0.30),
-    "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-5": (0.10, 0.50, 0.01),
+    "claude-haiku-4-5": (1.0, 5.0, 0.10),
     "claude-3-5-haiku": (0.80, 4.0, 0.08),
 }
-HAIKU_LONG_PROMPT = 100_000  # above this prompt length every price of a Haiku 5.5 call is five times as high
+HAIKU_LONG_PROMPT = 100_000  # above this prompt length every price of a Haiku 5 call is five times as high
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 LIMIT_TEXT = re.compile(r"hit your (?P<kind>[\w -]+?) limit", re.I)
 RESETS = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
@@ -102,7 +103,7 @@ def cost_of(model: str, usage: dict) -> float:
     total = (usage.get("input", 0) * inp + usage.get("output", 0) * out + usage.get("cache_read", 0) * read
              + w5 * inp * 1.25 + w1h * inp * 2.0) / 1_000_000
     prompt = usage.get("input", 0) + usage.get("cache_read", 0) + w5 + w1h
-    if model.startswith("claude-haiku-5-5") and prompt > HAIKU_LONG_PROMPT:
+    if model.startswith("claude-haiku-5") and prompt > HAIKU_LONG_PROMPT:
         total *= 5
     return total * (2.0 if usage.get("fast") else 1.0)
 
@@ -753,6 +754,8 @@ def cmd_report(a: argparse.Namespace) -> None:
         used = (row['model'] or '-') + (" (!)" if row.get("matches") is False else "")
         print(f"{row['role']:<20} {row['configured'] or '-':<11} {used:<24} {row['calls']:>6} "
               f"{fmt_tokens(row['output']):>8} {row['cost']:>8.2f}")
+    if unpriced := [m["model"] for m in r["models"] if not price_of(m["model"])]:
+        print(f"\nno price, counted as $0: {', '.join(unpriced)}")
 
 
 def cmd_wait_reset(a: argparse.Namespace) -> None:
