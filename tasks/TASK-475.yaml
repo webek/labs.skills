@@ -1,0 +1,127 @@
+# Autonomy of the factory (owner request 2026-12-22): minor findings of the review of TASK-437 (pull request 167), split
+# from TASK-472. This repository has no Backlog board.
+
+id: TASK-475
+title: "Let state.py name every broken entry of state.json"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-437]
+branch: fix/TASK-475-state-broken-entries
+base: main
+goal: "state.py names a gate or phase entry of the wrong kind instead of crashing, and says that a person repairs the file."
+
+context:
+  - path: sdlc/tools/state.py
+    why: "validate(), cmd_status(), cmd_gate(); find them by name"
+  - path: sdlc/tools/tests/test_state_phases.py
+    why: "test_an_invalid_state_is_named_and_stays_as_it_is"
+
+change:
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/tests/test_state_phases.py
+    action: modify
+    what: "edits E5 to E9"
+  - path: changes/unreleased/TASK-475-state-broken-entries.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Agents may not edit .sdlc/state.json, and state.py has no command that repairs it, so the messages name a person.
+  - state.py refuses a gate or phase entry that is no object. Until now such a file ended in a traceback in some commands.
+  - `status` also works without a phase: it is the command people use to look at a broken file.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (4c449fd) with the pull requests 163 to 167, also after the edits of TASK-438, 440 to 445,
+  447, 454, 455, and 472, and ran the tests there. Find a place by its text, not by a line number. When a fragment does
+  not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/state.py
+    E1 - replace
+              errors.append(f"unknown phase: {state.get('phase')}; set `phase` in .sdlc/state.json to one of: "
+    by
+              errors.append(f"unknown phase: {state.get('phase')}; a person sets `phase` in .sdlc/state.json to one of: "
+    E2 - replace
+              if gate not in GATES or info.get("status") not in GATE_STATUSES:
+                  errors.append(f"invalid gate entry: {gate}")
+    by
+              if gate not in GATES or not isinstance(info, dict) or info.get("status") not in GATE_STATUSES:
+                  errors.append(f"invalid gate entry: {gate}")
+          errors += [f"invalid phase entry: {phase}" for phase, info in state.get("phases", {}).items()
+                     if not isinstance(info, dict)]
+    E3 - replace
+          print(f"Phase:   {s['phase']}")
+    by
+          print(f"Phase:   {s.get('phase')}")
+    E4 - replace
+              sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'")
+    by
+              sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'"
+                       + ("" if s.get("phase") in PHASES else "; `state.py validate` says what a person has to repair"))
+
+  sdlc/tools/tests/test_state_phases.py
+    E5 - replace
+      ({"phase": "design"}, "unknown phase: design; set `phase` in .sdlc/state.json to one of: "
+    by
+      ({"phase": "design"},
+                                     "unknown phase: design; a person sets `phase` in .sdlc/state.json to one of: "
+    E6 - replace
+                                    ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+    by
+                                    ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+                                    ({"gates": {"G1": "approved"}}, "invalid gate entry: G1"),
+                                    ({"phases": {"ux": "done"}}, "invalid phase entry: ux"),
+    E7 - replace
+                  for command in ("set-phase", "complete-phase"):
+                      self.assertEqual(self.run_tool("state.py", command, "ux"), (1, f"state invalid:\n  {error}\n"))
+    by
+                  for command, phase in (("set-phase", "implementation"), ("complete-phase", "ux")):
+                      self.assertEqual(self.run_tool("state.py", command, phase), (1, f"state invalid:\n  {error}\n"))
+    E8 - replace
+                  self.write(".sdlc/state.json", json.dumps(broken))
+    by
+                  self.write(".sdlc/state.json", json.dumps(broken))
+                  self.assertIn(f"Phase:   {phase}\n", self.run_tool("state.py", "status")[1])
+    E9 - replace
+      and the project is in '{phase}'", out)
+    by
+      and the project is in '{phase}'; `state.py", out)
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-475 state-broken-entries --type Fixed --text 'state.py names gate and phase entries of the wrong kind in .sdlc/state.json instead of ending in a traceback, and says that a person repairs the file.'
+
+  Commit message and pull request title: `fix(state): name every broken entry [TASK-475]`
+
+steps:
+  - "Check the base: TASK-437 is merged. If not, stop and report blocked."
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Never run a writing state.py command in the repository."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-475 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
+    expect: "success true, 15 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-475-state-broken-entries"
+    expect: "ok"
+
+out_of_scope:
+  - "repairing a damaged state.json"
+  - "a file that is no JSON or no object, and what autopilot does with a broken state (TASK-472)"
+  - "opening a gate again when a released project goes back to an earlier phase"
+
+limits:
+  max_changed_lines: 80
+  max_files: 3
+  max_turns: 30
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  No new function. Shares no file with TASK-472, so the two may run in parallel. Not in parallel with TASK-373, which
+  changes state.py too.
+  Mutants that the tests catch, for the review: validate() after blocking_gate(); no check of the kind of a gate or phase
+  entry; `status` that needs a phase; the two messages without their new part.

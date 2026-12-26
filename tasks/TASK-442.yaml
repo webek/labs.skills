@@ -14,7 +14,7 @@ goal: "Autopilot starts no round while a person has to repair CI; a repair that 
 context:
   - path: sdlc/tools/autopilot.py
     why: "the loop"
-    lines: 558-713
+    lines: 591-752
 
 change:
   - path: sdlc/tools/autopilot.py
@@ -45,8 +45,8 @@ contract: |
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (8987428) with the edits of TASK-419..432 and of the specs before this one, and ran the
-  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  them to an export of main (4c449fd) with the pull requests 163 to 167 and the edits of TASK-438, 440, and 441, and ran
+  the tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
   the same intent, and name it in the pull request.
 
   sdlc/tools/autopilot.py
@@ -130,16 +130,18 @@ contract: |
       self.run_tool("autopilot.py", "run", "--max-runs", "1",
                                                                            "--skip-ci-check", env=env)[1])
     E9 - replace
-                               dry_run=False)
+      max_runs=len(results), dry_run=False)
               status = 
     by
-                               dry_run=False, skip_ci_check=ci is None)
+      max_runs=len(results), dry_run=False,
+                               skip_ci_check=ci is None)
               status = 
     E10 - replace
-      max_errors: int = 99, resume: bool = False) ->
+      max_errors: int = 99, resume: bool = False,
+                            **given
     by
       max_errors: int = 99, resume: bool = False,
-                            ci: dict | None = None) ->
+                            ci: dict | None = None, **given
     E11 - replace
               """Run cmd_run in-process with fake rounds. Returns
     by

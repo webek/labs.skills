@@ -1,0 +1,147 @@
+# Minor findings of the reviews of TASK-307 (pull request 163) and TASK-471 (pull request 165).
+# This repository has no Backlog board.
+
+id: TASK-474
+title: "Correct what the texts say about the changelog check and the model fallback"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-471]
+branch: fix/TASK-474-changelog-fallback-texts
+base: main
+goal: "Task specs need no changelog fragment, and the instructions no longer promise a CI check or a model switch that does not exist."
+
+context:
+  - path: sdlc/tools/changelog.py
+    why: "the module docstring, EXEMPT_PREFIXES, and the message of cmd_check(); find them by name"
+  - path: sdlc/tools/tests/test_changelog.py
+    why: "EvaluateTests.test_exempt_paths"
+
+change:
+  - path: sdlc/tools/changelog.py
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/tests/test_changelog.py
+    action: modify
+    what: "edits E5 and E6"
+  - path: sdlc/standards/git.md
+    action: modify
+    what: "edit E7"
+  - path: sdlc/standards/documentation.md
+    action: modify
+    what: "edits E8 to E10"
+  - path: AGENTS.md
+    action: modify
+    what: "edit E11"
+  - path: changes/unreleased/TASK-474-changelog-fallback-texts.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - No workflow runs changelog.py check, and none is added. In the last 110 commits on main, one pull request of a person
+    or an agent changed code without a new fragment (#140, which only reworded its own unreleased fragment, and that is
+    right). A step in CI would have refused it and cost a repair round; the author and the reviewer run the check.
+  - 24 of these commits changed only tasks/. A task spec is a plan, so it is exempt like docs/.
+  - On Codex and Copilot `models.py fallback on` does not change the model of a subagent: their agent files name the model
+    of the policy. The mark is read by the hook of Claude Code and by runner.py. Without --model it marks the Claude model
+    of the frontier tier. AGENTS.md is read in every session, so the correction stays one clause.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. Each fragment matches
+  once in main (4c449fd) with the pull requests 163 to 167, also after every pending spec. When a fragment does not
+  match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/changelog.py
+    E1 - replace
+      [--branch <name>]    used by CI for pull requests
+    by
+      [--branch <name>]    before the push of a pull request
+    E2 - replace
+      file is exempt. A fragment counts only when it is a direct child of changes/unreleased/ with a valid
+      name (anything else in that folder is rejected), and a pure rename of an existing fragment (same
+      content deleted and added) is not new. Exempt paths: docs/, backlog/, context/, .sdlc/, changes/,
+    by
+      file is exempt. A fragment counts only when it is a direct child of changes/unreleased/ with a valid
+      name (anything else in that folder is rejected), and a pure rename of an existing fragment (same
+      content deleted and added) is not new. Exempt paths: docs/, tasks/, backlog/, context/, .sdlc/, changes/,
+    E3 - replace
+      EXEMPT_PREFIXES = ("docs/", "backlog/",
+    by
+      EXEMPT_PREFIXES = ("docs/", "tasks/", "backlog/",
+    E4 - replace
+      (PRs that change only docs/, backlog/, context/, .sdlc/ or *.md files are exempt, "
+    by
+      (PRs that change only docs/, tasks/, backlog/, context/, .sdlc/ or *.md files are exempt, "
+
+  sdlc/tools/tests/test_changelog.py
+    E5 - replace
+              for path in ("docs/a.png", "backlog/tasks/x.md",
+    by
+              for path in ("docs/a.png", "tasks/TASK-1.yaml", "tasks/TASK-1.guard.patch",
+                           "backlog/tasks/x.md",
+    E6 - replace
+                           "docs-site/app.ts", "run.sh"):
+    by
+                           "docs-site/app.ts", "run.sh", "src/tasks/a.py"):
+
+  sdlc/standards/git.md
+    E7 - replace
+      (`python sdlc/tools/changelog.py new`; the `factory` check fails a PR without one, docs/board-only PRs are exempt)
+    by
+      (`python sdlc/tools/changelog.py new`; run `changelog.py check` before the push, CI does not; PRs with only documents, task specs, or board changes need none)
+
+  sdlc/standards/documentation.md
+    E8 - replace
+      - CI (`factory` job, `changelog.py check`) fails a PR when it changes code paths but adds no fragment, and when any fragment is malformed. Exempt: PRs that change only `docs/`, `backlog/`,
+    by
+      - Before the push run `python sdlc/tools/changelog.py check --base origin/main --branch <branch>`; CI does not run it. It fails when the PR changes code paths but adds no fragment, and when any fragment is malformed. Exempt: PRs that change only `docs/`, `tasks/`, `backlog/`,
+    E9 - replace
+      counts as a fragment. CI fails on a subfolder
+    by
+      counts as a fragment. The check fails on a subfolder
+    E10 - replace
+      `sdlc/`, `.github/`, `infra/`, source, tests, scripts) counts as code.
+    by
+      `sdlc/`, `.github/`, `infra/`, source, tests, scripts) counts as code. A PR that only corrects its own unreleased fragment together with the code needs no second one, although the check asks for it.
+
+  AGENTS.md
+    E11 - replace
+      on other platforms run `models.py fallback on|off` yourself.
+    by
+      on other platforms use the platform's own model switch (`models.py fallback on --model <model>` informs only `runner.py`).
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-474 changelog-fallback-texts --type Fixed --text 'changelog.py check asks no fragment for a pull request that changes only task specs. The standards say that CI does not run this check, and AGENTS.md says that Codex and Copilot need their own model switch when the frontier model is unavailable.'
+
+  Commit message and pull request title: `fix(docs): correct changelog and fallback texts [TASK-474]`
+
+steps:
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-474 -- python -m unittest discover -s sdlc/tools/tests -p test_changelog.py"
+    expect: "success true, 36 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-474 -- python -m unittest discover -s sdlc/tools/tests -p test_instructions.py"
+    expect: "success true, 3 passed"
+  - run: "git grep -n -e 'factory. check fails a PR' -e 'CI (.factory. job, .changelog' -e 'fallback on|off. yourself' -- AGENTS.md sdlc/standards"
+    expect: "no output, exit code 1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-474-changelog-fallback-texts"
+    expect: "ok"
+
+out_of_scope:
+  - "a step for changelog.py check in .github/workflows/sdlc-checks.yml (Facts)"
+  - "counting a changed fragment in evaluate()"
+  - "models.py show with an intent.json of the wrong shape, the effort of intent in the dashboard, the bullet order in the factory skill, and SDLC_AUTOPILOT in sdlc/REFERENCE.md"
+
+limits:
+  max_changed_lines: 60
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  One new prefix; no other code changes.
+  Mutants that the tests catch, for the review: tasks/ not exempt; every folder named tasks exempt.

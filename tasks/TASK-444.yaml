@@ -57,7 +57,9 @@ contract: |
     off, read from repos/<slug>/actions/permissions/fork-pr-workflows-private-repos; a runner of the repository itself
     is online and has the label self-hosted; no runner of the organization, online or not, has that label, because
     GitHub gives the job to any idle runner that carries it. What cannot be read counts as no, also the list of the
-    organization's runners. A repository of a user has no organization runners.
+    organization's runners, and the runners of an enterprise: when a runner group of the enterprise is open to the
+    repository, or the groups cannot be listed, local_facts() names the enterprise in `hidden`, and barrier() refuses. A
+    repository of a user has no organization runners.
   - Token rights (GitHub REST docs; the header X-Accepted-OAuth-Scopes of orgs/<name>/actions/runners says admin:org):
     that list needs an organization admin AND the scope admin:org, which `gh auth login` does not give (a fine-grained
     token: organization permission "Self-hosted runners", read). So in an organization `switch` usually refuses, also for
@@ -166,6 +168,8 @@ contract: |
               return "this account cannot see whether runners of the organization would take the jobs"
           if any(carries_local(r) for r in f.get("shared") or []):
               return f"a runner of the organization has the label {LOCAL} too and could take the jobs"
+          if "the enterprise" in (f.get("hidden") or []):
+              return "this account cannot see whether runners of the enterprise would take the jobs"
           return ""
 
 
@@ -469,6 +473,8 @@ contract: |
                       ("a runner of the organization", {self.SHARED: shared}),  # it could take the jobs, now or later
                       ("a runner of the organization", {self.SHARED: offline}),
                       ("whether runners of the organization", {self.SHARED: (403, {})}),
+                      ("whether runners of the enterprise", {GROUPS: {"runner_groups": [{"id": 1, "inherited": True}]}}),
+                      ("whether runners of the enterprise", {GROUPS: (403, {})}),
                       ("already names a self-hosted", {self.VARIABLE: {"value": "self-hosted"}}),
                       ("may not read SDLC_RUNS_ON", {self.VARIABLE: (403, {})})):
                   for step in (pre.ensure, pre.switch):  # neither names the command nor runs it
@@ -594,6 +600,7 @@ contract: |
       - "Run workflows from fork pull requests" is off (Settings > Actions > General), and this account can see that;
       - a runner registered for this repository is online;
       - no runner of the organization has the label `self-hosted`, and this account can list those runners. That takes an organization admin whose `gh` token also has the scope `admin:org`; `gh auth login` does not give it, so in an organization `switch` usually refuses and a person sets the variable. Do not give an agent's token that scope for this. GitHub gives a job to any idle runner with its label, so a shared runner of the company could take it, and nobody agreed to that. A repository of a user has no such runners;
+      - no runner group of an enterprise is open to the repository, and this account can list the runner groups: no list shows the runners in such a group;
       - `SDLC_RUNS_ON` can be read and names no self-hosted label, and no earlier switch of this repository is on record.
 
       A person agreed to run this repository's jobs on that machine by registering the runner; that step stays with a person. The value from before, the time, and the reason go to `.sdlc/usage/ci-runner.json` (local, ignored by git) and the activity log (in git). The factory continues only after a green test run on the new runner. When that run fails, the variable stays, because GitHub refuses the jobs anyway, and a person gets the link of the run. When GitHub refuses the change itself, the agent does not try again: a person sets the variable, or deletes the record to allow a new attempt.
@@ -606,7 +613,7 @@ contract: |
     E35 - replace
       - The work folder (`_work`) and Docker
     by
-      - `ci_preflight.py switch` lets an agent send the jobs of this repository to this machine without asking. From then on the code of every branch in the repository runs here, also code an agent wrote a minute ago and nobody has reviewed. The jobs that carry tokens, `backport` and `release-tag` with the key of the release app, run on the same machine after that code, and the work folder stays between jobs: code of an earlier job can wait there for them. `switch` refuses when a runner of the organization could take the jobs; it cannot see runners of an enterprise. Its conditions are a check inside the tool, not a wall: an agent with your GitHub rights could change the tool. To take the possibility away, stop or remove the runner.
+      - `ci_preflight.py switch` lets an agent send the jobs of this repository to this machine without asking. From then on the code of every branch in the repository runs here, also code an agent wrote a minute ago and nobody has reviewed. The jobs that carry tokens, `backport` and `release-tag` with the key of the release app, run on the same machine after that code, and the work folder stays between jobs: code of an earlier job can wait there for them. `switch` refuses when a runner of the organization or the enterprise could take the jobs. Its conditions are a check inside the tool, not a wall: an agent with your GitHub rights could change the tool. To take the possibility away, stop or remove the runner.
       - The work folder (`_work`) and Docker
 
   Changelog fragment (one command; the text is one line)
@@ -645,4 +652,4 @@ limits:
   timeout_minutes: 45
 
 review: deep
-notes: "Risk, accepted by the owner: an agent can send CI jobs to the owner's machine without asking. Code of any branch of the repository then runs there as the WSL user, before a review, and backport and release-tag bring their tokens. A runner of an enterprise is in neither list the tool reads, so it could take the jobs unseen. The conditions live in a file an agent may edit, so they stop mistakes, not a hostile agent; the wall is the person, who registers, stops, or removes the runner. About 400 changed lines, because nearly half of them are tests and a switch without its undo or its conditions should not be merged. No new files or classes in the tool; functions under 30 lines. Overlap: the pending TASK-337 edits the same line under Never in AGENTS.md, and TASK-374 edits self-hosted-runner.md. A real write of the variable and a real refusal were not tried by the planner."
+notes: "Risk, accepted by the owner: an agent can send CI jobs to the owner's machine without asking. Code of any branch of the repository then runs there as the WSL user, before a review, and backport and release-tag bring their tokens. A runner of an enterprise is in neither list the tool reads, so barrier() refuses when a runner group of the enterprise is open to the repository. The conditions live in a file an agent may edit, so they stop mistakes, not a hostile agent; the wall is the person, who registers, stops, or removes the runner. About 400 changed lines, because nearly half of them are tests and a switch without its undo or its conditions should not be merged. No new files or classes in the tool; functions under 30 lines. Overlap: the pending TASK-337 edits the same line under Never in AGENTS.md, and TASK-374 edits self-hosted-runner.md. A real write of the variable and a real refusal were not tried by the planner."
