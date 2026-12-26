@@ -3163,7 +3163,8 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(code, 0, out)
         import models
         model = models.for_role("orchestrator", "claude", data=models.load(self.root / "sdlc" / "models.json"))["model"]
-        self.assertIn(f"-p /sdlc-factory continue --output-format json --model {model} --permission-mode auto", out)
+        import autopilot
+        self.assertIn(f"-p /sdlc-factory continue\n\n{autopilot.ONE_ITEM} --output-format json --model {model} --permission-mode auto", out)
 
     def test_pick_prefers_the_harness_chosen_with_presence_use(self) -> None:
         import autopilot
@@ -3304,12 +3305,16 @@ class AutopilotTests(ToolTestCase):
 
     def run_autopilot(self, results: list[dict], marks: list[str], step: str = "tasks", harness: str = "claude",
                       limits: dict | None = None,
-                      wait_code: int = 0, billing: bool = False, max_errors: int = 99) -> tuple[int, int, str, list]:
-        """Run cmd_run in-process with fake rounds. Returns (exit code, rounds run, final status state, wait calls)."""
+                      wait_code: int = 0, billing: bool = False, max_errors: int = 99, resume: bool = False,
+                      **given: str) -> tuple[int, int, str, list]:
+        """Run cmd_run in-process with fake rounds. Returns (exit code, rounds run, final status state, wait calls).
+        `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0."""
         import autopilot
         config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
-            "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go"}}}))
+            "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go",
+            **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})}}}))
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+        self.rounds = rounds
 
         def fake_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
             self.timeout = timeout
@@ -3321,8 +3326,8 @@ class AutopilotTests(ToolTestCase):
             waits.append(cmd)
             return mock.Mock(returncode=wait_code)
 
-        args = mock.Mock(harness=None, resume=None, prompt=None, from_harness=None, max_runs=len(results),
-                         dry_run=False)
+        args = mock.Mock(harness=None, resume=given.get("session"), prompt=given.get("prompt"),
+                         from_harness=given.get("from_harness"), max_runs=len(results), dry_run=False)
         status = self.root / "autopilot.json"
         code = 0
         with mock.patch.dict(os.environ, self.person_env(), clear=True), \
@@ -3362,6 +3367,35 @@ class AutopilotTests(ToolTestCase):
                 status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
                 self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
         self.assertEqual(state, "stopped")
+
+    def test_every_round_is_a_fresh_session(self) -> None:
+        ok = {"is_error": False, "result": "done"}
+        limit = {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
+        self.run_autopilot([ok, ok, ok], ["a", "b", "c"], resume=True)
+        self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "x", "x"])
+        self.assertIn("Take one work item", self.rounds[1][-1])
+        with mock.patch("autopilot.pick", lambda config, state, allowed: ("claude", None)):  # the limit is over
+            self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)
+        self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "s1", "x"])  # only the interrupted one is resumed
+        self.assertIn("Continue the interrupted work item", self.rounds[1][-1])
+
+    def test_a_round_after_an_error_is_a_fresh_session(self) -> None:
+        import autopilot
+        self.run_autopilot([{"is_error": True, "result": "API Error: 500"}, {"result": "done"}], ["a"], resume=True)
+        self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "x"])
+        self.assertIn(autopilot.RESUME["error"], self.rounds[1][-1])
+
+    def test_the_options_of_a_person_shape_round_one_only(self) -> None:
+        import autopilot
+        self.run_autopilot([{"result": "done"}] * 2, ["a", "b"], resume=True, session="s0", prompt="fix it")
+        self.assertEqual(self.rounds[0][1:], ["s0", "fix it"])  # --resume, and --prompt without the one-item sentence
+        self.assertEqual(self.rounds[1][1], "x")
+        self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex")
+        self.assertIn("taking over the software factory from codex", self.rounds[0][-1])
+        self.assertTrue(self.rounds[0][-1].endswith(autopilot.ONE_ITEM))
+
+    def test_stops_when_only_blocked_tasks_are_left(self) -> None:
+        self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
 
     def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
         error = {"is_error": True, "result": "API Error: 500"}

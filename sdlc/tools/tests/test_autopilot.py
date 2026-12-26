@@ -113,6 +113,19 @@ def check(conclusion: str, started: str = "2026-12-23T16:49:08Z", name: str = "f
             "status": "COMPLETED" if conclusion else "QUEUED", "startedAt": started}
 
 
+class RoundPromptTests(unittest.TestCase):
+    def test_fresh_and_resumed_prompts(self) -> None:
+        fresh = autopilot.round_prompt("phase", "/sdlc-factory continue", False)
+        self.assertTrue(fresh.startswith("/sdlc-factory continue\n\nContinue the factory: the current phase has no"))
+        self.assertTrue(fresh.endswith(autopilot.ONE_ITEM))
+        self.assertEqual(autopilot.round_prompt("limit", "/sdlc-factory continue", True), autopilot.RESUME["limit"])
+
+    def test_the_session_knows_that_autopilot_started_it(self) -> None:
+        out = autopilot.run_round([sys.executable, "-c", "import os; print(os.environ['SDLC_AUTOPILOT'])"], {}, 60)[0]
+        self.assertEqual(out.strip(), "1")
+        self.assertIn("SDLC_AUTOPILOT", autopilot.SESSION_ENV)  # and cannot start autopilot itself
+
+
 def pr(number: int, *checks: dict, conclusion: str = "", decision: str = "", review: str = "SUCCESS",
        mergeable: str = "MERGEABLE") -> dict:
     """One entry of `gh pr list --json`, with the fields that gh prints for a check run and a commit status."""
@@ -177,8 +190,26 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(autopilot.next_step(), "review")
         self.assertEqual(autopilot.in_review(self.state), ["TASK-2"])
 
-    def test_people_and_the_end(self) -> None:
+    def test_the_phase_boundary(self) -> None:
+        self.assertEqual(autopilot.next_step(), "phase")
+        self.tasks = [self.task("TASK-1", "To Do", "blocked"), self.task("TASK-2", "Done")]
+        self.assertEqual(autopilot.next_step(), "blocked")
+        self.assertEqual(autopilot.held_tasks(self.state), ["TASK-1"])
+        self.tasks.append(self.task("TASK-9", "To Do"))  # depends on the blocked one
+        self.assertEqual(autopilot.next_step(), "blocked")
+        self.tasks.append(self.task("TASK-3", "To Do"))
+        self.assertEqual(autopilot.next_step(), "tasks")
+        self.tasks = [self.task("TASK-1", "In Review", "needs-decision")]  # and no open question to wait for
+        self.assertEqual(autopilot.next_step(), "blocked")
+        self.tasks = []
+        self.state.update(phase="deployment", phases={"deployment": {"status": "done"}})
+        self.assertEqual(autopilot.next_step(), "phase")  # G3 is not approved
+        self.state["gates"]["G3"]["status"] = "approved-with-changes"
         self.assertEqual(autopilot.next_step(), "done")
+        self.state = {}
+        self.assertEqual(autopilot.next_step(), "done")  # no project yet: intake needs a person
+
+    def test_people_before_the_end(self) -> None:
         self.waiting = [{"id": "Q-001"}]
         self.assertEqual(autopilot.next_step(), "people")
         self.tasks = [self.task("TASK-1", "To Do")]
