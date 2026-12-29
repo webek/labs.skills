@@ -7,11 +7,13 @@
 GitHub-hosted runners are used while the variable SDLC_RUNS_ON is not set and GitHub starts jobs on them; otherwise
 the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). The tool changes no
 setting: registering a runner and setting the variable are human actions, so it prints their commands. Whether hosted
-minutes are left is not in any API for every account, and the tool says so when it cannot know.
+minutes are left is not in any API for every account; the tool reports a refusal it can see (a job GitHub did not
+start for a billing reason, a used-up Actions budget of the organization) and says so when it cannot know.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import re
 import subprocess
@@ -26,6 +28,9 @@ HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-", re.I)
 DEFAULT_LABEL = "ubuntu-latest"  # the workflows ask for it while the variable is not set; setup-runner.ps1 gives it
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # one runner label; any other value is refused
 NO_ACCESS = re.compile(r"HTTP 40[134]\b|could not resolve to a repository|saml enforcement", re.I)
+MAX_AGE_HOURS = 24  # older runs say nothing about the minutes left now
+HOSTED_GROUP = "GitHub Actions"  # runner_group_name of a job that ran on a GitHub-hosted runner
+REFUSED = re.compile(r"payments have failed|spending limit|billing|budget", re.I)  # annotation of a job never started
 EXIT = {"ready": 0, "blocked": 1, "confirm": 3, "unknown": 4}
 CALL_SECONDS = 30  # one gh call
 
@@ -36,6 +41,14 @@ class Unreachable(Exception):
 
 class NeedsPerson(Exception):
     """Something a person has to set up first: the reason, then the commands."""
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+def stamp(at: dt.datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def origin_host() -> str:
@@ -158,7 +171,43 @@ def local_facts(host: str, slug: str, org: bool) -> dict:
     return {"runners": [*own, *shared], "hidden": hidden}
 
 
-def gather(host: str, slug: str) -> dict:
+def refusal(host: str, slug: str, job: dict) -> str:
+    """Why GitHub did not start a failed job without steps; "" when the reason is not billing."""
+    if job.get("conclusion") != "failure" or job.get("steps"):
+        return ""
+    code, notes = api(host, f"repos/{slug}/check-runs/{job['id']}/annotations")
+    text = " ".join(str(n.get("message") or "") for n in notes) if code == 200 else ""
+    return " ".join(shown(word) for word in text.split()[:50]) if REFUSED.search(text) else ""
+
+
+def hosted_status(host: str, slug: str, since: str) -> tuple[str, str]:
+    """("ok" | "refused" | "unknown", detail) of GitHub-hosted runners, from the newest job since `since`."""
+    code, data = api(host, f"repos/{slug}/actions/runs?status=completed&per_page=10&created=%3E%3D{since}")
+    for run in data.get("workflow_runs", []) if code == 200 else []:
+        if run.get("conclusion") in ("startup_failure", "skipped", "cancelled"):
+            continue  # a workflow file error, or no job started: says nothing about minutes
+        for job in api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=50")[1].get("jobs", []):
+            if job.get("steps") and job.get("runner_group_name") == HOSTED_GROUP:
+                return "ok", f"job {shown(job['name'])} ran on a GitHub-hosted runner at {job.get('completed_at')}"
+            text = refusal(host, slug, job)
+            if text:
+                return "refused", text
+    return "unknown", "no job asked for a GitHub-hosted runner lately, and no API tells the minutes left"
+
+
+def spent_budget(host: str, owner: str) -> str:
+    """Text about a used-up Actions budget of the organization that stops usage; "" otherwise or without access."""
+    code, data = api(host, f"organizations/{owner}/settings/billing/budgets?per_page=100")
+    for b in data.get("budgets", []) if code == 200 else []:
+        products = b.get("budget_product_skus") or [b.get("budget_product_sku")]
+        amount, used = b.get("budget_amount") or 0, b.get("consumed_amount") or 0
+        if b.get("prevent_further_usage") and b.get("budget_scope") in ("organization", "enterprise") \
+                and any(str(p).startswith("actions") for p in products) and used >= amount > 0:
+            return f"the Actions budget of {owner} is used up ({used:g} of {amount:g} USD)"
+    return ""
+
+
+def gather(host: str, slug: str, since: str) -> dict:
     """Everything decide() needs, read from GitHub."""
     code, repo = api(host, f"repos/{slug}")
     if code != 200:
@@ -174,7 +223,8 @@ def gather(host: str, slug: str) -> dict:
     elif facts["label"] and not LABEL.fullmatch(facts["label"]):
         raise NeedsPerson(f"{VARIABLE} is not one runner label: {shown(facts['label'])}", *usable_values(facts))
     elif is_hosted(facts["label"]) and has_hosted(host):
-        facts["hosted"] = ["unknown", "whether GitHub-hosted minutes are left is not known"]
+        spent = spent_budget(host, slug.split("/")[0]) if org and not facts["public"] else ""
+        facts["hosted"] = ["refused", spent] if spent else list(hosted_status(host, slug, since))
     if facts["hosted"][0] in ("unused", "refused"):
         return {**facts, **local_facts(host, slug, org)}
     return {**facts, "runners": []}
@@ -271,7 +321,7 @@ def decide(f: dict) -> dict:
 def check() -> dict:
     try:
         host, slug = repository()
-        return decide(gather(host, slug))
+        return decide(gather(host, slug, stamp(utcnow() - dt.timedelta(hours=MAX_AGE_HOURS))))
     except NeedsPerson as e:
         return decision("blocked", {}, *e.args)
     except Exception as e:  # noqa: BLE001 - an unexpected answer is "not known", not a crash with exit code 1
