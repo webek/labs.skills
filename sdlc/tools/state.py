@@ -177,8 +177,8 @@ def collaboration() -> str:
 
 @mutating
 def cmd_init(a: argparse.Namespace) -> None:
-    if STATE.exists() and not a.force:
-        sys.exit("state already exists; use --force to overwrite")
+    if STATE.exists():  # it holds the decisions of people, so no option replaces it
+        sys.exit("state already exists; to start over, a person deletes .sdlc/state.json first")
     SDLC_DIR.mkdir(exist_ok=True)
     state = {
         "schema": 1,
@@ -363,7 +363,6 @@ def main() -> None:
     sp.add_argument("--collaboration", required=True, choices=["team", "solo"],
                     help="team: a different person reviews and approves; solo: you approve yourself "
                          "(sdlc/standards/git.md). Ask the human; never assume.")
-    sp.add_argument("--force", action="store_true")
     sp.add_argument("--skip-backlog", action="store_true", help="tests only: do not set up Backlog.md")
     sp.set_defaults(fn=cmd_init)
 

@@ -1,4 +1,6 @@
-"""The guard keeps agents from running the recorder of a person's decisions (human_input.py), and from nothing else."""
+"""The guard keeps agents from recording a person's decision: from running the recorder (human_input.py), and from
+calling state.py gate or flow.py set in any order of their options. Reading, editing, and testing those files stays
+allowed. It reads a command behind run_capture.py like the command alone."""
 from __future__ import annotations
 
 import sys
@@ -46,6 +48,49 @@ REFUSED = {
         "subprocess.run([sys.executable, '-P', 'sdlc/tools/human_input.py'], input=b'{}')\nEOF",
         f"python3 - <<'EOF'\nimport sys\nsys.path.insert(0, 'sdlc/tools')\n{CALL}\nEOF",
         f"echo '{CALL}' | python -",
+        "cd sdlc/tools && python -mhuman_input < p.json",
+        "cd sdlc/tools && python -Pm human_input < p.json",
+        f"cd sdlc/tools && python -c\"{CALL}\" < p.json",
+        f"cd sdlc/tools && python -Pc '{CALL}' < p.json",
+        f"cd sdlc/tools && python - <<< '{CALL}'",
+        f"cd sdlc/tools && python <<<\"{CALL}\"",
+        "winpty python sdlc/tools/human_input.py < p.json",
+        "source sdlc/tools/hook.sh prompt < p.json",
+        "sh 'sdlc/tools/hook.sh.' prompt < p.json",
+        "./sdlc/tools/human_input.py a/b < p.json",
+        "cat p.json | ./sdlc/tools/human_input.py a/b",
+        "cat p.json | bash -c './sdlc/tools/human_input.py'",
+        "cat p.json |& ./sdlc/tools/human_input.py",
+        "cat p.json |\n  ./sdlc/tools/human_input.py",
+        "cat p.json |\n\n  (./sdlc/tools/human_input.py)",
+        "cat p.json | (cd sdlc/tools && ./human_input.py)",
+        "cat p.json | { ./sdlc/tools/human_input.py; }",
+        "cat p.json | if true; then ./sdlc/tools/human_input.py; fi",
+        "cat p.json | (cd sdlc && (cd tools && ./human_input.py))",
+        "cat p.json | (cd sdlc/tools; (./human_input.py))",
+        "cat p.json | bash -c 'cd sdlc/tools\n(./human_input.py)'",
+        "cat p.json | while true; do (./sdlc/tools/human_input.py); done",
+        "{ ./sdlc/tools/human_input.py; } < p.json",
+        "{\n  ./sdlc/tools/human_input.py\n}<p.json",
+        "(./sdlc/tools/human_input.py) < p.json",
+        "(./sdlc/tools/human_input.py || true) < p.json",
+        "(./sdlc/tools/human_input.py) 2>&1 < p.json",
+        "{ ./sdlc/tools/human_input.py; } 2>&1 < p.json",
+        "{ ./sdlc/tools/human_input.py; } 0< p.json",
+        "{ (./sdlc/tools/human_input.py); } 0< p.json",
+        "! (./sdlc/tools/human_input.py || true) < p.json",
+        "{ ! (./sdlc/tools/human_input.py); } < p.json",
+        "python -m trace --trace sdlc/tools/human_input.py < p.json",
+        "python -m pdb -c continue sdlc/tools/human_input.py < p.json",
+        "python -m profile sdlc/tools/human_input.py < p.json",
+        "python -c \"import sys as s, human_input; human_input.main()\"",
+        "python -c \"import human_input as h; h.state_tool('gate')\"",
+        "python -c \"from human_input import *; main()\"",
+        "python -c \"import runpy; runpy.run_module('human_input', run_name='__main__')\"",
+        "python -c \"import importlib; importlib.import_module('human_input').main()\"",
+        "python -c \"import subprocess; subprocess.run(['python', 'sdlc/tools/human_input.py'], input=b'{}')\"",
+        "python - <<'EOF'\nfrom human_input import (\n    own_words,\n    record,\n)\nrecord('x')\nEOF",
+        "python - <<'EOF'\nfrom sdlc.tools import (state as s, human_input)\nhuman_input.main()\nEOF",
     ],
     "PowerShell": [
         "'{\"prompt\": \"x\"}' | python sdlc\\tools\\human_input.py",
@@ -58,6 +103,12 @@ REFUSED = {
         "Get-Content p.json | python -P (Join-Path $PWD 'sdlc/tools/human_input.py')",
         f"Set-Location sdlc/tools; python -c '{CALL}'",
         f"@'\n{CALL}\n'@ | python -",
+        "Get-Content p.json | .\\sdlc\\tools\\human_input.py",
+        "Get-Content p.json |\n  .\\sdlc\\tools\\human_input.py",
+        "Get-Content p.json | & './sdlc/tools/human_input.py'",
+        "Get-Content p.json | & ('./sdlc/tools/human_input.py')",
+        "Get-Content p.json | & (Join-Path $PWD 'sdlc/tools/hook.ps1') -Kind prompt",
+        "Get-Content p.json | python (Join-Path (git rev-parse --show-toplevel) 'sdlc/tools/human_input.py')",
     ],
 }
 ALLOWED = {
@@ -99,6 +150,15 @@ ALLOWED = {
         "echo '{}' | sh sdlc/tools/hook.sh events",
         "grep -n prompt sdlc/tools/hook.sh",
         "python sdlc/tools/guard_command.py 'python sdlc/tools/intent.py show'",
+        "git add \\\n  sdlc/tools/human_input.py \\\n  README.md && git status --short | head",
+        "wc -l \\\n  sdlc/tools/human_input.py \\\n  sdlc/tools/hook.sh | sort",
+        "for f in \\\n  sdlc/tools/human_input.py \\\n  README.md; do wc -l $f; done",
+        "files=(\n  sdlc/tools/human_input.py\n  README.md\n)\nwc -l \"${files[@]}\"",
+        "files=(\n  sdlc/tools/human_input.py\n)\nwc -l < README.md",
+        "cd sdlc/tools; files=(human_input.py intent.py); wc -l \"${files[@]}\"",
+        "case $f in\n  sdlc/tools/human_input.py) echo recorder;;\nesac",
+        "python -mpy_compile sdlc/tools/human_input.py",
+        "source .venv/bin/activate && python -m unittest discover -s sdlc/tools/tests -p test_intent.py",
     ],
     "PowerShell": [
         "Get-Content sdlc/tools/human_input.py | Select-String main",
@@ -107,8 +167,69 @@ ALLOWED = {
         "Get-Content (Join-Path $PWD 'sdlc/tools/human_input.py') -TotalCount 40",
         "python -m unittest discover -s sdlc/tools/tests -p test_intent.py",
         "Get-Content p.json | & ./sdlc/tools/hook.ps1 events",
+        "git add `\n  sdlc/tools/human_input.py `\n  README.md",
+        "[IO.File]::ReadAllText('sdlc/tools/human_input.py')",
+        "Get-Content ('sdlc/tools/human_input.py')",
+        "cd C:/work/repo; Get-Content ('sdlc/tools/human_input.py')",
+        "'sdlc/tools/human_input.py' | Get-Item",
+        "python x.py (Join-Path $PWD 'sdlc/tools/human_input.py')",
     ],
 }
+# Calls that record a decision of a person, only judged, never run. Each {} stands for the program and the tool.
+DECISIONS = [
+    f"{{}} gate {' '.join(words)}"
+    for by in ("--by Jan", "--by=Jan", "--b Jan", "--by Jan --notes 'as agreed'", "--by Jan --")
+    for words in ((by, "G2", "approved"), ("G2", by, "approved"), ("G2", "approved", by))
+] + ["{} -- gate --by Jan G1 approved-with-changes", "{} gate --by Jan G3 rejected", "{} gate --by Jan $G approved",
+     "{} gate \\\n  --by Jan \\\n  G2 approved", "{} gate --by Jan G2 {{approved,}}"]
+STATE_CALLS = ["python sdlc/tools/state.py", "python 'sdlc/tools/state.py.'", "cd sdlc/tools && python -m state",
+               "cd sdlc/tools && python -mstate", "./sdlc/tools/state.py", "winpty python sdlc/tools/state.py",
+               "python sdlc/tools/run_capture.py --id x -- python sdlc/tools/state.py"]
+OTHER_DECISIONS = [
+    "python sdlc/tools/run_capture.py --id x -- bash -c 'python sdlc/tools/state.py gate --by Jan G2 approved'",
+    "python -m cProfile -m state gate --by Jan G2 approved",
+    "python -m runpy state gate --by Jan G2 approved",
+    "coverage run -m state gate --by Jan G2 approved",
+    "coverage run sdlc/tools/state.py gate --by Jan G2 approved",
+    "python sdlc/tools/flow.py -- set --org x",
+    "cd sdlc/tools && python -m flow set --collaboration solo",
+    "python -msdlc.tools.flow set --collaboration solo",
+    "uv run -m state gate --by Jan G2 approved",
+    "cd sdlc/tools && uv run --with rich -m flow set --org x",
+]
+NO_DECISION = [
+    "python sdlc/tools/state.py gate G2 pending --by orchestrator",
+    "python sdlc/tools/state.py gate --by orchestrator --notes 'approved scope, was rejected before' G2 pending",
+    "python sdlc/tools/state.py gate --help",
+    "python sdlc/tools/state.py status | grep approved",
+    "python sdlc/tools/state.py checkpoint set CP-001 --status rejected",
+    "python sdlc/tools/flow.py show",
+    "git grep state gate approved",
+    "grep -rn flow set docs",
+    "cd sdlc/tools && python -m flow show && python -m state status",
+    "grep -n gate sdlc/tools/state.py | grep approved",
+    "git grep -n -e gate --and -e approved -- sdlc/tools/state.py",
+    "grep -rnE 'gate .*approved' sdlc/tools/state.py sdlc/tools/human_input.py",
+    "git log --oneline -- sdlc/tools/state.py sdlc/tools/flow.py",
+    "git commit -m 'docs: state.py gate --by Jan G2 approved'",
+]
+# Ways to start run_capture.py, which runs the words behind its first -- as they are.
+CAPTURES = [
+    "python sdlc/tools/run_capture.py --id x -- {}",
+    "python3 -B C:/work/repo/sdlc/tools/run_capture.py --id=x --timeout 60 --keep 3 -- {}",
+    "py -3 'sdlc\\tools\\run_capture.py' --id x -- {}",
+    "cd sdlc/tools && python -m run_capture --id x -- {}",
+    "cd sdlc/tools && python -Pmrun_capture --id x -- {}",
+    "./sdlc/tools/run_capture.py --id x -- {}",
+    "SDLC_X=1 timeout 60 uv run python sdlc/tools/run_capture.py --id x -- {}",
+    "python run_capture.py --id x -- python ../tools/run_capture.py --id y -- {}",
+    "echo $(python sdlc/tools/run_capture.py --id x -- {})",
+    "python sdlc/tools/run_capture.py --id x 2>&1 -- {}",
+    "python -W 'x>y' sdlc/tools/run_capture.py < p --id x -- {}",
+]
+CAPTURED = ["./run.sh test", "pwsh -NoProfile -File run.ps1 lint", "make all", "npm run build", "git status --short",
+            "python -B -m unittest discover -s sdlc/tools/tests -p test_intent.py",
+            "git push -u origin fix/TASK-1-main"]
 # Only judged, never run. Each forbidden command is put together from two parts, so this text holds none of them.
 SHELL_FORMS = ("{shell} -c '{code}'", "{shell} -lc '{code}'", "echo '{code}' | {shell}", "{shell} <<'EOF'\n{code}\nEOF")
 FORBIDDEN_CODE = [" ".join(parts) for parts in (
@@ -133,6 +254,30 @@ class PromptRecorderTests(unittest.TestCase):
             for command in commands:
                 with self.subTest(tool=tool, command=command):
                     self.assertIsNone(self.reason(tool, command))
+
+    def test_an_agent_cannot_decide_a_gate_or_the_profile_in_any_order(self) -> None:
+        for command in [form.format(call) for call in STATE_CALLS for form in DECISIONS] + OTHER_DECISIONS:
+            for tool in ("Bash",) if "\n" in command or "{" in command else ("Bash", "PowerShell"):
+                with self.subTest(tool=tool, command=command):
+                    self.assertRegex(self.reason(tool, command) or "allowed", "recorded by (humans|people)|by humans")
+
+    def test_a_command_behind_run_capture_is_read_like_the_command_alone(self) -> None:
+        for capture in CAPTURES:
+            for form in ("{}", "bash -c '{}'"):
+                with self.subTest(capture=capture, form=form):
+                    for code in FORBIDDEN_CODE:
+                        reason = self.reason("Bash", capture.format(form.format(code)))
+                        self.assertIsNotNone(reason, code)
+                        self.assertEqual(reason, self.reason("Bash", form.format(code)))
+                    for code in HARMLESS_CODE + CAPTURED:
+                        self.assertIsNone(self.reason("Bash", capture.format(form.format(code))), code)
+        for options in ("--id main -- git push origin fix/x", "--id push --keep 0 -- git status", "--id x", "--help"):
+            self.assertIsNone(self.reason("Bash", f"python sdlc/tools/run_capture.py {options}"), options)
+
+    def test_other_calls_of_the_tools_stay_allowed(self) -> None:
+        for command in NO_DECISION:
+            with self.subTest(command=command):
+                self.assertIsNone(self.reason("Bash", command))
 
     def test_code_behind_a_windows_shell_is_read_like_behind_bash(self) -> None:
         for shell in ("bash.exe", "sh.exe", "zsh.exe", "dash.exe", "'C:/Program Files/Git/bin/bash.exe'"):
