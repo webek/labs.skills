@@ -20,7 +20,7 @@ sys.path.insert(0, str(REPO / "sdlc" / "tools"))
 
 SESSION_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
                 "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
-                "COPILOT_SESSION_ID")
+                "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID", "AI_AGENT")
 
 GOOD_SPEC = """\
 id: {id}

@@ -2582,6 +2582,8 @@ class PresenceTests(ToolTestCase):
             self.assertTrue(presence.release("c-1"))
             self.assertFalse(presence.release("c-1"))
             self.assertEqual(presence.claim("droid", "d-1")["harness"], "unknown")  # retired: no harness
+        with mock.patch.dict(os.environ, {"COPILOT_AGENT_SESSION_ID": "copilot-session-1"}, clear=True):
+            self.assertEqual(presence.session_id(), "copilot-sess")
 
     def test_save_uses_unique_temporary_files(self) -> None:
         import threading
@@ -3292,6 +3294,15 @@ class AutopilotTests(ToolTestCase):
                 self.assertNotEqual(code, 0, f"{key} {flags}: {out}")
                 self.assertIn("turns permission checks off", out)
         self.assertEqual(self.run_tool("autopilot.py", "harnesses", env=self.person_env())[0], 0)  # shipped config
+
+    def test_markers_of_an_agent_session(self) -> None:
+        """autopilot.py run and runner.py run both ask inside_agent_session(); nothing is started here."""
+        import autopilot
+        for env, inside in (({}, False), ({"COPILOT_CLI": "1"}, True), ({"COPILOT_AGENT_SESSION_ID": "s-1"}, True),
+                            ({"AI_AGENT": "github_copilot_vscode_agent"}, True), ({"AI_AGENT": "other_1-2"}, True),
+                            ({"CODEX_THREAD_ID": "t-1"}, True)):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(autopilot.inside_agent_session(), inside, env)
 
     def test_refuses_inside_agent_session(self) -> None:
         for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
