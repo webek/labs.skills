@@ -1,5 +1,5 @@
 diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-index 7723723..c0960c5 100644
+index 7723723..e595ddf 100644
 --- a/sdlc/tools/guard_command.py
 +++ b/sdlc/tools/guard_command.py
 @@ -110,11 +110,11 @@ HUMAN_PROMPT = ("human_input.py records the decisions of a person from what the
@@ -33,7 +33,65 @@ index 7723723..c0960c5 100644
  DECISION_FILE = re.compile(r"^context/team/[^/]*-decision-[^/]*$")
  # Files a harness reads hooks, the switch that turns them off (disableAllHooks, hooksDisabled), or permissions from
  # (Claude Code, GitHub Copilot CLI, Factory Droid, Codex; project or home folder), the PowerShell profile (loaded
-@@ -1173,6 +1178,8 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
+@@ -799,7 +804,9 @@ def raw_segments(command: str) -> list[tuple[str, list[str]]]:
+ 
+ 
+ def word_segments(words: list[str]) -> list[tuple[str, list[str]]]:
+-    """The commands that words, the output of lex() or of braces(), make up: (separator before it, raw words)."""
++    """The commands that words, the output of lex() or of braces(), make up: (separator before it, raw words). A pipe
++    stays the separator over a & (|&, and PowerShell's | & x) and a line break behind it; an opening bracket keeps the
++    separator before it, also behind if, then, do, ..., but not a line break: there it may open a list of names."""
+     segs: list[tuple[str, list[str]]] = []
+     cur: list[str] = []
+     sep = ""
+@@ -810,12 +817,12 @@ def word_segments(words: list[str]) -> list[tuple[str, list[str]]]:
+         if t in SEPARATORS:
+             if cur:
+                 segs.append((sep, cur))
+-            cur, sep = [], t
++            cur, sep = [], "|" if sep == "|" and not cur else t
+             continue
+         if t[:1] in ("(", "{") or t.startswith("$("):  # an unquoted subshell or substitution starts a command
+             if cur:
+                 segs.append((sep, cur))
+-            cur, sep = [], ""
++            cur, sep = [], sep if sep != "\n" and STARTERS.issuperset(cur) else ""
+             t = t.lstrip("($`{")
+         if t[-1:] in (")", "}"):
+             t = t.rstrip(")`}")
+@@ -1018,7 +1025,8 @@ def missing_folder(path: str, cwd: str | None) -> bool:
+ 
+ 
+ def strip_wrappers(seg: list[str]) -> list[str]:
+-    """Drop wrappers that run another command: sudo, env, timeout 60, uv run, npx, poetry run, ..."""
++    """Drop wrappers that run another command: sudo, env, timeout 60, uv run, npx, poetry run, python run_capture.py
++    --id x --, ..."""
+     i = 0
+     while i < len(seg):
+         t, name = seg[i], name_of(seg[i])
+@@ -1036,11 +1044,21 @@ def strip_wrappers(seg: list[str]) -> list[str]:
+                 i += 1 if seg[i] == "--" else 2 if seg[i] in RUNNER_VALUE_FLAGS else 1
+                 if seg[i - 1] == "--":
+                     break
++        elif behind := captured(seg[i:]):
++            i = len(seg) - len(behind)
+         else:
+             break
+     return seg[i:]
+ 
+ 
++def captured(seg: list[str]) -> list[str]:
++    """The command that run_capture.py runs when seg starts it: the words behind its first --, which it hands on as they
++    are. The file may be in any folder, run directly or by python, also as a module; no other factory tool runs a
++    command from its arguments."""
++    program, rest = python_target(seg[1:])[1:] if PYTHON.match(name_of(seg[0])) else (seg[0], seg[1:])
++    return rest[rest.index("--") + 1:] if "--" in rest and tool_name(program) == "run_capture" else []
++
++
+ def current_branch(cwd: str | None) -> str:
+     try:
+         return subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd or None, capture_output=True,
+@@ -1173,6 +1191,8 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
  PYTHON_VALUE_OPTIONS = {"-X", "-W", "-Q", "--check-hash-based-pycs"}
  POWERSHELLS = {"pwsh", "powershell", "pwsh.exe", "powershell.exe"}
  SHELLS |= {"bash.exe", "sh.exe", "zsh.exe", "dash.exe"}  # how Windows names them; every rule reads their code too
@@ -42,7 +100,7 @@ index 7723723..c0960c5 100644
  
  
  def python_target(args: list[str]) -> tuple[str, str, list[str]]:
-@@ -1180,10 +1187,10 @@ def python_target(args: list[str]) -> tuple[str, str, list[str]]:
+@@ -1180,10 +1200,10 @@ def python_target(args: list[str]) -> tuple[str, str, list[str]]:
      i = 0
      while i < len(args):
          a = args[i]
@@ -57,31 +115,32 @@ index 7723723..c0960c5 100644
          if a in PYTHON_VALUE_OPTIONS:
              i += 2
              continue
-@@ -1208,6 +1215,23 @@ def check_script(exe: str, args: list[str]) -> str | None:
+@@ -1208,6 +1228,24 @@ def check_script(exe: str, args: list[str]) -> str | None:
          return HUMAN_ANSWERS
      if name == "autopilot.py" and positional == "run" and "--dry-run" not in rest:
          return HUMAN_AUTOPILOT
-+    return factory_decision([exe, *args])
++    return factory_decision([name, *rest] if name else [exe, *args], name.removesuffix(".py") in PROMPT_RUNNERS)
 +
 +
 +def tool_name(word: str) -> str:
 +    """The name of a factory tool in word: a path to it in any folder and any spelling Windows opens (config_form), or
-+    its module, alone or attached to -m: sdlc/tools/state.py, sdlc.tools.state, and -mstate are state."""
-+    return name_of(config_form(word.removeprefix("-m"))).removesuffix(".py").split(".")[-1]
++    its module: sdlc/tools/state.py and sdlc.tools.state are state."""
++    return name_of(config_form(word)).removesuffix(".py").split(".")[-1]
 +
 +
-+def factory_decision(words: list[str]) -> str | None:
-+    """HUMAN_DECISIONS when words, one command, name a tool of DECISION_WORDS, also behind another program such as
-+    run_capture.py, and hold a word of each of its sets behind that name. Whole words count, so a note of several words
-+    may say approved; a note of that one word is refused too."""
-+    names = [tool_name(word) for word in words] if {"gate", "set"}.intersection(words) else []
++def factory_decision(words: list[str], modules: bool) -> str | None:
++    """HUMAN_DECISIONS when words, one command, name a tool of DECISION_WORDS and hold a word of each of its sets behind
++    that name. The tool is named by its file, or by its module behind -m or, with modules, anywhere (python -m runpy
++    state). Whole words count, so a note of several words may say approved; a note of that one word is refused too."""
++    names = [tool_name(word) if modules or before == "-m" or ".py" in word.lower() else ""
++             for before, word in zip(["", *words], words)] if {"gate", "set"}.intersection(words) else []
 +    for tool, sets in DECISION_WORDS.items():
 +        if tool in names and all(part.intersection(words[names.index(tool) + 1:]) for part in sets):
 +            return HUMAN_DECISIONS
      return None
  
  
-@@ -1261,12 +1285,12 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
+@@ -1261,12 +1299,12 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
  def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
      """The rules for the raw words of one command. The same command comes back in several readings of its line,
      so the answer is kept per command (check_raw)."""
@@ -97,7 +156,7 @@ index 7723723..c0960c5 100644
  
  
  def prompt_code(code: str) -> bool:
-@@ -1276,10 +1300,13 @@ def prompt_code(code: str) -> bool:
+@@ -1276,10 +1314,12 @@ def prompt_code(code: str) -> bool:
  
  
  @functools.lru_cache(maxsize=None)
@@ -106,14 +165,13 @@ index 7723723..c0960c5 100644
      """HUMAN_PROMPT when one command starts the recorder of a person's decisions: human_input.py as a script, as a
      module, behind a module that runs it, or by code of python -c, or a launcher with the word prompt. The harness
 -    starts its hooks itself, not with a tool, so its own call never comes here."""
-+    starts its hooks itself, not with a tool, so its own call never comes here. The file run directly records only what
-+    it reads from stdin, so there a redirect or fed (a pipe feeds the command, or it is the code of another command and
-+    starts no line there) has to come with it: without one it is the next file of a list, on a continued line or in an
-+    array."""
++    starts its hooks itself, not with a tool, so its own call never comes here. The file run directly counts only with a
++    redirect or when it is fed (check_segments): alone at the start of a line it reads nothing and records nothing, and
++    there it is mostly the next file of a list, on a continued line or in an array."""
      for seg in commands(list(raw)):
          exe = name_of(seg[0])
          if PYTHON.match(exe):
-@@ -1290,16 +1317,16 @@ def prompt_hook(raw: tuple[str, ...]) -> str | None:
+@@ -1290,16 +1330,16 @@ def prompt_hook(raw: tuple[str, ...]) -> str | None:
              names = [name_of(config_form(word)) for word in (seg if exe in SHELLS else seg[:1])]
              at = next((i for i, name in enumerate(names) if name in PROMPT_LAUNCHERS), len(seg))
              found = any(word.lower().split(":")[-1] == "prompt" for word in seg[at + 1:])  # also -Kind:prompt
@@ -134,7 +192,7 @@ index 7723723..c0960c5 100644
      if not PROMPT_NAME.search(command):
          return None
      line, bodies = split_heredocs(command)
-@@ -1309,7 +1336,8 @@ def fed_prompt_hook(command: str) -> str | None:
+@@ -1309,7 +1349,8 @@ def fed_prompt_hook(command: str) -> str | None:
      except OverflowError:  # check_raw refuses this command
          return None
      texts = [body for _, body in bodies] + [
@@ -144,12 +202,18 @@ index 7723723..c0960c5 100644
      return HUMAN_PROMPT if PROMPT_JOINED.search(line) or fed and any(map(prompt_code, texts)) else None
  
  
-@@ -1450,7 +1478,7 @@ def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, depth: in
+@@ -1448,9 +1489,12 @@ def check_reading(words: list[str], cwd: str | None, depth: int) -> str | None:
+ 
+ def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, depth: int) -> str | None:
      """The commands of one reading (check_words): each on its own (check_segment), and the text a pipe feeds into an
-     interpreter as code."""
+-    interpreter as code."""
++    interpreter as code. grouped: a redirect stands behind a group, { x; } < y. fed (prompt_hook): the command may get
++    its stdin from a pipe, a group, or, as the first command of a code string or $(...), from what runs that."""
++    grouped = any(raw[0].lstrip("})").startswith("<") for _, raw in segs)
      for n, (sep, raw) in enumerate(segs):
 -        reason = check_segment(raw, cwd, depth)
-+        reason = check_segment(raw, cwd, depth) or prompt_hook(tuple(raw), sep == "|" or sep != "\n" and depth > 0)
++        fed = grouped or sep != "\n" and (sep != "" or depth > 0)
++        reason = check_segment(raw, cwd, depth) or prompt_hook(tuple(raw), fed)
          if reason:
              return reason
          if sep == "|" and n and depth < 3 and any(reads_stdin(seg) for seg in commands(raw)):

@@ -23,7 +23,7 @@ context:
   - path: tasks/TASK-417.test_guard_merge.py.txt
     why: "the acceptance tests (blob 10361f2, 67 lines); copied unchanged to sdlc/tools/tests/test_guard_merge.py"
   - path: tasks/TASK-417.GUARD-HANDOVER.md
-    why: "the hand-over steps (blob b5f7c72, 101 lines); copied unchanged to sdlc/GUARD-HANDOVER.md"
+    why: "the hand-over steps (blob 11fc380, 101 lines); copied unchanged to sdlc/GUARD-HANDOVER.md"
   - path: sdlc/REFERENCE.md
     why: "chapter Hooki i guard: the paragraph after the guard table that starts with `Guard sprawdza komendy, nie tekst` (253); edit R1 inserts a paragraph before it. The last row of the table above is one line of 11,000 characters: never print it whole"
     lines: 250-253
@@ -76,7 +76,7 @@ contract: |
   - One decision depends on the current branch: `git push --force-with-lease` without a refspec. Its group has
     "branch": "" (no repository, as in the project's fixture), where both guards refuse; on the default branch
     fix/x of the test the template allows a lease push of the current work branch.
-  - With the guard of TASK-416 (blob 82a3123, in process): test_guard_cases.py passes with all six files
+  - With the guard of TASK-416 (blob 79327c6, in process): test_guard_cases.py passes with all six files
     (1449 commands) and test_guard_merge.py passes, on Windows and on Linux; both together took 20 s (80 s with test_guard_prompt.py in a later run). The 38
     GuardTests of test_tools.py pass.
   - Time (CPU of one check on the planner's machine, main's guard of today in brackets): 2000 redirects 1.41 s
@@ -124,7 +124,7 @@ contract: |
 
   Part 1 - check, then the files
     `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
-    82a3123dead2e6adbe19532c6ee2a2786d0b6f36, and sdlc/tools/tests/guard_cases/ must hold TASK-412.json to
+    79327c6421cf06a9f51364afaa7f50447e87765d, and sdlc/tools/tests/guard_cases/ must hold TASK-412.json to
     TASK-416.json. Otherwise stop and report blocked (a patch of TASK-412..416 is not on main yet, or main's
     guard changed and the planner evaluates the ledger again).
     `git switch -c feature/TASK-417-guard-merge-acceptance origin/main`.
@@ -150,7 +150,7 @@ contract: |
   failing test is reported with its subTest lines (file and command), not repaired by changing a case file.
 
 steps:
-  - "git fetch origin; origin/main's guard blob must be 82a3123 and guard_cases/ must hold TASK-412..416, else stop and report blocked."
+  - "git fetch origin; origin/main's guard blob must be 79327c6 and guard_cases/ must hold TASK-412..416, else stop and report blocked."
   - "Create the branch feature/TASK-417-guard-merge-acceptance from origin/main; copy the three planner files with cp; acceptance 2."
   - "Edit R1 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
   - "Run acceptance 3 to 5; a failure is reported with its subTest lines, no case file is changed."
@@ -159,11 +159,11 @@ steps:
 
 acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
-    expect: "82a3123dead2e6adbe19532c6ee2a2786d0b6f36"
+    expect: "79327c6421cf06a9f51364afaa7f50447e87765d"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-417-project-guard.json sdlc/tools/tests/test_guard_merge.py sdlc/GUARD-HANDOVER.md"
-    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, 10361f220aa5a4293f7f6c29feaabd69b82b915b, b5f7c72d7697290fcd3e3cf182c383872a07b6bd (the planner's files, unchanged)"
+    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, 10361f220aa5a4293f7f6c29feaabd69b82b915b, 11fc38072de26173ffa5f03ee3722eeca2fea6a7 (the planner's files, unchanged)"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-merge -- python -B -m unittest discover -s sdlc/tools/tests -p \"test_guard*.py\""
-    expect: "success true, 8 tests, OK: the five of test_guard_prompt.py (TASK-467, TASK-480) and test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (about 80 s together). When only the time test fails while other work loads the machine, run test_guard_merge.py once more alone before you report it"
+    expect: "success true, 9 tests, OK: the six of test_guard_prompt.py (TASK-467, TASK-480) and test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (about 80 s together). When only the time test fails while other work loads the machine, run test_guard_merge.py once more alone before you report it"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-guard -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
     expect: "success true, 38 tests, OK: the template's own guard tests on the merged guard (several minutes)"
   - run: "python -c \"import json, pathlib; print(sum(len(g['commands']) for p in pathlib.Path('sdlc/tools/tests/guard_cases').glob('*.json') for g in json.loads(p.read_text(encoding='utf-8'))['groups']))\""
