@@ -2,7 +2,7 @@
 """Changelog fragments: one file per PR instead of edits to CHANGELOG.md (stdlib only).
 
   changelog.py new <ID> <slug> --type Added|Changed|Fixed|Removed|Security [--ids A,B] [--text "..."]
-  changelog.py check --base <ref> [--head <ref>] [--branch <name>]    used by CI for pull requests
+  changelog.py check --base <ref> [--head <ref>] [--branch <name>]    before the push of a pull request
   changelog.py assemble --version X.Y.Z [--ref <tag|sha>] [--date YYYY-MM-DD] [--only ID ...]   at release
 
 A fragment is `changes/unreleased/<ID>-<slug>.md`:
@@ -20,7 +20,7 @@ section of CHANGELOG.md and deletes them.
 `check` rule (kept deliberately simple): a PR must ADD at least one fragment unless every changed
 file is exempt. A fragment counts only when it is a direct child of changes/unreleased/ with a valid
 name (anything else in that folder is rejected), and a pure rename of an existing fragment (same
-content deleted and added) is not new. Exempt paths: docs/, backlog/, context/, .sdlc/, changes/,
+content deleted and added) is not new. Exempt paths: docs/, tasks/, backlog/, context/, .sdlc/, changes/,
 .codex/agents/ (generated copies of the agent prompts, like their exempt .md copies), and any `*.md`
 file, so documentation-only and task-board-only PRs need no fragment. Exception: docs/legal/*.md is
 served to users by GET /legal/{document}, so it is code. Bots (dependabot/, renovate/) are exempt.
@@ -46,7 +46,7 @@ FRAGMENT_DIR = "changes/unreleased"
 FRAGMENT_TYPES = ("Added", "Changed", "Fixed", "Removed", "Security")
 # Keep a Changelog order; Deprecated has no fragment type but may appear in older hand-written entries.
 SECTION_ORDER = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
-EXEMPT_PREFIXES = ("docs/", "backlog/", "context/", ".sdlc/", "changes/", ".codex/agents/")
+EXEMPT_PREFIXES = ("docs/", "tasks/", "backlog/", "context/", ".sdlc/", "changes/", ".codex/agents/")
 LEGAL_RE = re.compile(r"^docs/legal/[^/]+\.md$")  # served by GET /legal/{document}: user-visible content
 EXEMPT_BRANCH = re.compile(r"^(?:dependabot|renovate)/")
 ID_RE = r"[A-Z][A-Z0-9]*-\d+"
@@ -215,7 +215,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     print("changelog: this PR changes code but adds no fragment in changes/unreleased/.\n"
           f"  code paths: {shown}\n"
           "  add one: python sdlc/tools/changelog.py new <ID> <slug> --type Added|Changed|Fixed|Removed|Security\n"
-          "  (PRs that change only docs/, backlog/, context/, .sdlc/ or *.md files are exempt, "
+          "  (PRs that change only docs/, tasks/, backlog/, context/, .sdlc/ or *.md files are exempt, "
           "except docs/legal/*.md; renaming another PR's fragment is not a new fragment)",
           file=sys.stderr)
     return 1

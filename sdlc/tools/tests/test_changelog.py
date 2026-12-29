@@ -74,12 +74,13 @@ class ParseTests(unittest.TestCase):
 
 class EvaluateTests(unittest.TestCase):
     def test_exempt_paths(self) -> None:
-        for path in ("docs/a.png", "backlog/tasks/x.md", "context/x.txt", ".sdlc/state.json",
+        for path in ("docs/a.png", "tasks/TASK-1.yaml", "tasks/TASK-1.guard.patch",
+                     "backlog/tasks/x.md", "context/x.txt", ".sdlc/state.json",
                      "changes/unreleased/TA-1-x.md", "README.md", "mobile/docs/x.md", "CHANGELOG.md"):
             with self.subTest(path):
                 self.assertTrue(changelog.is_exempt(path))
         for path in ("backend/src/A.cs", "sdlc/tools/x.py", ".github/workflows/ci.yml", "infra/x.yml",
-                     "docs-site/app.ts", "run.sh"):
+                     "docs-site/app.ts", "run.sh", "src/tasks/a.py"):
             with self.subTest(path):
                 self.assertFalse(changelog.is_exempt(path))
 
