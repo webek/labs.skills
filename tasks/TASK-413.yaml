@@ -18,7 +18,7 @@ goal: "The guard refuses push, remote, branch, url, or include configuration giv
 context:
   - path: sdlc/tools/guard_command.py
     why: "READ ONLY in every checkout. After TASK-412 origin/main's file is blob 00c3117: GIT_GLOBAL_WITH_VALUE (49), PATTERNS (231-248), check_git_paths (1063), check_git (1078-1131), check_raw (1434-1456)"
-    lines: 1041-1110
+    lines: 1063-1132
   - path: tasks/TASK-413.guard.patch
     why: "the guard change of this slice as a diff (index 00c3117..3a9bcca, 7 hunks, 111 insertions, 5 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-413.guard-cases.json

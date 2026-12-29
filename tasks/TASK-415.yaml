@@ -19,7 +19,7 @@ goal: "The guard refuses the subcommands for people of terraform, tofu, pulumi, 
 context:
   - path: sdlc/tools/guard_command.py
     why: "READ ONLY in every checkout. After TASK-414 origin/main's file is blob 9aa6ea2: PATTERNS (231-248), program_base (1501), check_segment (1560), check_run (1644-1675)"
-    lines: 205-226
+    lines: 227-248
   - path: tasks/TASK-415.guard.patch
     why: "the guard change of this slice as a diff (index 9aa6ea2..5eb5172, 3 hunks, 48 insertions, 5 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-415.guard-cases.json
@@ -42,7 +42,7 @@ change:
 contract: |
   Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
   3.12; do not derive them again)
-  - PATTERNS (209-226) refuses `terraform apply`, `pulumi up`, `kubectl delete`, `npm publish`, `cargo publish`
+  - PATTERNS (231-248) refuses `terraform apply`, `pulumi up`, `kubectl delete`, `npm publish`, `cargo publish`
     only when the subcommand directly follows the program name. The programs take options before the
     subcommand and have other names on Windows, so the guard of TASK-414 (blob 9aa6ea2) allows: `terraform
     -chdir=prod apply -auto-approve`, `terraform.exe apply`, `kubectl -n app drain node1`, `kubectl --context prod

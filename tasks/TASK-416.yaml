@@ -19,7 +19,7 @@ goal: "The guard refuses shell commands that write a tool-only file, and only pe
 context:
   - path: sdlc/tools/guard_command.py
     why: "READ ONLY in every checkout. After TASK-415 origin/main's file is blob 5eb5172: TOOL_ONLY_FILES (254-275), check_writes (381-410), check_script (1423), check_config (1468-1485), check_raw (1658-1683), check_run (1686), check_command (1744), check_segments (1804), check_file (1901-1916)"
-    lines: 232-253
+    lines: 254-275
   - path: tasks/TASK-416.guard.patch
     why: "the guard change of this slice as a diff (index 5eb5172..682ebcb, 11 hunks, 122 insertions, 10 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-416.guard-cases.json

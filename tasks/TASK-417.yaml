@@ -77,7 +77,7 @@ contract: |
     "branch": "" (no repository, as in the project's fixture), where both guards refuse; on the default branch
     fix/x of the test the template allows a lease push of the current work branch.
   - With the guard of TASK-416 (blob 682ebcb, in process): test_guard_cases.py passes with all six files
-    (1449 commands) and test_guard_merge.py passes, on Windows and on Linux; both together take 20 s. The 38
+    (1449 commands) and test_guard_merge.py passes, on Windows and on Linux; both together took 20 s (80 s with test_guard_prompt.py in a later run). The 38
     GuardTests of test_tools.py pass.
   - Time (CPU of one check on the planner's machine, main's guard of today in brackets): 2000 redirects 1.41 s
     (0.64), tee with 2000 targets 1.02 s (0.53), sed -i with 2000 files 1.06 s (0.05), 5000 fields after gh api
@@ -163,7 +163,7 @@ acceptance:
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-417-project-guard.json sdlc/tools/tests/test_guard_merge.py sdlc/GUARD-HANDOVER.md"
     expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, 10361f220aa5a4293f7f6c29feaabd69b82b915b, 7e52903d67736450ffc332f46d8225754bab9270 (the planner's files, unchanged)"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-merge -- python -B -m unittest discover -s sdlc/tools/tests -p \"test_guard*.py\""
-    expect: "success true, 3 tests, OK: test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (planner: 20 s together)"
+    expect: "success true, 6 tests, OK: the three of test_guard_prompt.py (TASK-467) and test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (about 80 s together)"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-guard -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
     expect: "success true, 38 tests, OK: the template's own guard tests on the merged guard (several minutes)"
   - run: "python -c \"import json, pathlib; print(sum(len(g['commands']) for p in pathlib.Path('sdlc/tools/tests/guard_cases').glob('*.json') for g in json.loads(p.read_text(encoding='utf-8'))['groups']))\""

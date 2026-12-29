@@ -18,7 +18,7 @@ goal: "The guard refuses commands that print the stored GitHub token and raw HTT
 context:
   - path: sdlc/tools/guard_command.py
     why: "READ ONLY in every checkout. After TASK-413 origin/main's file is blob 3a9bcca: DOWNLOAD_VERBS (152), check_git (1173-1234), check_gh (1352-1379), check_segment (1481), check_run (1565-1592)"
-    lines: 1458-1520
+    lines: 1481-1592
   - path: tasks/TASK-414.guard.patch
     why: "the guard change of this slice as a diff (index 3a9bcca..9aa6ea2, 4 hunks, 83 insertions, no deletion); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-414.guard-cases.json

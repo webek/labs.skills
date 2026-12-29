@@ -26,7 +26,7 @@ goal: "The guard finds the gh command behind flags, aliases, or empty arguments,
 context:
   - path: sdlc/tools/guard_command.py
     why: "READ ONLY in every checkout (the edit goes to copy b only). origin/main's file is blob 7723723: commands (939-945), check_gh (1130-1159), check_raw (1317-1333), check_run (1336-1363)"
-    lines: 1108-1291
+    lines: 1130-1363
   - path: tasks/TASK-412.guard.patch
     why: "the guard change of this slice as a diff (index 7723723..00c3117, 3 hunks, 146 insertions, 23 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-412.guard-cases.json
@@ -34,7 +34,7 @@ context:
   - path: tasks/TASK-412.test_guard_cases.py.txt
     why: "the test file that runs every case file (blob e87d600, 62 lines); copied unchanged to sdlc/tools/tests/test_guard_cases.py"
   - path: sdlc/tools/tests/test_tools.py
-    why: "REPO and the sys.path line (21-22) and ToolTestCase (25-47), which the new test file imports; GuardTests (312) stays unchanged"
+    why: "REPO and the sys.path line (21-22) and ToolTestCase (25-47), which the new test file imports; GuardTests (322) stays unchanged"
     lines: 18-47
   - path: sdlc/REFERENCE.md
     why: "guard rules table (Polish), rows 237-249; row 249 is one line of 11,000 characters: never print it whole. Edits R1 and R2"
@@ -57,7 +57,7 @@ change:
 contract: |
   Facts (measured by the planner on 2026-12-16 on origin/main 27d585f; Windows 11 with Python 3.14 and Git Bash,
   WSL Ubuntu with Python 3.12; do not derive them again)
-  - origin/main's guard is blob 77237236bc01da515960bdcb2f25b01eb2097c68 (1829 lines). Its check_gh (1108-1137)
+  - origin/main's guard is blob 77237236bc01da515960bdcb2f25b01eb2097c68 (1829 lines). Its check_gh (1130-1159)
     takes args[0] as the group and args[1] as the action, and reads gh api only for -X or --method as a word of
     its own and for a short list of paths. gh (cobra) takes flags anywhere, so main's guard allows:
     `gh pr -R o/r merge 3 --admin`, `gh -R o/r pr review 3 --approve`, `gh pr --repo "" merge 3 --admin` (an empty
