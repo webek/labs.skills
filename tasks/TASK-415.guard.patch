@@ -1,5 +1,5 @@
 diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-index 9aa6ea2..5eb5172 100644
+index 9b6e8f5..d254a2f 100644
 --- a/sdlc/tools/guard_command.py
 +++ b/sdlc/tools/guard_command.py
 @@ -205,15 +205,18 @@

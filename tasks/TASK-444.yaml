@@ -628,7 +628,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-444 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
-    expect: "success true, 42 tests"
+    expect: "success true, 67 tests"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-444 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
     expect: "success true"
   - run: "python sdlc/tools/ci_preflight.py switch --help"

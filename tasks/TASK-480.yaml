@@ -1,0 +1,262 @@
+# Follow-up of TASK-467: small gaps that let an agent record a person's decision, and the minor findings of the review of
+# PR #154 (its comment 8185776803). Planned on 2026-12-29 on main c60c10c; the numbers of state.py and its tests are those
+# after TASK-477 and TASK-478. Only a person changes the guard, so its change is a patch, as in TASK-467. This is its third
+# version, after two reviews of PR #185. This repository has no Backlog board.
+
+id: TASK-480
+title: "Refuse a gate decision by an agent in every order of its words"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-477, TASK-478]
+branch: fix/TASK-480-decision-gaps
+base: main
+goal: "The guard refuses a gate decision in every order of its words, reads the command behind run_capture.py, and passes lists that only name the recorder."
+
+context:
+  - path: tasks/TASK-480.guard.patch
+    why: "the change of the guard (index 7723723..28c1970, 14 hunks, 74 lines added, 25 removed); applied only in a scratch copy, never retyped"
+  - path: tasks/TASK-480.test_guard_prompt.py.txt
+    why: "the test file; copied unchanged over sdlc/tools/tests/test_guard_prompt.py"
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY: word_segments(), strip_wrappers(), python_target(), check_script(), prompt_hook(), check_segments(), find them by name"
+  - path: sdlc/tools/state.py
+    why: "cmd_init() and the parser of init in main(); edits S1 and S2"
+    lines: 178-182
+  - path: sdlc/tools/tests/test_state_phases.py
+    why: "CompletePhaseTests with reach() and state(); edit T1"
+    lines: 22-40
+  - path: sdlc/REFERENCE.md
+    why: "the row `state.py init` (39) and the row `Decyzje ludzi` (242); other rows of the second table are very long, never print it whole"
+    lines: 39-39
+
+change:
+  - path: sdlc/tools/tests/test_guard_prompt.py
+    action: modify
+    what: "replaced by a copy of tasks/TASK-480.test_guard_prompt.py.txt"
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "edits S1 and S2: init has no --force any more"
+  - path: sdlc/tools/tests/test_state_phases.py
+    action: modify
+    what: "edit T1: one test"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits E1 to E4"
+  - path: changes/unreleased/TASK-480-decision-gaps.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - The guard finds a gate decision with a pattern that needs the gate ID right after the word gate, so any option before it
+    passes: `state.py gate --by Jan G2 approved`. argparse takes options, --by=x, a shortened --b, and -- anywhere.
+    `python -m state` passes too. flow.py set is found in any order, but not as `python -m flow set`.
+  - `state.py init --force` replaces .sdlc/state.json with an empty one: every gate, checkpoint, and ID counter is gone.
+    Nothing uses the option: no skill, agent, test, or tool; only its row in sdlc/REFERENCE.md names it.
+  - No other verb of the two tools belongs to people alone: `gate ... pending`, `checkpoint`, and `set-phase` are the agent's.
+  - `python sdlc/tools/run_capture.py --id x -- <command>` runs the words behind its first -- as they are. No rule read them,
+    so a push to main or a dangerous delete was refused alone and allowed there. run_capture.py is the only factory tool that
+    runs a command from its arguments.
+
+  The guard change (tasks/TASK-480.guard.patch; a person applies it)
+    captured(seg)            new, called by strip_wrappers(): the command that run_capture.py runs, that is the words behind
+                             its first --. The file may stand in any folder and any spelling, run directly, by python, or as a
+                             module (-m run_capture). So it is a wrapper like timeout or env, and every rule reads the command
+                             behind it: at any depth, also `bash -c '...'` there, and run_capture.py behind run_capture.py. Its
+                             own options (--id, --keep, --timeout) are dropped with it. With a redirect among them it returns
+                             nothing: then the reading of the command without redirects holds the command, and check_raw()
+                             applies git's rules only there. The options themselves never take a < or >.
+    factory_decision(words, modules)  new, called at the end of check_script() for every single command in every reading.
+                             Refused: a command that names state.py or flow.py, also behind another program (coverage run),
+                             and has behind that name a word of each set of DECISION_WORDS: for state the word gate and one of
+                             approved, approved-with-changes, rejected; for flow the word set. The order, the options, and the
+                             gate ID do not matter. The bare words state and flow count only as a module: as python's -m,
+                             behind a -m, as the first word (uv run -m state arrives as state), or, with modules, behind a
+                             module that runs others (PROMPT_RUNNERS). Whole words
+                             count, so a note of several words may hold "approved". The old pattern stays: it also reads text
+                             in code and heredocs.
+    tool_name(word)          new: the name of the file in any folder and any spelling that Windows opens, or of the module, also
+                             sdlc.tools.state. recorder() uses it.
+    python_target()          reads -c and -m also behind other letters and with the value attached (PYTHON_JOINED): python -Pc
+                             "...", python -c"...", python -mhuman_input. This helps the older rules too.
+    WRAPPERS                 also holds source and winpty, so every rule reads the command behind them. A statement of its own,
+                             as for SHELLS, because TASK-413 has the line of WRAPPERS in its first hunk.
+    prompt_hook(raw, fed)    human_input.py run directly counts only with a < in its command or when it is fed. Alone at the
+                             start of a line it reads nothing and records nothing, and there it is mostly the next file of a
+                             list: a continued line, an array over several lines, a case pattern, ('path') or 'path' | in
+                             PowerShell.
+    check_segments()         calls prompt_hook() and decides fed: any separator but a line break stands before the command (a
+                             pipe, ;, &&, &), or it is the first command of a code string or of $(...), or a < stands
+                             anywhere behind a group: { x; } < y, (x || true) 2>&1 < y, { x; } 0< y. It hands (x), which is
+                             one word in the reading of nested(), on as x.
+    word_segments()          a pipe stays the separator over a & right behind it (|& in bash, the call operator in PowerShell)
+                             and over line breaks. An opening bracket keeps the separator before it, also behind if, then, do,
+                             and the like, but not a line break. So the older rule for text that a pipe feeds to an interpreter
+                             reads `|& bash` too. The function only ever turns another separator into a pipe for that rule, so
+                             the older rules can refuse more, never less.
+    PROMPT_IMPORT, PROMPT_RUN  read `import x as y, human_input` and names in parentheses, also over several lines
+    PROMPT_JOINED            reads one nested pair of parentheses behind python; x.py ( is no python any more
+    fed_prompt_hook()        also reads the here-string of python: python <<< '...'
+  state.py init (decided: no guard rule). The guard cannot see from the command whether a state exists, and nobody needs the
+  option, so init loses it and never replaces a state. This is less code than before. A person who wants to start over deletes
+  the file.
+
+  Allowed now, refused by main's guard: ./human_input.py alone at the start of a line. With it go these forms, in which that
+  line gets its stdin from farther away; with python before the file each of them stays refused:
+  - on a later line of a group, if, or loop that a pipe feeds, on a line of its own inside if or a loop with a redirect
+    behind it, and on a later line of the code of another shell
+  - in a function that is called with a redirect, behind coproc, and after `exec < p.json`
+  - with a ! or time right before a group in round brackets, when a redirect such as 2>&1 stands before the <, or when that
+    group is nested in one with more commands: `! (./human_input.py) 2>&1 < p.json`, `(! (./human_input.py); true) < p.json`
+  `tee >(./human_input.py)` passes too; main's guard already allows it.
+  Refused now, allowed by main's guard, besides the gaps of the goal
+  - a refused command behind run_capture.py, source, or winpty, and text that `|&`, or a pipe with a line break, feeds to a shell
+  Refused although harmless
+  - a note or name that is one of the decision words alone: `state.py gate G1 pending --by x --notes rejected`; use two words
+  - continued lines that name human_input.py when the same command has a < : `cat \` + `sdlc/tools/human_input.py < x`
+  - `print(sys.executable, 'sdlc/tools/human_input.py')` in python code (as before)
+
+  How it was measured
+  - 21513 different shell commands from the transcripts of this repository, about 1200 of them with run_capture.py: the patched
+    guard gives every one the same answer as main's guard. 20000 random lines without the recorder: no answer gets milder.
+  - 23442 ways to run the recorder directly (pipes, groups up to two deep, loops, shells, PowerShell), judged only: of those that
+    feed it, only the forms above are allowed now.
+  - Every order of gate, G2, approved, --by, --notes, and -- that the parser of state.py takes as a decision is refused
+    (28896 orders tried, 480 of them taken).
+  - The 38 GuardTests pass; the case files of TASK-412 to TASK-417 give the results that those specs name.
+  - Time of one check, main's guard in brackets: 2000 words 0.1 s (0.1), 2000 redirects 0.2 s (0.1), 20000 import lines 0.2 s
+    (0.2), 20000 different words with gate 1.1 s (1.1), 20000 times `python (` 0.9 s (0.8), 2000 run_capture.py in a row 0.7 s
+    (0.3), 2000 pipes with a line break 0.2 s (0.1). The guard has 5 s.
+
+  What still gets through (for the pull request body; a text guard stops the obvious forms, see its docstring)
+  - deleting .sdlc/state.json and then `state.py init`; TASK-416 refuses writing that file, not removing it
+  - the decision word in a variable or from a pipe: `state.py gate G2 $S`, `... | xargs python state.py gate --by x`
+  - PowerShell lines that are continued with a backtick: no rule of the guard joins them (also older)
+  - run_capture.py started from Python code, as `python -m cProfile run_capture.py`, behind `coverage run` or `find -exec`, or
+    as a copy under another name; and when its path starts with an unquoted `$(...)/`, or is built in PowerShell brackets,
+    `python (Join-Path $PWD 'sdlc/tools/run_capture.py')`. In double quotes, with $PWD, or with backticks it is read.
+  - the forms that TASK-467 lists, without those that this patch reads; `python -c "$(cat <<'EOF' ...)"` and
+    `uv run -m human_input` of the review; state.py called from Python code; a script file
+
+  Order with TASK-412 to TASK-417: this task goes first. The pins of those specs (blobs, line counts, line ranges, the
+  handover file) already name the guard after this patch, so TASK-412 stops as blocked until this pull request is merged,
+  on purpose. Their patches change no line of this one.
+
+  sdlc/tools/state.py
+    S1 - in cmd_init replace
+          if STATE.exists() and not a.force:
+              sys.exit("state already exists; use --force to overwrite")
+      by
+          if STATE.exists():  # it holds the decisions of people, so no option replaces it
+              sys.exit("state already exists; to start over, a person deletes .sdlc/state.json first")
+    S2 - in main() delete the line of the init parser
+          sp.add_argument("--force", action="store_true")
+
+  sdlc/tools/tests/test_state_phases.py
+    T1 - in CompletePhaseTests, directly before test_an_invalid_state_is_named_and_stays_as_it_is, insert
+      def test_init_never_replaces_a_state_with_decisions(self) -> None:
+          self.reach("implementation")
+          before = self.state()
+          self.assertEqual(before["gates"]["G1"]["status"], "approved")
+          for option, error in (((), "state already exists"), (("--force",), "unrecognized arguments: --force")):
+              code, out = self.run_tool("state.py", "init", "--name", "Other", "--client", "ACME", "--collaboration",
+                                        "solo", "--skip-backlog", *option)
+              self.assertNotEqual(code, 0, option)
+              self.assertIn(error, out)
+              self.assertEqual(self.state(), before, option)
+
+  sdlc/REFERENCE.md (Polish)
+    E1 - in the row `state.py init` replace
+      [--lang pl] [--force]` |
+    by
+      [--lang pl]` |
+    E2 - in the same row replace
+      `--force` nadpisuje istniejący stan.
+    by
+      Istniejącego stanu nie nadpisuje, bo są w nim decyzje ludzi: żeby zacząć od nowa, człowiek najpierw usuwa `.sdlc/state.json`.
+    E3 - in the row `Decyzje ludzi` replace
+      `state.py gate … approved/approved-with-changes/rejected`,
+    by
+      `state.py gate … approved/approved-with-changes/rejected` (opcje w dowolnej kolejności, także przez `python -m state`),
+    E4 - in the same row replace
+      guard czyta tak samo jak za `bash` |
+    by
+      guard czyta tak samo jak za `bash`; komendę za `run_capture.py … --` guard sprawdza tak, jakby stała sama |
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-480 decision-gaps --type Security --text 'The guard refuses a gate decision of an agent in every order of its options, and state.py init no longer has --force, so init never replaces recorded decisions. The guard also checks the command behind run_capture.py like the command alone, reads python -c and -m with an attached value and commands behind source and winpty, and no longer refuses continued lines that only name human_input.py.'
+
+  Commit message of the developer and pull request title: `fix(guard): refuse gate decisions in every order [TASK-480]`
+
+  The person's part, word for word at the top of the pull request body. The tests fail on the branch until it is done:
+    The guard change is a patch that only a person applies. In a terminal in the repository, without open changes:
+      git fetch origin
+      git switch fix/TASK-480-decision-gaps
+      git pull --ff-only
+      git apply tasks/TASK-480.guard.patch
+      git commit -m "fix(guard): apply the decision gaps patch [TASK-480]" sdlc/tools/guard_command.py
+      git push
+      gh pr ready
+      git switch -
+    The last two commands mark the pull request ready for review and bring back the branch you had before. Then the checks turn
+    green, and the pull request can be reviewed and merged.
+
+  Working under the guard: it reads the text of every shell command, so the texts of this contract never go into one. Use the
+  Edit tool for the edits and a file for the pull request body. A refusal is reported, not worked around.
+
+steps:
+  - "Check that TASK-477 and TASK-478 are merged and origin/main's guard is blob 7723723, else stop and report blocked."
+  - "Copy the test file with cp; apply S1, S2, T1, and E1 to E4 with the Edit tool; create the changelog fragment."
+  - "`git add` the five files by name (never git add -A) and commit them; run the changelog check in the branch."
+  - "Unpack `git archive HEAD` into two new folders outside every checkout: copy a stays as it is; in copy b run `git init`, then `git -c core.autocrlf=false apply tasks/TASK-480.guard.patch`."
+  - "Run unit1 in both copies, unit2 and unit3 in copy b, one at a time. Test only there."
+  - "Push; open a draft pull request without auto-merge: the person's part first, then what is allowed now and what still gets through."
+  - "Run `git switch --detach`, else the person cannot switch to a branch that your worktree holds."
+  - "Report that the pull request waits for a person. Never apply the patch in a checkout, and never edit the guard."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "77237236bc01da515960bdcb2f25b01eb2097c68"
+  - run: "git hash-object sdlc/tools/tests/test_guard_prompt.py"
+    expect: "16c19d3c92c3501e0fea41e959dcccdfef08343e, the planner's file"
+  - run: "git hash-object --no-filters <copy b>/sdlc/tools/guard_command.py"
+    expect: "28c197066cb084525cd0608a4a19d1472efec811"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-480 -- python -B -m unittest discover -s sdlc/tools/tests -p test_guard_prompt.py"
+    expect: "copy b: success true, 6 passed. Copy a: success false, the log ends with FAILED (failures=283)"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-480 -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 passed (a few minutes)"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-480 -- python -B -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
+    expect: "copy b: success true, 22 passed, one more than on main"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-480-decision-gaps"
+    expect: "in the branch: ok"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the five files of change and nothing else, before the person's commit"
+
+out_of_scope:
+  - "every form listed under What still gets through and Refused although harmless"
+  - "finding 6 of the review (the interpreter and the file as arguments of print): telling them from a list of words needs a reader of Python"
+  - "a rule for checkpoint reviews or for `gate ... pending` over an approved gate: agents need both calls"
+  - "a here-string into a shell and other known gaps of the older rules (TASK-368), and the rules of TASK-412 to TASK-416"
+  - "hook.sh, hook.ps1, human_input.py, flow.py, and .claude/settings.json"
+  - "changing the patch or the test file: a wrong one is reported, not repaired"
+
+limits:
+  max_changed_lines: 240
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Three small functions and three constants in the guard; no new module. The person's patch is 99 lines, the developer's part
+  about 170, of them 155 tests.
+  Rejected: a wider pattern in PATTERNS, because it would read notes and greps ("gate ... approved") as decisions, and because
+  TASK-413 and TASK-415 have those lines in their patches; a guard rule for init, because the guard cannot tell a new project
+  from an existing one; joining continued lines before the check, because a comment that ends in a backslash would then hide
+  the next command.
+  Not in parallel with a spec that changes state.py, test_state_phases.py, or the two rows of sdlc/REFERENCE.md.
+  Rejected for run_capture.py: a scan for its name anywhere in a command, because `git log -- sdlc/tools/run_capture.py` names it.
+  68 mutations of the guard, each tried in memory, are all caught by the tests: every word and set of DECISION_WORDS, the
+  spelling and the module form of a tool, each new form of python, source, winpty, run_capture.py, each way to feed the
+  recorder, and the patterns of TASK-467 that had no test (finding 5 of the review of PR #154).

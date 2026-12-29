@@ -188,7 +188,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-473 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
-    expect: "success true, 49 passed"
+    expect: "success true, 70 passed"
   - run: "git grep -c -F 'larger GitHub-hosted runner' -- sdlc/tools/ci_preflight.py sdlc/standards/self-hosted-runner.md"
     expect: "sdlc/tools/ci_preflight.py:2 and sdlc/standards/self-hosted-runner.md:1"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-473-ci-preflight-minors"
