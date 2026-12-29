@@ -30,7 +30,11 @@ LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # one runner label; any 
 NO_ACCESS = re.compile(r"HTTP 40[134]\b|could not resolve to a repository|saml enforcement", re.I)
 MAX_AGE_HOURS = 24  # older runs say nothing about the minutes left now
 HOSTED_GROUP = "GitHub Actions"  # runner_group_name of a job that ran on a GitHub-hosted runner
-REFUSED = re.compile(r"payments have failed|spending limit|billing|budget", re.I)  # annotation of a job never started
+# annotation of a job never started: phrases, because other annotations contain names of branches and environments
+REFUSED = re.compile(r"payments have failed|spending limit|billing issue|Actions budget", re.I)
+MAX_REASONS = 5  # never started jobs whose annotations one check reads
+STANDARD = re.compile(r"(ubuntu|windows|macos)-(?:latest|[\d.]+)", re.I)  # labels of these SKUs; others have their own
+SKUS = {"ubuntu": "actions_linux", "windows": "actions_windows", "macos": "actions_macos"}
 EXIT = {"ready": 0, "blocked": 1, "confirm": 3, "unknown": 4}
 CALL_SECONDS = 30  # one gh call
 
@@ -171,38 +175,61 @@ def local_facts(host: str, slug: str, org: bool) -> dict:
     return {"runners": [*own, *shared], "hidden": hidden}
 
 
-def refusal(host: str, slug: str, job: dict) -> str:
-    """Why GitHub did not start a failed job without steps; "" when the reason is not billing."""
-    if job.get("conclusion") != "failure" or job.get("steps"):
+def never_started(job: dict) -> bool:
+    return job.get("conclusion") == "failure" and not job.get("steps")
+
+
+def refusal(host: str, slug: str, job: dict) -> str | None:
+    """Why GitHub did not start a job; "" when it started or the reason is not billing, None when it may not be read."""
+    if not never_started(job):
         return ""
     code, notes = api(host, f"repos/{slug}/check-runs/{job['id']}/annotations")
-    text = " ".join(str(n.get("message") or "") for n in notes) if code == 200 else ""
+    if code != 200:
+        return None
+    text = " ".join(str(n.get("message") or "") for n in notes)
     return " ".join(shown(word) for word in text.split()[:50]) if REFUSED.search(text) else ""
 
 
 def hosted_status(host: str, slug: str, since: str) -> tuple[str, str]:
-    """("ok" | "refused" | "unknown", detail) of GitHub-hosted runners, from the newest job since `since`."""
+    """("ok" | "refused" | "unknown" | "unread", detail) of GitHub-hosted runners, from the newest run since `since`
+    that shows it. One refused job counts more than those of the same run that ran. unread: a refusal may be hidden."""
+    asked = 0
     code, data = api(host, f"repos/{slug}/actions/runs?status=completed&per_page=10&created=%3E%3D{since}")
-    for run in data.get("workflow_runs", []) if code == 200 else []:
-        if run.get("conclusion") in ("startup_failure", "skipped", "cancelled"):
-            continue  # a workflow file error, or no job started: says nothing about minutes
-        for job in api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=50")[1].get("jobs", []):
-            if job.get("steps") and job.get("runner_group_name") == HOSTED_GROUP:
-                return "ok", f"job {shown(job['name'])} ran on a GitHub-hosted runner at {job.get('completed_at')}"
-            text = refusal(host, slug, job)
+    if code != 200:
+        return "unread", f"this account cannot read the workflow runs (HTTP {code})"
+    for run in data.get("workflow_runs", []):
+        if run.get("conclusion") in ("startup_failure", "skipped", "cancelled") or run.get("event") == "dynamic":
+            continue  # a workflow file error, no job started, or a run of GitHub itself (Dependabot and Pages are free)
+        code, data = api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")
+        if code != 200:
+            return "unread", f"this account cannot read the jobs of a recent run (HTTP {code})"
+        jobs = data.get("jobs", [])
+        for job in filter(never_started, jobs):
+            text, asked = refusal(host, slug, job), asked + 1
             if text:
                 return "refused", text
-    return "unknown", "no job asked for a GitHub-hosted runner lately, and no API tells the minutes left"
+            if text is None or asked == MAX_REASONS:
+                return "unread", "GitHub did not start jobs lately, and this account can read no billing reason"
+        for job in jobs:
+            if job.get("steps") and job.get("runner_group_name") == HOSTED_GROUP:
+                return "ok", f"job {shown(job['name'])} ran on a GitHub-hosted runner at {job.get('completed_at')}"
+    return "unknown", "no recent job shows whether GitHub starts hosted jobs, and no API tells the minutes left"
 
 
-def spent_budget(host: str, owner: str) -> str:
-    """Text about a used-up Actions budget of the organization that stops usage; "" otherwise or without access."""
-    code, data = api(host, f"organizations/{owner}/settings/billing/budgets?per_page=100")
+def spent_budget(host: str, owner: str, label: str) -> str:
+    """Text about a used-up budget of the organization that stops the jobs of `label`: the one of all of Actions or of
+    the SKU of a standard runner; "" otherwise or without access."""
+    standard = STANDARD.fullmatch(label)
+    counted = {"actions", *([SKUS[standard[1].lower()]] if standard else [])}
+    try:
+        code, data = api(host, f"organizations/{owner}/settings/billing/budgets?per_page=100")
+    except Unreachable:  # like an account without access: the runs still show a refusal
+        return ""
     for b in data.get("budgets", []) if code == 200 else []:
         products = b.get("budget_product_skus") or [b.get("budget_product_sku")]
         amount, used = b.get("budget_amount") or 0, b.get("consumed_amount") or 0
         if b.get("prevent_further_usage") and b.get("budget_scope") in ("organization", "enterprise") \
-                and any(str(p).startswith("actions") for p in products) and used >= amount > 0:
+                and counted.intersection(products) and used >= amount > 0:
             return f"the Actions budget of {owner} is used up ({used:g} of {amount:g} USD)"
     return ""
 
@@ -223,8 +250,12 @@ def gather(host: str, slug: str, since: str) -> dict:
     elif facts["label"] and not LABEL.fullmatch(facts["label"]):
         raise NeedsPerson(f"{VARIABLE} is not one runner label: {shown(facts['label'])}", *usable_values(facts))
     elif is_hosted(facts["label"]) and has_hosted(host):
-        spent = spent_budget(host, slug.split("/")[0]) if org and not facts["public"] else ""
-        facts["hosted"] = ["refused", spent] if spent else list(hosted_status(host, slug, since))
+        label = facts["label"] or DEFAULT_LABEL
+        spent = spent_budget(host, slug.split("/")[0], label) if org and not facts["public"] else ""
+        try:
+            facts["hosted"] = ["refused", spent] if spent else list(hosted_status(host, slug, since))
+        except Unreachable as e:  # only evidence: the test run decides without it
+            facts["hosted"] = ["unread", f"GitHub did not say whether it starts hosted jobs: {e}"]
     if facts["hosted"][0] in ("unused", "refused"):
         return {**facts, **local_facts(host, slug, org)}
     return {**facts, "runners": []}
