@@ -56,7 +56,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **One task, one fresh session.** Implementation runs per task spec (`tasks/<ID>.yaml`, `sdlc/standards/task-spec.md`) in a new session (`sdlc/tools/runner.py`, started by a person, or a delegation with `spec.py brief <ID>` as the whole brief). Do not carry several items in one session.
 - **Read narrowly.** `grep -n -m 20` and line ranges instead of `cat`; never print whole files, diffs, or logs (`tail -n 40`); read `.sdlc/decisions-pending.md` by heading.
 - **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). Read the JSON status file it prints the path of, not console output; open the full log only on failure, in bounded ranges.
-- **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start.
+- **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start. The only exception is `python sdlc/tools/ci_preflight.py confirm`: one bounded command (at most 8 minutes) that waits for its own test run and cancels it when the time is up.
 - **Precise specs, then execution.** `task-planner` does the thinking once; the developer executes the spec. A spec that is too big or unclear goes back to the planner, not to a bigger model.
 - **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py next "<step>"`), and ends the turn (Operating mode above). Follow the **Context budget** line of the prompt hook when it appears.
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
@@ -116,6 +116,8 @@ python sdlc/tools/trace_check.py --write     # verify and regenerate docs/tracea
 python sdlc/tools/changelog.py new <ID> <slug> --type Added|Changed|Fixed|Removed|Security   # changelog fragment for a PR (never edit CHANGELOG.md)
 backlog task list --labels phase:<phase> --plain   # open work of the current phase
 python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012 --ids UC-007
+python sdlc/tools/ci_preflight.py check      # can CI run, on which runner: exit 0 ready, 1 blocked (prints who does what), 3 test run needed, 4 no answer
+python sdlc/tools/ci_preflight.py confirm    # that one test run, at most 8 minutes; its green result counts for 24 hours
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository
 ./run.sh setup | dev | test | lint | seed | reset | stop
 ```

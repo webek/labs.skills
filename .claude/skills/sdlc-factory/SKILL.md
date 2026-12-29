@@ -17,6 +17,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
    - Every clone needs the git hooks once: `git config core.hooksPath sdlc/hooks` (running it again changes nothing).
    - Otherwise read the open tasks of the current phase (`backlog task list --labels phase:<phase> --plain`) and the open questions (`python sdlc/tools/questions.py list`; never the whole `.sdlc/decisions-pending.md`), then continue the current phase. Task board rules: [sdlc/standards/backlog.md](../../../sdlc/standards/backlog.md).
    - `python sdlc/tools/events.py emit --type session.start --role orchestrator` (skip it: the hooks of Claude Code, OpenAI Codex, and GitHub Copilot record it; emit it only on a platform without hooks).
+   - CI preflight, before any other work: `python sdlc/tools/ci_preflight.py check`. Exit 0: continue. Exit 3: run `python sdlc/tools/ci_preflight.py confirm` once in the foreground (command timeout 10 minutes; it ends by itself after at most 8). Exit 4: GitHub did not answer; try once more, then treat it as blocked. Exit 1 of either: lines marked `agent` are yours, do them; lines marked `person` go to the person as printed and into `state.py blocker add "CI preflight: <reason>"`, and the open phase task gets the label `blocked`, so the `Stop` hook lets you wait. You never register a runner or set `SDLC_RUNS_ON`. Until it is ready, take only work that needs no merge; when it is ready, clear the blocker and the label.
 2. Check for human input that arrived since the last run and record it before doing anything else:
    - Gate decision. A chat message such as `G1 approved` is recorded by the `UserPromptSubmit` hook (Claude Code and Factory show "Factory recorded human decisions"; Copilot records it silently, so check `state.py status`); a decision made in the dashboard is recorded too. A decision file `context/team/<date>-decision-G1.md` without a recorded state is not enough: ask the human to record it in the dashboard or with `state.py gate` in their own terminal; you never run `state.py gate … approved`. Then follow the outcome in `sdlc-gate-review`.
    - Checkpoint feedback (GitHub issues labelled `type:checkpoint`, or the chat) → `state.py checkpoint set CP-### --status accepted|rejected --notes ...`; rejected → add `BUG-###`/`CR-###` to the task list.
@@ -43,7 +44,7 @@ The prompt hook adds an **Intent check** (a fast model classifies every human me
 - Delegate reading: `explorer` (fast tier) searches the code and returns file:line lists; ask every subagent for a summary of at most 20 lines with paths, never pasted code or logs.
 - Keep it short: after planning a batch of specs (then `handoff.py next`) or reaching a stop, end the turn. The next session starts from the repository state, not from this conversation. The `Stop` hook sends you back at most three times.
 - Read summaries, not dumps: `backlog task list --plain` filtered by label, `grep -n` and line ranges, `tail -n 40` on long outputs. Read `.sdlc/decisions-pending.md` by heading (`grep -n '^## Q-'`) and only the questions you act on.
-- Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`).
+- Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`). `ci_preflight.py confirm` is the one exception: it is bounded and ends by itself.
 
 ### Context inbox
 
@@ -61,7 +62,8 @@ The prompt hook adds an **Intent check** (a fast model classifies every human me
 2. `python sdlc/tools/state.py init --name "<app>" --client "<client>" --lang <iso-code-or-en> --collaboration <team|solo>`. This also writes `.sdlc/flow.json` and sets up the Backlog.md task board (`backlog/`, standard config, phase milestones). For team settings beyond the profile ask the human to run `python sdlc/tools/flow.py set --org <org> --ticket-pattern '<regex>' [--regulated]` (a guarded, human-only command). If the `backlog` CLI is missing, ask the user to run `npm i -g backlog.md@1.50.1`; this is a protected blocker.
 3. Save materials given in the chat to `context/client/<YYYY-MM-DD>-<slug>.md` (text verbatim; attached files unchanged). Run `context.py scan`; the discovery phase processes and acknowledges the files.
 4. Enable hooks: `git config core.hooksPath sdlc/hooks`. Show the human the GitHub configuration for the profile (`python sdlc/tools/github_setup.py plan`) and ask a repository admin to apply it once (`github_setup.py apply`; team: also `github_setup.py codeowners` and a PR with `.github/CODEOWNERS`). Continue meanwhile; verify later with `github_setup.py check`.
-5. `state.py complete-phase intake` (it enters `discovery`), create the phase task and its branch (`git fetch origin && git switch -c feature/<TASK-ID>-discovery origin/main`), and continue.
+5. CI preflight as in **Orient** step 1. The factory does not leave intake before it says READY: while a person has to act, end the turn with the printed commands. A project without a GitHub repository yet: ask for the repository first.
+6. `state.py complete-phase intake` (it enters `discovery`), create the phase task and its branch (`git fetch origin && git switch -c feature/<TASK-ID>-discovery origin/main`), and continue.
 
 ## 3. Phase loop
 

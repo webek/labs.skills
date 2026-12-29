@@ -17,7 +17,10 @@ change:
     what: "edits E1 to E3"
   - path: sdlc/process.md
     action: modify
-    what: "edits E4 to E5"
+    what: "edits E4, E5, and E9"
+  - path: tasks/TASK-443.yaml
+    action: modify
+    what: "records edit E9 and the wording that follows the merged tools"
   - path: AGENTS.md
     action: modify
     what: "edits E6 to E7"
@@ -72,8 +75,13 @@ contract: |
     E5 - replace
       - If background work (subagent
     by
-      - Every start and resume, and autopilot before every round, asks `ci_preflight.py check`; a green test run counts for 24 hours. When CI cannot run, a person gets the exact commands, and only work that needs no merge goes on ([self-hosted-runner.md](standards/self-hosted-runner.md), "Preflight").
+      - Every start and resume, and autopilot before every round, asks `ci_preflight.py check`; a green test run counts for 24 hours. When CI cannot run, a person gets the exact commands, and only work that needs no merge goes on; autopilot stops instead ([self-hosted-runner.md](standards/self-hosted-runner.md), "Preflight").
       - If background work (subagent
+
+    E9 - replace (added by the brief: two cases that stay by design, checked against state.py)
+      whatever was decided meanwhile; when that phase is `deployment`, go back with `state.py set-phase acceptance` for the new G2 report.
+    by
+      whatever was decided meanwhile. Not while it is already back in `deployment`: it looks like a released one, so its gates open only when it leaves; run `state.py set-phase acceptance` when its version has no decisions of its own. When a person rejects G3 after a release and the rework stays in `deployment`, G2 stays approved.
 
   AGENTS.md
     E6 - replace
@@ -93,13 +101,13 @@ contract: |
     by
       ## Preflight: is CI able to run
 
-      `python sdlc/tools/ci_preflight.py check` answers before the factory starts work and at every resume; autopilot asks before every round. It only reads, and it chooses in this order:
+      `python sdlc/tools/ci_preflight.py check` answers before the factory starts work and at every resume; autopilot asks before every round, runs `confirm` itself when a test run is needed, and stops when a person has to act. `check` only reads, and it chooses in this order:
 
       1. `SDLC_RUNS_ON` is not set, or names a hosted label: GitHub-hosted runners, as long as GitHub starts jobs on them. Evidence against it is a job of the last 24 hours that GitHub did not start for a billing reason, or a used-up Actions budget of the organization that stops usage. No API tells the minutes left for every account, so without evidence the test run decides.
       2. GitHub refuses hosted jobs: a private repository moves to the self-hosted runner. The tool prints the commands (`setup-runner.ps1` when no runner is online, then `gh variable set SDLC_RUNS_ON --body self-hosted`), and a person runs them. A public repository never gets a self-hosted runner; there only the billing settings help.
       3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online.
 
-      `python sdlc/tools/ci_preflight.py confirm` then starts `.github/workflows/ci-preflight.yml` once and waits for the result. Everything together takes at most 8 minutes; a run that did not finish by then is cancelled. A runner that is busy with another job that long looks like one that takes no jobs: repeat the command when it is free. The result is in `.sdlc/usage/ci-preflight.json` and counts for 24 hours (`SDLC_CI_PREFLIGHT_HOURS`), for the same repository and label. Exit codes of both commands: 0 ready, 1 blocked (the lines name who does what), 3 a test run is needed, 4 GitHub did not answer, so nothing is known: ask again.
+      `python sdlc/tools/ci_preflight.py confirm` then starts `.github/workflows/ci-preflight.yml` once and waits for the result. Everything together takes at most 8 minutes; a run that did not finish by then is cancelled. A runner that is busy with another job that long looks like one that takes no jobs: repeat the command when it is free. The result is in `.sdlc/usage/ci-preflight.json` and counts for 24 hours (`SDLC_CI_PREFLIGHT_HOURS`), for the same repository and label. Exit codes of both commands: 0 ready, 1 blocked (the lines name who does what), 3 a test run is needed (`check` only), 4 GitHub did not answer, so nothing is known: ask again.
 
       ## After a reboot or sign-out
 
@@ -133,7 +141,7 @@ out_of_scope:
 
 limits:
   max_changed_lines: 200
-  max_files: 6
+  max_files: 7
   max_turns: 60
   timeout_minutes: 45
 
