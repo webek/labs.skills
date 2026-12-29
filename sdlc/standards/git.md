@@ -103,7 +103,7 @@ Numbering: `vMAJOR.MINOR.PATCH` (SemVer). `release/1.4` → `v1.4.0`, hotfixes `
 
 Maintenance: `release/X.Y` lives while any client runs X.Y; support at most two versions (current and previous). When nobody runs X.Y, the release manager deletes the branch; tags stay (`git switch -c release/X.Y vX.Y.Z` recreates it). Release often: the longer `main` and a release diverge, the more fixes are written twice.
 
-`CHANGELOG.md` follows Keep a Changelog, but a PR does not edit it: every PR that changes code adds a fragment file `changes/unreleased/<ID>-<slug>.md` (`python sdlc/tools/changelog.py new`; the `factory` check fails a PR without one, docs/board-only PRs are exempt), and step 6 of "Releases and tags" runs `changelog.py assemble --version X.Y.Z --ref vX.Y.Z` after the tag to move that release's fragments into a dated section (details: `sdlc/standards/documentation.md`). The GitHub Release notes list the PRs since the previous tag.
+`CHANGELOG.md` follows Keep a Changelog, but a PR does not edit it: every PR that changes code adds a fragment file `changes/unreleased/<ID>-<slug>.md` (`python sdlc/tools/changelog.py new`; run `changelog.py check` before the push, CI does not; PRs with only documents, task specs, or board changes need none), and step 6 of "Releases and tags" runs `changelog.py assemble --version X.Y.Z --ref vX.Y.Z` after the tag to move that release's fragments into a dated section (details: `sdlc/standards/documentation.md`). The GitHub Release notes list the PRs since the previous tag.
 
 ## GitHub configuration
 

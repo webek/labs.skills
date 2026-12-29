@@ -69,7 +69,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 
 Do not use a frontier or deep model for light work, and never a light or fast model for analysis, planning, code, or review. When you delegate, keep the role's tier and effort unless the task is clearly harder or simpler. Then change the effort of that one delegation first (Claude Code: the Agent tool's `effort` parameter, for example `xhigh`), and its tier (the `model` parameter) only when the model must change; say why in the brief.
 
-**Fallback.** When the frontier model is unavailable, frontier roles run on the deep tier (`python sdlc/tools/models.py fallback`). In Claude Code a hook switches the model; on other platforms run `models.py fallback on|off` yourself. When a delegation fails on a limit, the hook tells you to delegate the same brief again: do that, do not wait for the reset, and do not do the work yourself.
+**Fallback.** When the frontier model is unavailable, frontier roles run on the deep tier (`python sdlc/tools/models.py fallback`). In Claude Code a hook switches the model; on other platforms use the platform's own model switch (`models.py fallback on --model <model>` informs only `runner.py`). When a delegation fails on a limit, the hook tells you to delegate the same brief again: do that, do not wait for the reset, and do not do the work yourself.
 
 ## Several harnesses, one factory
 
