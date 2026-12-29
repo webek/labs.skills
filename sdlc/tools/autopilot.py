@@ -84,9 +84,9 @@ PROGRESS_EVENTS = {"task.done", "checkpoint.ready", "gate.ready", "decision.requ
 last_prs: list = []  # the pull requests in the last progress mark; they stay when gh fails
 CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
-# start autopilot or the runner again).
+# start autopilot or the runner again). AI_AGENT: any value, some harnesses put their name and version into it.
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
-               "CODEX_SANDBOX_NETWORK_DISABLED", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+               "CODEX_SANDBOX_NETWORK_DISABLED", "COPILOT_SESSION_ID", "AI_AGENT", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
                "SDLC_INTENT_CHILD", "SDLC_AUTOPILOT")
 # Flags and values that switch a harness's permission checks off. The factory guard (hooks) and the permission
 # rules must stay in force, so autopilot refuses to run a command that contains one.

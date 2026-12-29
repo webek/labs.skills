@@ -3293,6 +3293,14 @@ class AutopilotTests(ToolTestCase):
                 self.assertIn("turns permission checks off", out)
         self.assertEqual(self.run_tool("autopilot.py", "harnesses", env=self.person_env())[0], 0)  # shipped config
 
+    def test_markers_of_an_agent_session(self) -> None:
+        """autopilot.py run and runner.py run both ask inside_agent_session(); nothing is started here."""
+        import autopilot
+        for env, inside in (({}, False), ({"COPILOT_SESSION_ID": "s-1"}, True), ({"AI_AGENT": "copilot"}, True),
+                            ({"AI_AGENT": "some-agent_1-2"}, True), ({"CODEX_THREAD_ID": "t-1"}, True)):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(autopilot.inside_agent_session(), inside, env)
+
     def test_refuses_inside_agent_session(self) -> None:
         for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
             env = {**self.person_env(), var: "1"}
