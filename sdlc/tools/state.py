@@ -36,6 +36,8 @@ PREFIXES = {"ASM": 3, "REQ": 3, "NFR": 3, "UC": 3, "ADR": 4, "RISK": 3, "CP": 3,
             "MTS": 3, "CR": 3, "BUG": 3, "Q": 3, "FB": 3}
 CP_STATUSES = ["ready-for-review", "accepted", "rejected"]
 APPROVED = ("approved", "approved-with-changes")
+REOPENED = "reopened"  # gate status that only enter() sets: closed, and its old report is not up for a decision
+RELEASE_GATES = ("G2", "G3")  # decisions about one release; G1 is about the design, which a CR-### changes
 
 
 def now() -> str:
@@ -101,7 +103,7 @@ def validate(state: dict) -> None:
         errors.append(f"unknown phase: {state.get('phase')}; a person sets `phase` in .sdlc/state.json to one of: "
                       + ", ".join(PHASES))
     for gate, info in state.get("gates", {}).items():
-        if gate not in GATES or not isinstance(info, dict) or info.get("status") not in GATE_STATUSES:
+        if gate not in GATES or not isinstance(info, dict) or info.get("status") not in (*GATE_STATUSES, REOPENED):
             errors.append(f"invalid gate entry: {gate}")
     errors += [f"invalid phase entry: {phase}" for phase, info in state.get("phases", {}).items()
                if not isinstance(info, dict)]
@@ -136,13 +138,27 @@ def blocking_gate(state: dict, passed: int) -> str | None:
                  if PHASES.index(after) < passed and state["gates"][g]["status"] not in APPROVED), None)
 
 
+def set_gate(state: dict, gate: str, entry: dict) -> None:
+    """Replace the entry of a gate. A decision that it held stays in the list `earlier`."""
+    old = state["gates"][gate] if isinstance(state["gates"][gate], dict) else {}
+    earlier = old.pop("earlier", []) + ([old] if old.get("status") in (*APPROVED, "rejected") else [])
+    state["gates"][gate] = {**entry, "earlier": earlier} if earlier else entry
+
+
 def enter(state: dict, phase: str) -> None:
-    """Make `phase` the current one and log the change. Rework opens a finished phase again: the project goes back
-    to it, or its gate was rejected."""
+    """Make `phase` the current one and log the change. A released project that goes back starts a new release, so its
+    release gates open again. Rework opens a finished phase again: the project goes back to it, or its gate was rejected
+    or opened again."""
     previous, state["phase"] = state["phase"], phase
+    released = state["phases"]["deployment"]["status"] == "done" and (
+        previous == "deployment" or state["gates"]["G3"]["status"] in APPROVED)
+    if released and phase != "deployment":
+        for gate in RELEASE_GATES:
+            set_gate(state, gate, {"status": REOPENED, "date": now()})
+        print(f"a new release: gates {' and '.join(RELEASE_GATES)} are open again; a person decides both")
     entry = state["phases"][phase]
-    rejected = any(after == phase and state["gates"][g]["status"] == "rejected" for g, after in GATES.items())
-    if entry["status"] != "done" or rejected or PHASES.index(phase) < PHASES.index(previous):
+    redo = any(after == phase and state["gates"][g]["status"] in ("rejected", REOPENED) for g, after in GATES.items())
+    if entry["status"] != "done" or redo or PHASES.index(phase) < PHASES.index(previous):
         entry.update(status="in-progress", started=entry.get("started", now()))
     save(state)
     if previous != phase:
@@ -281,10 +297,13 @@ def cmd_project(a: argparse.Namespace) -> None:
 @mutating
 def cmd_gate(a: argparse.Namespace) -> None:
     s = load()
-    if a.status != "pending" and not reached(s, GATES[a.gate]):
+    old = s["gates"][a.gate]
+    reopened = isinstance(old, dict) and old.get("status") == REOPENED  # its new report comes in its phase
+    if (reopened or a.status != "pending") and not reached(s, GATES[a.gate]):
+        hint = "; it is open again: write its new report in that phase, then set it to pending" if reopened else ""
         sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'"
-                 + ("" if s.get("phase") in PHASES else "; `state.py validate` says what a person has to repair"))
-    s["gates"][a.gate] = {"status": a.status, "by": a.by, "date": now(), "notes": a.notes}
+                 + (hint if s.get("phase") in PHASES else "; `state.py validate` says what a person has to repair"))
+    set_gate(s, a.gate, {"status": a.status, "by": a.by, "date": now(), "notes": a.notes})
     save(s)
     if a.status != "pending":  # a ready package is reported with its report path (sdlc-gate-review)
         emit_event("gate.decided", ids=[a.gate], by=a.by, note=a.status)
