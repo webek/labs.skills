@@ -83,6 +83,7 @@ MAX_LIMIT = 10_000  # upper bound of each value
 PR_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PROGRESS_EVENTS = {"task.done", "checkpoint.ready", "gate.ready", "decision.requested", "phase.change"}
 last_prs: list = []  # the pull requests in the last progress mark; they stay when gh fails
+CI_RETRY_SECONDS = 300  # after a CI check without an answer; each one counts as a failed round
 CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again). AI_AGENT: any value, some harnesses put their name and version into it.
@@ -124,6 +125,27 @@ RESUME = {
 
 ONE_ITEM = ("Take one work item. When it is finished, save the next step with `python sdlc/tools/handoff.py next "
             "\"<step>\"` and end the turn: autopilot starts the next item in a fresh session.")
+
+
+def require_ci(n: int, name: str) -> str | None:
+    """What the check of the CI runner (ci_preflight.py) means for this round: "" CI can run; a text for the prompt
+    when a session has to repair it first; None not known, for example a network failure: ask again later. Stops
+    autopilot when a person has to act, because the pull requests of a round could not merge."""
+    import ci_preflight  # noqa: PLC0415
+    print("[autopilot] checking the CI runner", flush=True)
+    found = ci_preflight.ensure()
+    ci_preflight.show(found)
+    if found["status"] == "ready":
+        return ""
+    if found["status"] == "unknown":
+        return None
+    if found["owner"] == "agent":
+        return (f"Repair CI before any other work: {found['reason']}. What to do: {'; '.join(found['fix'])}. When a "
+                "pull request for this is open already, check it instead of opening a second one.")
+    write_status(state="stopped", round=n, harness=name, reason=f"CI cannot run: {found['reason']}"[:300])
+    print(f"[autopilot] stopped before round {n}: CI cannot run, so no pull request could merge. Do what the lines "
+          "above say, then start autopilot again (--skip-ci-check: for a project without GitHub Actions)", flush=True)
+    sys.exit(1)
 
 
 def inside_agent_session() -> bool:
@@ -638,6 +660,12 @@ def cmd_run(a: argparse.Namespace) -> None:
             continue
         cfg = config["harnesses"][name]
         s = state.setdefault(name, {})
+        repair = "" if a.dry_run or a.skip_ci_check else require_ci(n, name)
+        if repair is None:
+            failures += 1
+            stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
+            time.sleep(CI_RETRY_SECONDS)
+            continue
         takeover = previous is not None and previous != name
         session, interrupted = None if takeover else interrupted, None
         if prompt_kind == "first" and not takeover:
@@ -647,6 +675,7 @@ def cmd_run(a: argparse.Namespace) -> None:
                 prev=previous, reason=note_reason or "round finished", name=name) + "\n\n" + ONE_ITEM).strip()
         else:
             prompt = round_prompt(prompt_kind, cfg.get("start_prompt", ""), bool(session))
+        prompt += "\n\n" + repair if repair else ""
         cmd = build_command(cfg, prompt, session)
         flags = " ".join(part for part in cmd[1:] if part != prompt)
         if BYPASS.search(flags):
@@ -785,6 +814,8 @@ def main() -> None:
     sp.add_argument("--from-harness", help="harness that worked last; the first round then takes over from it")
     sp.add_argument("--max-runs", type=int, default=100)
     sp.add_argument("--dry-run", action="store_true")
+    sp.add_argument("--skip-ci-check", action="store_true",
+                    help="start without the check of the CI runner (a project without GitHub Actions)")
     sp.set_defaults(fn=cmd_run)
     sp = sub.add_parser("harnesses")
     sp.add_argument("--json", action="store_true")
