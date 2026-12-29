@@ -98,11 +98,13 @@ def save(state: dict) -> None:
 def validate(state: dict) -> None:
     errors = []
     if state.get("phase") not in PHASES:
-        errors.append(f"unknown phase: {state.get('phase')}; set `phase` in .sdlc/state.json to one of: "
+        errors.append(f"unknown phase: {state.get('phase')}; a person sets `phase` in .sdlc/state.json to one of: "
                       + ", ".join(PHASES))
     for gate, info in state.get("gates", {}).items():
-        if gate not in GATES or info.get("status") not in GATE_STATUSES:
+        if gate not in GATES or not isinstance(info, dict) or info.get("status") not in GATE_STATUSES:
             errors.append(f"invalid gate entry: {gate}")
+    errors += [f"invalid phase entry: {phase}" for phase, info in state.get("phases", {}).items()
+               if not isinstance(info, dict)]
     for prefix in state.get("next_ids", {}):
         if prefix not in PREFIXES:
             errors.append(f"unknown ID prefix: {prefix}")
@@ -199,7 +201,7 @@ def cmd_status(_: argparse.Namespace) -> None:
     p = s["project"]
     print(f"Project: {p['name']} ({p['client']}) | docs language: {p['docs_language']} | mode: {s['mode']} "
           f"| collaboration: {collaboration()}")
-    print(f"Phase:   {s['phase']}")
+    print(f"Phase:   {s.get('phase')}")
     print("Phases:  " + ", ".join(f"{k}={v['status']}" for k, v in s["phases"].items()))
     print("Gates:   " + ", ".join(f"{k}={v['status']}" for k, v in s["gates"].items()))
     open_cps = [c["id"] for c in s["checkpoints"] if c["status"] == "ready-for-review"]
@@ -280,7 +282,8 @@ def cmd_project(a: argparse.Namespace) -> None:
 def cmd_gate(a: argparse.Namespace) -> None:
     s = load()
     if a.status != "pending" and not reached(s, GATES[a.gate]):
-        sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'")
+        sys.exit(f"cannot decide {a.gate}: it follows '{GATES[a.gate]}' and the project is in '{s.get('phase')}'"
+                 + ("" if s.get("phase") in PHASES else "; `state.py validate` says what a person has to repair"))
     s["gates"][a.gate] = {"status": a.status, "by": a.by, "date": now(), "notes": a.notes}
     save(s)
     if a.status != "pending":  # a ready package is reported with its report path (sdlc-gate-review)
