@@ -4,7 +4,7 @@
 
 - Orchestration always runs in the main session: `.claude/settings.json` sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, so no subagent starts another one. Delegate one focused task per subagent and pass it the IDs and file paths it needs.
 - The `developer` subagent runs in its own git worktree (`isolation: worktree`, branched from `main`), so parallel developers never share a checkout. Factory tools write `.sdlc/` state and events to the main checkout from any worktree.
-- A text-only end of turn is a report, not proof the phase is done. The `Stop` hook (`sdlc/tools/stop_check.py`) sends you back to work while the phase has open tasks without `blocked`/`needs-decision`; label what waits for a person.
+- A text-only end of turn is a report, not proof the phase is done. The `Stop` hook (`sdlc/tools/stop_check.py`) sends you back to work while the phase has open tasks without `blocked`/`needs-decision`; label what waits for a person. It lets the session end after `handoff.py next "<step>"`, which says that the work item of this session is finished.
 - The session and subagent hooks record activity in `.sdlc/events/`; emit the other event types yourself (`sdlc/standards/backlog.md`).
 
 Runner task sessions (`SDLC_RUNNER_TASK` set) skip the Backlog.md instructions below: they work on one task spec and do not touch the board.

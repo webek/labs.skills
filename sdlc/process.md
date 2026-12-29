@@ -42,12 +42,12 @@ The discovery interview is not a gate but needs the client's answers. Ask all qu
 
 ## Phase protocol (every phase)
 
-1. **Enter**: `python sdlc/tools/state.py set-phase <phase>`; create the phase task (`Phase <nn> <phase>`, label `phase:<phase>`, type `docs`) and, for documentation phases, branch `feature/<phase task ID>-<phase>` from the current `origin/main`. Implementation uses one branch per item instead.
+1. **Enter**: `complete-phase` of the previous phase has entered this one; after a gate decision run `python sdlc/tools/state.py set-phase <phase>`. Create the phase task (`Phase <nn> <phase>`, label `phase:<phase>`, type `docs`) and, for documentation phases, branch `feature/<phase task ID>-<phase>` from the current `origin/main`. Implementation uses one branch per item instead.
 2. **Plan**: create one Backlog.md task per deliverable (label `phase:<phase>`, phase milestone, `Covers:` IDs, acceptance criteria), following `sdlc/standards/backlog.md`.
 3. **Execute**: delegate independent items to subagents in parallel; each returns paths of files it changed and IDs it touched.
 4. **Review**: a different subagent reviews each deliverable against the phase DoD.
 5. **Verify**: `python sdlc/tools/trace_check.py --write` passes for the phase (`--final` at the end of implementation).
-6. **Exit**: tick the DoD, `state.py complete-phase <phase>`, open the phase PR to `main` and enable auto-merge (`gh pr merge --squash --auto`). The next phase starts from `main` after that PR is merged. When it waits for a human review (team profile), start the next phase on a branch stacked on the phase branch and, after the squash merge, move it with `git rebase --onto origin/main <old phase branch>`.
+6. **Exit**: tick the DoD, then `state.py complete-phase <phase>`: it refuses while tasks of the phase are not finished, and it enters the next phase, or names the gate when the phase ends with one that is not approved. Open the phase PR to `main` and enable auto-merge (`gh pr merge --squash --auto`). The next phase starts from `main` after that PR is merged. When it waits for a human review (team profile), start the next phase on a branch stacked on the phase branch and, after the squash merge, move it with `git rebase --onto origin/main <old phase branch>`.
 
 ## Definition of Done per phase
 
@@ -68,7 +68,8 @@ A checkpoint marks a slice a human can run and check, without stopping work. Use
 
 ## Continuation rules (for the orchestrator)
 
-- A text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them. The `Stop` hook enforces this in Claude Code, OpenAI Codex, and GitHub Copilot; tasks that wait for a person carry `blocked` (or `needs-decision` with a `Q-###`).
+- One session finishes one work item, then `python sdlc/tools/handoff.py next "<next step>"` and the end of the turn. Interactive: the person runs `/clear` and types "continue". Autopilot and the runner start the next item in a fresh session.
+- Any other text-only end of turn is a report. If the current phase has open Backlog tasks without the `blocked` label, continue with them. The `Stop` hook enforces this in Claude Code, OpenAI Codex, and GitHub Copilot; tasks that wait for a person carry `blocked` (or `needs-decision` with a `Q-###`).
 - If background work (subagent, long command) is still running, wait for its result before marking anything done.
 - After three automatic continuations on the same item without progress, record a blocker in `.sdlc/state.json`, label the task `blocked`, and move to the next independent item.
 - `state.py project --mode supervised` turns off the forced continuation for a project where a person wants to steer each step.
