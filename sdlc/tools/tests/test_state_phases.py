@@ -1,14 +1,22 @@
 """state.py: open tasks and specs keep a phase open, a finished phase enters the next one, no phase is skipped."""
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import shutil
 import sys
+import unittest
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tools import ToolTestCase  # noqa: E402
-from state import GATES, PHASES  # noqa: E402
+import state as state_tool  # noqa: E402
+from state import APPROVED, GATES, PHASES  # noqa: E402
 
 
 class CompletePhaseTests(ToolTestCase):
@@ -153,6 +161,83 @@ class CompletePhaseTests(ToolTestCase):
         self.run_tool("state.py", "set-phase", "deployment")
         self.assertEqual(self.state()["phases"]["deployment"]["status"], "done")  # it stays released
 
+    def test_a_new_release_needs_both_decisions_again(self) -> None:
+        self.assertEqual(self.run_tool("state.py", "gate", "G2", "approved", "--by", "Jan"),  # never reopened: no hint
+                         (1, "cannot decide G2: it follows 'acceptance' and the project is in 'intake'\n"))
+        self.reach("deployment")
+        self.write("docs/gates/G2-report.md", "# G2 of the first release")
+        self.run_tool("state.py", "gate", "G3", "approved", "--by", "Jan", "--notes", "1.0")
+        self.run_tool("state.py", "set-phase", "implementation")  # not released yet: rework keeps G2
+        self.assertEqual(self.state()["gates"]["G2"]["status"], "approved")
+        self.complete("implementation")
+        self.run_tool("state.py", "set-phase", "deployment")
+        self.complete("deployment")
+        first = self.state()["gates"]
+        self.run_tool("state.py", "gate", "G3", "pending", "--by", "orchestrator")  # offered again
+        self.assertIn("gates G2 and G3 are open again", self.run_tool("state.py", "set-phase", "implementation")[1])
+        gates = self.state()["gates"]
+        self.assertEqual(gates["G1"], first["G1"])
+        for gate in ("G2", "G3"):
+            self.assertEqual((gates[gate]["status"], gates[gate]["earlier"]), ("reopened", [first[gate]]))
+        self.assertEqual(self.run_tool("state.py", "validate"), (0, "state ok\n"))
+        self.assertIn("invalid choice: 'reopened'",
+                      self.run_tool("state.py", "gate", "G1", "reopened", "--by", "orchestrator")[1])
+        for status in ("approved", "pending"):  # only the phase of the gate makes its new report
+            self.assertEqual(self.run_tool("state.py", "gate", "G2", status, "--by", "Jan"),
+                             (1, "cannot decide G2: it follows 'acceptance' and the project is in 'implementation'; "
+                                 "it is open again: write its new report in that phase, then set it to pending\n"))
+        self.assertEqual(self.complete("implementation"),  # opened once, not at every phase
+                         (0, "phase implementation done\nphase -> verification\n"))
+        self.assertIn("gate G2 (after 'acceptance') is reopened",
+                      self.run_tool("state.py", "set-phase", "deployment")[1])
+        self.assertIn("phase -> acceptance", self.run_tool("state.py", "set-phase", "acceptance")[1])
+        self.assertEqual(self.state()["phases"]["acceptance"]["status"], "in-progress")
+        self.task(1, "To Do", ["phase:acceptance"])
+        self.assertIn("TASK-001", self.run_tool("stop_check.py", stdin="{}")[1])  # the old report ends no session
+        self.run_tool("state.py", "gate", "G2", "pending", "--by", "orchestrator")
+        self.assertEqual(self.run_tool("stop_check.py", stdin="{}")[1], "")  # the new package is ready
+        self.task(1, "Done", ["phase:acceptance"])
+        self.run_tool("state.py", "gate", "G2", "rejected", "--by", "Ewa")
+        self.run_tool("state.py", "gate", "G2", "approved", "--by", "Ewa")
+        self.assertEqual([old["status"] for old in self.state()["gates"]["G2"]["earlier"]], ["approved", "rejected"])
+        self.assertIn("phase -> deployment", self.complete("acceptance")[1])
+        self.assertEqual(self.state()["phases"]["deployment"]["status"], "in-progress")
+        self.assertIn("gate G3 is reopened", self.complete("deployment")[1])
+        self.run_tool("state.py", "gate", "G3", "approved-with-changes", "--by", "Ewa")
+        self.assertIn("next: the project is released", self.complete("deployment")[1])
+        self.run_tool("state.py", "set-phase", "acceptance")  # the third release
+        state = self.state()
+        self.assertEqual([old["by"] for old in state["gates"]["G3"]["earlier"]], ["Jan", "Ewa"])
+        state["gates"]["G3"] = {"status": "approved-with-changes"}  # it went back before this rule existed
+        self.write(".sdlc/state.json", json.dumps(state))
+        self.run_tool("state.py", "set-phase", "implementation")
+        self.assertEqual(self.state()["gates"]["G3"]["status"], "reopened")
+
+    def test_a_project_that_went_back_before_the_rule_needs_both_decisions(self) -> None:
+        self.reach("deployment")
+        self.run_tool("state.py", "gate", "G3", "approved", "--by", "Jan")
+        self.complete("deployment")
+        released = self.state()
+        enter, g2, g3 = ("set-phase", "deployment"), ("gate", "G2", "approved"), ("gate", "G3", "pending")
+        for phase, status, commands in (("verification", "done", [enter]), ("documentation", "done", [enter]),
+                                        ("acceptance", "done", [enter]), ("acceptance", "in-progress", [g2]),
+                                        ("acceptance", "in-progress", [g3])):
+            with self.subTest(phase=phase, commands=commands):  # the old set-phase left both gates approved
+                phases = {**released["phases"], phase: {"status": status}}
+                self.write(".sdlc/state.json", json.dumps({**released, "phase": phase, "phases": phases}))
+                for command in commands:
+                    self.run_tool("state.py", *command, *(("--by", "Ewa") if command[0] == "gate" else ()))
+                if self.state()["phase"] != "deployment":
+                    self.assertIn("gates G2 and G3 are open again", self.complete("acceptance")[1])
+                state = self.state()
+                self.assertEqual((state["phase"], state["phases"]["deployment"]["status"]),
+                                 ("deployment", "in-progress"))
+                self.assertEqual([state["gates"][g]["status"] for g in GATES], ["approved", "reopened", "reopened"])
+                self.run_tool("state.py", "gate", "G3", "approved", "--by", "Ewa")
+                self.assertIn("gate G2 is reopened", self.complete("deployment")[1])
+        self.write(".sdlc/state.json", json.dumps({**released, "phase": "acceptance"}))
+        self.assertIn("open again", self.run_tool("state.py", "set-phase", "acceptance")[1])  # before a new G2 is made
+
     def test_a_missing_entry_keeps_the_gate_closed(self) -> None:
         self.reach("ux")
         state = self.state()
@@ -183,6 +268,8 @@ class CompletePhaseTests(ToolTestCase):
         self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
         self.assertEqual(self.run_tool("state.py", "set-phase", "implementation")[0], 0)
         self.assertEqual(self.state()["phases"]["implementation"]["status"], "in-progress")
+        self.write(".sdlc/state.json", json.dumps({**self.state(), "gates": {"G1": "approved"}}))
+        self.assertEqual(self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")[0], 0)  # repairs it
 
     def test_an_invalid_state_is_named_and_stays_as_it_is(self) -> None:
         self.reach("ux")
@@ -229,6 +316,91 @@ class CompletePhaseTests(ToolTestCase):
         self.assertIn("phase -> discovery", self.complete("intake")[1])
 
 
+class ReleaseGateWalkTests(unittest.TestCase):
+    """Runs every command from every state that a released project can reach, in memory."""
+    LATE = PHASES[PHASES.index("implementation"):]
+    AGENT = [("set-phase", p) for p in LATE] + [("complete-phase", p) for p in LATE] + [
+        ("gate", g, "pending") for g in GATES]
+    PERSON = [("gate", g, status) for g in GATES for status in ("approved", "rejected")]
+    WALK: list[tuple[dict, tuple, dict]] = []  # both tests read the same walk
+
+    def setUp(self) -> None:
+        self.now: dict = {}
+        for name, fake in (("load", lambda: json.loads(json.dumps(self.now))), ("save", self.save),
+                           ("unfinished", lambda _: []), ("emit_event", mock.Mock()),
+                           ("locked", contextlib.nullcontext)):
+            patcher = mock.patch.object(state_tool, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def save(self, state: dict) -> None:
+        state_tool.validate(state)
+        self.now = state
+
+    def run_command(self, state: dict, command: tuple) -> dict:
+        """The state after the command; the same state when the tool refuses it."""
+        self.now = state
+        run = {"set-phase": state_tool.cmd_set_phase, "complete-phase": state_tool.cmd_complete_phase,
+               "gate": state_tool.cmd_gate}[command[0]]
+        args = argparse.Namespace(phase=command[1], gate=command[1], status=command[-1], by="Jan", notes="")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
+            run(args)
+        return self.now
+
+    def releases(self) -> Iterator[dict]:
+        """A release, and every state that the old tool left when a release went back; `old` decided its gates."""
+        for phase in self.LATE:
+            for status in ("done",) if phase == "deployment" else ("done", "in-progress"):
+                yield {"phase": phase, "phases": {p: {"status": status if p == phase else "done"} for p in PHASES},
+                       "gates": {g: {"status": "approved", "by": "old"} for g in GATES}}
+
+    def reachable(self) -> list[tuple[dict, tuple, dict]]:
+        if not self.WALK:
+            self.WALK.extend(self.explore())
+        return self.WALK
+
+    def explore(self) -> Iterator[tuple[dict, tuple, dict]]:
+        """Every (state, command, next state) from there; an old approval makes a state of its own."""
+        queue, seen = deque(self.releases()), set()
+        while queue:
+            before = queue.popleft()
+            key = (before["phase"], *(e["status"] for e in before["phases"].values()),
+                   *((e["status"], e["status"] in APPROVED and e["by"] == "old") for e in before["gates"].values()))
+            if key not in seen:
+                seen.add(key)
+                for command in self.AGENT + self.PERSON:
+                    after = self.run_command(before, command)
+                    yield before, command, after
+                    queue.append(after)
+
+    def test_only_a_person_approves_and_no_decision_is_lost(self) -> None:
+        def decisions(entry: dict) -> list[dict]:
+            own = {key: value for key, value in entry.items() if key != "earlier"}
+            return entry.get("earlier", []) + ([own] if own["status"] in (*APPROVED, "rejected") else [])
+
+        for before, command, after in self.reachable():
+            for gate, entry in after["gates"].items():
+                old = before["gates"][gate]
+                self.assertEqual(decisions(entry)[:len(decisions(old))], decisions(old), command)
+                if command in self.AGENT and entry["status"] in APPROVED:
+                    self.assertEqual(entry, old, command)
+            if after["phase"] != before["phase"]:  # so deployment is never entered on a decision about the old release
+                # not done: a person rejected G3 after the release, so the same release goes on, and its G2 counts
+                finished = before["phases"]["deployment"]["status"] == "done"
+                late = [after["gates"][g] for g in (("G2", "G3") if finished else ("G3",))]
+                self.assertFalse([e for e in late if e["status"] in APPROVED and e["by"] == "old"], (before, command))
+
+    def test_no_state_is_a_dead_end(self) -> None:
+        for state in {id(before): before for before, _, _ in self.reachable()}.values():
+            now = state
+            for _ in range(2 * len(self.LATE)):
+                for gate in (g for g in GATES if now["gates"][g]["status"] not in APPROVED):
+                    for status in ("pending", "approved"):  # refused until the project is in the phase of the gate
+                        now = self.run_command(now, ("gate", gate, status))
+                now = self.run_command(now, ("complete-phase", now["phase"]))
+            self.assertEqual((now["phase"], now["phases"]["deployment"]["status"]), ("deployment", "done"), state)
+            self.assertTrue(all(entry["status"] in APPROVED for entry in now["gates"].values()), state)
+
+
 if __name__ == "__main__":
-    import unittest
     unittest.main()

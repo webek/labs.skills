@@ -7,7 +7,7 @@ import { href } from "../../router";
 
 export const DECISION_TOPICS: Topic[] = ["decisions", "state", "overview"];
 
-type GateStatus = Exclude<GateInfo["status"], "pending">;
+type GateStatus = Exclude<GateInfo["status"], "pending" | "reopened">;
 
 const dict: Dict = {
   pl: {
@@ -33,6 +33,7 @@ export function GateCard({ gate }: { gate: Gate }) {
   const [pending, setPending] = useState<GateStatus | null>(null);
   const [notes, setNotes] = useState("");
   const send = useSend<{ status: GateStatus; notes: string }>("post", () => `/api/decisions/gates/${gate.id}`, DECISION_TOPICS);
+  const decided = gate.status !== "pending" && gate.by; // otherwise the date and the file are not about this decision
   const submit = () => {
     if (!pending) return;
     send.mutate({ status: pending, notes }, { onSuccess: () => { setPending(null); setNotes(""); } });
@@ -42,10 +43,10 @@ export function GateCard({ gate }: { gate: Gate }) {
       actions={<>{gate.ready && <Badge tone="warn">{t("ready")}</Badge>}<Badge tone={statusTone[gate.status]}>{t(`gate.${gate.status}`)}</Badge></>}>
       <div className="stack">
         {gate.report ? <a href={href("spec", { path: gate.report })}>{t("report")}: {gate.report}</a> : <p className="muted">{t("no_report")}</p>}
-        {gate.status !== "pending" && (
-          <p className="muted">{t("by")}: {gate.by ?? "—"} · {fmt(gate.date, false)}{gate.notes ? ` · ${gate.notes}` : ""}</p>
+        {decided && (
+          <p className="muted">{t("by")}: {gate.by} · {fmt(gate.date, false)}{gate.notes ? ` · ${gate.notes}` : ""}</p>
         )}
-        {gate.decision_file && <a href={href("spec", { path: gate.decision_file })}>{t("decision")}: {gate.decision_file}</a>}
+        {decided && gate.decision_file && <a href={href("spec", { path: gate.decision_file })}>{t("decision")}: {gate.decision_file}</a>}
         {gate.status === "pending" && (
           <div className="row">
             {GATE_ACTIONS.map((s) => (
