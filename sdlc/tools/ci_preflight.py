@@ -48,6 +48,7 @@ EXIT = {"ready": 0, "blocked": 1, "confirm": 3, "unknown": 4}
 CALL_SECONDS = 30  # one gh call
 CONFIRM_SECONDS = 480  # all of confirm; fits into one command of an agent session (10 minutes)
 RESERVE = 60  # its last part: cancel the run and read why it did not finish
+MAX_HOURS = 8760  # a larger SDLC_CI_PREFLIGHT_HOURS (or a negative one) is a mistake: the default counts
 _end: float | None = None  # while confirm runs: the time.monotonic() at which it has to be finished
 
 
@@ -78,6 +79,16 @@ def origin_host() -> str:
     return host[1] if host else "<host>"
 
 
+def is_remote(slug: str) -> bool:
+    """A git remote of this checkout is the repository `slug`; answered without GitHub."""
+    try:
+        p = subprocess.run(["git", "remote", "-v"], cwd=TREE, capture_output=True, text=True, timeout=CALL_SECONDS,
+                           check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(re.search(rf"[:/]{re.escape(slug)}(?:\.git)?/?\s", p.stdout, re.I))
+
+
 def left() -> float:
     """Seconds until confirm has to be finished; without a limit outside of confirm."""
     return float("inf") if _end is None else _end - time.monotonic()
@@ -102,6 +113,11 @@ def shown(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "?", text)[:40]
 
 
+def runner_name(name: object) -> str:
+    """The name of a runner, safe to print; its blanks stay ("GitHub Actions 1")."""
+    return " ".join(shown(word) for word in str(name or "?").split(" ")[:10])
+
+
 def sign_in(host: str) -> tuple[str, str]:
     return (f"gh auth login --hostname {host}",
             f"or add the missing rights: gh auth refresh --hostname {host} --scopes repo,workflow")
@@ -124,6 +140,14 @@ def api(host: str, path: str, body: dict | None = None) -> tuple[int, dict | lis
     if not status or status[1] == "429" or int(status[1]) >= 500 or "rate limit" in err.lower():
         raise Unreachable(first_line(err))
     return int(status[1]), {}
+
+
+def try_api(host: str, path: str) -> tuple[int, dict | list]:
+    """api() that answers (0, {}) when GitHub does not: what was read before this call must not get lost."""
+    try:
+        return api(host, path)
+    except Unreachable:
+        return 0, {}
 
 
 def repository() -> tuple[str, str]:
@@ -201,6 +225,22 @@ def local_facts(host: str, slug: str, org: bool) -> dict:
     return {"runners": [*own, *shared], "hidden": hidden}
 
 
+def visible_runners(host: str, slug: str, org: bool) -> dict:
+    """local_facts(); without an answer the runners are not known, and what was read before stays."""
+    try:
+        return local_facts(host, slug, org)
+    except Unreachable:
+        return {"runners": [], "hidden": ["the repository", *["the organization"] * org]}
+
+
+def workflow_state(host: str, slug: str) -> str | None:
+    """State of the test workflow; "" when it is missing on the default branch, None when GitHub does not say."""
+    code, data = try_api(host, f"repos/{slug}/actions/workflows/{WORKFLOW}")
+    if code not in (0, 200, 404):
+        raise NeedsPerson(f"this account may not read the workflows of {slug} (HTTP {code})", *sign_in(host))
+    return "" if code == 404 else data.get("state")
+
+
 def never_started(job: dict) -> bool:
     return job.get("conclusion") == "failure" and not job.get("steps")
 
@@ -271,9 +311,9 @@ def gather(host: str, slug: str, since: str) -> dict:
     org = repo["owner"]["type"] == "Organization"
     facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
              "branch": repo["default_branch"],
-             "workflow": api(host, f"repos/{slug}/actions/workflows/{WORKFLOW}")[1].get("state", ""),
              "label": runner_label(host, slug, org), "hosted": ["unused", ""]}
-    code, data = api(host, f"repos/{slug}/actions/permissions")
+    facts["workflow"] = workflow_state(host, slug)
+    code, data = try_api(host, f"repos/{slug}/actions/permissions")
     facts["enabled"] = data.get("enabled") if code == 200 else None  # None: not an admin of the repository
     facts["allowed"] = data.get("allowed_actions")
     if facts["label"] is None and (has_hosted(host) or not facts["public"]):  # else no value can be right
@@ -288,7 +328,7 @@ def gather(host: str, slug: str, since: str) -> dict:
         except (Unreachable, ValueError) as e:  # only evidence: the test run decides without it
             facts["hosted"] = ["unread", f"GitHub did not say whether it starts hosted jobs: {e}"]
     if facts["hosted"][0] in ("unused", "refused"):
-        return {**facts, **local_facts(host, slug, org)}
+        return {**facts, **visible_runners(host, slug, org)}
     return {**facts, "runners": []}
 
 
@@ -364,10 +404,10 @@ def decide(f: dict) -> dict:
         return decision("blocked", f, "GitHub Actions is switched off for the repository", settings)
     if f.get("allowed") == "local_only" and has_hosted(f["host"]):  # elsewhere the test run decides
         return decision("blocked", f, "only actions of the repository's owner may run, not actions/checkout", settings)
-    if not f["workflow"]:
+    if f["workflow"] == "":
         return decision("blocked", f, f"{WORKFLOW} is missing on the branch {f['branch']}",
                         f"merge .github/workflows/{WORKFLOW} to {f['branch']}", owner="agent")
-    if f["workflow"] != "active":  # a merge does not enable it
+    if f["workflow"] not in ("active", None):  # a merge does not enable it
         return decision("blocked", f, f"{WORKFLOW} is disabled ({f['workflow']})",
                         f"gh workflow enable {WORKFLOW} -R {f['host']}/{f['repo']}")
     status, detail = f["hosted"]
@@ -400,7 +440,13 @@ def oldest() -> str:
         hours = float(os.environ.get("SDLC_CI_PREFLIGHT_HOURS") or MAX_AGE_HOURS)
     except ValueError:
         hours = MAX_AGE_HOURS
-    return stamp(utcnow() - dt.timedelta(hours=hours))
+    return stamp(utcnow() - dt.timedelta(hours=hours if 0 <= hours <= MAX_HOURS else MAX_AGE_HOURS))
+
+
+def still_counts(at: object) -> bool:
+    """The time of a saved result: one that stamp() wrote, not too old and not in the future."""
+    written = isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)
+    return bool(written) and oldest() < at <= stamp(utcnow())
 
 
 def newest_run(host: str, path: str) -> int:
@@ -419,6 +465,7 @@ def dispatch(host: str, slug: str, branch: str) -> int:
         code, data = api(host, f"{path}/dispatches", {"ref": branch})
     if code != 200:
         raise NeedsPerson(f"GitHub did not start {WORKFLOW} (HTTP {code})", f"https://{host}/{slug}/actions")
+    RESULT.unlink(missing_ok=True)  # a newer run exists now, so the old result says nothing, however this one ends
     run_id = data.get("workflow_run_id") or 0
     while run_id <= before:
         if left() <= RESERVE:
@@ -454,7 +501,7 @@ def watch(host: str, slug: str, run_id: int) -> dict:
 def check() -> dict:
     """The decision; ready when a green test run on the same label still counts."""
     saved = load_result()
-    green = saved.get("conclusion") == "success" and str(saved.get("at")) > oldest()
+    green = saved.get("conclusion") == "success" and still_counts(saved.get("at"))
     try:
         host, slug = repository()
         green = green and saved.get("repo") == slug
@@ -462,12 +509,14 @@ def check() -> dict:
     except NeedsPerson as e:
         return decision("blocked", {}, *e.args)
     except Exception as e:  # noqa: BLE001 - an unexpected answer is "not known", not a crash with exit code 1
-        if green and isinstance(e, Unreachable):  # any other error: GitHub did answer, so nothing is proven
+        # any other error: GitHub did answer, so nothing is proven
+        if green and isinstance(e, Unreachable) and is_remote(str(saved.get("repo"))):
             return decision("ready", saved, f"GitHub is not reachable ({e}); the run of {saved['at']} still counts")
         return not_known(e)
     hidden = found["facts"].get("hosted", [""])[0] == "unread"  # a newer refusal may be there: a new test run
     if found["status"] == "confirm" and green and not hidden and saved.get("label") == found["label"]:
-        return {**found, "status": "ready", "reason": f"the test run of {saved['at']} was green on {saved['runner']}"}
+        name = runner_name(saved.get("runner"))
+        return {**found, "status": "ready", "reason": f"the test run of {saved['at']} was green on {name}"}
     return found
 
 
@@ -497,13 +546,13 @@ def prove(found: dict) -> dict:
     job = (api(host, f"repos/{slug}/actions/runs/{run_id}/jobs")[1].get("jobs") or [{}])[0]
     why = refusal(host, slug, job)
     saved = {"repo": slug, "label": found["label"], "conclusion": run["conclusion"], "at": stamp(utcnow()),
-             "runner": job.get("runner_name") or "?", "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
+             "runner": runner_name(job.get("runner_name")), "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
     RESULT.parent.mkdir(parents=True, exist_ok=True)
     RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")
     if saved["conclusion"] == "success":
         return decision("ready", f, f"the test run was green on {saved['runner']}: {saved['url']}")
     if why:  # the newest evidence: check now names the billing reason and the way to the other runner
-        return decide({**f, "hosted": ["refused", why], **local_facts(host, slug, f["org"])})
+        return decide({**f, "hosted": ["refused", why], **visible_runners(host, slug, f["org"])})
     owner, name = slug.split("/")
     look = f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"
     return decision("blocked", f, f"the test run ended with: {saved['conclusion']}", saved["url"],
