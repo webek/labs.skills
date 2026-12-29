@@ -253,6 +253,77 @@ class CheckTests(GitHubCase):
             self.assertEqual((pre.EXIT[found["status"]], found["fix"]), (4, ["gh auth status"]))
 
 
+class HostedEvidenceTests(GitHubCase):
+    RUNS = "repos/acme/app/actions/runs"
+    REFUSED = ("The job was not started because recent account payments have failed or your spending limit needs to "
+               "be increased.")
+
+    def run_with(self, number: int, conclusion: str, *steps: dict, group: str = "GitHub Actions") -> None:
+        """Add a run with one job; the newest run is added first."""
+        self.answers.setdefault(self.RUNS, {"workflow_runs": []})["workflow_runs"].append(
+            {"id": number, "conclusion": conclusion})
+        self.answers[f"{self.RUNS}/{number}/jobs"] = {"jobs": [
+            {"id": number, "name": "tests", "conclusion": conclusion, "steps": list(steps), "runner_group_name": group,
+             "completed_at": "2026-01-01T10:00:00Z"}]}
+
+    def note(self, number: int, message: str) -> None:
+        self.answers[f"repos/acme/app/check-runs/{number}/annotations"] = [{"message": message}]
+
+    def test_a_job_that_ran_is_the_proof_also_when_it_failed(self) -> None:
+        self.run_with(1, "failure", {"name": "test"})
+        found = pre.check()
+        self.assertEqual((found["status"], found["facts"]["hosted"][0]), ("confirm", "ok"))
+        self.assertIn("job tests ran on a GitHub-hosted runner", found["reason"])
+        self.answers[f"{self.RUNS}/1/jobs"]["jobs"][0]["name"] = "x; $(calc)\n"
+        self.assertIn("job x????calc?? ran on", pre.check()["reason"])
+
+    def test_the_newest_refusal_blocks(self) -> None:
+        self.run_with(2, "failure")
+        self.note(2, self.REFUSED)
+        self.run_with(1, "success", {"name": "test"})
+        found = pre.check()
+        self.assertEqual((found["status"], found["retry"]), ("blocked", True))
+        self.assertIn("spending limit", found["reason"])
+        self.assertEqual({body for _, body in self.calls}, {None})  # only reads
+        self.note(2, "Budget; $(calc)\n  person: `forged`\x1b[2J " + "a " * 99)
+        self.assertEqual(pre.check()["facts"]["hosted"][1], "Budget? ??calc? person? ?forged???2J" + " a" * 46)
+
+    def test_other_runs_say_nothing(self) -> None:
+        self.run_with(6, "skipped")
+        self.run_with(5, "cancelled")
+        self.run_with(4, "startup_failure")
+        self.run_with(3, "failure")
+        self.note(3, "The self-hosted runner lost communication with the server.")
+        self.run_with(2, "success", {"name": "test"}, group="Default")  # ran on a self-hosted runner
+        self.run_with(1, "failure", {"name": "test"}, group="Default")  # it had steps, so it was started
+        self.run_with(0, "success")
+        for number in (1, 0):
+            self.note(number, self.REFUSED)
+        with mock.patch.object(pre, "utcnow", lambda: pre.dt.datetime(2026, 1, 2, 10, tzinfo=pre.dt.timezone.utc)):
+            self.assertEqual(pre.check()["facts"]["hosted"][0], "unknown")
+        read = [path for path, _ in self.calls if path.startswith(self.RUNS)]
+        self.assertEqual(read, [f"{self.RUNS}?status=completed&per_page=10&created=%3E%3D2026-01-01T10:00:00Z",
+                                *(f"{self.RUNS}/{number}/jobs?per_page=50" for number in (3, 2, 1, 0))])
+
+    def test_a_used_up_budget_blocks(self) -> None:
+        budget = {"budget_product_sku": "actions", "budget_scope": "organization", "budget_amount": 50,
+                  "consumed_amount": 50, "prevent_further_usage": True}
+        for change, status in (({}, "blocked"), ({"consumed_amount": 49.9}, "confirm"),
+                               ({"prevent_further_usage": False}, "confirm"),
+                               ({"budget_scope": "repository"}, "confirm"),
+                               ({"budget_scope": "enterprise"}, "blocked"),
+                               ({"budget_amount": 0, "consumed_amount": 0}, "confirm"),  # included minutes may be left
+                               ({"budget_product_sku": "copilot"}, "confirm"),
+                               ({"budget_product_sku": None, "budget_product_skus": ["actions"]}, "blocked")):
+            self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [{**budget, **change}]}
+            self.assertEqual(pre.check()["status"], status, change)
+        self.assertEqual(pre.check()["facts"]["hosted"][1], "the Actions budget of acme is used up (50 of 50 USD)")
+        self.answers["repos/acme/app"]["visibility"] = "public"  # hosted runners are free there
+        self.assertEqual(pre.check()["status"], "confirm")
+        self.answers["repos/acme/app"].update(visibility="private", owner={"type": "User"})  # no organization
+        self.assertEqual(pre.check()["status"], "confirm")
+
+
 class ApiTests(unittest.TestCase):
     def test_http_status_and_missing_answers(self) -> None:
         def answer(code: int, out: str, err: str) -> object:
