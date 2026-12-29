@@ -3192,7 +3192,7 @@ class AutopilotTests(ToolTestCase):
             {"order": ["first", "second"], "harnesses": {"first": harness("first", "limit"),
                                                           "second": harness("second", "ok")}}))
         env = {**self.person_env(), "SDLC_HARNESSES": str(config)}
-        code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", env=env)
+        code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", "--skip-ci-check", env=env)
         self.assertEqual(code, 0, out)
         self.assertIn("taking over from first", out)
         self.assertIn("nothing left to do", out)
@@ -3217,7 +3217,7 @@ class AutopilotTests(ToolTestCase):
             {"order": ["first", "second"], "harnesses": {"first": harness("first", "billing"),
                                                           "second": harness("second", "ok")}}))
         env = {**self.person_env(), "SDLC_HARNESSES": str(config)}
-        code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", env=env)
+        code, out = self.run_tool("autopilot.py", "run", "--max-runs", "3", "--skip-ci-check", env=env)
         self.assertEqual(code, 0, out)
         self.assertIn("billing error in first", out)
         self.assertIn("taking over from first", out)
@@ -3226,7 +3226,7 @@ class AutopilotTests(ToolTestCase):
         self.assertRegex(self.run_tool("autopilot.py", "harnesses", env=env)[1], r"first\s+billing")
         # a person starting autopilot again gives the harness another chance
         self.assertIn("cleared billing errors: first", self.run_tool("autopilot.py", "run", "--max-runs", "1",
-                                                                     env=env)[1])
+                                                                     "--skip-ci-check", env=env)[1])
 
     def test_finds_program_through_search_globs(self) -> None:
         import autopilot
@@ -3317,8 +3317,8 @@ class AutopilotTests(ToolTestCase):
     def run_autopilot(self, results: list[dict], marks: list[str], step: str = "tasks", harness: str = "claude",
                       limits: dict | None = None,
                       wait_code: int = 0, billing: bool = False, max_errors: int = 99, resume: bool = False,
-                      **given: str) -> tuple[int, int, str, list]:
-        """Run cmd_run in-process with fake rounds. Returns (exit code, rounds run, final status state, wait calls).
+                      ci: dict | None = None, **given: str) -> tuple[int, int, str, list]:
+        """Run cmd_run in-process with fake rounds (ci: answer of the CI check, None skips it). Returns (exit code, rounds run, final status state, wait calls).
         `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0."""
         import autopilot
         config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
@@ -3338,7 +3338,8 @@ class AutopilotTests(ToolTestCase):
             return mock.Mock(returncode=wait_code)
 
         args = mock.Mock(harness=None, resume=given.get("session"), prompt=given.get("prompt"),
-                         from_harness=given.get("from_harness"), max_runs=len(results), dry_run=False)
+                         from_harness=given.get("from_harness"), max_runs=len(results), dry_run=False,
+                         skip_ci_check=ci is None)
         status = self.root / "autopilot.json"
         code = 0
         with mock.patch.dict(os.environ, self.person_env(), clear=True), \
@@ -3346,6 +3347,7 @@ class AutopilotTests(ToolTestCase):
                 mock.patch.object(autopilot, "STATE", self.root / "harnesses-state.json"), \
                 mock.patch.object(autopilot, "STATUS", status), mock.patch.object(autopilot, "MAX_ERRORS", max_errors), \
                 mock.patch.object(autopilot, "run_round", fake_round), \
+                mock.patch("ci_preflight.ensure", lambda: ci), \
                 mock.patch.object(autopilot, "next_step", lambda: step), \
                 mock.patch.object(autopilot, "progress_mark", lambda: mark_queue.pop(0)), \
                 mock.patch.object(autopilot, "waiting_for_people", lambda: ["Q-001"]), \
@@ -3378,6 +3380,41 @@ class AutopilotTests(ToolTestCase):
                 status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
                 self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
         self.assertEqual(state, "stopped")
+
+    def test_no_round_starts_while_ci_cannot_run(self) -> None:
+        found = {"status": "blocked", "runner": "hosted", "label": "ubuntu-latest", "reason": "spending limit",
+                 "fix": ["setup-runner.ps1"], "owner": "person", "retry": True}
+        self.assertEqual(self.run_autopilot([{"result": "ok"}], ["a"], ci=found)[:3], (1, 0, "stopped"))
+        self.assertIn("CI cannot run: spending limit", (self.root / "autopilot.json").read_text(encoding="utf-8"))
+        broken = {**found, "owner": "agent", "reason": "ci-preflight.yml is missing", "fix": ["merge it to main"],
+                  "retry": False}
+        self.assertEqual(self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], ci=broken)[:2], (0, 2))  # a round repairs
+        self.assertIn("Repair CI before any other work: ci-preflight.yml is missing. What to do: merge it to main.",
+                      self.rounds[0][-1])
+        ready = {**found, "status": "ready", "fix": [], "retry": False}
+        self.assertEqual(self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], ci=ready)[:2], (0, 2))
+
+    def test_a_short_network_failure_does_not_stop_autopilot(self) -> None:
+        found = {"status": "unknown", "runner": "unknown", "label": "unknown", "reason": "no network", "fix": [],
+                 "owner": "", "retry": False}
+        self.assertEqual(self.run_autopilot([{"result": "ok"}] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
+        with mock.patch("autopilot.require_ci", side_effect=[None, None, "", ""]):
+            self.assertEqual(self.run_autopilot([{"result": "ok"}] * 4, ["a", "b"], ci=found)[:2], (0, 2))
+
+    def test_a_stop_for_ci_prints_the_repair_commands(self) -> None:
+        import ci_preflight
+        found = ci_preflight.decision("blocked", {}, "no runner", "setup-runner.ps1 -Org o")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.run_autopilot([{"result": "ok"}], ["a"], ci=found)
+        self.assertIn("person: setup-runner.ps1 -Org o", out.getvalue())
+
+    def test_a_repeated_ci_check_keeps_the_session_to_resume(self) -> None:
+        import ci_preflight
+        offline = ci_preflight.not_known(ci_preflight.Unreachable("offline"))  # the real answer names an owner
+        self.assertEqual(self.run_autopilot([{"result": "ok"}] * 3, ["a"] * 3, ci=offline)[:3], (1, 0, "error"))
+        with mock.patch("autopilot.require_ci", side_effect=[None, ""]):
+            self.run_autopilot([{"result": "ok"}] * 2, ["a"], ci=offline, resume=True, session="s0")
+        self.assertEqual([cmd[1] for cmd in self.rounds], ["s0"])
 
     def test_every_round_is_a_fresh_session(self) -> None:
         ok = {"is_error": False, "result": "done"}
