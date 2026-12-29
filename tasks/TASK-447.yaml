@@ -18,6 +18,9 @@ context:
   - path: sdlc/tools/runner.py
     why: "reads the same list"
     lines: 585-589
+  - path: sdlc/tools/presence.py
+    why: "SESSION_ENV: the variables session_id() reads"
+    lines: 42-66
   - path: sdlc/tools/tests/test_spec.py
     why: "SESSION_VARS: what the tests remove to look like a terminal of a person"
     lines: 21-24
@@ -25,24 +28,31 @@ context:
 change:
   - path: sdlc/tools/autopilot.py
     action: modify
-    what: "edit E1"
+    what: "edits E1 and E5"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edit E2"
+    what: "edits E2 and E6"
   - path: sdlc/GUIDE.md
     action: modify
     what: "edit E3"
   - path: sdlc/tools/tests/test_spec.py
     action: modify
     what: "edit E4"
+  - path: sdlc/tools/presence.py
+    action: modify
+    what: "edit E7"
   - path: changes/unreleased/TASK-447-copilot-session-markers.md
     action: create
     what: "changelog fragment, written by the command of the contract"
 
 contract: |
   Facts
-  - A person starts both programs. The list SESSION_ENV had no marker of Copilot, although presence.py reads
-    COPILOT_SESSION_ID and events.py reads AI_AGENT. runner.py uses the same list and needs no edit.
+  - A person starts both programs. The list SESSION_ENV had no marker of Copilot. runner.py uses the same list and
+    needs no edit.
+  - The Copilot CLI sets COPILOT_CLI=1 and COPILOT_AGENT_SESSION_ID for the commands its agent runs (changelog of
+    github/copilot-cli; cli/cli, internal/agents/detect.go). The agent terminals of VS Code set AI_AGENT. The first
+    version of this spec named COPILOT_SESSION_ID, which presence.py read and the CLI does not set (review of pull
+    request 180); E7 corrects presence.py too.
   - Any value of AI_AGENT counts: only agents set it, and some put a name with a version into it. A person whose
     terminal has it set gets the refusal with the name of the variable and can unset it.
   - test_spec.py removes the markers for the runner tests; without AI_AGENT there, six runner tests fail when an agent
@@ -66,7 +76,13 @@ contract: |
     by
       # start autopilot or the runner again). AI_AGENT: any value, some harnesses put their name and version into it.
       SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
-                     "CODEX_SANDBOX_NETWORK_DISABLED", "COPILOT_SESSION_ID", "AI_AGENT", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+                     "CODEX_SANDBOX_NETWORK_DISABLED", "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID", "AI_AGENT",
+                     "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+    E5 - replace
+      (CLAUDECODE, CODEX_*), and the factory guard blocks `autopilot.py run` for agents.
+    by
+      (CLAUDECODE, CODEX_*, COPILOT_CLI, AI_AGENT, ...: SESSION_ENV), and the factory guard blocks `autopilot.py run` for
+      agents.
 
   sdlc/tools/tests/test_tools.py
     E2 - replace
@@ -76,28 +92,41 @@ contract: |
           def test_markers_of_an_agent_session(self) -> None:
               """autopilot.py run and runner.py run both ask inside_agent_session(); nothing is started here."""
               import autopilot
-              for env, inside in (({}, False), ({"COPILOT_SESSION_ID": "s-1"}, True), ({"AI_AGENT": "copilot"}, True),
-                                  ({"AI_AGENT": "some-agent_1-2"}, True), ({"CODEX_THREAD_ID": "t-1"}, True)):
+              for env, inside in (({}, False), ({"COPILOT_CLI": "1"}, True), ({"COPILOT_AGENT_SESSION_ID": "s-1"}, True),
+                                  ({"AI_AGENT": "github_copilot_vscode_agent"}, True), ({"AI_AGENT": "other_1-2"}, True),
+                                  ({"CODEX_THREAD_ID": "t-1"}, True)):
                   with mock.patch.dict(os.environ, env, clear=True):
                       self.assertEqual(autopilot.inside_agent_session(), inside, env)
 
           def test_refuses_inside_agent_session(self) -> None:
               for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"):
+    E6 - replace
+                  self.assertEqual(presence.claim("droid", "d-1")["harness"], "unknown")  # retired: no harness
+    by
+                  self.assertEqual(presence.claim("droid", "d-1")["harness"], "unknown")  # retired: no harness
+              with mock.patch.dict(os.environ, {"COPILOT_AGENT_SESSION_ID": "copilot-session-1"}, clear=True):
+                  self.assertEqual(presence.session_id(), "copilot-sess")
 
   sdlc/GUIDE.md
     E3 - replace
       (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` albo `CODEX_*`)
     by
-      (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*`, `COPILOT_SESSION_ID` albo `AI_AGENT`)
+      (ustawiona zmienna `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_*`, `COPILOT_CLI`, `COPILOT_AGENT_SESSION_ID` albo `AI_AGENT`)
 
   sdlc/tools/tests/test_spec.py
     E4 - replace
                       "COPILOT_SESSION_ID")
     by
-                      "COPILOT_SESSION_ID", "AI_AGENT")
+                      "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID", "AI_AGENT")
+
+  sdlc/tools/presence.py
+    E7 - replace
+      SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_SESSION_ID")
+    by
+      SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_AGENT_SESSION_ID")
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-447 copilot-session-markers --type Security --text 'autopilot.py run and runner.py run refuse to start inside a GitHub Copilot session (COPILOT_SESSION_ID) and inside any session that sets AI_AGENT.'
+    python sdlc/tools/changelog.py new TASK-447 copilot-session-markers --type Security --text 'autopilot.py run and runner.py run refuse to start inside a GitHub Copilot CLI session (COPILOT_CLI, COPILOT_AGENT_SESSION_ID) and inside any session that sets AI_AGENT; presence.py reads the session ID of the Copilot CLI from COPILOT_AGENT_SESSION_ID.'
 
   Commit message and pull request title: `fix(autopilot): refuse copilot sessions [TASK-447]`
 
@@ -110,6 +139,8 @@ acceptance:
     expect: "success true, 2 tests"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-447 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
     expect: "success true"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-447 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k test_heartbeat_is_throttled_and_stale_sessions_hide"
+    expect: "success true, 1 test"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-447-copilot-session-markers"
     expect: "ok"
 
@@ -124,4 +155,4 @@ limits:
   timeout_minutes: 30
 
 review: deep
-notes: "Whether every version of Copilot sets these variables was not checked in a real Copilot shell; they are the ones the factory already reads. Owner option, not part of this spec: the guard refuses autopilot.py run but has no rule for runner.py run. In sdlc/tools/guard_command.py, directly before the line `if name == \"autopilot.py\" and positional == \"run\" ...`, a person can add `if name == \"runner.py\" and positional == \"run\" and \"--dry-run\" not in rest:` with the body `return \"the runner is started by a person from a terminal, never by an agent\"`."
+notes: "The names come from the sources in the facts; no real Copilot session was run. events.detect_platform() does not know the Copilot CLI either; that is not part of this spec. Owner option, not part of this spec: the guard refuses autopilot.py run but has no rule for runner.py run. In sdlc/tools/guard_command.py, directly before the line `if name == \"autopilot.py\" and positional == \"run\" ...`, a person can add `if name == \"runner.py\" and positional == \"run\" and \"--dry-run\" not in rest:` with the body `return \"the runner is started by a person from a terminal, never by an agent\"`."

@@ -25,7 +25,8 @@ earliest reset. Interactive Claude Code sessions wait for a 5-hour reset by them
 unattended runs, weekly limits, and switching between subscriptions.
 
 Human-only: a person starts autopilot from a terminal. It refuses to run inside an agent session
-(CLAUDECODE, CODEX_*), and the factory guard blocks `autopilot.py run` for agents.
+(CLAUDECODE, CODEX_*, COPILOT_CLI, AI_AGENT, ...: SESSION_ENV), and the factory guard blocks `autopilot.py run` for
+agents.
 Harness commands that turn permission checks off (--dangerously-skip-permissions, bypassPermissions, --yolo,
 danger-full-access, ...) are refused, so the factory guard and the permission rules stay in force. Autopilot
 stops after max_failed_rounds failed or stalled rounds in a row, ends a round that runs longer than
@@ -86,7 +87,8 @@ CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subty
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again). AI_AGENT: any value, some harnesses put their name and version into it.
 SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX",
-               "CODEX_SANDBOX_NETWORK_DISABLED", "COPILOT_SESSION_ID", "AI_AGENT", "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
+               "CODEX_SANDBOX_NETWORK_DISABLED", "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID", "AI_AGENT",
+               "SDLC_RUNNER_TASK", "SDLC_RUN_ID",
                "SDLC_INTENT_CHILD", "SDLC_AUTOPILOT")
 # Flags and values that switch a harness's permission checks off. The factory guard (hooks) and the permission
 # rules must stay in force, so autopilot refuses to run a command that contains one.

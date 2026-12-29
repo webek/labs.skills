@@ -39,7 +39,7 @@ HEARTBEAT_EVERY = 30
 FORGET_AFTER = dt.timedelta(days=1)
 LOCK_WAIT = 4.0  # longer than LOCK_STALE: whoever meets the lock of a dead process gets it, also in a queue
 LOCK_STALE = 3.0  # a holder needs about 0.6 s at most, unless its process is suspended
-SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_SESSION_ID")
+SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "COPILOT_AGENT_SESSION_ID")
 
 
 def utcnow() -> dt.datetime:
