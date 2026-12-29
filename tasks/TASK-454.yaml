@@ -55,8 +55,8 @@ contract: |
   - wait_for_review() returns "gh" when no call of gh in the whole wait gave a list. `watched` is None exactly then: the
     first list either ends the wait or sets it to a set that is not empty.
   - Decisions: the session of a round reads the state when it starts, so everything a person decides after that has to
-    start the next round. The snapshot is therefore taken before the round. decisions() leaves out `pending` and
-    `ready-for-review`, which a round sets itself, so a new checkpoint or gate package starts no round. A new decision
+    start the next round. The snapshot is therefore taken before the round. decisions() leaves out `pending`,
+    `ready-for-review`, and `reopened` (a new release, TASK-477), which a round sets itself, so none of them starts a round. A new decision
     turns `people` into `answers` before the wait starts; for `review`, wait_for_review() compares with the same
     snapshot. Every decision has its time (state.py writes `date` for a gate and `reviewed` for a checkpoint), so a gate
     or checkpoint that is offered again and rejected again counts as new, also within one round. decisions() reads the
@@ -120,7 +120,7 @@ contract: |
           state = project_state()
           entries = [(name, gate.get("status"), gate.get("date")) for name, gate in state.get("gates", {}).items()]
           entries += [(cp.get("id"), cp.get("status"), cp.get("reviewed")) for cp in state.get("checkpoints", [])]
-          return {entry for entry in entries if entry[1] not in ("pending", "ready-for-review")}
+          return {entry for entry in entries if entry[1] not in ("pending", "ready-for-review", "reopened")}
 
 
       def wait_for_review(
@@ -352,7 +352,7 @@ contract: |
                       self.assertEqual(run(moment, step, made), (0, 1, 0), (moment, step))  # 1: it waited to the end
 
               def prepare() -> None:  # what a round sets itself is no decision
-                  state["gates"]["G1"].update(status="pending", date="10:05")
+                  state["gates"].update(G1={"status": "pending", "date": "10:05"}, G2={"status": "reopened", "date": "10:05"})
                   state["checkpoints"][0].update(status="ready-for-review", reviewed="10:05")
                   state["checkpoints"].append({"id": "CP-002", "status": "ready-for-review"})
               self.assertEqual(run("round", "review", prepare), (1, 1, 0))
@@ -448,6 +448,6 @@ notes: |
   391 (test_tools.py), TASK-318, 345, 391, 392, and 408 (GUIDE.md). No older open spec changes autopilot.py.
   Mutants that the tests catch, for the review: the handler switches to SIG_IGN or raises twice (Linux only); a check
   without a start counts as the oldest; "gh" never or always returned; mergeable in the mark; the snapshot after
-  the round, or taken again for the wait; no check before the wait for people; `pending` or `ready-for-review` as a
-  decision; a decision without its time (gate or checkpoint); no final status for a refused command; no status, exit code 1, or a lost harness after an interrupt; no
+  the round, or taken again for the wait; no check before the wait for people; `pending`, `ready-for-review`, or
+  `reopened` as a decision; a decision without its time (gate or checkpoint); no final status for a refused command; no status, exit code 1, or a lost harness after an interrupt; no
   status at the start or after --max-runs; no paused-limit status, or one without its time; gh not named in the reason; "gh" starting a round.

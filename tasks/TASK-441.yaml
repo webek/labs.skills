@@ -48,6 +48,8 @@ contract: |
     the first workflow_dispatch run with a higher ID than before the dispatch is taken (no clock is compared).
   - A saved green run counts for the same repository and label. check still reads the variable, the runner, and the runs
     since then, so an offline runner or a refused job shows at once. When GitHub is not reachable, a green run counts.
+    It does not count when GitHub answers but a newer refusal may be hidden (`unread` in hosted_status(), TASK-476: the
+    runs or the reason of a job cannot be read, or too many jobs never started): then a new test run decides.
   - retry: a refusal comes from an old run, so confirm tries again; a person may have restored the budget meanwhile.
   - .sdlc/usage/ is ignored by git. The workflow must be on the default branch before GitHub can start it: before the
     merge, check says BLOCKED with the owner `agent`. A disabled workflow has the owner `person`: no merge enables it. The first real run is an acceptance
@@ -251,7 +253,8 @@ contract: |
               if green:
                   return decision("ready", saved, f"GitHub is not reachable ({e}); the run of {saved['at']} still counts")
               return not_known(e)
-          if found["status"] == "confirm" and green and saved.get("label") == found["label"]:
+          hidden = found["facts"].get("hosted", [""])[0] == "unread"  # a newer refusal may be there: a new test run
+          if found["status"] == "confirm" and green and not hidden and saved.get("label") == found["label"]:
               return {**found, "status": "ready", "reason": f"the test run of {saved['at']} was green on {saved['runner']}"}
           return found
 
@@ -404,6 +407,9 @@ contract: |
                   self.save(args[0], **args[1])
                   self.assertEqual(pre.check()["status"], status, args)
               self.save(2)
+              for evidence, status in (("unknown", "ready"), ("ok", "ready"), ("unread", "confirm")):
+                  with mock.patch.object(pre, "hosted_status", return_value=(evidence, "")):
+                      self.assertEqual(pre.check()["status"], status, evidence)  # unread: a refusal may be hidden
               with mock.patch.dict(pre.os.environ, {"SDLC_CI_PREFLIGHT_HOURS": "1"}):
                   self.assertEqual(pre.check()["status"], "confirm")
 
