@@ -58,7 +58,7 @@ contract: |
     E2 - replace
       2. Check for human input that arrived
     by
-         - CI preflight, before any other work: `python sdlc/tools/ci_preflight.py check`. Exit 0: continue. Exit 3: run `python sdlc/tools/ci_preflight.py confirm` once in the foreground (command timeout 10 minutes; it ends by itself after at most 8). Exit 4: GitHub did not answer; try once more, then treat it as blocked. Exit 1 of either: lines marked `agent` are yours, do them; lines marked `person` go to the person as printed and into `state.py blocker add "CI preflight: <reason>"`, and the open phase task gets the label `blocked`, so the `Stop` hook lets you wait. You never register a runner or set `SDLC_RUNS_ON`. Until it is ready, take only work that needs no merge; when it is ready, clear the blocker and the label.
+         - CI preflight, before any other work: `python sdlc/tools/ci_preflight.py check`. Exit 0: continue. Exit 3: run `python sdlc/tools/ci_preflight.py confirm` once in the foreground (command timeout 10 minutes; it ends by itself after at most 8). Exit 4: GitHub did not answer; try once more, then treat it as blocked. Exit 1 of either: lines marked `agent` are yours, do them; lines marked `person` go to the person as printed and into `state.py blocker add "CI preflight: <reason>"`, and the open phase task gets the label `blocked`, so the `Stop` hook lets you wait. When the last line is `then: ... confirm`, `check` still sees an old refusal: once the person says it is repaired, run `confirm` once, also at exit 1. You never register a runner or set `SDLC_RUNS_ON`. Until it is ready, take only work that needs no merge; when it is ready, clear the blocker and the label.
       2. Check for human input that arrived
     E3 - replace
       5. `state.py complete-phase intake`
@@ -75,13 +75,13 @@ contract: |
     E5 - replace
       - If background work (subagent
     by
-      - Every start and resume, and autopilot before every round, asks `ci_preflight.py check`; a green test run counts for 24 hours. When CI cannot run, a person gets the exact commands, and only work that needs no merge goes on; autopilot stops instead ([self-hosted-runner.md](standards/self-hosted-runner.md), "Preflight").
+      - Every start and resume, and autopilot before every round, asks `ci_preflight.py check`; a green test run counts for 24 hours. When CI cannot run, a person gets the exact commands, and only work that needs no merge goes on; autopilot stops when a person has to act ([self-hosted-runner.md](standards/self-hosted-runner.md), "Preflight").
       - If background work (subagent
 
     E9 - replace (added by the brief: two cases that stay by design, checked against state.py)
       whatever was decided meanwhile; when that phase is `deployment`, go back with `state.py set-phase acceptance` for the new G2 report.
     by
-      whatever was decided meanwhile. Not while it is already back in `deployment`: it looks like a released one, so its gates open only when it leaves; run `state.py set-phase acceptance` when its version has no decisions of its own. When a person rejects G3 after a release and the rework stays in `deployment`, G2 stays approved.
+      whatever was decided meanwhile; when the gates opened on entering `deployment`, go back with `state.py set-phase acceptance` for the new G2 report. Not while it is already back in `deployment`: it looks like a released one, so its gates open only when it leaves; run `state.py set-phase acceptance` when its version has no decisions of its own. When a person rejects G3 after a release and the rework stays in `deployment`, G2 stays approved.
 
   AGENTS.md
     E6 - replace
