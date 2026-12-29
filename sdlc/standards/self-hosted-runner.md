@@ -90,6 +90,16 @@ gh variable delete SDLC_RUNS_ON -R <org>/<repo>                   # back to GitH
 - A runner takes one job at a time, so the three jobs of `sdlc-checks` run one after another. While no runner with the label is online, the jobs wait in the queue, and GitHub cancels a job that waited 24 hours; nothing falls back to a GitHub-hosted runner.
 - Check where a job ran: `gh api repos/<org>/<repo>/actions/runs/<run id>/jobs --jq '.jobs[].runner_name'`. Do it once for a pull request that Dependabot opened: a run that GitHub starts without the repository's variables asks for `ubuntu-latest`.
 
+## Preflight: is CI able to run
+
+`python sdlc/tools/ci_preflight.py check` answers before the factory starts work and at every resume; autopilot asks before every round, runs `confirm` itself when a test run is needed, and stops when a person has to act. `check` only reads, and it chooses in this order:
+
+1. `SDLC_RUNS_ON` is not set, or names a hosted label: GitHub-hosted runners, as long as GitHub starts jobs on them. Evidence against it is a job of the last 24 hours that GitHub did not start for a billing reason, or a used-up Actions budget of the organization that stops usage. No API tells the minutes left for every account, so without evidence the test run decides.
+2. GitHub refuses hosted jobs: a private repository moves to the self-hosted runner. The tool prints the commands (`setup-runner.ps1` when no runner is online, then `gh variable set SDLC_RUNS_ON --body self-hosted`), and a person runs them. A public repository never gets a self-hosted runner; there only the billing settings help.
+3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online.
+
+`python sdlc/tools/ci_preflight.py confirm` then starts `.github/workflows/ci-preflight.yml` once and waits for the result. Everything together takes at most 8 minutes; a run that did not finish by then is cancelled. A runner that is busy with another job that long looks like one that takes no jobs: repeat the command when it is free. The result is in `.sdlc/usage/ci-preflight.json` and counts for 24 hours (`SDLC_CI_PREFLIGHT_HOURS`), for the same repository and label. Exit codes of both commands: 0 ready, 1 blocked (the lines name who does what), 3 a test run is needed (`check` only), 4 GitHub did not answer, so nothing is known: ask again.
+
 ## After a reboot or sign-out
 
 WSL stops an idle distro and the runner services with it. The set-up therefore starts a hidden `wsl.exe -d <distro> --exec sleep infinity`, which keeps the distro running until sign-out or reboot. After either, start it again (no keep-alive runs then, so the script takes the WSL default distro; add `-Distro <name>` when the runner lives in another one); the runner services start with the distro:
