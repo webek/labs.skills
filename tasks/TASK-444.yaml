@@ -26,10 +26,10 @@ context:
 
 change:
   - path: sdlc/tools/ci_preflight.py
-    action: create
+    action: modify
     what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E1 to E20 (no E8 and E15: TASK-469 and TASK-441 do that now)"
   - path: sdlc/tools/tests/test_ci_preflight.py
-    action: create
+    action: modify
     what: "exists when this spec starts (TASK-439 creates it): do not write it anew, apply edits E21 to E26"
   - path: sdlc/REFERENCE.md
     action: modify

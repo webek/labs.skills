@@ -1,0 +1,174 @@
+# Autonomy of the factory (owner request 2026-12-22): minor findings of the reviews of TASK-474 and TASK-475
+# (pull requests 174 and 175), and the hint about a new release that belongs to TASK-477.
+# This repository has no Backlog board.
+
+id: TASK-478
+title: "Name who repairs a broken state file"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-477]
+branch: fix/TASK-478-state-repair-messages
+base: main
+goal: "state.py names every gate or phase entry of the wrong kind, and who repairs it, instead of ending in a traceback."
+
+context:
+  - path: sdlc/tools/state.py
+    why: "load(), validate(), and cmd_status(); find them by name"
+  - path: sdlc/tools/tests/test_state_phases.py
+    why: "test_an_invalid_state_is_named_and_stays_as_it_is"
+
+change:
+  - path: sdlc/tools/state.py
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/tests/test_state_phases.py
+    action: modify
+    what: "edits E5 to E7"
+  - path: .claude/skills/sdlc-maintenance/SKILL.md
+    action: modify
+    what: "edit E8"
+  - path: sdlc/standards/documentation.md
+    action: modify
+    what: "edit E9"
+  - path: .agents/skills/sdlc-maintenance/SKILL.md
+    action: modify
+    what: "generated copy: written by sync_adapters.py, never by hand"
+  - path: changes/unreleased/TASK-478-state-repair-messages.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Only an edit by hand leaves such entries, and agents may not edit the file, so the messages name a person.
+  - load() refuses `gates` or `phases` that is no object: every command needs both. status shows a single broken entry as
+    `invalid` and goes on, because it is the command that a person looks at first. validate() refuses the entry, also a
+    phase without `status`, and with it set-phase, complete-phase, and every save.
+  - The hint of the command `gate` (`state.py validate` says what a person has to repair) stays for an unknown phase only.
+  - The maintenance skill says how a new minor release starts; the rule itself is in sdlc/process.md (TASK-477).
+  - .agents/skills/sdlc-maintenance/SKILL.md is a generated copy: run `python sdlc/tools/sync_adapters.py` after the edits.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (c5f6e8f) with the pull requests 174 to 176 and the edits of TASK-477, and ran the tests there. Find a place by
+  its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it in
+  the pull request.
+
+  sdlc/tools/state.py
+    E1 - replace
+      LOCK = SDLC_DIR / ".state.lock"
+    by
+      LOCK = SDLC_DIR / ".state.lock"
+      REPAIR = "a person repairs it in .sdlc/state.json"
+    E2 - replace
+          for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
+    by
+          for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
+              if not isinstance(state.get(key) or {}, dict):
+                  sys.exit(f"state invalid:\n  `{key}` is no object; {REPAIR}")
+    E3 - replace
+                  errors.append(f"invalid gate entry: {gate}")
+          errors += [f"invalid phase entry: {phase}" for phase, info in state.get("phases", {}).items()
+                     if not isinstance(info, dict)]
+    by
+                  errors.append(f"invalid gate entry: {gate}; {REPAIR}")
+          errors += [f"invalid phase entry: {phase}; {REPAIR}" for phase, info in state.get("phases", {}).items()
+                     if not isinstance(info, dict) or "status" not in info]
+    E4 - replace
+          print("Phases:  " + ", ".join(f"{k}={v['status']}" for k, v in s["phases"].items()))
+          print("Gates:   " + ", ".join(f"{k}={v['status']}" for k, v in s["gates"].items()))
+    by
+          for title, key in (("Phases:  ", "phases"), ("Gates:   ", "gates")):
+              print(title + ", ".join(f"{name}={entry.get('status', 'invalid') if isinstance(entry, dict) else 'invalid'}"
+                                      for name, entry in s[key].items()))
+
+  sdlc/tools/tests/test_state_phases.py
+    E5 - replace
+                                    ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+                                    ({"gates": {"G1": "approved"}}, "invalid gate entry: G1"),
+                                    ({"phases": {"ux": "done"}}, "invalid phase entry: ux"),
+                                    ({"gates": {"G4": None}}, "invalid gate entry: G4")):
+    by
+                                    ({"gates": {"G1": {"by": "Jan"}}}, f"invalid gate entry: G1{person}"),
+                                    ({"gates": {"G1": "approved"}}, f"invalid gate entry: G1{person}"),
+                                    ({"phases": {"ux": "done"}}, f"invalid phase entry: ux{person}"),
+                                    ({"phases": {"ux": {"started": "x"}}}, f"invalid phase entry: ux{person}"),
+                                    ({"phases": ["ux"]}, f"`phases` is no object{person}"),
+                                    ({"gates": "G1"}, f"`gates` is no object{person}"),
+                                    ({"gates": {"G4": None}}, f"invalid gate entry: G4{person}")):
+    E6 - replace
+              self.reach("ux")
+              state = self.state()
+              for change, error in (({"phase": "design"},
+    by
+              self.reach("ux")
+              state, person = self.state(), "; a person repairs it in .sdlc/state.json"
+              for change, error in (({"phase": "design"},
+    E7 - replace
+          def test_implementation_needs_the_merge(self) -> None:
+    by
+          def test_status_shows_invalid_entries(self) -> None:
+              state = self.state()
+              state["phases"].update(ux="done", discovery={"started": "x"})
+              state["gates"].update(G1="approved", G2={"by": "Jan"})
+              self.write(".sdlc/state.json", json.dumps(state))
+              code, out = self.run_tool("state.py", "status")
+              self.assertEqual(code, 0, out)
+              self.assertIn("Phases:  intake=in-progress, discovery=invalid, ", out)
+              self.assertIn(", ux=invalid, ", out)
+              self.assertIn("Gates:   G1=invalid, G2=invalid, G3=pending\n", out)
+
+          def test_a_gate_that_is_not_reached_needs_no_repair(self) -> None:
+              self.assertEqual(self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan"),
+                               (1, "cannot decide G1: it follows 'ux' and the project is in 'intake'\n"))
+
+          def test_implementation_needs_the_merge(self) -> None:
+
+  .claude/skills/sdlc-maintenance/SKILL.md
+    E8 - replace
+      - New release from `main`: the release manager cuts
+    by
+      - New release from `main`: when the project is still in `deployment`, `state.py set-phase acceptance` opens gates G2 and G3 again (`sdlc/process.md` → "Gates"); the release manager cuts
+
+  sdlc/standards/documentation.md
+    E9 - replace
+      A PR that only corrects its own unreleased fragment together with the code needs no second one, although the check asks for it.
+    by
+      A PR that changes code and, instead of adding a fragment, corrects one that is already on `main` fails the check; when nothing else changes for the reader, it needs no second one.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-478 state-repair-messages --type Fixed --text 'state.py status shows gate and phase entries of the wrong kind as invalid instead of ending in a traceback. validate and every command that saves name them and say that a person repairs .sdlc/state.json.'
+
+  Commit message and pull request title: `fix(state): name who repairs a broken state file [TASK-478]`
+
+steps:
+  - "Check the base: TASK-477 is merged. If not, stop and report blocked."
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Run python sdlc/tools/sync_adapters.py and add the copy it writes; never edit a copy by hand."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-478 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
+    expect: "success true, 18 passed (about 100 seconds)"
+  - run: "python sdlc/tools/sync_adapters.py --check"
+    expect: "adapters up to date"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-478-state-repair-messages"
+    expect: "ok"
+
+out_of_scope:
+  - "a state.json that is no JSON or no object, and wrong kinds in project, next_ids, checkpoints, and blockers"
+  - "the other readers of state.json (TASK-472, out_of_scope)"
+  - "a row tasks-app/a.py in test_changelog.py: the code is right, and the prefix is one constant"
+
+limits:
+  max_changed_lines: 80
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 40
+
+review: quick
+notes: |
+  One new constant, no new function. Not in parallel with TASK-477 (state.py).
+  Mutants that the tests catch, for the review: load() that takes every kind; a phase entry without status accepted; the
+  message for a gate or for a phase without the person; status that needs an object, or a status in it; the hint of `gate`
+  for every phase.
