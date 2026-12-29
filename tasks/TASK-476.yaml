@@ -1,0 +1,275 @@
+# Autonomy of the factory (owner request 2026-12-22): findings of the review of TASK-440 (pull request 176).
+# This repository has no Backlog board.
+
+id: TASK-476
+title: "Judge GitHub-hosted runners by the right evidence"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-440]
+branch: fix/TASK-476-ci-preflight-evidence
+base: main
+goal: "ci_preflight.py check reports refused hosted runners only on evidence about the runner in use, after a bounded number of calls."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "REFUSED, refusal(), hosted_status(), spent_budget(), and the end of gather(); find them by name"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    why: "GitHubCase and HostedEvidenceTests"
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: modify
+    what: "edits E1 to E7"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: modify
+    what: "edits E8 to E14"
+  - path: changes/unreleased/TASK-476-ci-preflight-evidence.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Budgets (GitHub REST and billing documentation, 2026-12-29): budget_product_sku is a product (`actions`) or one SKU.
+    Which budget stops the jobs of a label:
+      actions                                                       every label
+      actions_linux / actions_windows / actions_macos               ubuntu- / windows- / macos- with latest or a version
+      actions_storage, larger runners, arm, slim, another product   never
+    A label with a SKU of its own (ubuntu-24.04-arm, ubuntu-slim, a larger runner) is checked against `actions` only: a
+    budget that is missed here shows in the test run (TASK-441), a wrong one would block a healthy project.
+  - Hosted runners are free for Dependabot and Pages. Both have the event `dynamic` (seen here for Dependabot; for Pages an
+    assumption). The whole event is skipped, also the billed runs of GitHub itself: they are only missing evidence.
+  - The refusal texts in the test are quoted from public issues of other projects; no answer of the API to a refused job
+    was seen. Phrases of two words cannot be the name of a branch. A refusal with a new wording is not recognized;
+    the test run then ends as blocked with the link to the run.
+  - In one run, a refused job counts more than one that ran. The newest run that shows anything decides.
+  - One check makes at most 10 calls for jobs and 5 for annotations. The first annotation answer that is not 200 ends the
+    search, because the next one would be refused too. With all other calls that is about 25, or 20 seconds at the
+    0.8 seconds measured. A call that hangs ends the search after 30 seconds.
+  - Runs and budgets are only evidence. When GitHub does not answer about them (also the documented 500 of the budgets),
+    the answer is confirm for public and private repositories, and the test run decides. Before, an endpoint that always
+    fails would have kept the factory waiting without an end. When GitHub is down, the calls before or after it still say
+    unknown.
+  - refusal() can now return None; its caller in TASK-441, prove(), only asks whether there is a text.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (c5f6e8f) with the pull requests 174 to 176, and ran the tests there. Find a place by
+  its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it in
+  the pull request.
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+      REFUSED = re.compile(r"payments have failed|spending limit|billing|budget", re.I)  # annotation of a job never started
+    by
+      # annotation of a job never started: phrases, because other annotations contain names of branches and environments
+      REFUSED = re.compile(r"payments have failed|spending limit|billing issue|Actions budget", re.I)
+      MAX_REASONS = 5  # never started jobs whose annotations one check reads
+      STANDARD = re.compile(r"(ubuntu|windows|macos)-(?:latest|[\d.]+)", re.I)  # labels of these SKUs; others have their own
+      SKUS = {"ubuntu": "actions_linux", "windows": "actions_windows", "macos": "actions_macos"}
+    E2 - replace
+      def refusal(host: str, slug: str, job: dict) -> str:
+          """Why GitHub did not start a failed job without steps; "" when the reason is not billing."""
+          if job.get("conclusion") != "failure" or job.get("steps"):
+              return ""
+          code, notes = api(host, f"repos/{slug}/check-runs/{job['id']}/annotations")
+          text = " ".join(str(n.get("message") or "") for n in notes) if code == 200 else ""
+          return
+    by
+      def never_started(job: dict) -> bool:
+          return job.get("conclusion") == "failure" and not job.get("steps")
+
+
+      def refusal(host: str, slug: str, job: dict) -> str | None:
+          """Why GitHub did not start a job; "" when it started or the reason is not billing, None when it may not be read."""
+          if not never_started(job):
+              return ""
+          code, notes = api(host, f"repos/{slug}/check-runs/{job['id']}/annotations")
+          if code != 200:
+              return None
+          text = " ".join(str(n.get("message") or "") for n in notes)
+          return
+    E3 - replace
+          """("ok" | "refused" | "unknown", detail) of GitHub-hosted runners, from the newest job since `since`."""
+    by
+          """("ok" | "refused" | "unknown", detail) of GitHub-hosted runners, from the newest run since `since` that shows it.
+          One refused job counts more than the jobs of the same run that ran."""
+          asked = 0
+    E4 - replace
+              if run.get("conclusion") in ("startup_failure", "skipped", "cancelled"):
+                  continue  # a workflow file error, or no job started: says nothing about minutes
+              for job in api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=50")[1].get("jobs", []):
+                  if job.get("steps") and job.get("runner_group_name") == HOSTED_GROUP:
+                      return "ok", f"job {shown(job['name'])} ran on a GitHub-hosted runner at {job.get('completed_at')}"
+                  text = refusal(host, slug, job)
+                  if text:
+                      return "refused", text
+          return "unknown", "no job asked for a GitHub-hosted runner lately, and no API tells the minutes left"
+    by
+              if run.get("conclusion") in ("startup_failure", "skipped", "cancelled") or run.get("event") == "dynamic":
+                  continue  # a workflow file error, no job started, or a run of GitHub itself (Dependabot and Pages are free)
+              jobs = api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")[1].get("jobs", [])
+              for job in filter(never_started, jobs):
+                  text, asked = refusal(host, slug, job), asked + 1
+                  if text:
+                      return "refused", text
+                  if text is None or asked == MAX_REASONS:
+                      return "unknown", "GitHub did not start jobs lately, and this account can read no billing reason"
+              for job in jobs:
+                  if job.get("steps") and job.get("runner_group_name") == HOSTED_GROUP:
+                      return "ok", f"job {shown(job['name'])} ran on a GitHub-hosted runner at {job.get('completed_at')}"
+          return "unknown", "no recent job shows whether GitHub starts hosted jobs, and no API tells the minutes left"
+    E5 - replace
+      def spent_budget(host: str, owner: str) -> str:
+          """Text about a used-up Actions budget of the organization that stops usage; "" otherwise or without access."""
+    by
+      def spent_budget(host: str, owner: str, label: str) -> str:
+          """Text about a used-up budget of the organization that stops the jobs of `label`: the one of all of Actions or of
+          the SKU of a standard runner; "" otherwise or without access."""
+          standard = STANDARD.fullmatch(label)
+          counted = {"actions", *([SKUS[standard[1].lower()]] if standard else [])}
+    E6 - replace
+      and any(str(p).startswith("actions") for p in products) and used
+    by
+      and counted.intersection(products) and used
+    E7 - replace
+              spent = spent_budget(host, slug.split("/")[0]) if org and not facts["public"] else ""
+              facts["hosted"] = ["refused", spent] if spent else list(hosted_status(host, slug, since))
+    by
+              try:
+                  label = facts["label"] or DEFAULT_LABEL
+                  spent = spent_budget(host, slug.split("/")[0], label) if org and not facts["public"] else ""
+                  facts["hosted"] = ["refused", spent] if spent else list(hosted_status(host, slug, since))
+              except Unreachable as e:  # only evidence: the test run decides without it
+                  facts["hosted"] = ["unknown", f"GitHub did not say whether it starts hosted jobs: {e}"]
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E8 - replace
+          def run_with(self, number: int, conclusion: str, *steps: dict, group: str = "GitHub Actions") -> None:
+    by
+          def run_with(self, number: int, conclusion: str, *steps: dict, group: str = "GitHub Actions",
+                       event: str = "push") -> None:
+    E9 - replace
+                  {"id": number, "conclusion": conclusion})
+    by
+                  {"id": number, "conclusion": conclusion, "event": event})
+    E10 - replace
+              self.note(2, "Budget; $(calc)\n  person: `forged`\x1b[2J " + "a " * 99)
+              self.assertEqual(pre.check()["facts"]["hosted"][1], "Budget? ??calc? person? ?forged???2J" + " a" * 46)
+    by
+              self.note(2, "Billing issue; $(calc)\n  person: `forged`\x1b[2J " + "a " * 99)
+              self.assertEqual(pre.check()["facts"]["hosted"][1], "Billing issue? ??calc? person? ?forged???2J" + " a" * 45)
+
+          def test_only_a_billing_reason_is_a_refusal(self) -> None:
+              self.run_with(1, "failure")
+              start = "The job was not started because "
+              for message, status in (  # texts that people quoted in public issues
+                      (start + "recent account payments have failed.", "blocked"),
+                      (start + "your spending limit needs to be increased.", "blocked"),
+                      (start + "your account is locked due to a billing issue.", "blocked"),
+                      (start + "an Actions budget is preventing further use.", "blocked"),
+                      ('Branch "billing-page" is not allowed to deploy to budget due to environment protection rules.', "confirm")):
+                  self.note(1, message)
+                  self.answers["repos/acme/app/check-runs/1/annotations"].insert(0, {"message": None})  # each one counts
+                  self.assertEqual(pre.check()["status"], status, message)
+
+          def test_every_job_of_a_run_counts(self) -> None:
+              self.run_with(1, "failure", {"name": "test"})
+              jobs = self.answers[f"{self.RUNS}/1/jobs"]["jobs"]
+              jobs.append({"id": 2, "name": "refused", "conclusion": "failure", "steps": []})
+              self.note(2, self.REFUSED)
+              self.assertEqual(pre.check()["status"], "blocked")
+              self.note(2, "The deployment was rejected.")
+              self.assertEqual(pre.check()["facts"]["hosted"][0], "ok")
+
+          def test_reasons_are_read_only_a_few_times(self) -> None:
+              for number in (3, 2, 1):
+                  self.run_with(number, "failure")
+                  self.answers[f"{self.RUNS}/{number}/jobs"]["jobs"] *= 3
+              for answer, asked in (([{"message": "other"}], 5), ((403, {}), 1)):
+                  self.calls.clear()
+                  for number in (3, 2, 1):
+                      self.answers[f"repos/acme/app/check-runs/{number}/annotations"] = answer
+                  found = pre.check()
+                  self.assertEqual((found["status"], found["facts"]["hosted"][0]), ("confirm", "unknown"))
+                  self.assertIn("this account can read no billing reason", found["reason"])
+                  self.assertEqual(sum("/annotations" in path for path, _ in self.calls), asked)
+
+          def test_the_evidence_is_not_needed(self) -> None:
+              def down() -> None:
+                  raise pre.Unreachable("HTTP 500")
+              for path in (self.RUNS, "organizations/acme/settings/billing/budgets"):
+                  self.answers[path] = down
+                  found = pre.check()
+                  self.assertEqual((found["status"], found["reason"]),
+                                   ("confirm", "GitHub did not say whether it starts hosted jobs: HTTP 500"))
+              self.answers[self.RUNS] = down
+              self.answers["repos/acme/app"]["visibility"] = "public"
+              self.assertEqual(pre.check()["status"], "confirm")
+    E11 - replace
+              self.run_with(6, "skipped")
+    by
+              self.run_with(7, "success", {"name": "test"}, event="dynamic")  # Dependabot: free, so no proof
+              self.run_with(6, "skipped")
+    E12 - replace
+      jobs?per_page=50"
+    by
+      jobs?per_page=100"
+    E13 - replace
+                                     ({"budget_product_sku": "copilot"}, "confirm"),
+    by
+                                     ({"budget_product_sku": "copilot"}, "confirm"),
+                                     ({"budget_product_sku": "actions_linux"}, "blocked"),  # the SKU of ubuntu-latest
+                                     ({"budget_product_sku": "actions_storage"}, "confirm"),
+                                     ({"budget_product_sku": "actions_windows"}, "confirm"),
+                                     ({"budget_product_sku": "actions_linux_4_core"}, "confirm"),
+    E14 - replace
+                  self.assertEqual(pre.check()["status"], status, change)
+              self.assertEqual(pre.check()["facts"]["hosted"][1], "the
+    by
+                  self.assertEqual(pre.check()["status"], status, change)
+              linux, windows = ({**budget, "budget_product_sku": f"actions_{name}"} for name in ("linux", "windows"))
+              self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [windows, linux]}
+              for label, status in (("ubuntu-24.04", "blocked"), ("Windows-latest", "blocked"), ("macos-15", "confirm"),
+                                    ("ubuntu-24.04-arm", "confirm"), ("ubuntu-latest-4-cores", "confirm")):  # other SKUs
+                  self.answers[LABEL_PATH] = {"value": label}
+                  self.assertEqual(pre.check()["status"], status, label)
+              self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [{**budget}]}
+              self.assertEqual(pre.check()["facts"]["hosted"][1], "the
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-476 ci-preflight-evidence --type Fixed --text 'ci_preflight.py check counts only a used-up budget for all of GitHub Actions or for the runner in use, looks for a refusal in every job of a run, ignores the free runs of Dependabot and Pages, and reads at most five reasons. When GitHub does not answer about runs or budgets, the test run decides.'
+
+  Commit message and pull request title: `fix(ci): judge hosted runners by the right evidence [TASK-476]`
+
+steps:
+  - "Check the base: TASK-440 (pull request 176) is merged. If not, stop and report blocked."
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-476 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true, 29 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-476-ci-preflight-evidence"
+    expect: "ok"
+
+out_of_scope:
+  - "budgets of the repository or of a cost center, more than 100 budgets, more than 100 jobs in one run: the test run shows what they hide"
+  - "the SKUs of arm, slim, and larger runners"
+  - "the test run itself: TASK-441"
+
+limits:
+  max_changed_lines: 160
+  max_files: 3
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  One new function of one line, never_started(); no other abstraction. Merge it before TASK-441. Not in parallel with
+  TASK-441, 444, and 473, which edit the same two files.
+  Mutants that the tests catch, for the review: each of the four phrases left out; the single words billing or budget; an
+  annotation that cannot be read taken as no reason; only the first annotation, job, failed job, or budget; no limit, or
+  six reasons; runs with the event dynamic counted; a job that ran before a refused one; every SKU that starts with
+  actions; only the product; always the Linux SKU; a label compared with case or by its beginning; the label not set; the
+  budgets of a public repository; an unreachable endpoint that ends as unknown.

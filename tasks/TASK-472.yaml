@@ -40,8 +40,8 @@ change:
 
 contract: |
   Facts
-  - A released project can go back (`set-phase implementation`). Its phase deployment stays done and G3 stays approved,
-    so next_step() also needs `phase` to be deployment before it says done. What this does not solve is in out_of_scope.
+  - A released project can go back (`set-phase implementation`). Its phase deployment stays done, and before TASK-477 G3
+    stays approved, so next_step() also needs `phase` to be deployment before it says done.
   - A state.json that is no JSON or no object, or whose `phase` is not one of the known phases (also a list or a
     number), needs a person: agents may not edit the file, and state.py has no command that repairs it. broken_state()
     decides this in one place. The loop asks before every round, because a round that ended with an error or a limit
@@ -360,8 +360,8 @@ acceptance:
     expect: "ok"
 
 out_of_scope:
-  - "a new release after a released project went back: complete-phase passes the finished phases and the approved gates G2 and G3, so autopilot says done when it reaches deployment again. Opening G3 again needs more than state.py, because autopilot, stop_check.py, and the dashboard would offer the report of the old release for approval; this gets a spec of its own"
-  - "state.py: how it names broken entries (TASK-475)"
+  - "a new release after a released project went back: TASK-477 opens G2 and G3 again, so autopilot does not say done when the project reaches deployment again. It touches no file of this spec and can be merged before or after it"
+  - "state.py: how it names broken entries (TASK-475 and 478)"
   - "the other readers of a gate entry that is empty or no object, or of a file that is no object: handoff.state_summary(), questions.decisions_snapshot(), and the dashboard routes decisions.py and project.py. Only an edit by hand leaves such a file"
   - "the exit code 0 after --max-runs: the status says stopped with the reason since TASK-454"
   - "runner.py: its own loop sleeps until any reset; its rounds per limited task are bounded (MAX_LIMIT_RETRIES)"
