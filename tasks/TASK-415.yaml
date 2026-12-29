@@ -18,10 +18,10 @@ goal: "The guard refuses the subcommands for people of terraform, tofu, pulumi, 
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout. After TASK-414 origin/main's file is blob 72f6b7c: PATTERNS (209-226), program_base (1478), check_segment (1537), check_run (1572-1603)"
-    lines: 205-226
+    why: "READ ONLY in every checkout. After TASK-414 origin/main's file is blob 9aa6ea2: PATTERNS (231-248), program_base (1501), check_segment (1560), check_run (1644-1675)"
+    lines: 227-248
   - path: tasks/TASK-415.guard.patch
-    why: "the guard change of this slice as a diff (index 72f6b7c..32810cc, 3 hunks, 48 insertions, 5 deletions); applied to copy b with git apply, never retyped"
+    why: "the guard change of this slice as a diff (index 9aa6ea2..5eb5172, 3 hunks, 48 insertions, 5 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-415.guard-cases.json
     why: "the 66 commands of this slice with the guard's answer (blob 6bc04a9); copied unchanged to sdlc/tools/tests/guard_cases/TASK-415.json"
   - path: sdlc/REFERENCE.md
@@ -42,17 +42,17 @@ change:
 contract: |
   Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
   3.12; do not derive them again)
-  - PATTERNS (209-226) refuses `terraform apply`, `pulumi up`, `kubectl delete`, `npm publish`, `cargo publish`
+  - PATTERNS (231-248) refuses `terraform apply`, `pulumi up`, `kubectl delete`, `npm publish`, `cargo publish`
     only when the subcommand directly follows the program name. The programs take options before the
-    subcommand and have other names on Windows, so the guard of TASK-414 (blob 72f6b7c) allows: `terraform
+    subcommand and have other names on Windows, so the guard of TASK-414 (blob 9aa6ea2) allows: `terraform
     -chdir=prod apply -auto-approve`, `terraform.exe apply`, `kubectl -n app drain node1`, `kubectl --context prod
     delete pod x`, `npm --prefix sub publish`, `npm.cmd publish`, `pnpm -r publish`, `pnpm --filter app publish
     --no-git-checks`, `cargo +nightly publish`, `yarn npm --tag beta publish`.
   - The client project's guard allows them too: 19 decisions of its test
     test_gaps_of_the_guard_before_ta496_stay_open, which is marked expectedFailure, name them as gaps. This
     slice closes them for both. All 19 are in the case file.
-  - The patch: tasks/TASK-415.guard.patch, `index 72f6b7c..32810cc`, 3 hunks, 48 insertions and 5 deletions.
-    Patched blob 32810ccdbf81ebe94ae85724942ceae296e82928, 2112 lines, LF, no new line over 120 characters.
+  - The patch: tasks/TASK-415.guard.patch, `index 9aa6ea2..5eb5172`, 3 hunks, 48 insertions and 5 deletions.
+    Patched blob 5eb51720304921cc28d48eb7e8c345b74314faeb, 2184 lines, LF, no new line over 120 characters.
   - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412..415 pass on Windows and
     on Linux. On the guard of TASK-414, 33 of the 66 commands of this file fail (19 and 14).
   - Time (CPU of one check): npm with 5000 options (15 KB) 0.08 s; yarn with 5000 times `--x npm` (40 KB)
@@ -139,7 +139,7 @@ contract: |
 
   Part 1 - the branch and its files (no guard file is touched)
     `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
-    72f6b7cb98582b1489f0581a1dd9b23556ba311b. Any other hash: stop and report blocked with the hash (the patch
+    9aa6ea24dc29ca627946e9d3729d00c7256e251e. Any other hash: stop and report blocked with the hash (the patch
     of TASK-414 is not on main yet, or main's guard changed).
     `git switch -c fix/TASK-415-guard-human-verbs origin/main`.
       cp tasks/TASK-415.guard-cases.json sdlc/tools/tests/guard_cases/TASK-415.json
@@ -167,8 +167,8 @@ contract: |
   highest `## Q-` heading of the file, in the form of Q-012:
     ## Q-0NN — Apply the guard patch of TASK-415 (terraform, kubectl, and publish subcommands are found behind options and under Windows program names)
     - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
-    - Blocks: the merge of the pull request of TASK-415 (branch fix/TASK-415-guard-human-verbs; its test test_every_recorded_decision fails for 33 commands until the patch is on the branch) and TASK-416, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-415-guard-human-verbs.patch` in the main checkout, `index 72f6b7c..32810cc`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
-    - Options: A) apply the patch (recommended): `git switch fix/TASK-415-guard-human-verbs`, `git pull`, check that the second line of the patch reads `index 72f6b7c..32810cc`, `git apply .sdlc/patches/TASK-415-guard-human-verbs.patch` (path in the main checkout), commit `fix(guard): find subcommands for people behind options [TASK-415]`, push. B) leave the guard as it is: one option before the subcommand (`terraform -chdir=infra apply`, `npm --prefix web publish`) or the Windows name of the program (`npm.cmd publish`) passes the rules for infrastructure, clusters, and publishing.
+    - Blocks: the merge of the pull request of TASK-415 (branch fix/TASK-415-guard-human-verbs; its test test_every_recorded_decision fails for 33 commands until the patch is on the branch) and TASK-416, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-415-guard-human-verbs.patch` in the main checkout, `index 9aa6ea2..5eb5172`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-415-guard-human-verbs`, `git pull`, check that the second line of the patch reads `index 9aa6ea2..5eb5172`, `git apply .sdlc/patches/TASK-415-guard-human-verbs.patch` (path in the main checkout), commit `fix(guard): find subcommands for people behind options [TASK-415]`, push. B) leave the guard as it is: one option before the subcommand (`terraform -chdir=infra apply`, `npm --prefix web publish`) or the Windows name of the program (`npm.cmd publish`) passes the rules for infrastructure, clusters, and publishing.
     - Recommendation: A. The whole-command patterns stay as they are; a second rule reads the arguments of the eight programs and takes the word after an option it does not know both as the option's value and as the subcommand. Refused although harmless: an option value that is itself such a subcommand (`npm --prefix publish test`, `kubectl -n delete get pods`).
     - Asked: <date> · Status: open
 
@@ -179,7 +179,7 @@ contract: |
   although harmless" of notes; rollback is a revert of the squash commit.
 
 steps:
-  - "git fetch origin; origin/main's guard blob must be 72f6b7c, else stop and report blocked. Create the branch fix/TASK-415-guard-human-verbs from origin/main."
+  - "git fetch origin; origin/main's guard blob must be 9aa6ea2, else stop and report blocked. Create the branch fix/TASK-415-guard-human-verbs from origin/main."
   - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
   - "Edits R1 and R2 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
   - "Commit the three files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
@@ -190,11 +190,11 @@ steps:
 
 acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
-    expect: "72f6b7cb98582b1489f0581a1dd9b23556ba311b"
+    expect: "9aa6ea24dc29ca627946e9d3729d00c7256e251e"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-415.json"
     expect: "6bc04a91a69035a8f9cf663f586c3954b6cb4d77 (the planner's file, unchanged)"
   - run: "git hash-object .sdlc/runs/TASK-415/b/sdlc/tools/guard_command.py"
-    expect: "32810ccdbf81ebe94ae85724942ceae296e82928"
+    expect: "5eb51720304921cc28d48eb7e8c345b74314faeb"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-415-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-415/b/sdlc/tools/tests -p test_guard_cases.py"
     expect: "copy b (patched guard): success true, 1 test, OK"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-415-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-415/a/sdlc/tools/tests -p test_guard_cases.py"
@@ -203,7 +203,7 @@ acceptance:
     expect: "copy b: success true, 38 tests, OK (several minutes)"
   - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-415/b/sdlc/tools/guard_command.py"
     expect: "133, the longest line of main's file"
-  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-415-guard-human-verbs.patch: its second line reads `index 72f6b7c..32810cc 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-415-guard-human-verbs.patch: its second line reads `index 9aa6ea2..5eb5172 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
   - run: "git diff --stat origin/main...HEAD"
     expect: "sdlc/tools/tests/guard_cases/TASK-415.json, sdlc/REFERENCE.md, changes/unreleased/TASK-415-guard-human-verbs.md, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-415-guard-human-verbs"
@@ -249,6 +249,6 @@ notes: |
 
   Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
   docstrings: subcommands 15 lines, check_verbs 6. The test is data: no test code.
-  Coordination: this diff is pinned on TASK-414's blob 72f6b7c and TASK-416 on this slice's 32810cc; a changed
+  Coordination: this diff is pinned on TASK-414's blob 9aa6ea2 and TASK-416 on this slice's 5eb5172; a changed
   blob means the planner pins the later slices again.
   Tier deep and deep review: a security change of the factory guard.
