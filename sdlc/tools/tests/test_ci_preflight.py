@@ -84,7 +84,7 @@ class GitHubCase(unittest.TestCase):
         self.answers: dict = {
             "repos/acme/app": {"visibility": "private", "default_branch": "main", "owner": {"type": "Organization"}},
             SHARED_LABELS: {"variables": []}, OWN_RUNNERS: {"runners": []}, SHARED_RUNNERS: {"runners": []},
-            GROUPS: {"runner_groups": []},
+            GROUPS: {"runner_groups": []}, "repos/acme/app/actions/runs": {"workflow_runs": []},
             "repos/acme/app/actions/permissions": {"enabled": True}}
         self.calls: list[tuple[str, dict | None]] = []
         for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app"))):
@@ -258,10 +258,11 @@ class HostedEvidenceTests(GitHubCase):
     REFUSED = ("The job was not started because recent account payments have failed or your spending limit needs to "
                "be increased.")
 
-    def run_with(self, number: int, conclusion: str, *steps: dict, group: str = "GitHub Actions") -> None:
+    def run_with(self, number: int, conclusion: str, *steps: dict, group: str = "GitHub Actions",
+                 event: str = "push") -> None:
         """Add a run with one job; the newest run is added first."""
         self.answers.setdefault(self.RUNS, {"workflow_runs": []})["workflow_runs"].append(
-            {"id": number, "conclusion": conclusion})
+            {"id": number, "conclusion": conclusion, "event": event})
         self.answers[f"{self.RUNS}/{number}/jobs"] = {"jobs": [
             {"id": number, "name": "tests", "conclusion": conclusion, "steps": list(steps), "runner_group_name": group,
              "completed_at": "2026-01-01T10:00:00Z"}]}
@@ -285,10 +286,70 @@ class HostedEvidenceTests(GitHubCase):
         self.assertEqual((found["status"], found["retry"]), ("blocked", True))
         self.assertIn("spending limit", found["reason"])
         self.assertEqual({body for _, body in self.calls}, {None})  # only reads
-        self.note(2, "Budget; $(calc)\n  person: `forged`\x1b[2J " + "a " * 99)
-        self.assertEqual(pre.check()["facts"]["hosted"][1], "Budget? ??calc? person? ?forged???2J" + " a" * 46)
+        self.note(2, "Billing issue; $(calc)\n  person: `forged`\x1b[2J " + "a " * 99)
+        self.assertEqual(pre.check()["facts"]["hosted"][1], "Billing issue? ??calc? person? ?forged???2J" + " a" * 45)
+
+    def test_only_a_billing_reason_is_a_refusal(self) -> None:
+        self.run_with(1, "failure")
+        start = "The job was not started because "
+        for message, status in (  # texts that people quoted in public issues
+                (start + "recent account payments have failed.", "blocked"),
+                (start + "your spending limit needs to be increased.", "blocked"),
+                (start + "your account is locked due to a billing issue.", "blocked"),
+                (start + "an Actions budget is preventing further use.", "blocked"),
+                ('Branch "billing-page" is not allowed to deploy to budget due to environment rules.', "confirm")):
+            self.note(1, message)
+            self.answers["repos/acme/app/check-runs/1/annotations"].insert(0, {"message": None})  # each one counts
+            self.assertEqual(pre.check()["status"], status, message)
+
+    def test_every_job_of_a_run_counts(self) -> None:
+        self.run_with(1, "failure", {"name": "test"})
+        jobs = self.answers[f"{self.RUNS}/1/jobs"]["jobs"]
+        jobs.append({"id": 2, "name": "refused", "conclusion": "failure", "steps": []})
+        self.note(2, self.REFUSED)
+        self.assertEqual(pre.check()["status"], "blocked")
+        self.note(2, "The deployment was rejected.")
+        self.assertEqual(pre.check()["facts"]["hosted"][0], "ok")
+
+    def test_reasons_are_read_only_a_few_times(self) -> None:
+        for number in (3, 2, 1):
+            self.run_with(number, "failure")
+            self.answers[f"{self.RUNS}/{number}/jobs"]["jobs"] *= 3
+        for answer, asked in (([{"message": "other"}], 5), ((403, {}), 1)):
+            self.calls.clear()
+            for number in (3, 2, 1):
+                self.answers[f"repos/acme/app/check-runs/{number}/annotations"] = answer
+            found = pre.check()
+            self.assertEqual((found["status"], found["facts"]["hosted"][0]), ("confirm", "unread"))
+            self.assertIn("this account can read no billing reason", found["reason"])
+            self.assertEqual(sum("/annotations" in path for path, _ in self.calls), asked)
+
+    def test_runs_or_jobs_that_may_not_be_read_can_hide_a_refusal(self) -> None:
+        self.run_with(2, "failure")
+        self.run_with(1, "success", {"name": "test"})
+        for path, text in ((f"{self.RUNS}/2/jobs", "the jobs of a recent run"), (self.RUNS, "the workflow runs")):
+            for code in (403, 404):
+                self.answers[path] = (code, {})
+                self.assertEqual(pre.check()["facts"]["hosted"],
+                                 ["unread", f"this account cannot read {text} (HTTP {code})"])
+
+    def test_the_evidence_is_not_needed(self) -> None:
+        def down() -> None:
+            raise pre.Unreachable("HTTP 500")
+        self.answers["organizations/acme/settings/billing/budgets"] = down
+        self.assertEqual(pre.check()["facts"]["hosted"][0], "unknown")
+        self.run_with(1, "failure")
+        self.note(1, self.REFUSED)
+        self.assertEqual(pre.check()["status"], "blocked")  # the runs are read without the budgets
+        self.answers[self.RUNS] = down
+        for visibility in ("private", "public"):
+            self.answers["repos/acme/app"]["visibility"] = visibility
+            found = pre.check()
+            self.assertEqual((found["status"], found["facts"]["hosted"]),
+                             ("confirm", ["unread", "GitHub did not say whether it starts hosted jobs: HTTP 500"]))
 
     def test_other_runs_say_nothing(self) -> None:
+        self.run_with(7, "success", {"name": "test"}, event="dynamic")  # Dependabot: free, so no proof
         self.run_with(6, "skipped")
         self.run_with(5, "cancelled")
         self.run_with(4, "startup_failure")
@@ -303,7 +364,7 @@ class HostedEvidenceTests(GitHubCase):
             self.assertEqual(pre.check()["facts"]["hosted"][0], "unknown")
         read = [path for path, _ in self.calls if path.startswith(self.RUNS)]
         self.assertEqual(read, [f"{self.RUNS}?status=completed&per_page=10&created=%3E%3D2026-01-01T10:00:00Z",
-                                *(f"{self.RUNS}/{number}/jobs?per_page=50" for number in (3, 2, 1, 0))])
+                                *(f"{self.RUNS}/{number}/jobs?per_page=100" for number in (3, 2, 1, 0))])
 
     def test_a_used_up_budget_blocks(self) -> None:
         budget = {"budget_product_sku": "actions", "budget_scope": "organization", "budget_amount": 50,
@@ -314,9 +375,20 @@ class HostedEvidenceTests(GitHubCase):
                                ({"budget_scope": "enterprise"}, "blocked"),
                                ({"budget_amount": 0, "consumed_amount": 0}, "confirm"),  # included minutes may be left
                                ({"budget_product_sku": "copilot"}, "confirm"),
+                               ({"budget_product_sku": "actions_linux"}, "blocked"),  # the SKU of ubuntu-latest
+                               ({"budget_product_sku": "actions_storage"}, "confirm"),
+                               ({"budget_product_sku": "actions_windows"}, "confirm"),
+                               ({"budget_product_sku": "actions_linux_4_core"}, "confirm"),
                                ({"budget_product_sku": None, "budget_product_skus": ["actions"]}, "blocked")):
             self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [{**budget, **change}]}
             self.assertEqual(pre.check()["status"], status, change)
+        linux, windows = ({**budget, "budget_product_sku": f"actions_{name}"} for name in ("linux", "windows"))
+        self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [windows, linux]}
+        for label, status in (("ubuntu-24.04", "blocked"), ("Windows-latest", "blocked"), ("macos-15", "confirm"),
+                              ("ubuntu-24.04-arm", "confirm"), ("ubuntu-latest-4-cores", "confirm")):  # other SKUs
+            self.answers[LABEL_PATH] = {"value": label}
+            self.assertEqual(pre.check()["status"], status, label)
+        self.answers["organizations/acme/settings/billing/budgets"] = {"budgets": [{**budget}]}
         self.assertEqual(pre.check()["facts"]["hosted"][1], "the Actions budget of acme is used up (50 of 50 USD)")
         self.answers["repos/acme/app"]["visibility"] = "public"  # hosted runners are free there
         self.assertEqual(pre.check()["status"], "confirm")
