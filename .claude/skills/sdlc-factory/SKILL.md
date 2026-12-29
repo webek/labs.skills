@@ -15,7 +15,7 @@ Your checkout always sits on the current phase branch (`feature/<phase task>-<ph
 1. Run `python sdlc/tools/state.py status` and `python sdlc/tools/flow.py show`.
    - No state file → go to **Intake**.
    - Every clone needs the git hooks once: `git config core.hooksPath sdlc/hooks` (running it again changes nothing).
-   - Otherwise read the open tasks of the current phase (`backlog task list --labels phase:<phase> --plain`) and `.sdlc/decisions-pending.md`, then continue the current phase. Task board rules: [sdlc/standards/backlog.md](../../../sdlc/standards/backlog.md).
+   - Otherwise read the open tasks of the current phase (`backlog task list --labels phase:<phase> --plain`) and the open questions (`python sdlc/tools/questions.py list`; never the whole `.sdlc/decisions-pending.md`), then continue the current phase. Task board rules: [sdlc/standards/backlog.md](../../../sdlc/standards/backlog.md).
    - `python sdlc/tools/events.py emit --type session.start --role orchestrator` (skip it: the hooks of Claude Code, OpenAI Codex, and GitHub Copilot record it; emit it only on a platform without hooks).
 2. Check for human input that arrived since the last run and record it before doing anything else:
    - Gate decision. A chat message such as `G1 approved` is recorded by the `UserPromptSubmit` hook (Claude Code and Factory show "Factory recorded human decisions"; Copilot records it silently, so check `state.py status`); a decision made in the dashboard is recorded too. A decision file `context/team/<date>-decision-G1.md` without a recorded state is not enough: ask the human to record it in the dashboard or with `state.py gate` in their own terminal; you never run `state.py gate … approved`. Then follow the outcome in `sdlc-gate-review`.
@@ -39,9 +39,9 @@ The prompt hook adds an **Intent check** (a fast model classifies every human me
 ### Session hygiene (tokens)
 
 - This session plans, routes, and verifies; it does not implement. Implementation runs in fresh sessions per task spec (`sdlc-implementation` → 3).
-- One work item per session: a bug (`sdlc-bugfix`), a batch of specs, or one phase step. When it is dispatched, save the next step with `handoff.py next "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". The prompt hook adds a **Context budget** line when the context window passes 40%: then finish only the current item; past 65% start nothing new.
+- One work item per session: a bug (`sdlc-bugfix`), a batch of specs, or one phase step. When it is dispatched, save the next step with `python sdlc/tools/handoff.py next "..."` and end the turn with one line asking the person to run `/clear` (or open a new session) and type "continue". Under autopilot (`SDLC_AUTOPILOT` set) ask for nothing: the next round is a fresh session. The prompt hook adds a **Context budget** line when the context window passes 40%: then finish only the current item; past 65% start nothing new.
 - Delegate reading: `explorer` (fast tier) searches the code and returns file:line lists; ask every subagent for a summary of at most 20 lines with paths, never pasted code or logs.
-- Keep it short: after planning a batch of specs or reaching a stop, end the turn. The next session starts from the repository state, not from this conversation. The `Stop` hook sends you back at most three times.
+- Keep it short: after planning a batch of specs (then `handoff.py next`) or reaching a stop, end the turn. The next session starts from the repository state, not from this conversation. The `Stop` hook sends you back at most three times.
 - Read summaries, not dumps: `backlog task list --plain` filtered by label, `grep -n` and line ranges, `tail -n 40` on long outputs. Read `.sdlc/decisions-pending.md` by heading (`grep -n '^## Q-'`) and only the questions you act on.
 - Never wait in a loop for CI or a subagent (`sleep`, `until`, `--watch`).
 
@@ -61,7 +61,7 @@ The prompt hook adds an **Intent check** (a fast model classifies every human me
 2. `python sdlc/tools/state.py init --name "<app>" --client "<client>" --lang <iso-code-or-en> --collaboration <team|solo>`. This also writes `.sdlc/flow.json` and sets up the Backlog.md task board (`backlog/`, standard config, phase milestones). For team settings beyond the profile ask the human to run `python sdlc/tools/flow.py set --org <org> --ticket-pattern '<regex>' [--regulated]` (a guarded, human-only command). If the `backlog` CLI is missing, ask the user to run `npm i -g backlog.md@1.50.1`; this is a protected blocker.
 3. Save materials given in the chat to `context/client/<YYYY-MM-DD>-<slug>.md` (text verbatim; attached files unchanged). Run `context.py scan`; the discovery phase processes and acknowledges the files.
 4. Enable hooks: `git config core.hooksPath sdlc/hooks`. Show the human the GitHub configuration for the profile (`python sdlc/tools/github_setup.py plan`) and ask a repository admin to apply it once (`github_setup.py apply`; team: also `github_setup.py codeowners` and a PR with `.github/CODEOWNERS`). Continue meanwhile; verify later with `github_setup.py check`.
-5. `state.py complete-phase intake`, then `state.py set-phase discovery`, create the phase task and its branch (`git fetch origin && git switch -c feature/<TASK-ID>-discovery origin/main`), and continue.
+5. `state.py complete-phase intake` (it enters `discovery`), create the phase task and its branch (`git fetch origin && git switch -c feature/<TASK-ID>-discovery origin/main`), and continue.
 
 ## 3. Phase loop
 
@@ -82,7 +82,7 @@ For the current phase, load its skill and follow it:
 | any phase, a reported defect | `sdlc-bugfix` |
 | after go-live | `sdlc-maintenance` (fixes, backports, patch releases); `sdlc-retrospective` at the end |
 
-Apply the phase protocol from process.md for every phase: enter (set-phase, phase task, branch from `origin/main`) → plan as Backlog tasks (label `phase:<phase>`, phase milestone) → execute → review → `trace_check.py --write` → exit (complete-phase, phase PR to `main` with auto-merge, next phase from `main` after the merge, or stacked while a person reviews). Apps without a UI skip the prototype part of `ux` but still pass G1.
+Apply the phase protocol from process.md for every phase: enter (`set-phase` only after a gate decision, phase task, branch from `origin/main`) → plan as Backlog tasks (label `phase:<phase>`, phase milestone) → execute → review → `trace_check.py --write` → exit (complete-phase, which refuses while tasks are open and enters the next phase or names the gate; phase PR to `main` with auto-merge, next phase from `main` after the merge, or stacked while a person reviews). Apps without a UI skip the prototype part of `ux` but still pass G1.
 
 ## 4. Delegating to subagents
 
@@ -115,7 +115,7 @@ Return: list of files changed, IDs created or touched, open questions, anything 
 - Before ending the turn at a stop that waits for people (interview, `Q-###`, gate), start `python sdlc/tools/questions.py wait --timeout 7000` as a background command (Claude Code: Bash with `run_in_background`; the timeout keeps it under the 2-hour background limit). It exits 0 when people hand answers over in the dashboard or record a gate or checkpoint decision, and its exit wakes the session: then go to **Orient** step 2. Exit code 3 (timeout) or a stopped command means nothing arrived: start the same wait again and end the turn; do not resume work that waits for the answer. On platforms without background commands the human says `continue`.
 - Usage limits: an interactive Claude Code session waits for a 5-hour limit to reset and continues by itself. The dashboard (view Usage & limits) and `python sdlc/tools/usage.py limits` show the 5-hour and weekly windows. For unattended runs, including weekly limits, the human runs `python sdlc/tools/autopilot.py run`. Never work around a limit (other accounts, API keys).
 - A one-way-door question blocks only the items that depend on it: record `Q-###`, add a blocker, label the tasks `needs-decision`, continue with everything else, and ask all pending questions together at the next natural stop or when nothing else can proceed.
-- Status notes go in the same message as the next tool call. Never end a turn just to report progress; the `Stop` hook sends you back while unblocked tasks are open.
+- Status notes go in the same message as the next tool call. Never end a turn just to report progress; the `Stop` hook sends you back while unblocked tasks are open and the work item is not finished (`handoff.py next`).
 - After three attempts at the same item without progress, label it `blocked`, record a blocker, and move on. An item that reviewers sent back follows `sdlc/standards/quality.md` → "Review rounds" instead.
 
 ## 6. Finishing

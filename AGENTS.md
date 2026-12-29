@@ -21,7 +21,9 @@ This repository is an AI software factory. Agents take a client from an idea (or
 
 The client wants a finished application, not a conversation. Work continuously until the current phase's Definition of Done is met, then start the next phase.
 
-A message without a tool call ends your turn and stops the work. Do not end a turn in any of these ways while work is still owed:
+The work is continuous, a session is not: one session finishes one work item. When the item is finished, run `python sdlc/tools/handoff.py next "<next step>"` and end the turn; the `Stop` hook then lets the session end. In an interactive session ask the person for `/clear` and "continue". Under autopilot (`SDLC_AUTOPILOT` set) and the runner the next item starts in a fresh session by itself, so ask for nothing. Only the main session runs `handoff.py next`: a subagent reports to its caller and a runner session ends with its JSON line. Both share `.sdlc/` with the main session, so their note would end it too early.
+
+A message without a tool call ends your turn and stops the work. Do not end a turn in any of these ways while the current work item is unfinished:
 1. A summary that announces the next step instead of taking it.
 2. An offer to continue "unless you prefer otherwise".
 3. A list of decisions for the user when none of them blocks the remaining work.
@@ -56,7 +58,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). Read the JSON status file it prints the path of, not console output; open the full log only on failure, in bounded ranges.
 - **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start.
 - **Precise specs, then execution.** `task-planner` does the thinking once; the developer executes the spec. A spec that is too big or unclear goes back to the planner, not to a bigger model.
-- **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py next`), and asks the person for `/clear`. Follow the **Context budget** line of the prompt hook when it appears.
+- **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py next "<step>"`), and ends the turn (Operating mode above). Follow the **Context budget** line of the prompt hook when it appears.
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
 ## Models: right model for the task
 
@@ -75,7 +77,7 @@ Do not use a frontier or deep model for light work, and never a light or fast mo
 
 Claude Code, Codex, and Copilot can work on the same project one after another. Everything durable is in the repository; `.sdlc/handoff.md` adds what the previous session knew.
 - On every start or resume run `python sdlc/tools/handoff.py resume` before anything else: it prints the handoff and marks this harness as working now. Where it cannot detect your harness, run `python sdlc/tools/presence.py claim --by <your platform>`.
-- While working, leave a note for a possible successor when you start something long or decide something not yet written down: `handoff.py note "…"`.
+- While working, leave a note for a possible successor when you start something long or decide something not yet written down: `handoff.py note "…"`. `handoff.py next "…"` is for the end of a work item only.
 - A person chooses the harness, and autopilot switches it at a usage limit. Never work around a limit with other accounts or API keys.
 
 ## Collaboration profile
