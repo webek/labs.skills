@@ -1,7 +1,7 @@
 // Shapes returned by sdlc/dashboard/server/routes/*.py
 
 export interface PhaseInfo { status: "not-started" | "in-progress" | "done"; started?: string; finished?: string }
-export interface GateInfo { status: "pending" | "approved" | "approved-with-changes" | "rejected"; by?: string; date?: string; notes?: string }
+export interface GateInfo { status: "pending" | "approved" | "approved-with-changes" | "rejected" | "reopened"; by?: string; date?: string; notes?: string }
 export interface Checkpoint { id: string; title: string; covers: string; status: "ready-for-review" | "accepted" | "rejected"; created: string; reviewed?: string; notes?: string; decision_file?: string | null }
 export interface Blocker { text: string; since: string }
 

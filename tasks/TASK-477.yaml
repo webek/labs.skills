@@ -35,22 +35,33 @@ change:
   - path: sdlc/dashboard/web/src/i18n/common.ts
     action: modify
     what: "edits E10 and E11"
+  - path: sdlc/dashboard/web/src/api/types.ts
+    action: modify
+    what: "edit E15"
+  - path: sdlc/dashboard/web/src/views/decisions/Reviews.tsx
+    action: modify
+    what: "edits E16 to E20"
+  - path: sdlc/dashboard/web/src/views/decisions/Reviews.test.tsx
+    action: create
+    what: "E21, the whole file"
   - path: tasks/TASK-477.yaml
     action: modify
-    what: "the exception, the text of the refusal, and the walk test, added by the orchestrator when the work started"
+    what: "the text of the refusal, the walk test, and the findings of the first review"
   - path: changes/unreleased/TASK-477-reopen-release-gates.md
     action: create
     what: "changelog fragment, written by the command of the contract"
 
 contract: |
   Facts
-  - The rule, in enter() only: when the phase deployment is done and the project leaves it for another phase, G2 and G3 get
-    the status `reopened`, whatever they say: an agent may have set G3 to `pending` before. An approved G3 with the project
-    already in another phase does the same: it went back before this rule existed.
-  - One exception: such a project in `acceptance` that enters `deployment` directly keeps G2 and G3 as they are, and
-    deployment stays done, so it counts as released on the old decisions. Nothing tells it from a released project that
-    is in deployment. The way out is in process.md (E8): `set-phase acceptance` first, also when the project is already
-    there, opens both; going back from deployment later does it as well.
+  - The rule, in enter() only: when the phase deployment is done and G3 is not `reopened`, entering any phase gives G2 and
+    G3 the status `reopened`, whatever they say: an agent may have set G3 to `pending` before. Only staying in deployment
+    does not count. After that G3 is `reopened` until deployment is entered, and then deployment is not done, so the gates
+    open once and a new G2 survives the way to deployment.
+  - The same condition catches a project that went back before this rule existed: there deployment is done, the project is
+    in another phase, and G3 is not `reopened`. Its gates open with the next phase that it enters, also when that is
+    deployment, and also after a new G2, because the state does not say which release a decision was about. In deployment
+    G2 is closed then: complete-phase refuses, and `set-phase acceptance` goes back for the new report.
+    A project that the old tool already brought back into deployment looks like a released one; nothing tells them apart.
   - Only a finished release starts it. A project that goes back before `complete-phase deployment` keeps its approved gates,
     because "approved-with-changes" continues without a new gate; E8 says so.
   - cmd_gate() refuses `pending` for a reopened gate until the project is in its phase. Otherwise the old report would be
@@ -67,12 +78,13 @@ contract: |
     is written, as sdlc-gate-review already says. Dates of files would not work: git does not keep them.
   - Only enter() sets the status. It is not in GATE_STATUSES, so the command `gate` does not offer it.
   - A gate is a decision of a person: no tool sets one forward to approved, the tool only closes it. The walk through
-    every reachable state (E14) proves it: no command of an agent brings back an old decision, no decision is lost, and
+    every state that a release can reach, also from the states of the old tool (E14), proves it: no command of an agent brings back an old decision, no decision is lost, and
     a person can release the project from every state. set_gate() keeps every decision that it replaces (approved,
     approved-with-changes, rejected) in the list `earlier` of the gate, with name, date, and notes.
   - The phases acceptance and deployment open again when the project enters them, by the rule for a rejected gate. The
     finished phases between stay done, as for every project that goes back (an existing test pins this).
-  - In the dashboard the gate shows its new label and no buttons until the package is ready.
+  - In the dashboard the gate shows its new label and no buttons until the package is ready. The person and the decision
+    file show only for a decided gate: not for `reopened`, and not for `pending`, which the orchestrator sets.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
@@ -108,13 +120,12 @@ contract: |
 
 
       def enter(state: dict, phase: str) -> None:
-          """Make `phase` the current one and log the change. A released project that goes back starts a new release, so its
-          release gates open again. Rework opens a finished phase again: the project goes back to it, or its gate was rejected
-          or opened again."""
+          """Make `phase` the current one and log the change. A released project that leaves deployment starts a new release,
+          so its release gates open again, once; a project that left before this rule existed gets it here too. Rework opens
+          a finished phase again: the project goes back to it, or its gate was rejected or opened again."""
           previous, state["phase"] = state["phase"], phase
-          released = state["phases"]["deployment"]["status"] == "done" and (
-              previous == "deployment" or state["gates"]["G3"]["status"] in APPROVED)
-          if released and phase != "deployment":
+          released = state["phases"]["deployment"]["status"] == "done" and state["gates"]["G3"]["status"] != REOPENED
+          if released and (previous, phase) != ("deployment", "deployment"):
               for gate in RELEASE_GATES:
                   set_gate(state, gate, {"status": REOPENED, "date": now()})
               print(f"a new release: gates {' and '.join(RELEASE_GATES)} are open again; a person decides both")
@@ -160,6 +171,8 @@ contract: |
               for gate in ("G2", "G3"):
                   self.assertEqual((gates[gate]["status"], gates[gate]["earlier"]), ("reopened", [first[gate]]))
               self.assertEqual(self.run_tool("state.py", "validate"), (0, "state ok\n"))
+              self.assertIn("invalid choice: 'reopened'",
+                            self.run_tool("state.py", "gate", "G1", "reopened", "--by", "orchestrator")[1])
               for status in ("approved", "pending"):  # only the phase of the gate makes its new report
                   self.assertEqual(self.run_tool("state.py", "gate", "G2", status, "--by", "Jan"),
                                    (1, "cannot decide G2: it follows 'acceptance' and the project is in 'implementation'; "
@@ -191,21 +204,30 @@ contract: |
               self.run_tool("state.py", "set-phase", "implementation")
               self.assertEqual(self.state()["gates"]["G3"]["status"], "reopened")
 
-          def test_a_project_that_went_back_to_acceptance_before_the_rule(self) -> None:
+          def test_a_project_that_went_back_before_the_rule_needs_both_decisions(self) -> None:
               self.reach("deployment")
               self.run_tool("state.py", "gate", "G3", "approved", "--by", "Jan")
               self.complete("deployment")
-              old = {**self.state(), "phase": "acceptance"}  # the old set-phase left both gates approved
-              self.write(".sdlc/state.json", json.dumps(old))
-              self.assertEqual(self.complete("acceptance"), (0, "phase acceptance done\nphase -> deployment\n"))
-              self.assertEqual(self.state()["gates"], old["gates"])  # the exception: entering deployment opens nothing
-              self.assertEqual(self.state()["phases"]["deployment"]["status"], "done")
-              self.assertIn("open again", self.run_tool("state.py", "set-phase", "acceptance")[1])  # going back does
-              self.write(".sdlc/state.json", json.dumps(old))
-              self.assertIn("open again", self.run_tool("state.py", "set-phase", "acceptance")[1])  # and so does staying
-              state = self.state()
-              self.assertEqual([state["gates"][g]["status"] for g in GATES], ["approved", "reopened", "reopened"])
-              self.assertEqual(state["phases"]["acceptance"]["status"], "in-progress")
+              released = self.state()
+              enter, g2, g3 = ("set-phase", "deployment"), ("gate", "G2", "approved"), ("gate", "G3", "pending")
+              for phase, status, commands in (("verification", "done", [enter]), ("documentation", "done", [enter]),
+                                              ("acceptance", "done", [enter]), ("acceptance", "in-progress", [g2]),
+                                              ("acceptance", "in-progress", [g3])):
+                  with self.subTest(phase=phase, commands=commands):  # the old set-phase left both gates approved
+                      phases = {**released["phases"], phase: {"status": status}}
+                      self.write(".sdlc/state.json", json.dumps({**released, "phase": phase, "phases": phases}))
+                      for command in commands:
+                          self.run_tool("state.py", *command, *(("--by", "Ewa") if command[0] == "gate" else ()))
+                      if self.state()["phase"] != "deployment":
+                          self.assertIn("gates G2 and G3 are open again", self.complete("acceptance")[1])
+                      state = self.state()
+                      self.assertEqual((state["phase"], state["phases"]["deployment"]["status"]),
+                                       ("deployment", "in-progress"))
+                      self.assertEqual([state["gates"][g]["status"] for g in GATES], ["approved", "reopened", "reopened"])
+                      self.run_tool("state.py", "gate", "G3", "approved", "--by", "Ewa")
+                      self.assertIn("gate G2 is reopened", self.complete("deployment")[1])
+              self.write(".sdlc/state.json", json.dumps({**released, "phase": "acceptance"}))
+              self.assertIn("open again", self.run_tool("state.py", "set-phase", "acceptance")[1])  # before a new G2 is made
 
           def test_a_missing_entry_keeps_the_gate_closed(self) -> None:
     E7 - replace
@@ -256,6 +278,7 @@ contract: |
           AGENT = [("set-phase", p) for p in LATE] + [("complete-phase", p) for p in LATE] + [
               ("gate", g, "pending") for g in GATES]
           PERSON = [("gate", g, status) for g in GATES for status in ("approved", "rejected")]
+          WALK: list[tuple[dict, tuple, dict]] = []  # both tests read the same walk
 
           def setUp(self) -> None:
               self.now: dict = {}
@@ -280,13 +303,25 @@ contract: |
                   run(args)
               return self.now
 
-          def reachable(self) -> Iterator[tuple[dict, tuple, dict]]:
-              """Every (state, command, next state) from a release, and from one that went back before the rule."""
-              done = {"phases": {p: {"status": "done"} for p in PHASES}, "gates": {g: {"status": "approved"} for g in GATES}}
-              queue, seen = deque({**done, "phase": phase} for phase in ("deployment", "acceptance")), set()
+          def releases(self) -> Iterator[dict]:
+              """A release, and every state that the old tool left when a release went back; `old` decided its gates."""
+              for phase in self.LATE:
+                  for status in ("done",) if phase == "deployment" else ("done", "in-progress"):
+                      yield {"phase": phase, "phases": {p: {"status": status if p == phase else "done"} for p in PHASES},
+                             "gates": {g: {"status": "approved", "by": "old"} for g in GATES}}
+
+          def reachable(self) -> list[tuple[dict, tuple, dict]]:
+              if not self.WALK:
+                  self.WALK.extend(self.explore())
+              return self.WALK
+
+          def explore(self) -> Iterator[tuple[dict, tuple, dict]]:
+              """Every (state, command, next state) from there; an old approval makes a state of its own."""
+              queue, seen = deque(self.releases()), set()
               while queue:
                   before = queue.popleft()
-                  key = (before["phase"], *(e["status"] for part in ("phases", "gates") for e in before[part].values()))
+                  key = (before["phase"], *(e["status"] for e in before["phases"].values()),
+                         *((e["status"], e["status"] in APPROVED and e["by"] == "old") for e in before["gates"].values()))
                   if key not in seen:
                       seen.add(key)
                       for command in self.AGENT + self.PERSON:
@@ -305,9 +340,11 @@ contract: |
                       self.assertEqual(decisions(entry)[:len(decisions(old))], decisions(old), command)
                       if command in self.AGENT and entry["status"] in APPROVED:
                           self.assertEqual(entry, old, command)
-                  released = before["phases"]["deployment"]["status"] == "done"
-                  if released and before["phase"] == "deployment" != after["phase"]:
-                      self.assertEqual([after["gates"][g]["status"] for g in ("G2", "G3")], ["reopened"] * 2, command)
+                  if after["phase"] != before["phase"]:  # so deployment is never entered on a decision about the old release
+                      # not done: a person rejected G3 after the release, so the same release goes on, and its G2 counts
+                      finished = before["phases"]["deployment"]["status"] == "done"
+                      late = [after["gates"][g] for g in (("G2", "G3") if finished else ("G3",))]
+                      self.assertFalse([e for e in late if e["status"] in APPROVED and e["by"] == "old"], (before, command))
 
           def test_no_state_is_a_dead_end(self) -> None:
               for state in {id(before): before for before, _, _ in self.reachable()}.values():
@@ -330,13 +367,13 @@ contract: |
     by
       Agents set a gate only to `pending` when the package is ready.
 
-      **The next release.** Approved changes (`CR-###`) after a release go into the next one. It starts with `state.py set-phase implementation`, or `acceptance` when everything for it is merged. When a released project goes back like this, the tool opens G2 and G3 again (status `reopened`), because both decisions were about the released version; they stay in `.sdlc/state.json` under `earlier`. The reports of that version do not count: write new ones, then set the gate to `pending`. G1 and the finished phases before `acceptance` stay as they are; check their Definition of Done on the way. Finish a release with `complete-phase deployment` first: before that, a project that goes back keeps its approved gates. One exception: a project that went back to `acceptance` before this rule existed and enters `deployment` directly keeps both gates and counts as released, although nobody decided about the new version; run `state.py set-phase acceptance` first, also when it is already there, and the tool opens both. A patch release (`sdlc-maintenance`) stays in `deployment` and needs no gate.
+      **The next release.** Approved changes (`CR-###`) after a release go into the next one. It starts with `state.py set-phase implementation`, or `acceptance` when everything for it is merged. When a released project goes back like this, the tool opens G2 and G3 again (status `reopened`), because both decisions were about the released version; they stay in `.sdlc/state.json` under `earlier`. The reports of that version do not count: write new ones, then set the gate to `pending`. G1 and the finished phases before `acceptance` stay as they are; check their Definition of Done on the way. Finish a release with `complete-phase deployment` first: before that, a project that goes back keeps its approved gates. A project that went back before this rule existed gets the same with its next `set-phase` or `complete-phase` that enters a phase, also the current one, whatever was decided meanwhile; when that phase is `deployment`, go back with `state.py set-phase acceptance` for the new G2 report. A patch release (`sdlc-maintenance`) stays in `deployment` and needs no gate.
 
   sdlc/REFERENCE.md
     E9 - replace
       i pominięcia fazy, która nie jest `done`. Zapisuje zdarzenie
     by
-      i pominięcia fazy, która nie jest `done`. Cofnięcie wydanego projektu (`deployment` jest `done`, G3 zatwierdzona) zaczyna nowe wydanie: G2 i G3 dostają status `reopened` i wymagają nowych raportów i decyzji (`pending` dopiero w fazie bramki), a poprzednie decyzje zostają w polu `earlier`. Zapisuje zdarzenie
+      i pominięcia fazy, która nie jest `done`. Cofnięcie wydanego projektu (`deployment` jest `done`) zaczyna nowe wydanie (dla projektu cofniętego przed wprowadzeniem tej reguły: następne wejście do fazy): G2 i G3 dostają status `reopened` i wymagają nowych raportów i decyzji (`pending` dopiero w fazie bramki), a poprzednie decyzje zostają w polu `earlier`. Zapisuje zdarzenie
 
   sdlc/dashboard/web/src/i18n/common.ts
     E10 - replace
@@ -348,8 +385,81 @@ contract: |
     by
         "gate.rejected": "rejected", "gate.reopened": "reopened",
 
+  sdlc/dashboard/web/src/api/types.ts
+    E15 - replace
+      "approved-with-changes" | "rejected"; by?
+    by
+      "approved-with-changes" | "rejected" | "reopened"; by?
+
+  sdlc/dashboard/web/src/views/decisions/Reviews.tsx
+    E16 - replace
+      type GateStatus = Exclude<GateInfo["status"], "pending">;
+    by
+      type GateStatus = Exclude<GateInfo["status"], "pending" | "reopened">;
+    E17 - replace
+        const submit = () => {
+          if (!pending) return;
+          send.mutate({ status: pending, notes }, {
+    by
+        const decided = gate.status !== "pending" && gate.by; // otherwise the date and the file are not about this decision
+        const submit = () => {
+          if (!pending) return;
+          send.mutate({ status: pending, notes }, {
+    E18 - replace
+              {gate.status !== "pending" && (
+    by
+              {decided && (
+    E19 - replace
+      {t("by")}: {gate.by ?? "—"}
+    by
+      {t("by")}: {gate.by}
+    E20 - replace
+      {gate.decision_file && <a
+    by
+      {decided && gate.decision_file && <a
+
+  sdlc/dashboard/web/src/views/decisions/Reviews.test.tsx
+    E21 - create
+      import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+      import { render } from "@testing-library/react";
+      import { beforeEach, describe, expect, it } from "vitest";
+      import type { Gate } from "../../api/types";
+      import { LangProvider } from "../../i18n";
+      import { GateCard } from "./Reviews";
+
+      const file = "context/team/2026-12-01-decision-G2.md";
+      const card = (info: Partial<Gate>) => {
+        const gate: Gate = { id: "G2", after: "acceptance", status: "pending", date: "2026-12-29T10:00:00+00:00", decision_file: file, report: null, ready: false, ...info };
+        return render(<QueryClientProvider client={new QueryClient()}><LangProvider><GateCard gate={gate} /></LangProvider></QueryClientProvider>).container;
+      };
+
+      describe("GateCard", () => {
+        beforeEach(() => localStorage.setItem("lang", "en"));
+
+        it("shows who decided and the decision file", () => {
+          const { textContent } = card({ status: "approved", by: "Jan" });
+          expect(textContent).toContain("Decided by: Jan");
+          expect(textContent).toContain(file);
+        });
+
+        it("shows no decision and no buttons for a gate that is open again", () => {
+          const view = card({ status: "reopened" });
+          expect(view.textContent).toContain("reopened");
+          expect(view.textContent).not.toContain("Decided by");
+          expect(view.textContent).not.toContain(file);
+          expect(view.querySelectorAll("button")).toHaveLength(0);
+        });
+
+        it("does not offer the old decision with the new report", () => {
+          const view = card({ status: "pending", by: "orchestrator", ready: true });
+          expect(view.textContent).not.toContain("Decided by");
+          expect(view.textContent).not.toContain(file);
+          expect(view.querySelectorAll("button:not([disabled])")).toHaveLength(3);
+        });
+      });
+
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-477 reopen-release-gates --type Fixed --text 'When a released project goes back to an earlier phase, state.py opens gates G2 and G3 again (status reopened), so a new release needs new reports and new decisions of a person. The earlier decisions stay in .sdlc/state.json under earlier.'
+    python sdlc/tools/changelog.py new TASK-477 reopen-release-gates --type Fixed --text 'When a released project goes back to an earlier phase, state.py opens gates G2 and G3 again (status reopened), so a new release needs new reports and new decisions of a person. The earlier decisions stay in .sdlc/state.json under earlier. A project that went back before this rule existed gets the same when it next enters a phase. The dashboard shows such a gate without a decision.'
 
   Commit message and pull request title: `fix(state): open the release gates again for a new release [TASK-477]`
 
@@ -361,6 +471,8 @@ steps:
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-477 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
     expect: "success true, 19 passed (about 130 seconds)"
+  - run: "cd sdlc/dashboard/web && npm ci && npm run build && npm test"
+    expect: "the build passes, 21 tests passed"
   - run: "git grep -c -F gate.reopened -- sdlc/dashboard/web/src/i18n/common.ts"
     expect: "sdlc/dashboard/web/src/i18n/common.ts:2"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-477-reopen-release-gates"
@@ -369,12 +481,13 @@ acceptance:
 out_of_scope:
   - "a project that goes back before `complete-phase deployment`: G2 and an approved G3 stay, as before; sdlc/process.md says it (E8). Changed code can then reach the release step on these decisions, but a person still runs release-tag and approves production"
   - "opening verification and documentation again"
-  - "the type of a gate in the dashboard (types.ts) and a color of its own: the neutral badge and the label are enough"
+  - "a color of its own for the gate in the dashboard: the neutral badge and the label are enough"
+  - "a person who rejects G3 after the release: deployment opens again for the same release, and its G2 counts; G3 is decided again"
   - "messages for broken entries, and the hint in sdlc-maintenance: TASK-478"
 
 limits:
-  max_changed_lines: 230
-  max_files: 7
+  max_changed_lines: 330
+  max_files: 10
   max_turns: 40
   timeout_minutes: 40
 
@@ -383,8 +496,9 @@ notes: |
   One new function, set_gate(). No guard file is touched. Not in parallel with TASK-438, 443, and 445 (sdlc/process.md),
   441 and 444 (sdlc/REFERENCE.md), and 478 (state.py); it may run next to TASK-476.
   Mutants that the tests catch, for the review: gates opened without a finished deployment, or at every later phase; only an
-  approved G3 opens them, or only leaving deployment, or not approved-with-changes; an early `pending` of a reopened gate;
-  only G3, or G1 too; entering deployment opens them; the status pending instead; cmd_gate() that drops the earlier decisions; a
+  approved G3 opens them, or only leaving deployment; an early `pending` of a reopened gate;
+  only G3, or G1 too; staying in deployment opens them; the status pending instead; cmd_gate() that drops the earlier decisions; a
   rejection that is not kept; a phase that stays done although its gate is open again; validate() that refuses the status;
   stop_check.py that takes it as ready; an entry of the wrong kind that a person can no longer replace;
-  a refusal without the way out, or with it for every gate; the exception that opens the gates; an agent command that approves.
+  a refusal without the way out, or with it for every gate; an agent command that approves; an old project that enters
+  deployment, or the phase that it is in, or that has a pending G3, without opening them; the command `gate` that offers `reopened`.

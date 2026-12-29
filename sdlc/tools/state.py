@@ -146,13 +146,12 @@ def set_gate(state: dict, gate: str, entry: dict) -> None:
 
 
 def enter(state: dict, phase: str) -> None:
-    """Make `phase` the current one and log the change. A released project that goes back starts a new release, so its
-    release gates open again. Rework opens a finished phase again: the project goes back to it, or its gate was rejected
-    or opened again."""
+    """Make `phase` the current one and log the change. A released project that leaves deployment starts a new release,
+    so its release gates open again, once; a project that left before this rule existed gets it here too. Rework opens
+    a finished phase again: the project goes back to it, or its gate was rejected or opened again."""
     previous, state["phase"] = state["phase"], phase
-    released = state["phases"]["deployment"]["status"] == "done" and (
-        previous == "deployment" or state["gates"]["G3"]["status"] in APPROVED)
-    if released and phase != "deployment":
+    released = state["phases"]["deployment"]["status"] == "done" and state["gates"]["G3"]["status"] != REOPENED
+    if released and (previous, phase) != ("deployment", "deployment"):
         for gate in RELEASE_GATES:
             set_gate(state, gate, {"status": REOPENED, "date": now()})
         print(f"a new release: gates {' and '.join(RELEASE_GATES)} are open again; a person decides both")
