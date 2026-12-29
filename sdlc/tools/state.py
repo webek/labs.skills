@@ -25,6 +25,7 @@ from paths import SDLC_DIR, STATE_ROOT as ROOT
 
 STATE = SDLC_DIR / "state.json"
 LOCK = SDLC_DIR / ".state.lock"
+REPAIR = "a person repairs it in .sdlc/state.json"
 
 PHASES = [
     "intake", "discovery", "requirements", "use-cases", "architecture", "ux",
@@ -84,6 +85,8 @@ def load() -> dict:
     state = json.loads(STATE.read_text(encoding="utf-8"))
     # an entry that is missing or empty was never decided or started: a gate stays closed
     for key, names, status in (("gates", GATES, "pending"), ("phases", PHASES, "not-started")):
+        if not isinstance(state.get(key) or {}, dict):
+            sys.exit(f"state invalid:\n  `{key}` is no object; {REPAIR}")
         entries = dict.fromkeys(names) | (state.get(key) or {})
         state[key] = {name: entry or {"status": status} for name, entry in entries.items()}
     return state
@@ -104,9 +107,9 @@ def validate(state: dict) -> None:
                       + ", ".join(PHASES))
     for gate, info in state.get("gates", {}).items():
         if gate not in GATES or not isinstance(info, dict) or info.get("status") not in (*GATE_STATUSES, REOPENED):
-            errors.append(f"invalid gate entry: {gate}")
-    errors += [f"invalid phase entry: {phase}" for phase, info in state.get("phases", {}).items()
-               if not isinstance(info, dict)]
+            errors.append(f"invalid gate entry: {gate}; {REPAIR}")
+    errors += [f"invalid phase entry: {phase}; {REPAIR}" for phase, info in state.get("phases", {}).items()
+               if not isinstance(info, dict) or "status" not in info]
     for prefix in state.get("next_ids", {}):
         if prefix not in PREFIXES:
             errors.append(f"unknown ID prefix: {prefix}")
@@ -217,8 +220,9 @@ def cmd_status(_: argparse.Namespace) -> None:
     print(f"Project: {p['name']} ({p['client']}) | docs language: {p['docs_language']} | mode: {s['mode']} "
           f"| collaboration: {collaboration()}")
     print(f"Phase:   {s.get('phase')}")
-    print("Phases:  " + ", ".join(f"{k}={v['status']}" for k, v in s["phases"].items()))
-    print("Gates:   " + ", ".join(f"{k}={v['status']}" for k, v in s["gates"].items()))
+    for title, key in (("Phases:  ", "phases"), ("Gates:   ", "gates")):
+        print(title + ", ".join(f"{name}={entry.get('status', 'invalid') if isinstance(entry, dict) else 'invalid'}"
+                                for name, entry in s[key].items()))
     open_cps = [c["id"] for c in s["checkpoints"] if c["status"] == "ready-for-review"]
     print(f"Checkpoints awaiting review: {', '.join(open_cps) or 'none'}")
     for i, b in enumerate(s["blockers"]):

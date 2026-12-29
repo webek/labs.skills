@@ -31,6 +31,9 @@ change:
   - path: sdlc/standards/documentation.md
     action: modify
     what: "edit E9"
+  - path: sdlc/dashboard/web/src/views/decisions/Reviews.test.tsx
+    action: modify
+    what: "edit E10"
   - path: .agents/skills/sdlc-maintenance/SKILL.md
     action: modify
     what: "generated copy: written by sync_adapters.py, never by hand"
@@ -136,6 +139,10 @@ contract: |
     by
       A PR that changes code and, instead of adding a fragment, corrects one that is already on `main` fails the check; when nothing else changes for the reader, it needs no second one.
 
+  sdlc/dashboard/web/src/views/decisions/Reviews.test.tsx (added by the orchestrator on 2026-12-29)
+    E10 - one new case in GateCard: a `rejected` gate shows the person, the notes, and the decision file. Without it all
+    tests stay green when the card counts only `approved` as decided.
+
   Changelog fragment (one command; the text is one line)
     python sdlc/tools/changelog.py new TASK-478 state-repair-messages --type Fixed --text 'state.py status shows gate and phase entries of the wrong kind as invalid instead of ending in a traceback. validate and every command that saves name them and say that a person repairs .sdlc/state.json.'
 
@@ -154,6 +161,8 @@ acceptance:
     expect: "adapters up to date"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-478-state-repair-messages"
     expect: "ok"
+  - run: "python sdlc/tools/run_capture.py --id web-TASK-478 -- npm --prefix sdlc/dashboard/web test -- src/views/decisions/Reviews.test.tsx"
+    expect: "success true, 4 passed"
 
 out_of_scope:
   - "a state.json that is no JSON or no object, and wrong kinds in project, next_ids, checkpoints, and blockers"
@@ -162,7 +171,7 @@ out_of_scope:
 
 limits:
   max_changed_lines: 80
-  max_files: 6
+  max_files: 7
   max_turns: 40
   timeout_minutes: 40
 

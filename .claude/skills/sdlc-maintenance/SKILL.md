@@ -35,7 +35,7 @@ Goal: every fix reaches each supported version it affects and `main`, through th
 
 ## 4. New minor release and end of support
 
-- New release from `main`: the release manager cuts `release/X.(Y+1)`; then `sdlc-manual-testing` (UAT on the candidate) and `sdlc-deployment` steps 8–11 apply. Unfinished features stay behind disabled flags; the release does not wait for them.
+- New release from `main`: when the project is still in `deployment`, `state.py set-phase acceptance` opens gates G2 and G3 again (`sdlc/process.md` → "Gates"); the release manager cuts `release/X.(Y+1)`; then `sdlc-manual-testing` (UAT on the candidate) and `sdlc-deployment` steps 8–11 apply. Unfinished features stay behind disabled flags; the release does not wait for them.
 - Support at most two versions. When no client runs X.Y any more, the release manager deletes `release/X.Y` (tags stay; `git switch -c release/X.Y vX.Y.Z` recreates it) and you update `releases.md`.
 - Release often: a long gap between `main` and the release means fixes written twice.
 

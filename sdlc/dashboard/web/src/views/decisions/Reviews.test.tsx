@@ -20,6 +20,13 @@ describe("GateCard", () => {
     expect(textContent).toContain(file);
   });
 
+  it("shows who rejected a gate, the notes, and the decision file", () => {
+    const { textContent } = card({ status: "rejected", by: "Jan", notes: "Fix the export first" });
+    expect(textContent).toContain("Decided by: Jan");
+    expect(textContent).toContain("Fix the export first");
+    expect(textContent).toContain(file);
+  });
+
   it("shows no decision and no buttons for a gate that is open again", () => {
     const view = card({ status: "reopened" });
     expect(view.textContent).toContain("reopened");
