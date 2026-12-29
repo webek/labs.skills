@@ -187,20 +187,24 @@ class CompletePhaseTests(ToolTestCase):
     def test_an_invalid_state_is_named_and_stays_as_it_is(self) -> None:
         self.reach("ux")
         state = self.state()
-        for change, error in (({"phase": "design"}, "unknown phase: design; set `phase` in .sdlc/state.json to one of: "
+        for change, error in (({"phase": "design"},
+                               "unknown phase: design; a person sets `phase` in .sdlc/state.json to one of: "
                                + ", ".join(PHASES)),
                               ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
+                              ({"gates": {"G1": "approved"}}, "invalid gate entry: G1"),
+                              ({"phases": {"ux": "done"}}, "invalid phase entry: ux"),
                               ({"gates": {"G4": None}}, "invalid gate entry: G4")):
             path = self.write(".sdlc/state.json", json.dumps({**state, **change}))
-            for command in ("set-phase", "complete-phase"):
-                self.assertEqual(self.run_tool("state.py", command, "ux"), (1, f"state invalid:\n  {error}\n"))
+            for command, phase in (("set-phase", "implementation"), ("complete-phase", "ux")):
+                self.assertEqual(self.run_tool("state.py", command, phase), (1, f"state invalid:\n  {error}\n"))
             self.assertEqual(path.read_text(encoding="utf-8"), json.dumps({**state, **change}))
         without = {key: value for key, value in state.items() if key != "phase"}
         for broken, phase in (({**state, "phase": "design"}, "design"), (without, None)):
             self.write(".sdlc/state.json", json.dumps(broken))
+            self.assertIn(f"Phase:   {phase}\n", self.run_tool("state.py", "status")[1])
             code, out = self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
             self.assertEqual((code, self.state()["gates"]["G1"]["status"]), (1, "pending"))
-            self.assertIn(f"cannot decide G1: it follows 'ux' and the project is in '{phase}'", out)
+            self.assertIn(f"cannot decide G1: it follows 'ux' and the project is in '{phase}'; `state.py", out)
 
     def test_implementation_needs_the_merge(self) -> None:
         self.reach("implementation")
