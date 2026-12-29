@@ -325,6 +325,7 @@ Pliki (zawsze w głównym checkoucie, także z worktree subagenta): `.sdlc/runs/
 | `sdlc-checks.yml` → job `factory` | PR i push do `main`, `release/**` | tytuł PR, nazwa gałęzi, commity, „On main:” dla PR do release, testy narzędzi, adaptery, stan, tablica, `trace_check --require` |
 | `sdlc-checks.yml` → job `dashboard` | jw. | testy serwera i UI panelu, build |
 | `sdlc-checks.yml` → job `secrets` | jw. | gitleaks na całej historii |
+| `ci-preflight.yml` | `ci_preflight.py confirm` | dowód, że runner bierze zadania repozytorium; nie jest wymaganym checkiem |
 | `backport.yml` | scalenie PR z etykietą `backport release/X.Y` | otwiera PR `backport/<PR>-to-release/X.Y` z cherry-pickiem; przy konflikcie zostawia komentarz |
 | `release-tag.yml` | ręcznie (Run workflow: `version`, `sha`), zatwierdzenie w środowisku `release-tagging` | sprawdza format wersji, gałąź `release/X.Y`, brak tagu i zielone checki; tworzy tag adnotowany i GitHub Release; bez GitHub App uruchamia `deploy-production.yml` |
 | `ci.yml`, `build-release.yml`, `deploy-production.yml` | powstają w projekcie (implementacja, wdrożenie) | build i testy aplikacji; build kandydata z `release/**` → TEST; wdrożenie tagu `v*` na PROD |
@@ -349,7 +350,8 @@ Pozostałe parametry: `-Distro` (domyślnie `Ubuntu`), `-RunnerName` (domyślnie
 
 | Komenda | Kto | Co robi |
 |---|---|---|
-| `ci_preflight.py check [--json]` | A, C | Tylko odczyt przez `gh`: czy Actions są włączone, który runner biorą zadania (`SDLC_RUNS_ON`), czy własny runner jest online, czy GitHub uruchamia zadania na swoich runnerach. Gdy czegoś nie da się sprawdzić, mówi to wprost. Wypisuje komendy naprawcze dla człowieka. Kody: `1` zablokowane, `3` można używać, ale brak potwierdzenia przebiegiem próbnym, `4` nie wiadomo (GitHub nie odpowiedział; spróbuj ponownie). |
+| `ci_preflight.py check [--json]` | A, C | Tylko odczyt przez `gh`: czy Actions są włączone, który runner biorą zadania (`SDLC_RUNS_ON`), czy własny runner jest online, czy GitHub uruchamia zadania na swoich runnerach. Gdy czegoś nie da się sprawdzić, mówi to wprost. Wypisuje komendy naprawcze dla człowieka. Kody: `0` gotowe, `1` zablokowane, `3` potrzebny przebieg próbny, `4` nie wiadomo (GitHub nie odpowiedział; spróbuj ponownie). Zielony przebieg liczy się 24 h (`SDLC_CI_PREFLIGHT_HOURS`). |
+| `ci_preflight.py confirm [--timeout 480]` | A, C | Uruchamia raz `ci-preflight.yml`, czeka na wynik (razem najwyżej 8 minut, potem anuluje przebieg) i zapisuje go w `.sdlc/usage/ci-preflight.json`. Kody: `0` zielony, `1` nie (wypisuje, co trzeba zrobić), `4` nie wiadomo. Gdy GitHub przyjmie nowy przebieg, poprzedni wynik przestaje się liczyć. Nie rejestruje runnera i nie zmienia `SDLC_RUNS_ON`. |
 
 ## 16. Komendy gh i git używane w procesie
 

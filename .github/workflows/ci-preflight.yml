@@ -1,0 +1,19 @@
+# Proves that a runner takes the jobs of this repository. Started by `python sdlc/tools/ci_preflight.py confirm`
+# before the factory starts work; it has no other trigger and is no required check.
+name: ci-preflight
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ${{ vars.SDLC_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python sdlc/tools/ci_preflight.py --help
