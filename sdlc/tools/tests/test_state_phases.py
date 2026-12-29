@@ -273,14 +273,17 @@ class CompletePhaseTests(ToolTestCase):
 
     def test_an_invalid_state_is_named_and_stays_as_it_is(self) -> None:
         self.reach("ux")
-        state = self.state()
+        state, person = self.state(), "; a person repairs it in .sdlc/state.json"
         for change, error in (({"phase": "design"},
                                "unknown phase: design; a person sets `phase` in .sdlc/state.json to one of: "
                                + ", ".join(PHASES)),
-                              ({"gates": {"G1": {"by": "Jan"}}}, "invalid gate entry: G1"),
-                              ({"gates": {"G1": "approved"}}, "invalid gate entry: G1"),
-                              ({"phases": {"ux": "done"}}, "invalid phase entry: ux"),
-                              ({"gates": {"G4": None}}, "invalid gate entry: G4")):
+                              ({"gates": {"G1": {"by": "Jan"}}}, f"invalid gate entry: G1{person}"),
+                              ({"gates": {"G1": "approved"}}, f"invalid gate entry: G1{person}"),
+                              ({"phases": {"ux": "done"}}, f"invalid phase entry: ux{person}"),
+                              ({"phases": {"ux": {"started": "x"}}}, f"invalid phase entry: ux{person}"),
+                              ({"phases": ["ux"]}, f"`phases` is no object{person}"),
+                              ({"gates": "G1"}, f"`gates` is no object{person}"),
+                              ({"gates": {"G4": None}}, f"invalid gate entry: G4{person}")):
             path = self.write(".sdlc/state.json", json.dumps({**state, **change}))
             for command, phase in (("set-phase", "implementation"), ("complete-phase", "ux")):
                 self.assertEqual(self.run_tool("state.py", command, phase), (1, f"state invalid:\n  {error}\n"))
@@ -292,6 +295,21 @@ class CompletePhaseTests(ToolTestCase):
             code, out = self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")
             self.assertEqual((code, self.state()["gates"]["G1"]["status"]), (1, "pending"))
             self.assertIn(f"cannot decide G1: it follows 'ux' and the project is in '{phase}'; `state.py", out)
+
+    def test_status_shows_invalid_entries(self) -> None:
+        state = self.state()
+        state["phases"].update(ux="done", discovery={"started": "x"})
+        state["gates"].update(G1="approved", G2={"by": "Jan"})
+        self.write(".sdlc/state.json", json.dumps(state))
+        code, out = self.run_tool("state.py", "status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Phases:  intake=in-progress, discovery=invalid, ", out)
+        self.assertIn(", ux=invalid, ", out)
+        self.assertIn("Gates:   G1=invalid, G2=invalid, G3=pending\n", out)
+
+    def test_a_gate_that_is_not_reached_needs_no_repair(self) -> None:
+        self.assertEqual(self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan"),
+                         (1, "cannot decide G1: it follows 'ux' and the project is in 'intake'\n"))
 
     def test_implementation_needs_the_merge(self) -> None:
         self.reach("implementation")
