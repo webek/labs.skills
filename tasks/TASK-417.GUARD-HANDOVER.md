@@ -4,7 +4,7 @@ For a project that was created from this template and whose guard then grew on i
 the guard blocks agents from changing its own files, the hook launchers, and the hook settings.
 
 Measured (TASK-412..417) for the project guard `sdlc/tools/guard_command.py` blob `40e91b2` with its tests
-`sdlc/tools/tests/test_tools.py` blob `7699a38`, against the template guard after TASK-416, blob `d7be559`.
+`sdlc/tools/tests/test_tools.py` blob `7699a38`, against the template guard after TASK-416, blob `682ebcb`.
 If the project's files are other blobs, first add the decisions its newer guard tests assert to a case file
 (`sdlc/tools/tests/guard_cases/`, format in `test_guard_cases.py`) and run them against the template's guard.
 
