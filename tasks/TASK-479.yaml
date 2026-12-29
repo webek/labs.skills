@@ -1,0 +1,693 @@
+# Check of the CI runner (owner request 2026-12-22): follow-up of TASK-442 with finding 1 of its review (pull request
+# 184), and the minor findings of the review of TASK-441 (pull request 181). This repository has no Backlog board.
+
+id: TASK-479
+title: "Keep autopilot going after a busy runner or one bad test run"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-445, TASK-473]
+branch: fix/TASK-479-busy-runner
+base: main
+goal: "ci_preflight.py answers ready while a runner works on a job, and unknown instead of blocked when a repeated test run can be green."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "origin_host(), is_remote(), workflow_state(), decide_self_hosted(), decision(), dispatch(), watch(), check(), and prove(); find them by name"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    why: "GitHubCase, RunCase, ConfirmTests, SwitchTests, and ApiTests; find them by name"
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "the last paragraph of the section Preflight"
+  - path: sdlc/GUIDE.md
+    why: "the sentences the edits name, in chapter 7.4 and in the part about autopilot"
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: modify
+    what: "edits E1 to E20"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: modify
+    what: "edits E21 to E39"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "edits E40 to E41"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edits E42 to E43"
+  - path: sdlc/process.md
+    action: modify
+    what: "edit E44"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E45 to E46"
+  - path: changes/unreleased/TASK-479-busy-runner.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - Before: every test run that was not green ended as blocked with the owner person, and autopilot (TASK-442) stopped until
+    a person started it again. So one job that held the runner for 7 minutes, one download that failed, or one cancelled
+    run ended a whole night.
+  - `unknown` is the answer for a result that can be green the next time. Autopilot counts it as a failed round and asks
+    again after 5 minutes, up to max_failed_rounds (3). Each time ci_preflight.py starts one test run and shows the reason, the
+    link of the run, and the repair lines; the third time autopilot stops right after them.
+  - For a busy runner that is not enough: 3 test runs of 7 to 8 minutes and 2 breaks end after 31 to 34 minutes, and the
+    three jobs of one sdlc-checks run may hold a single runner for 45 (their timeouts are 15, 20, and 10).
+  - So a runner at work is the proof, and no test run is started behind its job. Two kinds of evidence, in this order:
+      1. The lists of the runners (decide_self_hosted): a runner with the label is online and `busy`. It counts only when
+         every list was read (`hidden` is empty), because a runner group can be closed to the repository.
+      2. The jobs of the repository (at_work): a job with the status in_progress that asked for the label. It needs only
+         read access to the repository, so it also covers runners this account may not list (listing them takes an admin
+         of the repository, and for the organization the scope admin:org), and GitHub-hosted ones.
+    Not counted: runs with the event dynamic (free, so they run also while GitHub refuses other jobs), and runs of
+    ci-preflight.yml (a test run that hangs would prove its own runner).
+  - A runner at work shows that jobs start, not that they succeed. So neither kind counts while the newest test run that
+    came to an end failed (FAILED), for the same repository and label and for 24 hours (`failed` in the facts). Then only a
+    green test run is a proof. Else a broken runner could answer unknown when it is free and ready when it is busy, and
+    autopilot, whose count starts again after every good round, would never stop.
+  - Therefore the saved result is the newest one that says something about the runner: green and failed runs are saved,
+    ends in UNPROVEN are not, and dispatch() resets only a green one. A failed one stays until a test run ends.
+  - Decision table of a test run that was not green (prove() and not_green(); the first line that fits decides):
+      refused for billing                              as before: blocked, or the command `switch`
+      UNPROVEN, no failure before, a job at work       ready
+      self-hosted label, all lists read, none online   blocked, with the commands of decide_self_hosted() and the link
+      never started, no failure before, online, busy   ready
+      never started, a label no self-hosted runner has blocked, with the options of TASK-473
+      UNPROVEN or FAILED                               unknown
+      any other end (startup_failure, action_required) blocked: the workflow or an approval needs a person
+    UNPROVEN: never started, timeout (the deadline of confirm: a runner that gets free in the last minute starts the run,
+    which is then cancelled), cancelled (somebody else did it). After timeout or cancelled a busy runner is no proof: it
+    may be busy with this very test run. An online runner without a job is unknown too: between two jobs a runner is free
+    for some seconds. Hidden runners are unknown: offline and busy look the same.
+    FAILED: failure (a job that failed, for example a download) and timed_out (the 5 minutes of the workflow).
+  - The table is the same for a GitHub-hosted label and for one that is not known, except for the lines about the lists. A
+    hosted job that never starts may wait for a free runner or at a used-up limit; after 3 tries autopilot stops anyway.
+  - Nothing loops: each check starts at most one test run (one dispatch in prove()), and every unknown is a failed round.
+  - `unread` (TASK-476) makes an old green run worthless and forces a test run at every check. While a job is in
+    progress, for example of the pull request autopilot just opened, at_work() answers instead. It also shows that
+    GitHub starts jobs now, which is what an unread refusal puts in doubt.
+  - No test run stays behind: every one is cancelled at the deadline as before, now with a second attempt when GitHub does
+    not answer the first one. One autopilot start leaves at most 3 test runs, and a job of the test takes 5 minutes at
+    most. A test run whose ID GitHub never told cannot be cancelled (as before).
+  - label_name() gives the label of a decision and of the saved result, also "unknown" for one this account may not read.
+  - at_work() costs 1 call, and 1 more for each run in progress (at most 10). It is asked only when a test run would be
+    needed. total_count is not used: a real answer had total_count 8 and an empty list.
+  - workflow_state(): an HTTP 200 answer without a text in `state` is an unexpected answer. ValueError ends as unknown,
+    also with a saved green run. Only a call without an answer gives None.
+  - is_remote() gets the address of the saved run, which names host and repository. A result without the address does not
+    count. Do not add the host to the saved result: prove() and prove_change() take facts with `host` for an answer of
+    GitHub, and check() passes the saved result as facts. ssh.<host> is GitHub's SSH over port 443. An SSH alias
+    (git@github-work:acme/app) no longer matches: while GitHub is not reachable the answer is then unknown, which is safe.
+  - git prints addresses as the bytes they were typed in. Without encoding and errors, Python on Windows uses the code page
+    and p.stdout is None. origin_host() had the same fault, so both use git_remote().
+  - Windows refuses to delete a file that another process has open, but Python's open() lets others write. So dispatch()
+    overwrites the old result; load() reads {} as no result.
+  - Source of the statements about the API: docs.github.com, REST pages on self-hosted runners, workflow runs, workflow
+    jobs, and workflows, and the reference for self-hosted runners (2026-12-29). `busy` and `status` are required fields
+    of a runner; `labels`, `status`, and `runner_name` of a job; `state` of a workflow. A job no runner takes stays queued
+    for up to 24 hours.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of the branch of TASK-442 (b4da380, main c60c10c) with the edits of TASK-443, 444, 473, and 445, and
+  ran the tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved:
+  apply the same intent, and name it in the pull request.
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+      the timeout: 0 green, 1 not, 4 not known
+    by
+      the timeout: 0 green, 1 blocked, 4 not known (GitHub did not answer, or
+                                                 the run may be green when it is tried again)
+    E2 - replace
+      `check` is read-only; `confirm` starts one workflow run and cancels it at the deadline.
+    by
+      `check` is read-only; `confirm` starts one workflow run and cancels it at the deadline.
+      A runner that works on a job right now needs no test run, which would only wait behind that job: `check` says ready.
+    E3 - replace
+      _end: float | None = None  #
+    by
+      UNPROVEN = ("never started", "timeout", "cancelled")  # ends of a test run that say nothing about the runner
+      FAILED = ("failure", "timed_out")  # ends that speak against it; the next test run may still be green
+      _end: float | None = None  #
+    E4 - replace
+      def origin_host() -> str:
+          """Host in the address of the remote origin, for the commands a person gets."""
+          try:
+              p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=TREE, capture_output=True, text=True,
+                                 timeout=CALL_SECONDS, check=False)
+          except (OSError, subprocess.TimeoutExpired):
+              return "<host>"
+          host = re.match(r"(?:\w+://)?(?:[^@/]+@)?([\w.-]+)[:/]", p.stdout)
+          return host[1] if host else "<host>"
+
+
+      def is_remote(slug: str) -> bool:
+          """A git remote of this checkout is the repository `slug`; answered without GitHub."""
+          try:
+              p = subprocess.run(["git", "remote", "-v"], cwd=TREE, capture_output=True, text=True, timeout=CALL_SECONDS,
+                                 check=False)
+          except (OSError, subprocess.TimeoutExpired):
+              return False
+          return bool(re.search(rf"[:/]{re.escape(slug)}(?:\.git)?/?\s", p.stdout, re.I))
+    by
+      def git_remote(*args: str) -> str:
+          """What `git remote` prints, read as UTF-8 also on Windows; "" when git does not answer."""
+          try:
+              return subprocess.run(["git", "remote", *args], cwd=TREE, capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", timeout=CALL_SECONDS, check=False).stdout
+          except (OSError, subprocess.TimeoutExpired):
+              return ""
+
+
+      def origin_host() -> str:
+          """Host in the address of the remote origin, for the commands a person gets."""
+          host = re.match(r"(?:\w+://)?(?:[^@/]+@)?([\w.-]+)[:/]", git_remote("get-url", "origin"))
+          return host[1] if host else "<host>"
+
+
+      def is_remote(url: str) -> bool:
+          """A git remote of this checkout is the repository of the workflow run at `url`; answered without GitHub."""
+          run = re.match(r"https://([^/]+)/([^/]+/[^/]+)/", url)
+          if not run:
+              return False
+          host, slug = re.escape(run[1]), re.escape(run[2])
+          address = rf"\t(?:\w+://)?(?:[^@/\s]+@)?(?:ssh\.)?{host}(?::\d+)?[:/]/?{slug}(?:\.git)?/?\s"
+          return bool(re.search(address, git_remote("-v"), re.I))
+    E5 - replace
+          return "" if code == 404 else data.get("state")
+    by
+          if code == 200 and not (isinstance(data.get("state"), str) and data["state"]):
+              raise ValueError("GitHub sent a workflow without its state")
+          return "" if code == 404 else data.get("state")
+    E6 - replace
+      def spent_budget(
+    by
+      def at_work(host: str, slug: str, label: str) -> str:
+          """The runner that works on a job of this repository for `label` now, "" when none is seen. Whoever can read the
+          repository sees these jobs, also those on runners that this account may not list."""
+          with contextlib.suppress(Unreachable, ValueError):  # only evidence: without it the test run decides
+              for run in entries(api(host, f"repos/{slug}/actions/runs?status=in_progress&per_page=10")[1], "workflow_runs"):
+                  if run.get("event") == "dynamic" or WORKFLOW in str(run.get("path")):
+                      continue  # GitHub's own runs are free, and a test run that hangs must not prove its runner
+                  for job in entries(api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")[1], "jobs"):
+                      asked = [str(name).lower() for name in job.get("labels") or []]
+                      if job.get("status") == "in_progress" and label.lower() in asked:
+                          return runner_name(job.get("runner_name"))
+          return ""
+
+
+      def spent_budget(
+    E7 - replace
+      def decision(
+    by
+      def label_name(label: str | None) -> str:
+          """The label the jobs ask for; None: this account may not read it."""
+          return "unknown" if label is None else label or DEFAULT_LABEL
+
+
+      def decision(
+    E8 - replace
+                  "label": (label or DEFAULT_LABEL) if known else "unknown", "reason"
+    by
+                  "label": label_name(label), "reason"
+    E9 - replace
+      one that carries the label has to be online. Blocked only when every
+          list was read; else the test run decides."""
+    by
+      one that carries the label has to be online. Blocked, or ready
+          because the runner is busy, only when every list was read; else the test run decides."""
+    E10 - replace
+          online = [r["name"] for r in serving if r["status"] == "online"]
+    by
+          online = [r["name"] for r in serving if r["status"] == "online"]
+          busy = [r["name"] for r in serving if r["status"] == "online" and r.get("busy")]
+          if busy and not f.get("hidden") and not f.get("failed"):  # hidden: its group may be closed to the repository
+              return decision("ready", f, f"the self-hosted runner {shown(busy[0])} works on a job now")
+    E11 - replace
+      what a person has to do first. status: confirm (usable) | blocked."""
+    by
+      what a person has to do first. status: ready (it is busy) | confirm (usable)
+          | blocked."""
+    E12 - replace
+          RESULT.unlink(missing_ok=True)  # a newer run exists now, so the old result says nothing, however this one ends
+    by
+          if load(RESULT).get("conclusion") == "success":  # a newer run exists now: the old one is no proof any more
+              RESULT.write_text("{}", encoding="utf-8")  # Windows does not delete a file that another process has open
+    E13 - replace
+                  with contextlib.suppress(Unreachable):
+                      api(host, f"{path}/cancel", {})
+    by
+                  for _ in range(2):  # a run that stays in the queue would take the runner later
+                      with contextlib.suppress(Unreachable):
+                          api(host, f"{path}/cancel", {})
+                          break
+    E14 - replace
+          """The decision; ready when a green test run on the same label still counts."""
+    by
+          """The decision; ready when a green test run on the same label still counts, or while a runner is at work."""
+    E15 - replace
+          green = saved.get("conclusion") == "success" and still_counts(saved.get("at"))
+    by
+          counts = still_counts(saved.get("at"))
+          green = counts and saved.get("conclusion") == "success"
+    E16 - replace
+              green = green and saved.get("repo") == slug
+              found = decide(gather(host, slug, saved["at"] if green else oldest()))
+    by
+              green = green and saved.get("repo") == slug
+              facts = gather(host, slug, saved["at"] if green else oldest())
+              same = saved.get("repo") == slug and saved.get("label") == label_name(facts["label"])
+              facts["failed"] = counts and same and saved.get("conclusion") in FAILED  # then only a test run is a proof
+              green = green and same and facts["hosted"][0] != "unread"  # unread: a newer refusal may be there
+              found = decide(facts)
+              needed = found["status"] == "confirm" and not green and not facts["failed"]
+              runner = at_work(host, slug, found["label"]) if needed else ""
+    E17 - replace
+      is_remote(str(saved.get("repo"))):
+    by
+      is_remote(str(saved.get("url"))):
+    E18 - replace
+          hidden = found["facts"].get("hosted", [""])[0] == "unread"  # a newer refusal may be there: a new test run
+          if found["status"] == "confirm" and green and not hidden and saved.get("label") == found["label"]:
+    by
+          if runner:
+              return {**found, "status": "ready", "reason": f"the runner {runner} works on a job of this repository now"}
+          if found["status"] == "confirm" and green:
+    E19 - replace
+          RESULT.parent.mkdir(parents=True, exist_ok=True)
+          RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+          if saved
+    by
+          if saved["conclusion"] not in UNPROVEN:  # else a failed run before this one still counts
+              RESULT.parent.mkdir(parents=True, exist_ok=True)
+              RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+          if saved
+    E20 - replace
+          owner, name = slug.split("/")
+          look = f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"
+          return decision("blocked", f, f"the test run ended with: {saved['conclusion']}", saved["url"],
+                          *([look] if found["runner"] == "self-hosted" else []),
+                          *(f.get("options", []) if saved["conclusion"] == "never started" else []))
+    by
+          return not_green(found, saved["conclusion"], saved["url"])
+
+
+      def not_green(found: dict, conclusion: str, url: str) -> dict:
+          """The decision after a test run that did not succeed, without a refusal: ready while a runner is at work and only
+          had no time, blocked when a repeat cannot help, else unknown: ask again, which autopilot does only a few times."""
+          f, reason = found["facts"], f"the test run ended with: {conclusion}"
+          if conclusion in UNPROVEN and not f.get("failed") and (runner := at_work(f["host"], f["repo"], found["label"])):
+              return decision("ready", f, f"{reason}; the runner {runner} works on a job of this repository")
+          look, options = [], f.get("options", []) if conclusion == "never started" else []  # no runner has the label
+          if found["runner"] == "self-hosted":
+              owner, name = f["repo"].split("/")
+              look = [f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"]
+              now = decide({**f, **visible_runners(f["host"], f["repo"], f["org"])})
+              if now["status"] == "blocked" or (now["status"] == "ready" and conclusion == "never started"):
+                  return {**now, "fix": [*now["fix"], url]} if now["fix"] else now
+              reason += f"; {now['reason']}"  # ready: after another end the runner may be busy with this very test run
+          again = conclusion in (*UNPROVEN, *FAILED) and not options
+          return decision("unknown" if again else "blocked", f, reason, url, *look, *options)
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E21 - replace
+      class GitHubCase(unittest.TestCase):
+    by
+          def test_a_busy_runner_needs_no_test_run(self) -> None:
+              local, busy = {"hosted": ["unused", ""], "label": "self-hosted"}, {**runner("online"), "busy": True}
+              for runners, change, status in (
+                      ([runner("online"), busy], {}, "ready"), ([{**busy, "busy": False}], {}, "confirm"),
+                      ([{**busy, "status": "offline"}], {}, "blocked"),
+                      ([busy], {"label": "ci", "org": False}, "blocked"),  # it does not carry the label
+                      ([busy], {"hidden": ["the enterprise"]}, "confirm"),  # its group may be closed to the repository
+                      ([busy], {"failed": True}, "confirm"),  # the newest test run failed: jobs start, but do not succeed
+                      ([busy], {"forks": True}, "blocked"), ([busy], {"public": True}, "blocked")):
+                  self.assertEqual(self.decide(**{**local, **change}, runners=runners)[0], status, (runners, change))
+
+
+      class GitHubCase(unittest.TestCase):
+    E22 - replace
+      ("is_remote", lambda slug: slug == "acme/app"),
+    by
+      ("is_remote", lambda url: url.startswith("https://github.com/acme/app/")),
+    E23 - replace
+      GROUPS = "orgs/acme/actions/runner-groups"
+    by
+      GROUPS = "orgs/acme/actions/runner-groups"
+      WORKING = "runs in progress"  # key of the answer about them; the other runs have their path as the key
+    E24 - replace
+                  "repos/acme/app/actions/permissions": {"enabled": True},
+    by
+                  WORKING: {"workflow_runs": []}, "repos/acme/app/actions/permissions": {"enabled": True},
+    E25 - replace
+              answer = self.answers.get(path.split("?")[0], (404, {}))
+    by
+              answer = self.answers.get(WORKING if "status=in_progress" in path else path.split("?")[0], (404, {}))
+    E26 - replace
+                                      *(f"{self.RUNS}/{number}/jobs?per_page=100" for number in (3, 2, 1, 0))])
+    by
+                                      *(f"{self.RUNS}/{number}/jobs?per_page=100" for number in (3, 2, 1, 0)),
+                                      f"{self.RUNS}?status=in_progress&per_page=10"])
+    E27 - replace
+      class ConfirmTests(RunCase):
+          def save(self, hours_ago: float, **change: str) -> None:
+              at = pre.stamp(pre.utcnow() - pre.dt.timedelta(hours=hours_ago))
+              pre.RESULT.parent.mkdir(exist_ok=True)
+              pre.RESULT.write_text(json.dumps({"repo": "acme/app", "label": "ubuntu-latest", "conclusion": "success",
+                                                "runner": "r1", "at": at, **change}), encoding="utf-8")
+    by
+          def save(self, hours_ago: float, **change: str) -> None:
+              at = pre.stamp(pre.utcnow() - pre.dt.timedelta(hours=hours_ago))
+              url = f"https://github.com/{change.get('repo', 'acme/app')}/actions/runs/7"
+              pre.RESULT.parent.mkdir(exist_ok=True)
+              pre.RESULT.write_text(json.dumps({"repo": "acme/app", "label": "ubuntu-latest", "conclusion": "success",
+                                                "runner": "r1", "at": at, "url": url, **change}), encoding="utf-8")
+
+
+      class ConfirmTests(RunCase):
+    E28 - replace
+      path.endswith(f"created=%3E%3D{at}")])  # newer runs only
+    by
+      path.endswith(f"created=%3E%3D{at}")])  # newer runs only
+              self.assertFalse([path for path, _ in self.calls if "status=in_progress" in path])  # not needed
+              with mock.patch.dict(self.answers, {LABEL_PATH: (403, {})}):  # this account may not read the label
+                  self.save(2, label="unknown")
+                  self.assertEqual(pre.check()["status"], "ready")
+                  self.save(2)
+    E29 - replace
+          def test_a_dispatch_that_starts_nothing_keeps_the_result(self) -> None:
+    by
+          def test_an_old_result_that_another_process_reads_does_not_survive(self) -> None:
+              self.save(3)
+              self.answers[f"{self.RUN}/jobs"] = self.down  # the new run ends without a result
+              with pre.RESULT.open(encoding="utf-8"), mock.patch.object(Path, "unlink", side_effect=PermissionError):
+                  self.assertEqual(pre.confirm()["reason"], "GitHub cannot be asked: HTTP 502")
+              self.assertEqual(pre.check()["status"], "confirm")
+
+          def test_a_dispatch_that_starts_nothing_keeps_the_result(self) -> None:
+    E30 - replace
+              self.assertIn("gh auth refresh --hostname github.com --scopes repo,workflow", found["fix"][1])
+    by
+              self.assertIn("gh auth refresh --hostname github.com --scopes repo,workflow", found["fix"][1])
+              self.save(1)
+              for answer in ({}, {"state": None}, {"state": ""}, {"state": 5}):
+                  self.answers["repos/acme/app/actions/workflows/ci-preflight.yml"] = answer
+                  self.assertEqual(pre.check()["status"], "unknown", answer)  # GitHub did answer: the green run is no proof
+    E31 - replace
+              self.assertEqual((found["status"], found["reason"]), ("blocked", "the test run ended with: never started"))
+    by
+              self.assertEqual((found["status"], found["reason"]), ("unknown", "the test run ended with: never started"))
+              self.assertEqual(self.calls.count((f"{self.RUN}/cancel", {})), 2)  # one more attempt, or the run stays queued
+    E32 - replace
+              self.finish("failure")
+              self.assertEqual(pre.confirm()["status"], "blocked")
+    by
+              self.finish("failure")
+              self.assertEqual(pre.confirm()["status"], "unknown")
+    E33 - replace
+                  self.assertEqual(found["status"], "blocked")
+                  self.assertIn(conclusion, found["reason"])
+    by
+                  self.assertEqual(found["status"], "unknown")
+                  self.assertIn(conclusion, found["reason"])
+    E34 - replace
+                  for state, named in (("queued", options), ("in_progress", [])):  # in_progress: a runner has the label
+    by
+                  for state, status, named in (("queued", "blocked", options),
+                                               ("in_progress", "unknown", [])):  # a runner has the label
+    E35 - replace
+                      self.assertEqual((found["status"], found["fix"][2:]), ("blocked", named))
+    by
+                      self.assertEqual((found["status"], found["fix"][2:]), (status, named))
+    E36 - replace
+      class SwitchTests(RunCase):
+    by
+      class BusyRunnerTests(RunCase):
+          """The jobs ask for `self-hosted`, and a test run would wait behind the job that the runner works on."""
+
+          def setUp(self) -> None:
+              super().setUp()
+              self.answers[LABEL_PATH] = {"value": "self-hosted"}
+              self.runners([runner("online")])
+
+          def runners(self, found: list[dict] | None) -> None:
+              """What the account sees; None: it may not list the runners."""
+              self.answers[OWN_RUNNERS] = (403, {}) if found is None else {"runners": found}
+              self.answers[SHARED_RUNNERS] = (403, {}) if found is None else {"runners": []}
+
+          def work(self, run: dict | None = None, **job: object) -> None:
+              """One run in progress, with a job that waits and one that a runner works on."""
+              self.answers[WORKING] = {"workflow_runs": [
+                  {"id": 5, "event": "pull_request", "path": ".github/workflows/sdlc-checks.yml", **(run or {})}]}
+              self.answers["repos/acme/app/actions/runs/5/jobs"] = {"jobs": [
+                  {"id": 1, "status": "queued", "labels": ["self-hosted"], "runner_name": None},
+                  {"id": 2, "status": "in_progress", "labels": ["Self-Hosted", "linux"], "runner_name": "pc-wsl", **job}]}
+
+          def started(self) -> int:
+              return [path for path, _ in self.calls].count(self.DISPATCH)
+
+          def test_a_job_in_progress_needs_no_test_run(self) -> None:
+              self.answers[LABEL_PATH] = {"value": "SELF-hosted"}
+              self.runners(None)
+              self.work()
+              found = pre.ensure()
+              self.assertEqual((found["status"], found["reason"], self.started()),
+                               ("ready", "the runner pc-wsl works on a job of this repository now", 0))
+              for run, job in (({}, {"status": "queued"}), ({}, {"status": "completed"}), ({}, {"labels": ["gpu"]}),
+                               ({}, {"labels": None}), ({"event": "dynamic"}, {}),
+                               ({"path": ".github/workflows/ci-preflight.yml"}, {})):  # a test run that hangs
+                  self.work(run, **job)
+                  self.assertEqual(pre.check()["status"], "confirm", (run, job))
+              for answer in (self.down, (403, {}), {}, {"workflow_runs": None}):  # only evidence
+                  self.answers[WORKING] = answer
+                  self.assertEqual(pre.check()["status"], "confirm", answer)
+
+          def test_a_busy_runner_needs_no_test_run(self) -> None:
+              self.runners([{**runner("online"), "busy": True}])  # maybe with a job of another repository
+              self.assertEqual((pre.ensure()["status"], self.started()), ("ready", 0))
+              self.runners([{**runner("offline"), "busy": True}])
+              self.work()  # GitHub notices a lost runner late
+              self.assertEqual((pre.ensure()["status"], self.started()), ("blocked", 0))
+
+          def test_no_test_run_waits_behind_a_job_when_older_runs_are_unread(self) -> None:
+              self.answers[LABEL_PATH] = {"value": "ubuntu-latest"}
+              self.answers["repos/acme/app/actions/runs"] = {"total_count": 11, "workflow_runs": []}
+              self.save(1)
+              self.assertEqual(pre.check()["status"], "confirm")
+              self.work(labels=["ubuntu-latest"])
+              self.assertEqual((pre.ensure()["status"], self.started()), ("ready", 0))
+
+          def test_a_test_run_without_the_time_to_end(self) -> None:
+              idle, busy = runner("online"), {**runner("online"), "busy": True}
+              look, wake = "https://github.com/acme/app/actions/runs/7", f"{SETUP} -KeepAliveOnly"
+              for state, runners, status, fix in (  # runners: what GitHub lists after the run was started
+                      ("queued", [busy], "ready", None), ("queued", [idle], "unknown", look),
+                      ("in_progress", [idle], "unknown", look), ("in_progress", [busy], "unknown", look),  # with this run?
+                      ("queued", None, "unknown", look), ("queued", [runner("offline")], "blocked", wake),
+                      ("in_progress", [runner("offline")], "blocked", wake), ("queued", [], "blocked", f"{SETUP} -Repo app")):
+                  self.calls.clear()
+                  self.clock, self.answers[self.RUN] = 0.0, {"status": state, "conclusion": None}
+                  self.runners([idle])
+                  self.answers[self.DISPATCH] = lambda after=runners: self.runners(after) or {"workflow_run_id": 7}
+                  found = pre.ensure()
+                  self.assertEqual((found["status"], next(iter(found["fix"]), None)), (status, fix), (state, runners))
+                  self.assertEqual((self.started(), self.calls.count((f"{self.RUN}/cancel", {}))), (1, 1))
+                  if status == "unknown":
+                      self.assertRegex(found["reason"], "ended with: (never started|timeout); .*(online|works on a job)")
+                  self.assertEqual(look in found["fix"], status != "ready")  # a person sees the link of the run
+
+          def test_a_failed_test_run_is_tried_again(self) -> None:
+              link = "https://github.com/acme/app/actions/runs/7"
+              for label in ("ubuntu-latest", "self-hosted", "ci"):
+                  self.answers[LABEL_PATH] = {"value": label}
+                  for conclusion, status in (("failure", "unknown"), ("timed_out", "unknown"), ("cancelled", "unknown"),
+                                             ("startup_failure", "blocked"), ("action_required", "blocked")):
+                      self.finish(conclusion)
+                      self.calls.clear()
+                      found = pre.ensure()
+                      self.assertEqual((found["status"], found["owner"], found["fix"][0], self.started()),
+                                       (status, "person", link, 1), (label, conclusion))
+                      self.assertIn(f"ended with: {conclusion}", found["reason"])
+              self.answers[LABEL_PATH] = {"value": "self-hosted"}
+              self.finish("failure")
+              found = pre.check()
+              self.runners([runner("offline")])  # the machine went to sleep during the test run
+              found = pre.confirm(found=found)
+              self.assertEqual((found["status"], found["fix"]), ("blocked", [f"{SETUP} -KeepAliveOnly", link]))
+
+          def test_a_job_at_work_does_not_outweigh_a_failed_test_run(self) -> None:
+              idle, busy = [runner("online")], [{**runner("online"), "busy": True}]
+              self.finish("failure")
+              found = pre.check()
+              self.work()  # it began after the check
+              self.assertEqual(pre.confirm(found=found)["status"], "unknown")
+              for state in ("queued", "in_progress"):  # the next test runs wait behind the job: the failure still counts
+                  self.clock, self.answers[self.RUN] = 0.0, {"status": state, "conclusion": None}
+                  for runners in (idle, busy):
+                      self.runners(runners)
+                      self.assertEqual(pre.check()["status"], "confirm", runners)
+                      self.assertEqual(pre.ensure()["status"], "unknown", (state, runners))
+              self.finish("success")
+              self.assertEqual((pre.ensure()["status"], pre.check()["status"]), ("ready", "ready"))
+              for change, status in (({}, "confirm"), ({"conclusion": "timed_out"}, "confirm"),
+                                     ({"conclusion": "cancelled"}, "ready"), ({"label": "ubuntu-latest"}, "ready"),
+                                     ({"repo": "acme/other"}, "ready"), ({"at": "2026-01-01T00:00:00Z"}, "ready")):
+                  self.save(1, **{"conclusion": "failure", "label": "self-hosted", **change})
+                  self.assertEqual(pre.check()["status"], status, change)
+              self.runners(idle)
+              self.save(1, conclusion="failure", label="self-hosted")
+              self.finish("cancelled")
+              self.assertEqual(pre.ensure()["status"], "unknown")  # nor does a run that somebody cancelled
+
+          def test_a_test_run_that_waited_behind_a_job(self) -> None:
+              self.answers[self.RUN] = {"status": "queued", "conclusion": None}
+              for label in ("self-hosted", "ubuntu-latest", "ci"):  # ci: maybe a larger GitHub-hosted runner
+                  self.answers[LABEL_PATH], self.answers[WORKING] = {"value": label}, {"workflow_runs": []}
+                  self.clock, found = 0.0, pre.check()
+                  self.assertEqual(found["status"], "confirm")
+                  self.work(labels=[label])  # it began after the check
+                  found = pre.confirm(found=found)
+                  self.assertEqual(found["status"], "ready", label)
+                  self.assertIn("never started; the runner pc-wsl works", found["reason"])
+
+
+      class SwitchTests(RunCase):
+    E37 - replace
+      (found["status"], found["owner"], found["runner"]), ("blocked", "person", "self-hosted"))
+    by
+      (found["status"], found["owner"], found["runner"]), ("unknown", "person", "self-hosted"))
+    E38 - replace
+              remotes = "up\tgit@ghe.acme.com:acme/lib (fetch)\norigin\thttps://github.com/Acme/app.git (push)\n"
+              with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=remotes)):
+                  for slug, there in (("acme/app", True), ("acme/lib", True), ("acme/ap", False), ("cme/app", False),
+                                      ("acme.app", False), ("None", False)):
+                      self.assertEqual(pre.is_remote(slug), there, slug)
+              with mock.patch.object(subprocess, "run", side_effect=OSError):
+                  self.assertFalse(pre.is_remote("acme/app"))
+    by
+              remotes = ("up\tgit@ghe.acme.com:acme/lib (fetch)\norigin\thttps://jan:x@github.com/Acme/app.git (push)\n"
+                         "a\tssh://git@ssh.github.com:443/acme/web.git (fetch)\nb\tC:/x/github.com/acme/disk (fetch)\n"
+                         "c\tgit@github-com:acme/alias (fetch)\n")
+              run = "https://{}/actions/runs/7".format
+              with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=remotes)):
+                  for place, there in (("github.com/acme/app", True), ("ghe.acme.com/acme/lib", True),
+                                       ("github.com/acme/web", True), ("github.com/acme/lib", False),  # on another host
+                                       ("ghe.acme.com/acme/app", False), ("hub.com/acme/app", False),
+                                       ("github.com/acme/ap", False), ("github.com/cme/app", False),
+                                       ("github.com/acme/disk", False), ("github.com/acme/alias", False)):  # not known
+                      self.assertEqual(pre.is_remote(run(place)), there, place)
+                  self.assertFalse(pre.is_remote("None"))  # a saved result without an address
+              with mock.patch.object(subprocess, "run", side_effect=OSError):
+                  self.assertFalse(pre.is_remote(run("github.com/acme/app")))
+
+          def test_the_address_of_a_remote_can_hold_any_byte(self) -> None:
+              program, start = "import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))", subprocess.run
+              for folder in ("C:/x/\u0141u/r".encode(), b"C:/x/\x81\x9d/r"):  # UTF-8, and bytes that no code page knows
+                  text = (b"old\t" + folder + b" (fetch)\norigin\tgit@github.com:acme/app (fetch)\n").hex()
+                  with mock.patch.object(subprocess, "run", lambda _, given=text, **options: start(
+                          [sys.executable, "-c", program, given], **options)):
+                      self.assertTrue(pre.is_remote("https://github.com/acme/app/actions/runs/7"), folder)
+                      self.assertEqual(pre.origin_host(), "<host>")
+    E39 - replace
+                         LABEL_PATH: {"value": "self-hosted"}}
+              sent = []
+    by
+                         LABEL_PATH: {"value": "self-hosted"},
+                         "repos/acme/app/actions/workflows/ci-preflight.yml": {"state": "active"}}
+              sent = []
+
+  sdlc/standards/self-hosted-runner.md
+    E40 - replace
+      A runner that is busy with another job that long looks like one that takes no jobs: repeat the command when it is free.
+    by
+      A runner takes one job at a time, so the test run would only wait behind another job. `check` therefore says ready, without a test run, while a job of this repository runs on the label, or while an online runner with the label is busy and every list of runners could be read. This shows that jobs start, not that they succeed: the next check on a free runner starts the test run again. A test run that waited in vain is judged the same way.
+
+      A test run that fails, is cancelled, or does not end in time can be green the next time, so it ends with exit code 4 and the link of the run. It is blocked only when a repeat cannot help: GitHub refuses the job for billing, no runner with the label is online, or the workflow itself is wrong. After a failed test run a job at work is no proof for 24 hours: only a green test run is.
+    E41 - replace
+      4 GitHub did not answer, so nothing is known: ask again.
+    by
+      4 nothing is known, because GitHub did not answer or the test run can be green the next time: ask again. Autopilot asks again after 5 minutes and stops after `max_failed_rounds` such answers.
+
+  sdlc/REFERENCE.md
+    E42 - replace
+      `4` nie wiadomo (GitHub nie odpowiedział; spróbuj ponownie). Zielony przebieg liczy się 24 h (`SDLC_CI_PREFLIGHT_HOURS`).
+    by
+      `4` nie wiadomo (GitHub nie odpowiedział; spróbuj ponownie). Zielony przebieg liczy się 24 h (`SDLC_CI_PREFLIGHT_HOURS`). Gdy runner właśnie wykonuje zadanie, przebieg próbny nie jest potrzebny (`0`), bo tylko czekałby w kolejce.
+    E43 - replace
+      `1` nie (wypisuje, co trzeba zrobić), `4` nie wiadomo.
+    by
+      `1` zablokowane, powtórka nie pomoże (wypisuje, co trzeba zrobić), `4` nie wiadomo (GitHub nie odpowiedział albo przebieg nie był zielony, ale następny może być; wypisuje link do przebiegu, spróbuj ponownie).
+
+  sdlc/process.md
+    E44 - replace
+      says READY, so a test run of this repository was green on the runner that CI uses.
+    by
+      says READY: a test run of this repository was green on the runner that CI uses, or a runner works on such jobs right now.
+
+  sdlc/GUIDE.md
+    E45 - replace
+      Do zielonego przebiegu próbnego fabryka nie wychodzi z fazy `intake`.
+    by
+      Fabryka nie wychodzi z fazy `intake`, dopóki przebieg próbny nie jest zielony albo runner nie wykonuje właśnie zadań tego repozytorium.
+    E46 - replace
+      Gdy GitHub nie odpowiada, próbuje ponownie co 5 minut, najwyżej `max_failed_rounds` razy.
+    by
+      Gdy GitHub nie odpowiada albo przebieg próbny się nie udał, a powtórka może pomóc, próbuje ponownie co 5 minut, najwyżej `max_failed_rounds` razy; potem zatrzymuje się, a powód, link do przebiegu i komendy widać w terminalu nad komunikatem o zatrzymaniu.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-479 busy-runner --type Fixed --text 'A busy runner or one bad test run no longer stops autopilot: ci_preflight.py is ready while a runner works on a job, and answers unknown instead of blocked when the next test run can be green, so autopilot tries again before it stops. A workflow without a state, a git remote on another host or with unusual characters, and a result file that another process has open no longer lead to a wrong answer.'
+
+  Commit message and pull request title: `fix(ci): count a busy runner as working [TASK-479]`
+
+steps:
+  - "Check the base: TASK-445 and TASK-473 are merged. If not, stop and report blocked."
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Never run ci_preflight.py confirm or switch while working on this spec: they start a real workflow run."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-479 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true, 80 passed"
+  - run: "git grep -c -F 'repeat the command when it is free' -- sdlc/standards/self-hosted-runner.md"
+    expect: "no output, exit code 1: the old text is gone"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-479-busy-runner"
+    expect: "ok"
+
+out_of_scope:
+  - "autopilot.py: its answer to unknown (5 minutes, max_failed_rounds) stays, and so do the general words of its last line and of autopilot.json (finding 2 of the review of pull request 184)"
+  - "a runner this account may not list that works for other repositories for more than half an hour: nothing tells it from an offline one, so autopilot stops after 3 answers"
+  - "a runner group that is open only to chosen workflows"
+  - "RECORD.unlink() in switch_back(): a record that another process has open only keeps an agent from switching again"
+
+limits:
+  max_changed_lines: 380
+  max_files: 7
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  Four new functions: git_remote(), at_work(), label_name(), not_green(), which takes over the end of prove(); functions
+  under 35 lines, no new class in the tool. About 360 changed lines, more than half of them tests, and 7 files (agreed
+  with the coordinator): one slice, because the fixes share check() and prove().
+  Place in the order: after TASK-442, 443, 444, 473, and 445, and before TASK-454, 455, and 472, because until then one bad
+  test run stops autopilot. Its fragments and theirs match in either order; 454 and 472 edit other lines of GUIDE.md, so
+  do not run them in parallel. Nor TASK-374 (self-hosted-runner.md), 331, 372, and 467 (REFERENCE.md), or 373 and 375
+  (process.md, REFERENCE.md).
+  Rejected: only `unknown` for a test run that waited (stops after half an hour); only the field `busy` (an account without
+  admin rights does not see it); a longer deadline (an agent session allows 10 minutes for one command); a `concurrency`
+  group in ci-preflight.yml (a second session would cancel the test run of the first); a second test run inside one check
+  (it would hide a failure from the count of autopilot).
+  Mutants that the tests catch, for the review: the busy runner ignored, counted while a list is hidden, while it is
+  offline, or after a failed test run, or taken from a runner without the label; a job in progress of any label, compared
+  with case, or one that is queued or completed; Dependabot or a test run as proof; an answer without its list, or none,
+  that ends the check; no look at the jobs in check() or after the test run, or a look although a green run counts or the
+  last one failed; `unread`, the saved label, or the saved repository ignored; a failure that is too old or of another label;
+  each end missing in UNPROVEN or FAILED, or startup_failure or action_required in them; every end repeated, or none; the
+  options of TASK-473 lost, repeated, or shown after a run that began; a waiting run saved over a failure; only green runs
+  saved; a failure reset by the dispatch; a hosted label judged by the lists; the lists from before the test run; a runner
+  busy with the test run itself; no link, no reason, or no check-runner.ps1; one cancel, or always two; a state that is
+  null, empty, or a number; the result deleted or kept; the host, its dot, ssh., the port, the user, or the start of a
+  remote ignored; no encoding, or a strict one.

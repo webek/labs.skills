@@ -17,10 +17,10 @@ goal: "The guard refuses commands that print the stored GitHub token and raw HTT
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout. After TASK-413 origin/main's file is blob 3a9bcca: DOWNLOAD_VERBS (152), check_git (1173-1234), check_gh (1352-1379), check_segment (1481), check_run (1565-1592)"
-    lines: 1481-1592
+    why: "READ ONLY in every checkout. After TASK-413 origin/main's file is blob f2ad81a: DOWNLOAD_VERBS (157), check_git (1178-1239), check_gh (1357-1384), check_segment (1505), check_run (1593-1620)"
+    lines: 1505-1620
   - path: tasks/TASK-414.guard.patch
-    why: "the guard change of this slice as a diff (index 3a9bcca..9aa6ea2, 4 hunks, 83 insertions, no deletion); applied to copy b with git apply, never retyped"
+    why: "the guard change of this slice as a diff (index f2ad81a..0bf8996, 4 hunks, 83 insertions, no deletion); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-414.guard-cases.json
     why: "the 72 commands of this slice with the guard's answer (blob 8e56d2c); copied unchanged to sdlc/tools/tests/guard_cases/TASK-414.json"
   - path: sdlc/REFERENCE.md
@@ -42,7 +42,7 @@ contract: |
   Facts (measured by the planner on 2026-12-16; Windows 11 with Python 3.14 and Git Bash, WSL Ubuntu with Python
   3.12; do not derive them again)
   - gh and git hold the GitHub token of the person who started the harness. The guard of TASK-413 (blob
-    3a9bcca) allows a command that prints it (`gh auth token`, `gh auth status --show-token`, `gh auth
+    f2ad81a) allows a command that prints it (`gh auth token`, `gh auth status --show-token`, `gh auth
     git-credential get`, `git credential fill`, `git credential-manager get`, `git-credential-manager get`) and a
     request that writes to the GitHub API without gh, so past every gh rule of the guard (`curl -X POST
     https://api.github.com/repos/o/r/pulls/3/reviews -d '{"event":"APPROVE"}'`, `curl -XPUT
@@ -51,8 +51,8 @@ contract: |
   - The project's guard refuses these: 43 decisions of its guard tests fail on the guard of TASK-413 for these
     causes (37 of test_push_config_token_and_raw_http, 6 of test_gh_flags_before_the_subcommand). All 43 are in
     the case file.
-  - The patch: tasks/TASK-414.guard.patch, `index 3a9bcca..9aa6ea2`, 4 hunks, 83 insertions and no deletion.
-    Patched blob 9aa6ea24dc29ca627946e9d3729d00c7256e251e, 2141 lines, LF, no new line over 120 characters.
+  - The patch: tasks/TASK-414.guard.patch, `index f2ad81a..0bf8996`, 4 hunks, 83 insertions and no deletion.
+    Patched blob 0bf8996e74daf6227bbf20aa7ce4ca818c19089c, 2169 lines, LF, no new line over 120 characters.
   - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412..414 pass on Windows and
     on Linux. On the guard of TASK-413, 56 of the 72 commands of this file fail (43 and 13).
   - Time (CPU of one check): curl with 5000 option clusters (20 KB) 0.08 s, main's guard 0.06 s.
@@ -136,7 +136,7 @@ contract: |
 
   Part 1 - the branch and its files (no guard file is touched)
     `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
-    3a9bccaf4fed4f286d552b3c5230b2dd3903a6ed. Any other hash: stop and report blocked with the hash (the patch
+    f2ad81a3831f2b73c58bea4ee2ff49e9e8b07466. Any other hash: stop and report blocked with the hash (the patch
     of TASK-413 is not on main yet, or main's guard changed).
     `git switch -c fix/TASK-414-guard-token-http origin/main`.
       cp tasks/TASK-414.guard-cases.json sdlc/tools/tests/guard_cases/TASK-414.json
@@ -163,8 +163,8 @@ contract: |
   highest `## Q-` heading of the file, in the form of Q-012:
     ## Q-0NN — Apply the guard patch of TASK-414 (the GitHub token is not printed, and raw HTTP does not write to the GitHub API)
     - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
-    - Blocks: the merge of the pull request of TASK-414 (branch fix/TASK-414-guard-token-http; its test test_every_recorded_decision fails for 56 commands until the patch is on the branch) and TASK-415, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-414-guard-token-http.patch` in the main checkout, `index 3a9bcca..9aa6ea2`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
-    - Options: A) apply the patch (recommended): `git switch fix/TASK-414-guard-token-http`, `git pull`, check that the second line of the patch reads `index 3a9bcca..9aa6ea2`, `git apply .sdlc/patches/TASK-414-guard-token-http.patch` (path in the main checkout), commit `fix(guard): keep the GitHub token inside gh [TASK-414]`, push. B) leave the guard as it is: an agent can print the token of the person who started it, and can approve, merge, or change protection with curl, past every gh rule.
+    - Blocks: the merge of the pull request of TASK-414 (branch fix/TASK-414-guard-token-http; its test test_every_recorded_decision fails for 56 commands until the patch is on the branch) and TASK-415, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-414-guard-token-http.patch` in the main checkout, `index f2ad81a..0bf8996`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-414-guard-token-http`, `git pull`, check that the second line of the patch reads `index f2ad81a..0bf8996`, `git apply .sdlc/patches/TASK-414-guard-token-http.patch` (path in the main checkout), commit `fix(guard): keep the GitHub token inside gh [TASK-414]`, push. B) leave the guard as it is: an agent can print the token of the person who started it, and can approve, merge, or change protection with curl, past every gh rule.
     - Recommendation: A. The patch only adds rules (83 insertions, no deletion): gh auth, git credential, and the credential helpers when they print the token, and curl, wget, Invoke-RestMethod, and Invoke-WebRequest when they write to api.github.com or uploads.github.com. Reads of the API and requests to other hosts stay allowed. Refused although harmless: `curl -G -d per_page=100 https://api.github.com/...` (a GET that carries its query with -d).
     - Asked: <date> · Status: open
 
@@ -175,7 +175,7 @@ contract: |
   harmless" of notes; rollback is a revert of the squash commit.
 
 steps:
-  - "git fetch origin; origin/main's guard blob must be 3a9bcca, else stop and report blocked. Create the branch fix/TASK-414-guard-token-http from origin/main."
+  - "git fetch origin; origin/main's guard blob must be f2ad81a, else stop and report blocked. Create the branch fix/TASK-414-guard-token-http from origin/main."
   - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
   - "Edit R1 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
   - "Commit the three files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
@@ -186,11 +186,11 @@ steps:
 
 acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
-    expect: "3a9bccaf4fed4f286d552b3c5230b2dd3903a6ed"
+    expect: "f2ad81a3831f2b73c58bea4ee2ff49e9e8b07466"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-414.json"
     expect: "8e56d2c1ecd74399b403f13dfc0048a66290efe2 (the planner's file, unchanged)"
   - run: "git hash-object .sdlc/runs/TASK-414/b/sdlc/tools/guard_command.py"
-    expect: "9aa6ea24dc29ca627946e9d3729d00c7256e251e"
+    expect: "0bf8996e74daf6227bbf20aa7ce4ca818c19089c"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-414-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-414/b/sdlc/tools/tests -p test_guard_cases.py"
     expect: "copy b (patched guard): success true, 1 test, OK"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-414-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-414/a/sdlc/tools/tests -p test_guard_cases.py"
@@ -199,7 +199,7 @@ acceptance:
     expect: "copy b: success true, 38 tests, OK (several minutes)"
   - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-414/b/sdlc/tools/guard_command.py"
     expect: "133, the longest line of main's file"
-  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-414-guard-token-http.patch: its second line reads `index 3a9bcca..9aa6ea2 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-414-guard-token-http.patch: its second line reads `index f2ad81a..0bf8996 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
   - run: "git diff --stat origin/main...HEAD"
     expect: "sdlc/tools/tests/guard_cases/TASK-414.json, sdlc/REFERENCE.md, changes/unreleased/TASK-414-guard-token-http.md, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-414-guard-token-http"
@@ -242,6 +242,6 @@ notes: |
 
   Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
   docstrings: curl_short 17 lines, check_http 17, the others under 8. The test is data: no test code.
-  Coordination: this diff is pinned on TASK-413's blob 3a9bcca and TASK-415 on this slice's 9aa6ea2; a changed
+  Coordination: this diff is pinned on TASK-413's blob f2ad81a and TASK-415 on this slice's 0bf8996; a changed
   blob means the planner pins the later slices again.
   Tier deep and deep review: a security change of the factory guard that concerns a credential.

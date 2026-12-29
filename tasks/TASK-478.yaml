@@ -149,7 +149,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-478 -- python -m unittest discover -s sdlc/tools/tests -p test_state_phases.py"
-    expect: "success true, 18 passed (about 100 seconds)"
+    expect: "success true, 21 passed (about 100 seconds)"
   - run: "python sdlc/tools/sync_adapters.py --check"
     expect: "adapters up to date"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-478-state-repair-messages"
