@@ -1,5 +1,5 @@
 diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-index 7723723..e595ddf 100644
+index 7723723..28c1970 100644
 --- a/sdlc/tools/guard_command.py
 +++ b/sdlc/tools/guard_command.py
 @@ -110,11 +110,11 @@ HUMAN_PROMPT = ("human_input.py records the decisions of a person from what the
@@ -69,7 +69,7 @@ index 7723723..e595ddf 100644
      i = 0
      while i < len(seg):
          t, name = seg[i], name_of(seg[i])
-@@ -1036,11 +1044,21 @@ def strip_wrappers(seg: list[str]) -> list[str]:
+@@ -1036,11 +1044,23 @@ def strip_wrappers(seg: list[str]) -> list[str]:
                  i += 1 if seg[i] == "--" else 2 if seg[i] in RUNNER_VALUE_FLAGS else 1
                  if seg[i - 1] == "--":
                      break
@@ -83,15 +83,17 @@ index 7723723..e595ddf 100644
 +def captured(seg: list[str]) -> list[str]:
 +    """The command that run_capture.py runs when seg starts it: the words behind its first --, which it hands on as they
 +    are. The file may be in any folder, run directly or by python, also as a module; no other factory tool runs a
-+    command from its arguments."""
++    command from its arguments. Nothing when a redirect stands among its options, which never hold a < or > themselves:
++    the reading without redirects (commands) has the command then, also for git's rules (check_raw)."""
 +    program, rest = python_target(seg[1:])[1:] if PYTHON.match(name_of(seg[0])) else (seg[0], seg[1:])
-+    return rest[rest.index("--") + 1:] if "--" in rest and tool_name(program) == "run_capture" else []
++    n = rest.index("--") if "--" in rest and tool_name(program) == "run_capture" else len(rest)
++    return [] if any("<" in word or ">" in word for word in rest[:n]) else rest[n + 1:]
 +
 +
  def current_branch(cwd: str | None) -> str:
      try:
          return subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd or None, capture_output=True,
-@@ -1173,6 +1191,8 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
+@@ -1173,6 +1193,8 @@ def check_rm(args: list[str], powershell: bool) -> str | None:
  PYTHON_VALUE_OPTIONS = {"-X", "-W", "-Q", "--check-hash-based-pycs"}
  POWERSHELLS = {"pwsh", "powershell", "pwsh.exe", "powershell.exe"}
  SHELLS |= {"bash.exe", "sh.exe", "zsh.exe", "dash.exe"}  # how Windows names them; every rule reads their code too
@@ -100,7 +102,7 @@ index 7723723..e595ddf 100644
  
  
  def python_target(args: list[str]) -> tuple[str, str, list[str]]:
-@@ -1180,10 +1200,10 @@ def python_target(args: list[str]) -> tuple[str, str, list[str]]:
+@@ -1180,10 +1202,10 @@ def python_target(args: list[str]) -> tuple[str, str, list[str]]:
      i = 0
      while i < len(args):
          a = args[i]
@@ -115,7 +117,7 @@ index 7723723..e595ddf 100644
          if a in PYTHON_VALUE_OPTIONS:
              i += 2
              continue
-@@ -1208,6 +1228,24 @@ def check_script(exe: str, args: list[str]) -> str | None:
+@@ -1208,6 +1230,25 @@ def check_script(exe: str, args: list[str]) -> str | None:
          return HUMAN_ANSWERS
      if name == "autopilot.py" and positional == "run" and "--dry-run" not in rest:
          return HUMAN_AUTOPILOT
@@ -130,9 +132,10 @@ index 7723723..e595ddf 100644
 +
 +def factory_decision(words: list[str], modules: bool) -> str | None:
 +    """HUMAN_DECISIONS when words, one command, name a tool of DECISION_WORDS and hold a word of each of its sets behind
-+    that name. The tool is named by its file, or by its module behind -m or, with modules, anywhere (python -m runpy
-+    state). Whole words count, so a note of several words may say approved; a note of that one word is refused too."""
-+    names = [tool_name(word) if modules or before == "-m" or ".py" in word.lower() else ""
++    that name. The tool is named by its file, or by its module behind -m, as the first word (uv run -m
++    state comes here without uv run -m), or, with modules, anywhere (python -m runpy state). Whole words count, so a
++    note of several words may say approved; a note of that one word is refused too."""
++    names = [tool_name(word) if modules or before in ("", "-m") or ".py" in word.lower() else ""
 +             for before, word in zip(["", *words], words)] if {"gate", "set"}.intersection(words) else []
 +    for tool, sets in DECISION_WORDS.items():
 +        if tool in names and all(part.intersection(words[names.index(tool) + 1:]) for part in sets):
@@ -140,7 +143,7 @@ index 7723723..e595ddf 100644
      return None
  
  
-@@ -1261,12 +1299,12 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
+@@ -1261,12 +1302,12 @@ def check_config(exe: str, args: list[str], cwd: str | None = None) -> str | Non
  def check_segment(raw: list[str], cwd: str | None, depth: int = 0) -> str | None:
      """The rules for the raw words of one command. The same command comes back in several readings of its line,
      so the answer is kept per command (check_raw)."""
@@ -156,7 +159,7 @@ index 7723723..e595ddf 100644
  
  
  def prompt_code(code: str) -> bool:
-@@ -1276,10 +1314,12 @@ def prompt_code(code: str) -> bool:
+@@ -1276,10 +1317,12 @@ def prompt_code(code: str) -> bool:
  
  
  @functools.lru_cache(maxsize=None)
@@ -171,7 +174,7 @@ index 7723723..e595ddf 100644
      for seg in commands(list(raw)):
          exe = name_of(seg[0])
          if PYTHON.match(exe):
-@@ -1290,16 +1330,16 @@ def prompt_hook(raw: tuple[str, ...]) -> str | None:
+@@ -1290,16 +1333,16 @@ def prompt_hook(raw: tuple[str, ...]) -> str | None:
              names = [name_of(config_form(word)) for word in (seg if exe in SHELLS else seg[:1])]
              at = next((i for i, name in enumerate(names) if name in PROMPT_LAUNCHERS), len(seg))
              found = any(word.lower().split(":")[-1] == "prompt" for word in seg[at + 1:])  # also -Kind:prompt
@@ -192,7 +195,7 @@ index 7723723..e595ddf 100644
      if not PROMPT_NAME.search(command):
          return None
      line, bodies = split_heredocs(command)
-@@ -1309,7 +1349,8 @@ def fed_prompt_hook(command: str) -> str | None:
+@@ -1309,7 +1352,8 @@ def fed_prompt_hook(command: str) -> str | None:
      except OverflowError:  # check_raw refuses this command
          return None
      texts = [body for _, body in bodies] + [
@@ -202,18 +205,20 @@ index 7723723..e595ddf 100644
      return HUMAN_PROMPT if PROMPT_JOINED.search(line) or fed and any(map(prompt_code, texts)) else None
  
  
-@@ -1448,9 +1489,12 @@ def check_reading(words: list[str], cwd: str | None, depth: int) -> str | None:
+@@ -1448,9 +1492,14 @@ def check_reading(words: list[str], cwd: str | None, depth: int) -> str | None:
  
  def check_segments(segs: list[tuple[str, list[str]]], cwd: str | None, depth: int) -> str | None:
      """The commands of one reading (check_words): each on its own (check_segment), and the text a pipe feeds into an
 -    interpreter as code."""
-+    interpreter as code. grouped: a redirect stands behind a group, { x; } < y. fed (prompt_hook): the command may get
++    interpreter as code. grouped: a < stands behind a group, { x; } 2>&1 < y. fed (prompt_hook): the command may get
 +    its stdin from a pipe, a group, or, as the first command of a code string or $(...), from what runs that."""
-+    grouped = any(raw[0].lstrip("})").startswith("<") for _, raw in segs)
++    grouped = any("<" in " ".join(raw) and next(word for word in raw if word not in STARTERS)[0] in "(<"
++                  for _, raw in segs)
      for n, (sep, raw) in enumerate(segs):
 -        reason = check_segment(raw, cwd, depth)
 +        fed = grouped or sep != "\n" and (sep != "" or depth > 0)
-+        reason = check_segment(raw, cwd, depth) or prompt_hook(tuple(raw), fed)
++        name = raw[0].strip("(){}") or raw[0]  # (x) is one word in the reading of nested()
++        reason = check_segment(raw, cwd, depth) or prompt_hook((name, *raw[1:]), fed)
          if reason:
              return reason
          if sep == "|" and n and depth < 3 and any(reads_stdin(seg) for seg in commands(raw)):

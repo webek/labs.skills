@@ -1,5 +1,5 @@
 # Guard merge, slice 1 of 6 (planner, 2026-12-16). Two versions of the factory guard grew apart: the template's
-# (this repository, guard blob e595ddf, the base) and a client project's (guard blob 40e91b2, its tests 7699a38).
+# (this repository, guard blob 28c1970, the base) and a client project's (guard blob 40e91b2, its tests 7699a38).
 # TASK-412..416 bring the project's rules onto the template's reading of a command, TASK-417 proves the result, so
 # the project can take the template's guard without losing protection.
 # Decided by the owner, do not reopen: the template is the base and its shell reading stays (readings, nested,
@@ -25,10 +25,10 @@ goal: "The guard finds the gh command behind flags, aliases, or empty arguments,
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout (the edit goes to copy b only). origin/main's file is blob e595ddf: commands (946-952), check_gh (1148-1177), check_raw (1358-1374), check_run (1377-1404)"
-    lines: 1148-1404
+    why: "READ ONLY in every checkout (the edit goes to copy b only). origin/main's file is blob 28c1970: commands (946-952), check_gh (1150-1179), check_raw (1361-1377), check_run (1380-1407)"
+    lines: 1150-1407
   - path: tasks/TASK-412.guard.patch
-    why: "the guard change of this slice as a diff (index e595ddf..d8e6eab, 3 hunks, 146 insertions, 23 deletions); applied to copy b with git apply, never retyped"
+    why: "the guard change of this slice as a diff (index 28c1970..5c22673, 3 hunks, 146 insertions, 23 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-412.guard-cases.json
     why: "the 138 commands of this slice with the guard's answer (blob 7a5a97f); copied unchanged to sdlc/tools/tests/guard_cases/TASK-412.json"
   - path: tasks/TASK-412.test_guard_cases.py.txt
@@ -57,7 +57,7 @@ change:
 contract: |
   Facts (measured by the planner on 2026-12-16 on origin/main 27d585f; Windows 11 with Python 3.14 and Git Bash,
   WSL Ubuntu with Python 3.12; do not derive them again)
-  - origin/main's guard is blob e595ddf4832eb1e5d9b4584a44acd837bf78a767 (1873 lines). Its check_gh (1148-1177)
+  - origin/main's guard is blob 28c197066cb084525cd0608a4a19d1472efec811 (1878 lines). Its check_gh (1150-1179)
     takes args[0] as the group and args[1] as the action, and reads gh api only for -X or --method as a word of
     its own and for a short list of paths. gh (cobra) takes flags anywhere, so main's guard allows:
     `gh pr -R o/r merge 3 --admin`, `gh -R o/r pr review 3 --approve`, `gh pr --repo "" merge 3 --admin` (an empty
@@ -69,8 +69,8 @@ contract: |
   - The project's guard refuses these: 77 decisions of its guard tests fail on main's guard for these causes
     (44 of test_gh_api_methods_and_human_endpoints, 33 of test_gh_flags_before_the_subcommand). All 77 are in the
     case file, with the reason each must get.
-  - The patch: tasks/TASK-412.guard.patch, `index e595ddf..d8e6eab`, 3 hunks, 146 insertions and 23 deletions.
-    Patched blob d8e6eabef5ab9bc1d055d88d999b4d262c2bda33, 1996 lines, LF, no new line over 120 characters (the
+  - The patch: tasks/TASK-412.guard.patch, `index 28c1970..5c22673`, 3 hunks, 146 insertions and 23 deletions.
+    Patched blob 5c22673cacd019eba8f3917991f854e627c2271d, 2001 lines, LF, no new line over 120 characters (the
     longest line stays main's 133). `git apply --check` accepts it on main's file.
   - With the patch (in process): the 38 GuardTests of test_tools.py pass; the case file passes on Windows and
     on Linux. On main's guard 100 of its 138 commands fail (the 77 of the project and 23 of the template).
@@ -219,7 +219,7 @@ contract: |
 
   Part 1 - the branch and its files (no guard file is touched)
     `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
-    e595ddf4832eb1e5d9b4584a44acd837bf78a767. Any other hash: stop and report blocked with the hash (main's
+    28c197066cb084525cd0608a4a19d1472efec811. Any other hash: stop and report blocked with the hash (main's
     guard changed; the planner re-pins the diff). `git switch -c fix/TASK-412-guard-gh-rules origin/main`.
       mkdir -p sdlc/tools/tests/guard_cases
       cp tasks/TASK-412.guard-cases.json sdlc/tools/tests/guard_cases/TASK-412.json
@@ -248,8 +248,8 @@ contract: |
   highest `## Q-` heading of the file (the planner expects Q-013), in the form of Q-012:
     ## Q-0NN — Apply the guard patch of TASK-412 (gh commands are read as gh reads them: flags before the command, aliases, gh api as a request, release and deployment workflows by name)
     - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
-    - Blocks: the merge of the pull request of TASK-412 (branch fix/TASK-412-guard-gh-rules; its test test_every_recorded_decision fails for 100 commands until the patch is on the branch) and TASK-413, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-412-guard-gh-rules.patch` in the main checkout, `index e595ddf..d8e6eab`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case file pass with the patch).
-    - Options: A) apply the patch (recommended): `git switch fix/TASK-412-guard-gh-rules`, `git pull`, check that the second line of the patch reads `index e595ddf..d8e6eab`, `git apply .sdlc/patches/TASK-412-guard-gh-rules.patch` (path in the main checkout), commit `fix(guard): read gh commands as gh reads them [TASK-412]`, push. B) leave the guard as it is: a flag before the gh command, an alias, or a raw gh api request keeps passing the rules for merges, approvals, releases, protection, and deployment runs.
+    - Blocks: the merge of the pull request of TASK-412 (branch fix/TASK-412-guard-gh-rules; its test test_every_recorded_decision fails for 100 commands until the patch is on the branch) and TASK-413, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-412-guard-gh-rules.patch` in the main checkout, `index 28c1970..5c22673`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case file pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-412-guard-gh-rules`, `git pull`, check that the second line of the patch reads `index 28c1970..5c22673`, `git apply .sdlc/patches/TASK-412-guard-gh-rules.patch` (path in the main checkout), commit `fix(guard): read gh commands as gh reads them [TASK-412]`, push. B) leave the guard as it is: a flag before the gh command, an alias, or a raw gh api request keeps passing the rules for merges, approvals, releases, protection, and deployment runs.
     - Recommendation: A. Every rule of today's check_gh stays with its text; the command words are found as gh finds them, gh api is read as a request, and the workflow rule goes from two names to every name with deploy, release, publish, rollback, or prod. The 38 GuardTests pass; of 4026 commands written in this repository no other is refused.
     - Asked: <date> · Status: open
 
@@ -260,7 +260,7 @@ contract: |
   rollback is a revert of the squash commit.
 
 steps:
-  - "git fetch origin; origin/main's guard blob must be e595ddf, else stop and report blocked. Create the branch fix/TASK-412-guard-gh-rules from origin/main."
+  - "git fetch origin; origin/main's guard blob must be 28c1970, else stop and report blocked. Create the branch fix/TASK-412-guard-gh-rules from origin/main."
   - "Copy the case file and the test file from tasks/ to sdlc/tools/tests/ with cp; acceptance 2."
   - "Edits R1 and R2 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
   - "Commit the four files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
@@ -271,11 +271,11 @@ steps:
 
 acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
-    expect: "e595ddf4832eb1e5d9b4584a44acd837bf78a767"
+    expect: "28c197066cb084525cd0608a4a19d1472efec811"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-412.json sdlc/tools/tests/test_guard_cases.py"
     expect: "7a5a97f02f27e76f46aa44659453ce88746edd01 and e87d600682e08a04bba250697e1b41b54b0153e7 (the planner's files, unchanged)"
   - run: "git hash-object .sdlc/runs/TASK-412/b/sdlc/tools/guard_command.py"
-    expect: "d8e6eabef5ab9bc1d055d88d999b4d262c2bda33"
+    expect: "5c22673cacd019eba8f3917991f854e627c2271d"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-412-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-412/b/sdlc/tools/tests -p test_guard_cases.py"
     expect: "copy b (patched guard): success true, 1 test, OK"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-412-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-412/a/sdlc/tools/tests -p test_guard_cases.py"
@@ -284,7 +284,7 @@ acceptance:
     expect: "copy b: success true, 38 tests, OK (several minutes: most tests start the guard as a process)"
   - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-412/b/sdlc/tools/guard_command.py"
     expect: "133, the longest line of main's file"
-  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-412-guard-gh-rules.patch: its second line reads `index e595ddf..d8e6eab 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-412-guard-gh-rules.patch: its second line reads `index 28c1970..5c22673 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
   - run: "git diff --stat origin/main...HEAD"
     expect: "sdlc/tools/tests/test_guard_cases.py, sdlc/tools/tests/guard_cases/TASK-412.json, sdlc/REFERENCE.md, changes/unreleased/TASK-412-guard-gh-rules.md, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-412-guard-gh-rules"
@@ -332,7 +332,7 @@ notes: |
   Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with docstrings:
   check_gh 30 lines, check_gh_api 27, gh_api_request 21, gh_command_words 16, the others under 12. The test is
   data plus one small test file; add no helper and no test to test_tools.py.
-  Coordination: TASK-413 pins its diff on this slice's blob d8e6eab; if this slice's blob changes, TASK-413..416
+  Coordination: TASK-413 pins its diff on this slice's blob 5c22673; if this slice's blob changes, TASK-413..416
   are pinned again by the planner. The cases of later slices are added as files, so the slices do not touch
   each other's tests.
   Tier deep and deep review: a security change of the factory guard.
