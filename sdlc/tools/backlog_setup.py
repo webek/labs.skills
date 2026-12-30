@@ -147,7 +147,7 @@ def read_tasks(root: Path = ROOT) -> list[dict]:
     tasks = []
     for folder in ("tasks", "completed"):
         for path in sorted((root / "backlog" / folder).glob("*.md")):
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")  # an editor may have put a byte order mark first
             meta = frontmatter(text)
             if not meta.get("id"):
                 continue
