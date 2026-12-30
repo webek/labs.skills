@@ -271,6 +271,17 @@ class CompletePhaseTests(ToolTestCase):
         self.write(".sdlc/state.json", json.dumps({**self.state(), "gates": {"G1": "approved"}}))
         self.assertEqual(self.run_tool("state.py", "gate", "G1", "approved", "--by", "Jan")[0], 0)  # repairs it
 
+    def test_init_never_replaces_a_state_with_decisions(self) -> None:
+        self.reach("implementation")
+        before = self.state()
+        self.assertEqual(before["gates"]["G1"]["status"], "approved")
+        for option, error in (((), "state already exists"), (("--force",), "unrecognized arguments: --force")):
+            code, out = self.run_tool("state.py", "init", "--name", "Other", "--client", "ACME", "--collaboration",
+                                      "solo", "--skip-backlog", *option)
+            self.assertNotEqual(code, 0, option)
+            self.assertIn(error, out)
+            self.assertEqual(self.state(), before, option)
+
     def test_an_invalid_state_is_named_and_stays_as_it_is(self) -> None:
         self.reach("ux")
         state, person = self.state(), "; a person repairs it in .sdlc/state.json"
