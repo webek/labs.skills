@@ -4,7 +4,7 @@ For a project that was created from this template and whose guard then grew on i
 the guard blocks agents from changing its own files, the hook launchers, and the hook settings.
 
 Measured (TASK-412..417) for the project guard `sdlc/tools/guard_command.py` blob `40e91b2` with its tests
-`sdlc/tools/tests/test_tools.py` blob `7699a38`, against the template guard after TASK-416, blob `cbe7950`.
+`sdlc/tools/tests/test_tools.py` blob `7699a38`, against the template guard after TASK-416, blob `f537aab`.
 If the project's files are other blobs, first add the decisions its newer guard tests assert to a case file
 (`sdlc/tools/tests/guard_cases/`, format in `test_guard_cases.py`) and run them against the template's guard.
 
@@ -77,7 +77,7 @@ Not carried over (102 of the 1331 assertions of the project's guard tests):
 | `sdlc/standards/git.md` | the bullet that starts with "Message text on the command line goes where no shell expands it" | the project keeps its paragraph "Scenario 5 in detail" |
 | `sdlc/tools/spec.py` | in `RULES`, rule 3: the sentence in brackets about passing a message in single quotes or with `-F` | everything else in the project's file stays (its checkout root, its slug rule, its turn budget) |
 | `sdlc/tools/tests/test_guard_cases.py`, `test_guard_merge.py`, `guard_cases/` | whole | the decisions as data |
-| `sdlc/tools/tests/test_guard_prompt.py` | whole | the rules that keep agents from recording a person's decision (TASK-467, TASK-480); the pattern of step 4 runs it too |
+| `sdlc/tools/tests/test_guard_prompt.py`, `test_guard_gh.py` | whole | the rules that keep agents from recording a person's decision (TASK-467, TASK-480) and the reading of `gh api` (TASK-482); the pattern of step 4 runs them too |
 | `sdlc/tools/tests/test_tools.py` | the class `GuardTests` | replaces the project's `GuardTests`; keep the project's other test classes |
 | `.claude/skills/sdlc-platform-update/SKILL.md` | nothing | the project's text already says that people change `sync_adapters.py` and `harnesses.json` |
 

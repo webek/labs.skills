@@ -1,0 +1,328 @@
+# Follow-up of TASK-444: the five minor findings of the review of pull request 190
+# (https://github.com/webek/labs.skills/pull/190#issuecomment-8205392963). Planned on 2026-12-30 on the merge of main
+# (54c2155) with the pull requests 189 (8082441) and 190 (7aefd4d). This repository has no Backlog board.
+
+id: TASK-481
+title: "Let switch --back undo only a change that GitHub confirmed"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-444]
+branch: fix/TASK-481-switch-record
+base: main
+goal: "ci_preflight.py switch --back never undoes a person's value, and the result of a switch always names the change."
+
+context:
+  - path: sdlc/tools/ci_preflight.py
+    why: "carries_local(), own_value() to switch_back(), and show(); find them by name"
+    lines: 384-388
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    why: "class SwitchTests"
+    lines: 778-942
+  - path: sdlc/standards/self-hosted-runner.md
+    why: "the paragraph that starts with `The way back is`"
+
+change:
+  - path: sdlc/tools/ci_preflight.py
+    action: modify
+    what: "edits E1 to E8"
+  - path: sdlc/tools/tests/test_ci_preflight.py
+    action: modify
+    what: "edits E9 to E15: six new tests, two rows and two fixtures in the old ones"
+  - path: sdlc/standards/self-hosted-runner.md
+    action: modify
+    what: "edit E16"
+  - path: changes/unreleased/TASK-481-switch-record.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts (each finding was reproduced with fakes on the base; all five hold)
+  - Finding 1: switch() writes .sdlc/usage/ci-runner.json before it changes the variable, and the record stays after a
+    refused or unanswered change. That is right, because the record is what stops a second attempt (barrier()). But when a
+    person then sets `self-hosted` by hand, as the tool asks, `check` says that `switch` did it, and `--back` removes it.
+  - Finding 2: a lost answer to the change, or an event log that cannot be written, ends as `GitHub cannot be asked: ...`,
+    and nobody learns that the variable may have changed or has changed. The same holds for the record that cannot be deleted.
+  - Finding 3: carries_local() compares labels with case, GitHub does not. A runner of the organization with the label
+    `Self-Hosted` would pass barrier().
+  - Finding 4: only the repository's value is read again after the test run (up to 8 minutes). A value that a person gave the
+    organization meanwhile would be covered by the repository's, which wins.
+  - Finding 5: four mutations survived. Two are now in tests of their own (a refused undo keeps the record; a record of
+    another repository does not count), two in rows of old tests (HTTP 403 for the repository's value; the advice about forks).
+
+  The rules, each in one place
+  - The record: switch() saves it without `changed` before the change, and once more with "changed": true after set_value()
+    returned. barrier() needs only the record, so a refused change is still not tried again. switch_back() and the note of
+    show() need `changed`. A record that the version of TASK-444 wrote has no `changed`: a person decides about it.
+        GitHub answered 200                         changed true    --back restores the value from before
+        refused (for example 403) or no answer      no changed      --back refuses, a person decides
+        changed, but the second save failed         no changed      --back refuses, a person decides
+  - set_value() returns only when GitHub confirmed the change. Without an answer it raises Unreachable with a text that names
+    the change, so the result is `unknown` (exit code 4: ask again). This is on purpose no NeedsPerson, which the review
+    proposed: the next `check` reads the variable. When the change arrived, it goes on with the self-hosted runner; when it
+    did not, barrier() sends it to a person. A blocked answer would stop autopilot in both cases.
+  - after_change(step) runs a local step after a confirmed change: the event, the second save, the deletion of the record. An
+    OSError is printed to stderr, and the command goes on, so its result names the runner that counts now.
+  - switch() reads runner_label() again when the repository has no value of its own: a self-hosted label or a value that may
+    not be read any more means no change. With a value of the repository the organization's does not matter.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can start
+  or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied them to the
+  merge named above and ran the tests there. Find a place by its text, not by a line number. When a fragment does not match,
+  main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/ci_preflight.py
+    E1 - replace
+          return LOCAL in [x["name"] for x in runner.get("labels", [])]
+    by
+          return LOCAL in [x["name"].lower() for x in runner.get("labels", [])]  # GitHub ignores the case of a label
+    E2 - replace
+      def set_value(host: str, slug: str, before: str | None, value: str | None, why: str) -> None:
+          """Change SDLC_RUNS_ON of the repository (None: not set) and log it."""
+          path, body = f"repos/{slug}/actions/variables", {"name": VARIABLE, "value": value}
+          if value is None:
+              code, _ = api(host, f"{path}/{VARIABLE}", {}, "DELETE")
+          elif before is None:
+              code, _ = api(host, path, body)
+          else:
+              code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
+    by
+      def after_change(step: Callable[[], object]) -> None:
+          """A local step after GitHub changed the variable: when it fails, the result must still name the change."""
+          try:
+              step()
+          except OSError as e:
+              print(f"note: GitHub changed {VARIABLE}, but a local file could not be written: {e}", file=sys.stderr)
+
+
+      def set_value(host: str, slug: str, before: str | None, value: str | None, why: str) -> None:
+          """Change SDLC_RUNS_ON of the repository (None: not set) and log it. Returns only when GitHub confirmed it."""
+          path, body = f"repos/{slug}/actions/variables", {"name": VARIABLE, "value": value}
+          change = f"{before or 'not set'} -> {value or 'not set'}"
+          try:
+              if value is None:
+                  code, _ = api(host, f"{path}/{VARIABLE}", {}, "DELETE")
+              elif before is None:
+                  code, _ = api(host, path, body)
+              else:
+                  code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
+          except Unreachable as e:
+              raise Unreachable(f"no answer to the change of {VARIABLE} ({change}), so GitHub may have made it; "
+                                f"the next check shows the value that counts ({e})") from e
+    E3 - replace
+          emit_event("note", note=f"{VARIABLE} of {slug}: {before or 'not set'} -> {value or 'not set'} ({why})")
+    by
+          after_change(lambda: emit_event("note", note=f"{VARIABLE} of {slug}: {change} ({why})"))
+    E4 - replace
+      refuse the jobs anyway, and the result names what a person has to look at. barrier() refuses while a record of
+          this repository exists, so the value from before is never overwritten."""
+    by
+      refuse the jobs anyway, and the result names what a person has to look at. barrier() refuses while a record of
+          this repository exists, so the value from before is never overwritten and a refused change is not tried again. Only
+          a record with `changed` says that the value on GitHub comes from here."""
+    E5 - replace
+          before = own_value(host, slug)
+          if not is_hosted(before or ""):  # another session was faster: keep its record
+              return ensure_now()
+          RECORD.write_text(json.dumps({"repo": slug, "before": before, "at": stamp(utcnow()), "why": why}, indent=1),
+                            encoding="utf-8")
+          set_value(host, slug, before, LOCAL, why)
+    by
+          before = own_value(host, slug)
+          label = runner_label(host, slug, f["org"]) if before is None else before  # the organization's value may be new too
+          if label is None or not is_hosted(label):  # a person or another session was faster: keep its record
+              return ensure_now()
+          record = {"repo": slug, "before": before, "at": stamp(utcnow()), "why": why}
+          RECORD.write_text(json.dumps(record, indent=1), encoding="utf-8")
+          set_value(host, slug, before, LOCAL, why)
+          after_change(lambda: RECORD.write_text(json.dumps({**record, "changed": True}, indent=1), encoding="utf-8"))
+    E6 - replace
+          if record.get("repo") != slug or own_value(host, slug) != LOCAL or not is_hosted(before or ""):
+    by
+          ours = record.get("changed") and record.get("repo") == slug and is_hosted(before or "")
+          if not ours or own_value(host, slug) != LOCAL:
+    E7 - replace
+          RECORD.unlink()
+    by
+          after_change(RECORD.unlink)
+    E8 - replace
+          if d["label"] == LOCAL and (record := load(RECORD)):
+    by
+          if d["label"] == LOCAL and (record := load(RECORD)).get("changed"):
+
+  sdlc/tools/tests/test_ci_preflight.py
+    E9 - replace
+              self.status = 200
+              self.local, self.hosted = "success", "refused"
+    by
+              self.status, self.answered = 200, True  # what a write does, and whether the tool hears of it
+              self.local, self.hosted = "success", "refused"
+    E10 - replace
+                      self.answers[self.VARIABLE] = {"value": body["value"]}
+              return self.status, {}
+    by
+                      self.answers[self.VARIABLE] = {"value": body["value"]}
+              if not self.answered:
+                  raise pre.Unreachable("HTTP 502")
+              return self.status, {}
+    E11 - replace
+                      ("a runner of the organization", {self.SHARED: offline}),
+    by
+                      ("a runner of the organization", {self.SHARED: offline}),
+                      ("a runner of the organization", {self.SHARED: {"runners": [
+                          {**runner("online"), "labels": [{"name": "Self-Hosted"}]}]}}),  # GitHub ignores the case
+    E12 - replace
+                          self.assertIn(reason, found["reason"])
+              self.assertEqual((self.written, pre.RECORD.exists()), ([], False))
+    by
+                          self.assertIn(reason, found["reason"])
+                          self.assertEqual("switch off 'Run workflows" in found["fix"][0], reason == "from forks may start")
+              self.assertEqual((self.written, pre.RECORD.exists()), ([], False))
+    E13 - replace
+          def test_a_failed_switch_ends_with_a_person(self) -> None:
+    by
+          def test_the_variable_is_read_again_after_the_test_run(self) -> None:
+              for path, answer, reason, written in (
+                      (SHARED_LABELS, {"variables": [{"name": "SDLC_RUNS_ON", "value": "Self-Hosted"}]},
+                       "already names a self-hosted runner", []),
+                      (SHARED_LABELS, (403, {}), "may not read SDLC_RUNS_ON", []),
+                      (self.VARIABLE, (403, {}), "may not read SDLC_RUNS_ON (HTTP 403)", []),
+                      (SHARED_LABELS, {"variables": [{"name": "SDLC_RUNS_ON", "value": "ubuntu-24.04"}]}, "was green",
+                       [("POST", "self-hosted")])):
+                  def start(path: str = path, answer: object = answer) -> dict:
+                      """The first test run: meanwhile a person changes something."""
+                      self.answers[self.DISPATCH] = self.start_run
+                      self.answers[path] = answer
+                      return self.start_run()
+                  with self.subTest(path=path, answer=answer), mock.patch.dict(self.answers, {self.DISPATCH: start}):
+                      found = self.run_switch()
+                      self.assertIn(reason, found["reason"])
+                      self.assertEqual((self.written, pre.RECORD.exists()), (written, bool(written)))
+
+          def test_a_record_of_another_repository_does_not_count(self) -> None:
+              pre.RECORD.parent.mkdir(exist_ok=True)
+              pre.RECORD.write_text(json.dumps({"repo": "acme/other", "before": None, "at": "2026-01-01T10:00:00Z", "why": "",
+                                                "changed": True}), encoding="utf-8")
+              self.assertEqual(self.run_switch()["status"], "ready")
+              self.assertEqual(self.written, [("POST", "self-hosted")])
+
+          def test_a_value_that_a_person_set_is_never_undone(self) -> None:
+              for self.status, self.answered in ((403, True), (502, False), (200, False)):  # 200: only the answer is lost
+                  with self.subTest(status=self.status):
+                      self.answers.pop(self.VARIABLE, None)
+                      pre.RECORD.unlink(missing_ok=True)
+                      self.run_switch()
+                      self.assertTrue(pre.RECORD.exists())  # no second attempt
+                      self.answers[self.VARIABLE] = {"value": "self-hosted"}  # as the tool asks
+                      self.written.clear()
+                      with mock.patch("builtins.print") as printed:
+                          pre.show(pre.check())
+                      self.assertNotIn("switched to this runner", str(printed.call_args_list))
+                      self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+                      self.assertEqual(self.written, [])
+
+          def test_a_lost_answer_names_the_change(self) -> None:
+              self.answered = False
+              found = self.run_switch()
+              self.assertEqual(found["status"], "unknown")  # the next check reads the variable
+              self.assertIn("no answer to the change of SDLC_RUNS_ON (not set -> self-hosted)", found["reason"])
+              pre.emit_event.assert_not_called()
+              self.assertEqual(pre.check()["label"], "self-hosted")
+
+          def test_a_local_file_that_fails_does_not_hide_the_change(self) -> None:
+              def locked(name: str) -> object:
+                  real = getattr(Path, name)
+
+                  def step(path: Path, *args: str, **options: object) -> object:
+                      if path == pre.RECORD and (name == "unlink" or "changed" in args[0]):
+                          raise PermissionError("locked")
+                      return real(path, *args, **options)
+                  return step
+              for place, name, step, undone in ((pre, "emit_event", mock.Mock(side_effect=OSError("disk full")), True),
+                                                (Path, "write_text", locked("write_text"), False),
+                                                (Path, "unlink", locked("unlink"), True)):
+                  self.answers.pop(self.VARIABLE, None)
+                  pre.RECORD.unlink(missing_ok=True)
+                  pre.RESULT.unlink(missing_ok=True)
+                  self.hosted = "refused"
+                  with self.subTest(name), mock.patch.object(place, name, step), mock.patch("builtins.print") as printed:
+                      self.assertEqual(self.run_switch()["label"], "self-hosted")
+                      self.hosted = "success"
+                      self.assertEqual(self.run_switch(pre.switch_back)["runner"], "hosted" if undone else "unknown")
+                      self.assertIn("note: GitHub changed SDLC_RUNS_ON, but", str(printed.call_args_list))
+                  self.assertEqual(self.VARIABLE in self.answers, not undone)
+
+          def test_a_refused_undo_keeps_the_value_from_before(self) -> None:
+              self.answers[self.VARIABLE] = {"value": "ubuntu-24.04"}
+              self.run_switch()
+              self.status, self.hosted = 403, "success"
+              found = self.run_switch(pre.switch_back)
+              self.assertEqual((found["owner"], found["fix"]), ("person", [USE_HOSTED.replace("latest", "24.04")]))
+              self.status = 200
+              self.assertEqual(self.run_switch(pre.switch_back)["status"], "ready")
+              self.assertEqual(self.written[-1], ("PATCH", "ubuntu-24.04"))
+
+          def test_a_failed_switch_ends_with_a_person(self) -> None:
+    E14 - replace
+                  pre.RECORD.write_text(json.dumps({**record, "at": "", "why": ""}), encoding="utf-8")
+    by
+                  pre.RECORD.write_text(json.dumps({**record, "at": "", "why": "", "changed": True}), encoding="utf-8")
+    E15 - replace
+              pre.RECORD.write_text(json.dumps({"repo": "acme/app", "before": None, "at": "", "why": ""}), encoding="utf-8")
+    by
+              pre.RECORD.write_text(json.dumps({"repo": "acme/app", "before": None, "at": "", "why": "", "changed": True}),
+                                    encoding="utf-8")
+
+  sdlc/standards/self-hosted-runner.md
+    E16 - replace
+      It restores only what `switch` changed.
+    by
+      It restores only what `switch` changed and GitHub confirmed. Whoever changes the variable by hand after a `switch` also deletes `.sdlc/usage/ci-runner.json`; otherwise `switch --back` could later undo that person's value.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-481 switch-record --type Fixed --text 'ci_preflight.py switch --back undoes only a change that GitHub confirmed, never a value that a person set after a refused switch. The result of a switch names the change also when the answer of GitHub is lost or a local file cannot be written, labels are compared without case, and the variable of the organization is read again before the change.'
+
+  Commit message and pull request title: `fix(ci): undo only a confirmed runner switch [TASK-481]`
+
+steps:
+  - "Check the base: TASK-444 is merged and TASK-473 is not. If not, stop and report blocked."
+  - "Apply the edits of the contract in order with the Edit tool."
+  - "Never run ci_preflight.py confirm or switch while working on this spec: they start a real workflow run and may change the variable."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-481 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
+    expect: "success true, 73 passed, six more than on main"
+  - run: "git grep -c -F 'Whoever changes the variable by hand after a' -- sdlc/standards/self-hosted-runner.md"
+    expect: "sdlc/standards/self-hosted-runner.md:1"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-481-switch-record"
+    expect: "ok"
+
+out_of_scope:
+  - "a second question to GitHub after a lost answer: the next check asks anyway"
+  - "a lost answer to `--back`: the record stays, and a person deletes it"
+  - "a person who undoes a switch by hand and later sets self-hosted again without deleting the record: the sentence in the standard covers it"
+  - "a record file that cannot be written before the change: nothing was changed then"
+  - "who may switch: the conditions of barrier() and AGENTS.md stay as they are"
+
+limits:
+  max_changed_lines: 200
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  One new function of 5 lines (after_change), no new class, no new module; about 50 changed lines in the tool and 95 in the tests.
+  Deep review, because the change decides when an agent may change a setting of the repository.
+  Place in the order: after TASK-444, before TASK-473, 445, and 479. Their fragments match after this change; the test counts
+  of TASK-473 (76) and TASK-479 (87) already include the six tests. Not in parallel with them or with TASK-374
+  (self-hosted-runner.md).
+  Do not import contextlib or io in the test file: edit E4 of TASK-473 adds them.
+  Rejected: deleting the record after a refused change (every check would try again); saving `changed` before the change (a
+  crash between the two would let --back undo a person's value).
+  25 mutants of the tool are all caught by the tests, among them the four of the review: `changed` not needed by --back or by
+  the note, saved too early or never, no record before the change, each local step that ends the command, a lost answer that
+  names nothing or counts as done, labels with case, the organization's value not read again or taken as unset when it may
+  not be read, the record deleted before the change of --back, a record of another repository, HTTP 403 as unset, and the
+  missing advice about forks.

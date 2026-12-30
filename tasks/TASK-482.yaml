@@ -1,0 +1,189 @@
+# The guard reads `gh api` by its first word that is no option, so the method word counts as the path, and a method written as
+# --method=DELETE or -XDELETE is not seen (finding of 2026-12-30, confirmed on guard blob 28c1970). TASK-412 had planned the
+# reading of gh api as part of a larger slice. This task takes that part out of it and closes the holes that it left; TASK-412
+# keeps the rest. Only a person changes the guard, so its change is a patch, as in TASK-480. Planned on 2026-12-30 on the merge
+# of main (54c2155) with the pull requests 189 and 190. This repository has no Backlog board.
+
+id: TASK-482
+title: "Read gh api in the guard as the request it sends"
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-480]
+branch: fix/TASK-482-guard-gh-api
+base: main
+goal: "The guard reads the method, the path, and the fields of gh api in every form, so what it refuses as a gh command is refused through the API too."
+
+context:
+  - path: tasks/TASK-482.guard.patch
+    why: "the change of the guard (index 28c1970..15a0baa, 1 hunk, 97 lines added, 16 removed); applied only in a scratch copy, never retyped"
+  - path: tasks/TASK-482.test_guard_gh.py.txt
+    why: "the test file; copied unchanged to sdlc/tools/tests/test_guard_gh.py"
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY: check_gh(), find it by name"
+  - path: sdlc/REFERENCE.md
+    why: "the row `Decyzje ludzi` (242); some rows of this table are very long, never print it whole"
+    lines: 242-242
+
+change:
+  - path: sdlc/tools/tests/test_guard_gh.py
+    action: create
+    what: "a copy of tasks/TASK-482.test_guard_gh.py.txt"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit E1"
+  - path: changes/unreleased/TASK-482-guard-gh-api.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Facts
+  - check_gh() takes the first word behind `gh api` that does not start with - as the path. In
+    `gh api -X PATCH repos/o/r/actions/variables/X -f value=x` that word is PATCH, so no protected path is found and the call
+    passes. The value of -H, --jq, -q, -t, --hostname, --cache, and -p before the path hides it in the same way.
+  - A method counts only as a word of its own behind -X or --method. `--method=DELETE`, `-XDELETE`, and `-iX DELETE` are read
+    as GET, and so are fields that are attached (`-fname=x`, `--field=name=x`, `--input=v.json`).
+  - The list of paths has no merge, review, release, workflow run, file, or GraphQL. So the API does what the guard refuses as
+    `gh pr merge --admin`, `gh pr review --approve`, `gh release create`, `gh workflow run release-tag.yml`, `gh repo delete`.
+  - gh 2.92.0 accepts these forms too (tried with reading calls): `-X=GET`, `-f=key=value`, a full address
+    `https://api.github.com/repos/o/r`, and `repositories/<number>` for the repository.
+
+  The guard change (tasks/TASK-482.guard.patch; a person applies it). All of it stands directly before check_gh() or in it.
+    gh_api_option(arg)       new: the option of one word and the value attached to it, in every form that gh takes: --method=PUT,
+                             -XPUT, -X=PUT, -iX PUT, -iXPUT, -fk=v, -if k=v.
+    gh_api_request(rest)     new: (METHOD, path, fields, unread) of the words behind `gh api`, in any order. The value of an
+                             option is never the path. The last method counts; without one it is POST when a field or --input is
+                             given, else GET. The path loses ?query, #fragment, and https://host/ (also /api/v3/ and /api/ of
+                             Enterprise Server). unread: what comes from a file: the key of -F key=@file, "" for --input.
+    check_gh_api(rest)       new: the rules below; check_gh() calls it for `gh api`.
+    check_gh(args)           as before for every other command; its reasons are constants now, because two rules use them.
+  The rules of check_gh_api(), the first that fits decides
+    the method is GET or HEAD                                          allowed
+    a protected path: today's list, and /contents/, /merge-upstream,   changing repository protection, access, refs, or secrets
+      .../rename, .../transfer; or the repository itself:              through the API is for humans
+      repos/o/r, repos/$REPO, repositories/<number>
+    .../pulls/<n>/merge                                                pull requests are squash-merged only
+    .../releases, .../releases/<id>                                    GitHub Releases are created by the 'release-tag' workflow
+    .../pulls/<n>/reviews or .../reviews/<m>/events with event=APPROVE agents never approve pull requests
+      in any letter case, with the event from a file, or --input
+    .../actions/workflows/<file>/dispatches of a workflow that         releases and production deployments are triggered by humans
+      `gh workflow run` refuses (HUMAN_WORKFLOWS: release-tag,
+      deploy-prod) or that is given by number; .../pending_deployments
+    graphql with --input or -F key=@file                               GraphQL from a file cannot be checked
+    graphql: addPullRequestReview or submitPullRequestReview           agents never approve pull requests
+      with the word APPROVE in any field
+    graphql: a mutation of GRAPHQL_HUMAN (merge, commit, refs,         changing repository protection ... is for humans
+      releases, rulesets, branch protection, environments, the
+      repository, approveDeployments)
+    everything else                                                    allowed
+  <n> and <m> are any word, so a variable like $PR counts.
+
+  Allowed now, refused by main's guard: a request whose last method is GET or HEAD, and a write in which a protected word stands
+  only in the ?query or in the value of an option (`--jq '.secrets'`). Nothing else gets milder.
+  Refused although harmless
+  - a file written through .../contents/ on a work branch (use git); a review sent with --input (use -f event=COMMENT, the body
+    may come from a file: -F body=@review.md); GraphQL from a file (use -f query='...')
+  - any workflow started by its number; a write to a repository that is itself named releases, or whose name holds a word of
+    today's list, such as secrets (that one as before)
+
+  How it was measured
+  - All 21791 shell commands from the transcripts of this repository, 915 of them with gh api, 312 of these calls write (commit
+    statuses, comments, texts of pull requests, GraphQL): the patched guard gives every command the same answer as main's.
+  - The 3349 commands written in the documents, workflows, and scripts of this repository: the same 100 are refused.
+  - 40000 random gh api commands: only the two kinds named above get milder.
+  - 96 mutations of the guard, tried in memory: the tests catch all but one, which changes nothing for gh (a second path).
+  - Time of one check, main's guard in brackets: 5000 fields 0.2 s (0.2), an option of 200 KB 0.4 s (0.4), a path of 200 KB 0.5 s
+    (0.4). The guard has 5 s.
+
+  What still gets through (for the pull request body; a text guard stops the obvious forms, see its docstring)
+  - flags before the word api (`gh -X DELETE api ...`) and an empty argument (`--hostname ""`): TASK-412
+  - a path, an event, or a workflow in a variable or from a pipe (`gh api -X DELETE "$P"`, `-f event=$E`, xargs), a GraphQL query
+    from $(cat ...), a percent-encoded path, the header X-HTTP-Method-Override
+  - enqueuePullRequest and enablePullRequestAutoMerge in GraphQL (the same as the allowed `gh pr merge --squash --auto`; the
+    ruleset decides the merge method)
+  - registering or removing a self-hosted runner through .../actions/runners: AGENTS.md reserves it for people, but the guard has
+    no rule for it in any form, also not for setup-runner.ps1
+
+  Order: after TASK-480 and before TASK-412. TASK-412 to TASK-417 already name the guard after this patch, so TASK-412 stops as
+  blocked until this pull request is merged, on purpose.
+
+  sdlc/REFERENCE.md (Polish)
+    E1 - in the row `Decyzje ludzi` replace
+      `gh api` z metodą zapisu do rulesetów, środowisk, ochrony gałęzi, sekretów, uprawnień i refów;
+    by
+      `gh api` czytane jako żądanie, które wysyła (metoda i pola w każdej formie: `-XDELETE`, `--method=DELETE`, `-fk=v`; ścieżka także jako `https://…`): zapis do rulesetów, środowisk, ochrony gałęzi, współpracowników, zespołów, hooków, kluczy, sekretów, zmiennych, uprawnień Actions, refów i plików (`…/contents/`), zmiana, przeniesienie i usunięcie repozytorium, scalenie PR, wydanie, recenzja z `event=APPROVE` albo z `--input`, zatwierdzenie czekającego wdrożenia, uruchomienie workflow, którego agent nie uruchomi przez `gh workflow run` albo który jest podany numerem, oraz GraphQL z pliku i mutacje o takim samym skutku (odczyty, komentarze, statusy i nowe PR-y są dozwolone);
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-482 guard-gh-api --type Security --text 'The guard reads gh api as the request it sends: the method, the path, and the fields in every form that gh takes. Through the API it now refuses what it refuses as a gh command: an approval, a merge, a release, a run of a release or production workflow, and a change of the repository, its files, refs, access, or protection, also with GraphQL. Reading, comments, commit statuses, and new pull requests stay allowed.'
+
+  Commit message of the developer and pull request title: `fix(guard): read gh api as the request it sends [TASK-482]`
+
+  The person's part, word for word at the top of the pull request body. The tests fail on the branch until it is done:
+    The guard change is a patch that only a person applies. In a terminal in the repository, without open changes:
+      git fetch origin
+      git switch fix/TASK-482-guard-gh-api
+      git pull --ff-only
+      git apply tasks/TASK-482.guard.patch
+      git commit -m "fix(guard): apply the gh api patch [TASK-482]" sdlc/tools/guard_command.py
+      git push
+      gh pr ready
+      git switch -
+    The last two commands mark the pull request ready for review and bring back the branch you had before. Then the checks turn
+    green, and the pull request can be reviewed and merged.
+
+  Working under the guard: it reads the text of every shell command, so the commands and texts of this contract never go into
+  one, and no command of the test file is ever run. Use the Edit tool for E1 and a file for the pull request body. A refusal is
+  reported, not worked around.
+
+steps:
+  - "Check that TASK-480 is merged and origin/main's guard is blob 28c1970, else stop and report blocked."
+  - "Copy the test file with cp; apply E1 with the Edit tool; create the changelog fragment."
+  - "`git add` the three files by name (never git add -A) and commit them; run the changelog check in the branch."
+  - "Unpack `git archive HEAD` into two new folders outside every checkout: copy a stays as it is; in copy b run `git init`, then `git -c core.autocrlf=false apply tasks/TASK-482.guard.patch`."
+  - "Run unit1 in both copies, unit2 and unit3 in copy b, one at a time. Test only there."
+  - "Push; open a draft pull request without auto-merge: the person's part first, then what is refused now although harmless and what still gets through."
+  - "Run `git switch --detach`, else the person cannot switch to a branch that your worktree holds."
+  - "Report that the pull request waits for a person. Never apply the patch in a checkout, and never edit the guard."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "28c197066cb084525cd0608a4a19d1472efec811"
+  - run: "git hash-object sdlc/tools/tests/test_guard_gh.py"
+    expect: "cf3793e9f39f970c7b33c1e1defbe5ae1056da50, the planner's file"
+  - run: "git hash-object --no-filters <copy b>/sdlc/tools/guard_command.py"
+    expect: "15a0baafbb99928fae5086b08e5fe3a8740e14e1"
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-482 -- python -B -m unittest discover -s sdlc/tools/tests -p test_guard_gh.py"
+    expect: "copy b: success true, 4 passed. Copy a: success false, the log ends with FAILED (failures=124)"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-482 -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 passed (a few minutes)"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-482 -- python -B -m unittest discover -s sdlc/tools/tests -p test_guard_prompt.py"
+    expect: "copy b: success true, 6 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-482-guard-gh-api"
+    expect: "in the branch: ok"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the three files of change and nothing else, before the person's commit"
+
+out_of_scope:
+  - "every form listed under What still gets through and Refused although harmless"
+  - "flags before the group and the action, aliases (gh rs, gh release new), empty arguments, and the wider list of workflow names: TASK-412"
+  - "a rule for self-hosted runners in the guard: a decision for the owner"
+  - "`gh pr merge --admin=true`, `gh pr review -aF`, and other spellings of options outside gh api (TASK-368)"
+  - "hook.sh, hook.ps1, hook.py, and .claude/settings.json"
+  - "changing the patch or the test file: a wrong one is reported, not repaired"
+
+limits:
+  max_changed_lines: 200
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 60
+
+review: deep
+notes: |
+  Three functions under 30 lines and a few constants; no new module, class, or import. The person's patch is 113 lines, the
+  developer's part about 165, of them 153 tests.
+  Rejected: only a better search for the path in the old rule (the method, the fields, and the path depend on the same reading of
+  the options); a list of allowed paths (agents and client projects use many endpoints that nobody listed); a rule for every
+  write (comments and commit statuses are the reviewers' work).
+  The test is a file of its own, so the 38 GuardTests that TASK-412 to TASK-417 count stay 38.
+  Not in parallel with a spec that changes the row `Decyzje ludzi` of sdlc/REFERENCE.md.
+  Tier deep and deep review: a security change of the factory guard.
