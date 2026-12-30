@@ -27,6 +27,7 @@ SHARED_LABELS = "repos/acme/app/actions/organization-variables"
 OWN_RUNNERS = "repos/acme/app/actions/runners"
 SHARED_RUNNERS = "orgs/acme/actions/runners"
 GROUPS = "orgs/acme/actions/runner-groups"
+WORKING = "runs in progress"  # key of the answer about them; the other runs have their path as the key
 
 
 def runner(status: str, *labels: str) -> dict:
@@ -96,6 +97,18 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(self.decide(label="Ubuntu-24.04")[1], "hosted")
 
 
+    def test_a_busy_runner_needs_no_test_run(self) -> None:
+        local, busy = {"hosted": ["unused", ""], "label": "self-hosted"}, {**runner("online"), "busy": True}
+        for runners, change, status in (
+                ([runner("online"), busy], {}, "ready"), ([{**busy, "busy": False}], {}, "confirm"),
+                ([{**busy, "status": "offline"}], {}, "blocked"),
+                ([busy], {"label": "ci", "org": False}, "blocked"),  # it does not carry the label
+                ([busy], {"hidden": ["the enterprise"]}, "confirm"),  # its group may be closed to the repository
+                ([busy], {"failed": True}, "confirm"),  # the newest test run failed: jobs start, but do not succeed
+                ([busy], {"forks": True}, "blocked"), ([busy], {"public": True}, "blocked")):
+            self.assertEqual(self.decide(**{**local, **change}, runners=runners)[0], status, (runners, change))
+
+
 class GitHubCase(unittest.TestCase):
     """`self.answers`: path (without the query) -> answer or (HTTP status, answer); a missing path is a 404."""
 
@@ -104,13 +117,13 @@ class GitHubCase(unittest.TestCase):
             "repos/acme/app": {"visibility": "private", "default_branch": "main", "owner": {"type": "Organization"}},
             SHARED_LABELS: {"variables": []}, OWN_RUNNERS: {"runners": []}, SHARED_RUNNERS: {"runners": []},
             GROUPS: {"runner_groups": []}, "repos/acme/app/actions/runs": {"workflow_runs": []},
-            "repos/acme/app/actions/permissions": {"enabled": True},
+            WORKING: {"workflow_runs": []}, "repos/acme/app/actions/permissions": {"enabled": True},
             "repos/acme/app/actions/workflows/ci-preflight.yml": {"state": "active"}}
         self.calls: list[tuple[str, dict | None]] = []
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app")),
-                            ("is_remote", lambda slug: slug == "acme/app"),
+                            ("is_remote", lambda url: url.startswith("https://github.com/acme/app/")),
                             ("RESULT", Path(tmp.name) / "usage" / "ci-preflight.json"),
                             ("RECORD", Path(tmp.name) / "usage" / "ci-runner.json"), ("emit_event", mock.Mock())):
             patch = mock.patch.object(pre, name, value)
@@ -130,7 +143,7 @@ class GitHubCase(unittest.TestCase):
         self.calls.append((path, body))
         if "/actions/variables" in path and body is not None:
             return self.write(method, path, body)
-        answer = self.answers.get(path.split("?")[0], (404, {}))
+        answer = self.answers.get(WORKING if "status=in_progress" in path else path.split("?")[0], (404, {}))
         if callable(answer):
             answer = answer()
         return answer if isinstance(answer, tuple) else (200, answer)
@@ -425,7 +438,8 @@ class HostedEvidenceTests(GitHubCase):
             self.assertEqual(pre.check()["facts"]["hosted"][0], "unknown")
         read = [path for path, _ in self.calls if path.startswith(self.RUNS)]
         self.assertEqual(read, [f"{self.RUNS}?status=completed&per_page=10&created=%3E%3D2026-01-01T10:00:00Z",
-                                *(f"{self.RUNS}/{number}/jobs?per_page=100" for number in (3, 2, 1, 0))])
+                                *(f"{self.RUNS}/{number}/jobs?per_page=100" for number in (3, 2, 1, 0)),
+                                f"{self.RUNS}?status=in_progress&per_page=10"])
 
     def test_a_used_up_budget_blocks(self) -> None:
         budget = {"budget_product_sku": "actions", "budget_scope": "organization", "budget_amount": 50,
@@ -493,12 +507,15 @@ class RunCase(GitHubCase):
             "jobs": [{"id": 9, "runner_name": "GitHub Actions 1", "steps": [{}], **job}]}
 
 
-class ConfirmTests(RunCase):
     def save(self, hours_ago: float, **change: str) -> None:
         at = pre.stamp(pre.utcnow() - pre.dt.timedelta(hours=hours_ago))
+        url = f"https://github.com/{change.get('repo', 'acme/app')}/actions/runs/7"
         pre.RESULT.parent.mkdir(exist_ok=True)
         pre.RESULT.write_text(json.dumps({"repo": "acme/app", "label": "ubuntu-latest", "conclusion": "success",
-                                          "runner": "r1", "at": at, **change}), encoding="utf-8")
+                                          "runner": "r1", "at": at, "url": url, **change}), encoding="utf-8")
+
+
+class ConfirmTests(RunCase):
 
     def test_a_green_run_makes_the_next_check_ready(self) -> None:
         self.assertEqual(pre.check()["status"], "confirm")
@@ -522,6 +539,11 @@ class ConfirmTests(RunCase):
         self.assertEqual(pre.check()["status"], "ready")
         at = json.loads(pre.RESULT.read_text(encoding="utf-8"))["at"]
         self.assertTrue([path for path, _ in self.calls if path.endswith(f"created=%3E%3D{at}")])  # newer runs only
+        self.assertFalse([path for path, _ in self.calls if "status=in_progress" in path])  # not needed
+        with mock.patch.dict(self.answers, {LABEL_PATH: (403, {})}):  # this account may not read the label
+            self.save(2, label="unknown")
+            self.assertEqual(pre.check()["status"], "ready")
+            self.save(2)
         for evidence, status in (("unknown", "ready"), ("ok", "ready"), ("unread", "confirm")):
             with mock.patch.object(pre, "hosted_status", return_value=(evidence, "")):
                 self.assertEqual(pre.check()["status"], status, evidence)  # unread: a refusal may be hidden
@@ -613,6 +635,13 @@ class ConfirmTests(RunCase):
             new_run()
             self.assertEqual(pre.check()["status"], "confirm", new_run.__name__)
 
+    def test_an_old_result_that_another_process_reads_does_not_survive(self) -> None:
+        self.save(3)
+        self.answers[f"{self.RUN}/jobs"] = self.down  # the new run ends without a result
+        with pre.RESULT.open(encoding="utf-8"), mock.patch.object(Path, "unlink", side_effect=PermissionError):
+            self.assertEqual(pre.confirm()["reason"], "GitHub cannot be asked: HTTP 502")
+        self.assertEqual(pre.check()["status"], "confirm")
+
     def test_a_dispatch_that_starts_nothing_keeps_the_result(self) -> None:
         for answer in ((403, {}), (404, {}), self.down):
             self.save(3)
@@ -622,7 +651,7 @@ class ConfirmTests(RunCase):
 
     def test_a_failed_run_is_saved(self) -> None:
         self.finish("failure")
-        self.assertEqual(pre.confirm()["status"], "blocked")
+        self.assertEqual(pre.confirm()["status"], "unknown")
         self.assertEqual(json.loads(pre.RESULT.read_text(encoding="utf-8"))["conclusion"], "failure")
 
     def test_the_name_of_the_runner_is_safe_to_print(self) -> None:
@@ -643,6 +672,10 @@ class ConfirmTests(RunCase):
             self.assertEqual((found["status"], found["owner"]), ("blocked", owner))
             self.assertIn(text, found["reason"])
         self.assertIn("gh auth refresh --hostname github.com --scopes repo,workflow", found["fix"][1])
+        self.save(1)
+        for answer in ({}, {"state": None}, {"state": ""}, {"state": 5}):
+            self.answers["repos/acme/app/actions/workflows/ci-preflight.yml"] = answer
+            self.assertEqual(pre.check()["status"], "unknown", answer)  # GitHub did answer: the green run is no proof
 
     def test_the_default_branch_is_tested(self) -> None:
         self.answers["repos/acme/app"]["default_branch"] = "develop"
@@ -653,7 +686,8 @@ class ConfirmTests(RunCase):
         self.answers[self.RUN] = {"status": "queued"}
         self.answers[f"{self.RUN}/cancel"] = self.down
         found = pre.confirm()
-        self.assertEqual((found["status"], found["reason"]), ("blocked", "the test run ended with: never started"))
+        self.assertEqual((found["status"], found["reason"]), ("unknown", "the test run ended with: never started"))
+        self.assertEqual(self.calls.count((f"{self.RUN}/cancel", {})), 2)  # one more attempt, or the run stays queued
 
     def test_a_run_that_never_starts_is_cancelled(self) -> None:
         for state, conclusion in (("queued", "never started"), ("in_progress", "timeout")):
@@ -661,7 +695,7 @@ class ConfirmTests(RunCase):
             self.clock = 0.0
             found = pre.confirm()
             self.assertLessEqual(self.clock, pre.CONFIRM_SECONDS - pre.RESERVE + 10)  # the rest is for the cancel
-            self.assertEqual(found["status"], "blocked")
+            self.assertEqual(found["status"], "unknown")
             self.assertIn(conclusion, found["reason"])
             self.assertIn((f"{self.RUN}/cancel", {}), self.calls)
 
@@ -673,11 +707,12 @@ class ConfirmTests(RunCase):
                 f"add the label ci to a runner: {page}", f"or, on a machine without a runner: {register}"])):
             self.answers[OWN_RUNNERS] = {"runners": runners}
             self.assertEqual(pre.check()["fix"], [])  # not before the test run
-            for state, named in (("queued", options), ("in_progress", [])):  # in_progress: a runner has the label
+            for state, status, named in (("queued", "blocked", options),
+                                         ("in_progress", "unknown", [])):  # a runner has the label
                 self.answers[self.RUN] = {"status": state, "conclusion": None}
                 self.clock = 0.0
                 found = pre.confirm()
-                self.assertEqual((found["status"], found["fix"][2:]), ("blocked", named))
+                self.assertEqual((found["status"], found["fix"][2:]), (status, named))
 
     def test_slow_answers_stay_within_the_deadline(self) -> None:
         limits: list[float] = []
@@ -814,6 +849,197 @@ class ConfirmTests(RunCase):
             for answer in ({key: None}, {}):
                 with mock.patch.dict(self.answers, {path: answer}):
                     self.assertEqual(pre.check()["status"], "unknown", (path, answer))
+
+
+class BusyRunnerTests(RunCase):
+    """The jobs ask for `self-hosted`, and a test run would wait behind the job that the runner works on."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.answers[LABEL_PATH] = {"value": "self-hosted"}
+        self.runners([runner("online")])
+
+    def runners(self, found: list[dict] | None) -> None:
+        """What the account sees; None: it may not list the runners."""
+        self.answers[OWN_RUNNERS] = (403, {}) if found is None else {"runners": found}
+        self.answers[SHARED_RUNNERS] = (403, {}) if found is None else {"runners": []}
+
+    def work(self, run: dict | None = None, **job: object) -> None:
+        """One run in progress, with a job that waits and one that a runner works on."""
+        self.answers[WORKING] = {"workflow_runs": [
+            {"id": 5, "event": "pull_request", "path": ".github/workflows/sdlc-checks.yml", **(run or {})}]}
+        self.answers["repos/acme/app/actions/runs/5/jobs"] = {"jobs": [
+            {"id": 1, "status": "queued", "labels": ["self-hosted"], "runner_name": None},
+            {"id": 2, "status": "in_progress", "labels": ["Self-Hosted", "linux"], "runner_name": "pc-wsl",
+             "started_at": pre.hours_ago(1), **job}]}
+
+    def hang(self, hours: float | None) -> None:
+        """The next test run is in progress at the deadline; its job started so long ago (None: not known)."""
+        self.finish("", started_at=None if hours is None else pre.hours_ago(hours))
+        self.clock, self.answers[self.RUN] = 0.0, {"status": "in_progress", "conclusion": None}
+
+    def started(self) -> int:
+        return [path for path, _ in self.calls].count(self.DISPATCH)
+
+    def test_a_job_in_progress_needs_no_test_run(self) -> None:
+        self.answers[LABEL_PATH] = {"value": "SELF-hosted"}
+        self.runners(None)
+        self.work()
+        found = pre.ensure()
+        self.assertEqual((found["status"], found["reason"], self.started()),
+                         ("ready", "the runner pc-wsl works on a job of this repository now", 0))
+        for run, job in (({}, {"status": "queued"}), ({}, {"status": "completed"}), ({}, {"labels": ["gpu"]}),
+                         ({}, {"labels": None}), ({"event": "dynamic"}, {}),
+                         ({"path": ".github/workflows/ci-preflight.yml"}, {})):  # a test run that hangs
+            self.work(run, **job)
+            self.assertEqual(pre.check()["status"], "confirm", (run, job))
+        for answer in (self.down, (403, {}), {}, {"workflow_runs": None}):  # only evidence
+            self.answers[WORKING] = answer
+            self.assertEqual(pre.check()["status"], "confirm", answer)
+
+    def test_a_busy_runner_needs_no_test_run(self) -> None:
+        self.runners([{**runner("online"), "busy": True}])  # maybe with a job of another repository
+        self.assertEqual((pre.ensure()["status"], self.started()), ("ready", 0))
+        self.runners([{**runner("offline"), "busy": True}])
+        self.work()  # GitHub notices a lost runner late
+        self.assertEqual((pre.ensure()["status"], self.started()), ("blocked", 0))
+
+    def test_no_test_run_waits_behind_a_job_when_older_runs_are_unread(self) -> None:
+        self.answers[LABEL_PATH] = {"value": "ubuntu-latest"}
+        self.answers["repos/acme/app/actions/runs"] = {"total_count": 11, "workflow_runs": []}
+        self.save(1)
+        self.assertEqual(pre.check()["status"], "confirm")
+        self.work(labels=["ubuntu-latest"])
+        self.assertEqual((pre.ensure()["status"], self.started()), ("ready", 0))
+
+    def test_a_test_run_without_the_time_to_end(self) -> None:
+        idle, busy = runner("online"), {**runner("online"), "busy": True}
+        look, wake = "https://github.com/acme/app/actions/runs/7", f"{SETUP} -KeepAliveOnly"
+        for state, runners, status, fix in (  # runners: what GitHub lists after the run was started
+                ("queued", [busy], "ready", None), ("queued", [idle], "unknown", look),
+                ("in_progress", [idle], "unknown", look), ("in_progress", [busy], "unknown", look),  # with this run?
+                ("queued", None, "unknown", look), ("queued", [runner("offline")], "blocked", wake),
+                ("in_progress", [runner("offline")], "blocked", wake), ("queued", [], "blocked", f"{SETUP} -Repo app")):
+            self.calls.clear()
+            self.clock, self.answers[self.RUN] = 0.0, {"status": state, "conclusion": None}
+            self.runners([idle])
+            self.answers[self.DISPATCH] = lambda after=runners: self.runners(after) or {"workflow_run_id": 7}
+            found = pre.ensure()
+            self.assertEqual((found["status"], next(iter(found["fix"]), None)), (status, fix), (state, runners))
+            self.assertEqual((self.started(), self.calls.count((f"{self.RUN}/cancel", {}))), (1, 1))
+            if status == "unknown":
+                self.assertRegex(found["reason"], "ended with: (never started|timeout); .*(online|works on a job)")
+            self.assertEqual(look in found["fix"], status != "ready")  # a person sees the link of the run
+
+    def test_a_failed_test_run_is_tried_again(self) -> None:
+        link = "https://github.com/acme/app/actions/runs/7"
+        for label in ("ubuntu-latest", "self-hosted", "ci"):
+            self.answers[LABEL_PATH] = {"value": label}
+            for conclusion, status in (("failure", "unknown"), ("timed_out", "unknown"), ("cancelled", "unknown"),
+                                       ("startup_failure", "blocked"), ("action_required", "blocked")):
+                self.finish(conclusion)
+                self.calls.clear()
+                found = pre.ensure()
+                self.assertEqual((found["status"], found["owner"], found["fix"][0], self.started()),
+                                 (status, "person", link, 1), (label, conclusion))
+                self.assertIn(f"ended with: {conclusion}", found["reason"])
+        self.answers[LABEL_PATH] = {"value": "self-hosted"}
+        self.finish("failure")
+        found = pre.check()
+        self.runners([runner("offline")])  # the machine went to sleep during the test run
+        found = pre.confirm(found=found)
+        self.assertEqual((found["status"], found["fix"]), ("blocked", [f"{SETUP} -KeepAliveOnly", link]))
+
+    def test_a_job_at_work_does_not_outweigh_a_failed_test_run(self) -> None:
+        idle, busy = [runner("online")], [{**runner("online"), "busy": True}]
+        self.finish("failure")
+        found = pre.check()
+        self.work()  # it began after the check
+        self.assertEqual(pre.confirm(found=found)["status"], "unknown")
+        for state in ("queued", "in_progress"):  # the next test runs wait behind the job: the failure still counts
+            self.clock, self.answers[self.RUN] = 0.0, {"status": state, "conclusion": None}
+            for runners in (idle, busy):
+                self.runners(runners)
+                self.assertEqual(pre.check()["status"], "confirm", runners)
+                self.assertEqual(pre.ensure()["status"], "unknown", (state, runners))
+        self.finish("success")
+        self.assertEqual((pre.ensure()["status"], pre.check()["status"]), ("ready", "ready"))
+        for change, status in (({}, "confirm"), ({"conclusion": "timed_out"}, "confirm"),
+                               ({"conclusion": "cancelled"}, "confirm"), ({"conclusion": "hung"}, "confirm"),
+                               ({"label": "ubuntu-latest"}, "ready"),
+                               ({"repo": "acme/other"}, "ready"), ({"at": "2026-01-01T00:00:00Z"}, "ready")):
+            self.save(1, **{"conclusion": "failure", "label": "self-hosted", **change})
+            self.assertEqual(pre.check()["status"], status, change)
+        self.runners(idle)
+        self.save(1, conclusion="failure", label="self-hosted")
+        self.finish("cancelled")
+        self.assertEqual(pre.ensure()["status"], "unknown")  # GitHub ends a job at its time limit like this
+
+    def test_a_cancelled_test_run_needs_a_green_one(self) -> None:
+        self.finish("cancelled")
+        self.assertEqual(pre.ensure()["status"], "unknown")
+        self.work()  # the same runner takes the next job
+        self.assertEqual(pre.check()["status"], "confirm")
+        self.finish("success")
+        self.assertEqual((pre.ensure()["status"], pre.check()["status"]), ("ready", "ready"))
+
+    def test_a_test_run_that_hangs_at_the_deadline_is_a_failure(self) -> None:
+        now = pre.utcnow()
+        with mock.patch.object(pre, "utcnow", lambda: now):
+            for seconds, end, status in ((119, "timeout", "ready"), (120, "timeout", "ready"), (121, "hung", "confirm"),
+                                         (None, "timeout", "ready")):
+                pre.RESULT.unlink(missing_ok=True)
+                self.answers[WORKING] = {"workflow_runs": []}
+                self.hang(None if seconds is None else seconds / 3600)
+                found = pre.ensure()
+                self.assertEqual(found["status"], "unknown", seconds)
+                self.assertIn(f"ended with: {end};", found["reason"])
+                self.work()
+                self.assertEqual(pre.check()["status"], status, seconds)
+            pre.RESULT.unlink(missing_ok=True)
+            self.answers[WORKING] = {"workflow_runs": []}
+            self.hang(1)
+            self.answers[self.RUN]["status"] = "queued"  # the time of a job that waits is not its start on a runner
+            self.assertIn("ended with: never started;", pre.ensure()["reason"])
+
+    def test_a_job_counts_for_six_hours(self) -> None:
+        now = pre.utcnow()
+        with mock.patch.object(pre, "utcnow", lambda: now):
+            for at, status in ((pre.hours_ago(5.9), "ready"), (pre.hours_ago(6), "ready"),
+                               (pre.hours_ago(6.1), "confirm"), (pre.hours_ago(-0.01), "ready"),  # the clock of this computer is behind
+                               (None, "confirm"), ("", "confirm"), (5, "confirm"), ("yesterday", "confirm")):
+                self.work(started_at=at)
+                self.assertEqual(pre.check()["status"], status, at)
+
+    def test_a_runner_that_hangs_is_never_ready(self) -> None:
+        """Each answer is unknown, and three in a row end the loop of the caller (AutopilotTests in test_tools.py)."""
+        for end in (lambda: self.finish("cancelled"), lambda: self.hang(0.1)):
+            pre.RESULT.unlink(missing_ok=True)
+            self.answers[WORKING] = {"workflow_runs": []}
+            self.calls.clear()
+            for tries in (1, 2, 3):
+                end()
+                self.answers[self.DISPATCH] = lambda: self.work() or {"workflow_run_id": 7}  # it takes the next job too
+                self.assertEqual((pre.ensure()["status"], self.started()), ("unknown", tries))
+
+    def test_a_failed_test_run_counts_for_24_hours_with_any_setting(self) -> None:
+        self.runners([{**runner("online"), "busy": True}])
+        for hours in ("0", "1", "24", "48", "x"):  # the setting is only for green runs
+            with mock.patch.dict(pre.os.environ, {"SDLC_CI_PREFLIGHT_HOURS": hours}):
+                for age, status in ((0, "confirm"), (2, "confirm"), (23, "confirm"), (25, "ready")):
+                    self.save(age, conclusion="failure", label="self-hosted")
+                    self.assertEqual(pre.check()["status"], status, (hours, age))
+
+    def test_a_test_run_that_waited_behind_a_job(self) -> None:
+        self.answers[self.RUN] = {"status": "queued", "conclusion": None}
+        for label in ("self-hosted", "ubuntu-latest", "ci"):  # ci: maybe a larger GitHub-hosted runner
+            self.answers[LABEL_PATH], self.answers[WORKING] = {"value": label}, {"workflow_runs": []}
+            self.clock, found = 0.0, pre.check()
+            self.assertEqual(found["status"], "confirm")
+            self.work(labels=[label])  # it began after the check
+            found = pre.confirm(found=found)
+            self.assertEqual(found["status"], "ready", label)
+            self.assertIn("never started; the runner pc-wsl works", found["reason"])
 
 
 class SwitchTests(RunCase):
@@ -1032,7 +1258,7 @@ class SwitchTests(RunCase):
         self.status, self.local = 200, "failure"
         for _ in range(2):  # the second one changes nothing: the jobs are on the runner already
             found = self.run_switch()
-            self.assertEqual((found["status"], found["owner"], found["runner"]), ("blocked", "person", "self-hosted"))
+            self.assertEqual((found["status"], found["owner"], found["runner"]), ("unknown", "person", "self-hosted"))
         self.assertEqual(self.written, [("POST", "self-hosted")] * 2)
 
     def test_a_refusal_on_the_self_hosted_runner_keeps_the_record(self) -> None:
@@ -1109,13 +1335,29 @@ class ApiTests(unittest.TestCase):
                 self.assertIn(f"{change}, asked for, not confirmed (why)", logged.call_args.kwargs["note"])
 
     def test_a_remote_names_the_repository(self) -> None:
-        remotes = "up\tgit@ghe.acme.com:acme/lib (fetch)\norigin\thttps://github.com/Acme/app.git (push)\n"
+        remotes = ("up\tgit@ghe.acme.com:acme/lib (fetch)\norigin\thttps://jan:x@github.com/Acme/app.git (push)\n"
+                   "a\tssh://git@ssh.github.com:443/acme/web.git (fetch)\nb\tC:/x/github.com/acme/disk (fetch)\n"
+                   "c\tgit@github-com:acme/alias (fetch)\n")
+        run = "https://{}/actions/runs/7".format
         with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=remotes)):
-            for slug, there in (("acme/app", True), ("acme/lib", True), ("acme/ap", False), ("cme/app", False),
-                                ("acme.app", False), ("None", False)):
-                self.assertEqual(pre.is_remote(slug), there, slug)
+            for place, there in (("github.com/acme/app", True), ("ghe.acme.com/acme/lib", True),
+                                 ("github.com/acme/web", True), ("github.com/acme/lib", False),  # on another host
+                                 ("ghe.acme.com/acme/app", False), ("hub.com/acme/app", False),
+                                 ("github.com/acme/ap", False), ("github.com/cme/app", False),
+                                 ("github.com/acme/disk", False), ("github.com/acme/alias", False)):  # not known
+                self.assertEqual(pre.is_remote(run(place)), there, place)
+            self.assertFalse(pre.is_remote("None"))  # a saved result without an address
         with mock.patch.object(subprocess, "run", side_effect=OSError):
-            self.assertFalse(pre.is_remote("acme/app"))
+            self.assertFalse(pre.is_remote(run("github.com/acme/app")))
+
+    def test_the_address_of_a_remote_can_hold_any_byte(self) -> None:
+        program, start = "import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))", subprocess.run
+        for folder in ("C:/x/\u0141u/r".encode(), b"C:/x/\x81\x9d/r"):  # UTF-8, and bytes that no code page knows
+            text = (b"old\t" + folder + b" (fetch)\norigin\tgit@github.com:acme/app (fetch)\n").hex()
+            with mock.patch.object(subprocess, "run", lambda _, given=text, **options: start(
+                    [sys.executable, "-c", program, given], **options)):
+                self.assertTrue(pre.is_remote("https://github.com/acme/app/actions/runs/7"), folder)
+                self.assertEqual(pre.origin_host(), "<host>")
 
     def test_the_error_text_has_no_control_characters(self) -> None:
         for err, line in (("\x1b[31mno\tnetwork\x07\x9b2J\u202e\nmore", "[31mnonetwork2J"),
@@ -1126,7 +1368,8 @@ class ApiTests(unittest.TestCase):
         answers = {"nameWithOwner,url": {"nameWithOwner": "acme/app", "url": "https://github.com/acme/app"},
                    "repos/acme/app": {"visibility": "private", "default_branch": "main",
                                       "owner": {"type": "Organization"}},
-                   LABEL_PATH: {"value": "self-hosted"}}
+                   LABEL_PATH: {"value": "self-hosted"},
+                   "repos/acme/app/actions/workflows/ci-preflight.yml": {"state": "active"}}
         sent = []
 
         def run(cmd: list[str], **options: object) -> mock.Mock:

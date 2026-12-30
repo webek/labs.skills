@@ -4,7 +4,8 @@
   ci_preflight.py check [--json]           exit 0 ready, 1 blocked (somebody has to act first), 3 test run needed,
                                            4 not known (GitHub did not answer)
   ci_preflight.py confirm [--timeout 480]  one run of .github/workflows/ci-preflight.yml and its result, all within
-                                           the timeout: 0 green, 1 not, 4 not known
+                                           the timeout: 0 green, 1 blocked, 4 not known (GitHub did not answer, or
+                                           the run may be green when it is tried again)
   ci_preflight.py switch [--back]          let the self-hosted runner of this private repository take the jobs while
                                            GitHub refuses them (--back: undo it), then the same test run and exit codes
 
@@ -16,6 +17,7 @@ minutes are left is not in any API for every account; the tool reports a refusal
 start for a billing reason, a used-up Actions budget of the organization) and says so when it cannot know; the test
 run then gives the proof. A green test run counts for 24 hours (SDLC_CI_PREFLIGHT_HOURS); it is saved in
 .sdlc/usage/ci-preflight.json. `check` is read-only; `confirm` starts one workflow run and cancels it at the deadline.
+A runner that works on a job right now needs no test run, which would only wait behind that job: `check` says ready.
 """
 from __future__ import annotations
 
@@ -57,6 +59,11 @@ CALL_SECONDS = 30  # one gh call
 CONFIRM_SECONDS = 480  # all of confirm; fits into one command of an agent session (10 minutes)
 RESERVE = 60  # its last part: cancel the run and read why it did not finish
 MAX_HOURS = 8760  # a larger SDLC_CI_PREFLIGHT_HOURS (or a negative one) is a mistake: the default counts
+TEST_MINUTES = 2  # the test takes seconds: a job that ran longer when the time was up hangs
+JOB_HOURS = 6  # GitHub's default limit of a job; an older one says nothing about the runner now
+UNPROVEN = ("never started", "timeout")  # ends of a test run that say nothing about the runner
+# ends that speak against it; the next test run may still be green. GitHub ends a job at its time limit as cancelled
+FAILED = ("failure", "timed_out", "cancelled", "hung")
 _end: float | None = None  # while confirm runs: the time.monotonic() at which it has to be finished
 
 
@@ -76,25 +83,29 @@ def stamp(at: dt.datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def git_remote(*args: str) -> str:
+    """What `git remote` prints, read as UTF-8 also on Windows; "" when git does not answer."""
+    try:
+        return subprocess.run(["git", "remote", *args], cwd=TREE, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=CALL_SECONDS, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def origin_host() -> str:
     """Host in the address of the remote origin, for the commands a person gets."""
-    try:
-        p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=TREE, capture_output=True, text=True,
-                           timeout=CALL_SECONDS, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return "<host>"
-    host = re.match(r"(?:\w+://)?(?:[^@/]+@)?([\w.-]+)[:/]", p.stdout)
+    host = re.match(r"(?:\w+://)?(?:[^@/]+@)?([\w.-]+)[:/]", git_remote("get-url", "origin"))
     return host[1] if host else "<host>"
 
 
-def is_remote(slug: str) -> bool:
-    """A git remote of this checkout is the repository `slug`; answered without GitHub."""
-    try:
-        p = subprocess.run(["git", "remote", "-v"], cwd=TREE, capture_output=True, text=True, timeout=CALL_SECONDS,
-                           check=False)
-    except (OSError, subprocess.TimeoutExpired):
+def is_remote(url: str) -> bool:
+    """A git remote of this checkout is the repository of the workflow run at `url`; answered without GitHub."""
+    run = re.match(r"https://([^/]+)/([^/]+/[^/]+)/", url)
+    if not run:
         return False
-    return bool(re.search(rf"[:/]{re.escape(slug)}(?:\.git)?/?\s", p.stdout, re.I))
+    host, slug = re.escape(run[1]), re.escape(run[2])
+    address = rf"\t(?:\w+://)?(?:[^@/\s]+@)?(?:ssh\.)?{host}(?::\d+)?[:/]/?{slug}(?:\.git)?/?\s"
+    return bool(re.search(address, git_remote("-v"), re.I))
 
 
 def left() -> float:
@@ -251,6 +262,8 @@ def workflow_state(host: str, slug: str) -> str | None:
     code, data = try_api(host, f"repos/{slug}/actions/workflows/{WORKFLOW}")
     if code not in (0, 200, 404):
         raise NeedsPerson(f"this account may not read the workflows of {slug} (HTTP {code})", *sign_in(host))
+    if code == 200 and not (isinstance(data.get("state"), str) and data["state"]):
+        raise ValueError("GitHub sent a workflow without its state")
     return "" if code == 404 else data.get("state")
 
 
@@ -296,6 +309,21 @@ def hosted_status(host: str, slug: str, since: str) -> tuple[str, str]:
     if total > len(runs):
         return "unread", "the newest runs show nothing about hosted jobs, and older runs were not read"
     return "unknown", "no recent job shows whether GitHub starts hosted jobs, and no API tells the minutes left"
+
+
+def at_work(host: str, slug: str, label: str) -> str:
+    """The runner that works on a job of this repository for `label` now, "" when none is seen. Whoever can read the
+    repository sees these jobs, also those on runners that this account may not list."""
+    with contextlib.suppress(Unreachable, ValueError):  # only evidence: without it the test run decides
+        for run in entries(api(host, f"repos/{slug}/actions/runs?status=in_progress&per_page=10")[1], "workflow_runs"):
+            if run.get("event") == "dynamic" or WORKFLOW in str(run.get("path")):
+                continue  # GitHub's own runs are free, and a test run that hangs must not prove its runner
+            for job in entries(api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")[1], "jobs"):
+                asked = [str(name).lower() for name in job.get("labels") or []]
+                recent = written(job.get("started_at")) >= hours_ago(JOB_HOURS)
+                if job.get("status") == "in_progress" and recent and label.lower() in asked:
+                    return runner_name(job.get("runner_name"))
+    return ""
 
 
 def spent_budget(host: str, owner: str, label: str) -> str:
@@ -366,13 +394,18 @@ def usable_values(f: dict) -> list[str]:
         f"make the repository private: https://{target}/settings"]
 
 
+def label_name(label: str | None) -> str:
+    """The label the jobs ask for; None: this account may not read it."""
+    return "unknown" if label is None else label or DEFAULT_LABEL
+
+
 def decision(status: str, facts: dict, reason: str, *fix: str, owner: str = "person", retry: bool = False) -> dict:
     """retry: the evidence is an old run, so a new test run may prove that the block is gone."""
     label = facts.get("label")
     known = label is not None
     hosted = known and is_hosted(label) and facts.get("hosted", [""])[0] != "unused"  # unused: Enterprise Server
     return {"status": status, "runner": "unknown" if not known else "hosted" if hosted else "self-hosted",
-            "label": (label or DEFAULT_LABEL) if known else "unknown", "reason": reason, "fix": list(fix),
+            "label": label_name(label), "reason": reason, "fix": list(fix),
             "owner": owner if fix else "", "retry": retry, "facts": facts}
 
 
@@ -417,8 +450,8 @@ def close_forks(f: dict) -> list[str]:
 
 
 def decide_self_hosted(f: dict, setup: str) -> dict:
-    """Only a self-hosted runner can take the jobs: one that carries the label has to be online. Blocked only when every
-    list was read; else the test run decides."""
+    """Only a self-hosted runner can take the jobs: one that carries the label has to be online. Blocked, or ready
+    because the runner is busy, only when every list was read; else the test run decides."""
     label = (f["label"] or DEFAULT_LABEL).lower()  # GitHub compares labels without regard to case
     if f["public"]:
         return decision("blocked", f, "a self-hosted runner must not serve a public repository", *usable_values(f))
@@ -427,6 +460,9 @@ def decide_self_hosted(f: dict, setup: str) -> dict:
                         *close_forks(f))
     serving = [r for r in f["runners"] if label in [x["name"].lower() for x in r.get("labels", [])]]
     online = [r["name"] for r in serving if r["status"] == "online"]
+    busy = [r["name"] for r in serving if r["status"] == "online" and r.get("busy")]
+    if busy and not f.get("hidden") and not f.get("failed"):  # hidden: its group may be closed to the repository
+        return decision("ready", f, f"the self-hosted runner {shown(busy[0])} works on a job now")
     if online:
         return decision("confirm", f, f"the self-hosted runner {shown(online[0])} is online")
     if f.get("hidden"):
@@ -448,7 +484,8 @@ def decide_self_hosted(f: dict, setup: str) -> dict:
 
 
 def decide(f: dict) -> dict:
-    """Which runner takes the jobs, or what a person has to do first. status: confirm (usable) | blocked."""
+    """Which runner takes the jobs, or what a person has to do first. status: ready (it is busy) | confirm (usable)
+    | blocked."""
     owner, name = f["repo"].split("/")
     setup = f".\\sdlc\\actions-runner\\setup-runner.ps1 -GhHost {f['host']} -Org {owner} -Repo {name}"
     use_local = f"gh variable set {VARIABLE} --body self-hosted -R {f['host']}/{f['repo']}"
@@ -492,19 +529,27 @@ def load(path: Path) -> dict:
         return {}
 
 
+def hours_ago(hours: float) -> str:
+    return stamp(utcnow() - dt.timedelta(hours=hours))
+
+
 def oldest() -> str:
     """Runs before this time do not count."""
     try:
         hours = float(os.environ.get("SDLC_CI_PREFLIGHT_HOURS") or MAX_AGE_HOURS)
     except ValueError:
         hours = MAX_AGE_HOURS
-    return stamp(utcnow() - dt.timedelta(hours=hours if 0 <= hours <= MAX_HOURS else MAX_AGE_HOURS))
+    return hours_ago(hours if 0 <= hours <= MAX_HOURS else MAX_AGE_HOURS)
 
 
-def still_counts(at: object) -> bool:
-    """The time of a saved result: one that stamp() wrote, not too old and not in the future."""
-    written = isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)
-    return bool(written) and oldest() < at <= stamp(utcnow())
+def written(at: object) -> str:
+    """A time in the form of stamp(), which GitHub uses too; "" for anything else, which is before every time."""
+    return at if isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at) else ""
+
+
+def still_counts(at: object, since: str) -> bool:
+    """The time of a saved result: after `since` and not in the future."""
+    return since < written(at) <= stamp(utcnow())
 
 
 def newest_run(host: str, path: str) -> int:
@@ -523,7 +568,8 @@ def dispatch(host: str, slug: str, branch: str) -> int:
         code, data = api(host, f"{path}/dispatches", {"ref": branch})
     if code != 200:
         raise NeedsPerson(f"GitHub did not start {WORKFLOW} (HTTP {code})", f"https://{host}/{slug}/actions")
-    RESULT.unlink(missing_ok=True)  # a newer run exists now, so the old result says nothing, however this one ends
+    if load(RESULT).get("conclusion") == "success":  # a newer run exists now: the old one is no proof any more
+        RESULT.write_text("{}", encoding="utf-8")  # Windows does not delete a file that another process has open
     run_id = data.get("workflow_run_id") or 0
     while run_id <= before:
         if left() <= RESERVE:
@@ -547,8 +593,10 @@ def watch(host: str, slug: str, run_id: int) -> dict:
             run = run or {"status": "queued"}
     finally:
         if run.get("status") != "completed":
-            with contextlib.suppress(Unreachable):
-                api(host, f"{path}/cancel", {})
+            for _ in range(2):  # a run that stays in the queue would take the runner later
+                with contextlib.suppress(Unreachable):
+                    api(host, f"{path}/cancel", {})
+                    break
     if run["status"] == "completed":
         return run
     return {**run, "conclusion": "timeout" if run["status"] == "in_progress" else "never started"}
@@ -557,22 +605,30 @@ def watch(host: str, slug: str, run_id: int) -> dict:
 # ---------- commands ----------
 
 def check() -> dict:
-    """The decision; ready when a green test run on the same label still counts."""
+    """The decision; ready when a green test run on the same label still counts, or while a runner is at work."""
     saved = load(RESULT)
-    green = saved.get("conclusion") == "success" and still_counts(saved.get("at"))
+    green = saved.get("conclusion") == "success" and still_counts(saved.get("at"), oldest())
     try:
         host, slug = repository()
         green = green and saved.get("repo") == slug
-        found = decide(gather(host, slug, saved["at"] if green else oldest()))
+        facts = gather(host, slug, saved["at"] if green else oldest())
+        same = saved.get("repo") == slug and saved.get("label") == label_name(facts["label"])
+        failed = same and saved.get("conclusion") in FAILED  # then only a test run is a proof, whatever the setting is
+        facts["failed"] = failed and still_counts(saved.get("at"), hours_ago(MAX_AGE_HOURS))
+        green = green and same and facts["hosted"][0] != "unread"  # unread: a newer refusal may be there
+        found = decide(facts)
+        needed = found["status"] == "confirm" and not green and not facts["failed"]
+        runner = at_work(host, slug, found["label"]) if needed else ""
     except NeedsPerson as e:
         return decision("blocked", {}, *e.args)
     except Exception as e:  # noqa: BLE001 - an unexpected answer is "not known", not a crash with exit code 1
         # any other error: GitHub did answer, so nothing is proven
-        if green and isinstance(e, Unreachable) and is_remote(str(saved.get("repo"))):
+        if green and isinstance(e, Unreachable) and is_remote(str(saved.get("url"))):
             return decision("ready", saved, f"GitHub is not reachable ({e}); the run of {saved['at']} still counts")
         return not_known(e)
-    hidden = found["facts"].get("hosted", [""])[0] == "unread"  # a newer refusal may be there: a new test run
-    if found["status"] == "confirm" and green and not hidden and saved.get("label") == found["label"]:
+    if runner:
+        return {**found, "status": "ready", "reason": f"the runner {runner} works on a job of this repository now"}
+    if found["status"] == "confirm" and green:
         name = runner_name(saved.get("runner"))
         return {**found, "status": "ready", "reason": f"the test run of {saved['at']} was green on {name}"}
     return found
@@ -613,19 +669,36 @@ def prove(found: dict) -> dict:
     run = watch(host, slug, run_id)
     job = (api(host, f"repos/{slug}/actions/runs/{run_id}/jobs")[1].get("jobs") or [{}])[0]
     why = refusal(host, slug, job)
-    saved = {"repo": slug, "label": found["label"], "conclusion": run["conclusion"], "at": stamp(utcnow()),
-             "runner": runner_name(job.get("runner_name")), "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
-    RESULT.parent.mkdir(parents=True, exist_ok=True)
-    RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+    hung = run["conclusion"] == "timeout" and "" < written(job.get("started_at")) < hours_ago(TEST_MINUTES / 60)
+    saved = {"repo": slug, "label": found["label"], "conclusion": "hung" if hung else run["conclusion"],
+             "at": stamp(utcnow()), "runner": runner_name(job.get("runner_name")),
+             "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
+    if saved["conclusion"] not in UNPROVEN:  # else a failed run before this one still counts
+        RESULT.parent.mkdir(parents=True, exist_ok=True)
+        RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")
     if saved["conclusion"] == "success":
         return decision("ready", f, f"the test run was green on {saved['runner']}: {saved['url']}")
     if why:  # the newest evidence: check now names the billing reason and the way to the other runner
         return decide({**f, "hosted": ["refused", why], **visible_runners(host, slug, f["org"])})
-    owner, name = slug.split("/")
-    look = f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"
-    return decision("blocked", f, f"the test run ended with: {saved['conclusion']}", saved["url"],
-                    *([look] if found["runner"] == "self-hosted" else []),
-                    *(f.get("options", []) if saved["conclusion"] == "never started" else []))
+    return not_green(found, saved["conclusion"], saved["url"])
+
+
+def not_green(found: dict, conclusion: str, url: str) -> dict:
+    """The decision after a test run that did not succeed, without a refusal: ready while a runner is at work and only
+    had no time, blocked when a repeat cannot help, else unknown: ask again, which autopilot does only a few times."""
+    f, reason = found["facts"], f"the test run ended with: {conclusion}"
+    if conclusion in UNPROVEN and not f.get("failed") and (runner := at_work(f["host"], f["repo"], found["label"])):
+        return decision("ready", f, f"{reason}; the runner {runner} works on a job of this repository")
+    look, options = [], f.get("options", []) if conclusion == "never started" else []  # no runner has the label
+    if found["runner"] == "self-hosted":
+        owner, name = f["repo"].split("/")
+        look = [f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"]
+        now = decide({**f, **visible_runners(f["host"], f["repo"], f["org"])})
+        if now["status"] == "blocked" or (now["status"] == "ready" and conclusion == "never started"):
+            return {**now, "fix": [*now["fix"], url]} if now["fix"] else now
+        reason += f"; {now['reason']}"  # ready: after another end the runner may be busy with this very test run
+    again = conclusion in (*UNPROVEN, *FAILED) and not options
+    return decision("unknown" if again else "blocked", f, reason, url, *look, *options)
 
 
 def ensure() -> dict:
