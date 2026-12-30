@@ -6,7 +6,7 @@ title: "Let the test run decide about a label no self-hosted runner has"
 covers: []
 role: developer
 tier: standard
-depends_on: [TASK-444]
+depends_on: [TASK-481]
 branch: fix/TASK-473-ci-preflight-minors
 base: main
 goal: "ci_preflight.py no longer blocks a larger GitHub-hosted runner, links the right runner page, and prints safe JSON."
@@ -181,14 +181,14 @@ contract: |
   Commit message and pull request title: `fix(ci): let the test run judge larger runners [TASK-473]`
 
 steps:
-  - "Check the base: TASK-444 is merged. If not, stop and report blocked."
+  - "Check the base: TASK-481 is merged. If not, stop and report blocked."
   - "Apply the edits of the contract in order with the Edit tool."
   - "Never run ci_preflight.py confirm or switch while working on this spec."
   - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-473 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
-    expect: "success true, 70 passed"
+    expect: "success true, 76 passed"
   - run: "git grep -c -F 'larger GitHub-hosted runner' -- sdlc/tools/ci_preflight.py sdlc/standards/self-hosted-runner.md"
     expect: "sdlc/tools/ci_preflight.py:2 and sdlc/standards/self-hosted-runner.md:1"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-473-ci-preflight-minors"
