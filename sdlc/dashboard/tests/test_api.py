@@ -109,6 +109,11 @@ def test_project_settings(client) -> None:
     assert p["project"]["app_types"] == ["web", "api"] and p["project"]["docs_language"] == "pl"
 
 
+def test_backlog_reads_a_task_file_with_a_byte_order_mark(client, repo) -> None:
+    write(repo, "backlog/tasks/task-001 - Mark.md", "\ufeff---\nid: TASK-001\ntitle: Mark\nstatus: To Do\n---\n")
+    assert [t["id"] for t in client.get("/api/backlog").json()["tasks"]] == ["TASK-001"]
+
+
 def test_backlog_reads_task_files(client, repo) -> None:
     write(repo, "backlog/tasks/task-001 - Login.md",
           "---\nid: TASK-001\ntitle: UC-001 Login\nstatus: In Progress\nlabels:\n  - 'phase:ux'\n"

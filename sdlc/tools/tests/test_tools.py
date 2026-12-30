@@ -2665,11 +2665,13 @@ class BacklogSetupTests(ToolTestCase):
         from backlog_setup import read_tasks
         self.task(1, "In Progress", ["phase:ux", "blocked"], "UC-001, REQ-002")
         self.write("backlog/completed/task-002 - Done.md", "---\nid: task-2\ntitle: Done\nlabels: [a, b]\n---\n")
+        self.write("backlog/tasks/task-003 - Mark.md", "\ufeff---\nid: TASK-003\ntitle: Mark\nstatus: In Review\n---\n")
         tasks = {t["id"]: t for t in read_tasks(self.root)}
         self.assertEqual(tasks["TASK-001"]["labels"], ["phase:ux", "blocked"])
         self.assertEqual(tasks["TASK-001"]["covers"], "UC-001, REQ-002")
         self.assertEqual(tasks["TASK-2"]["status"], "Done")
         self.assertEqual(tasks["TASK-2"]["labels"], ["a", "b"])
+        self.assertEqual(tasks["TASK-003"]["status"], "In Review")  # the byte order mark does not hide it
 
     def test_frontmatter_reads_block_scalars(self) -> None:
         from backlog_setup import frontmatter, read_tasks
