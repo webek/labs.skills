@@ -1,6 +1,6 @@
 # Autonomy of the factory (owner request 2026-12-22): minor findings 2, 3, and 5 of the deep review of TASK-442 (pull
-# request 184, comment 8197722903). TASK-484 follows with the findings of pull request 200. This repository has no
-# Backlog board.
+# request 184, comment 8197722903), and finding 5 of the review of this spec (pull request 203): the reason names the
+# last cause. TASK-484 follows with the findings of pull request 200. This repository has no Backlog board.
 
 id: TASK-483
 title: "Ask the CI check again without using a round"
@@ -48,8 +48,10 @@ contract: |
      - The harness is not chosen again during these waits (at most max_failed_rounds times 5 minutes). When it met a
        limit in the meantime, its round ends at once with that limit, which the loop handles.
   2. The reason of a stop after failures (stop_after_failures(), E4). `cause` is "<what>: <detail>" or "", and "" means
-     the usual list of causes. The status gets `reason` (300 characters at most) and the terminal the whole cause. The
-     event log is shared and gets only the part before the first ": ", because the detail is text of GitHub or of a
+     the usual list of causes. A cause is that of the last failure only: after two failed rounds and one check without
+     an answer the count is 3, and the CI check must not be blamed for all of them. So all three texts say "the last
+     one: <cause>". The status gets it as `reason` (300 characters at most) and the terminal in full. The event log is
+     shared and gets only the part of the cause before the first ": ", because the detail is text of GitHub or of a
      CLI. Every error status has a reason now, also the one after failed or stalled rounds and after 13 limits.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
@@ -100,17 +102,19 @@ contract: |
                 flush=True)
     by
       def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict, cause: str = "") -> None:
-          """Ends the run at `allowed` failed or stalled rounds in a row. `cause` is "<what>: <detail>" when one thing failed
-          every time. The detail is text of GitHub or of a CLI: it goes to the status and the terminal, not to the shared
-          event log."""
+          """Ends the run at `allowed` failed or stalled rounds in a row. `cause` is "<what>: <detail>" of the last one, when
+          the caller knows it; the ones before may have failed for another reason. The detail is text of GitHub or of a
+          CLI: it goes to the status and the terminal, not to the shared event log."""
           if failures < allowed:
               return
+          last = "the last one: " if cause else ""
           cause = cause or "errors, limits, permission denials, or no new commit, pull request, or task state"
-          write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures, reason=cause[:300])
+          write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures,
+                       reason=(last + cause)[:300])
           usage.emit("note", role="orchestrator", platform=name,
-                     note=f"autopilot stopped: {failures} failed or stalled rounds in a row ({cause.split(': ')[0]})")
-          print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row ({cause}); see `autopilot.py harnesses` "
-                "and .sdlc/handoff.md", flush=True)
+                     note=f"autopilot stopped: {failures} failed or stalled rounds in a row ({last}{cause.split(': ')[0]})")
+          print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row ({last}{cause}); see `autopilot.py "
+                "harnesses` and .sdlc/handoff.md", flush=True)
     E5 - replace
               repair = "" if a.dry_run or a.skip_ci_check else require_ci(n, name)
               if repair is None:
@@ -152,7 +156,7 @@ contract: |
               with mock.patch("autopilot.require_ci", side_effect=[None, None, "", ""]):
                   self.assertEqual(self.run_autopilot([{"result": "ok"}] * 4, ["a", "b"], ci=found)[:2], (0, 2))
     by
-              ok, why = {"result": "ok"}, "the CI check got no answer"
+              ok, why = {"result": "ok"}, "the last one: the CI check got no answer"
               with contextlib.redirect_stdout(io.StringIO()) as out:
                   self.assertEqual(self.run_autopilot([ok] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
               self.assertEqual(self.written[-1], {"state": "error", "round": 1, "harness": "claude", "session": None,
@@ -166,10 +170,14 @@ contract: |
 
               def check(n: int, name: str) -> tuple[str, str]:
                   asked.append(list(self.slept))
-                  return ("", f"{why}: no network") if len(asked) < 3 else ("", "")
+                  return ("", "no answer: no network") if len(asked) < 3 else ("", "")
               with mock.patch("autopilot.require_ci", check):
                   self.assertEqual(self.run_autopilot([ok], ["a"], ci=found)[:2], (0, 1))  # asking again uses no round up
               self.assertEqual(asked, [[], [300], [300, 300]])  # and it waits 300 seconds before it asks again
+              error = {"is_error": True, "result": "API Error: 500"}
+              with mock.patch("autopilot.require_ci", side_effect=[("", ""), ("", ""), ("", "no answer: no network")]):
+                  self.assertEqual(self.run_autopilot([error] * 3, [], ci=found)[:3], (1, 2, "error"))  # two failed rounds
+              self.assertEqual(self.written[-1]["reason"], "the last one: no answer: no network")  # the check is the third
     E11 - replace
               with mock.patch("autopilot.require_ci", side_effect=[None, ""]):
                   self.run_autopilot([{"result": "ok"}] * 2, ["a"], ci=offline, resume=True, session="s0")
@@ -180,7 +188,7 @@ contract: |
                   self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
     by
                   self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
-                  self.assertIn("no new commit, pull request, or task state", self.written[-1]["reason"])  # the usual list
+                  self.assertRegex(self.written[-1]["reason"], "^errors, limits, .+ or task state$")  # the usual list
 
   sdlc/GUIDE.md
     E13 - replace
@@ -189,7 +197,7 @@ contract: |
       próbuje ponownie co 5 minut, najwyżej `max_failed_rounds` razy, i nie zużywa przy tym rund (`--max-runs`); potem zatrzymuje się ze stanem `error`, a powód podaje w stanie (`autopilot.py status`, pole `reason`) i w komunikacie o zatrzymaniu; link do przebiegu i komendy widać w terminalu nad nim.
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-483 ci-check-rounds --type Fixed --text 'autopilot asks the CI check again without using a round of --max-runs up. When it stops after such checks, the status, the message, and the event say that the CI check got no answer; every error status now has a reason.'
+    python sdlc/tools/changelog.py new TASK-483 ci-check-rounds --type Fixed --text 'autopilot asks the CI check again without using a round of --max-runs up. When it stops after such checks, the status, the message, and the event say that the last failure was a CI check without an answer; every error status now has a reason.'
 
   Commit message and pull request title: `fix(autopilot): ask ci again within the round [TASK-483]`
 
@@ -225,5 +233,6 @@ notes: |
   Not in parallel with a spec that changes autopilot.py, test_tools.py, or GUIDE.md (TASK-484 comes after this one).
   Mutants that the tests catch, for the review: a check without an answer that uses a round up; no wait before the
   next check; a wait after the last check; a fixed limit of 3 for the checks; the status, the message, or the event
-  without the CI check; the detail of GitHub in the event; a status without a reason after stalled rounds; the repair
+  without the CI check, or without "the last one"; "the last one" before the usual list; the detail of GitHub in the
+  event; a status without a reason after stalled rounds; the repair
   text instead of the usual prompt.

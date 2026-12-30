@@ -1,8 +1,8 @@
 # Autonomy of the factory (owner request 2026-12-22): minor findings of the reviews of TASK-437 (pull request 167) and
 # TASK-468 (pull request 161), and of both reviews of this spec (pull request 168). The second review asked for the
 # second read of state.json, the bound of a day for every wait, the growing least wait, and the test with two
-# harnesses. TASK-483 (the CI check) and TASK-484 (decisions, the final status) follow. This repository has no
-# Backlog board.
+# harnesses. The review of pull request 203 (finding 4) asked that no round starts on a gate entry that is no object.
+# TASK-483 (the CI check) and TASK-484 (decisions, the final status) follow. This repository has no Backlog board.
 
 id: TASK-472
 title: "Let autopilot finish a whole project and bound its limits"
@@ -50,8 +50,11 @@ contract: |
     decides this in one place. The loop asks before every round, because a round that ended with an error or a limit
     skips next_step(); next_step() returns "blocked". Both end with a message and exit code 1. A missing file still
     means that there is no project yet: "done".
-  - project_state() reads an entry of a gate or phase that is empty or no object as pending, like state.py reads an empty
-    one. That can only close a gate, never open one.
+  - project_state() reads an empty entry of a gate or phase ({}) as pending, like state.py reads it. That can only
+    close a gate, never open one. `gates` or `phases` that is no object (also null), or an entry of them that is no
+    object, is a failed read, so broken_state() says yes and no round starts: handoff.write() after every round raises
+    on `gates` like that (state_summary()), and before this rule one round was paid for first. A missing `gates` or
+    `phases` is no damage.
   - A read of state.json can fail while a tool replaces the file (state.py: os.replace). On Windows 167 of 4061 reads
     failed in a stress test with constant replacing. One failed read must not end an unattended run, and must not read
     as "no project", which next_step() answers with done. So project_state() reads a second time after 2 seconds, in
@@ -132,15 +135,18 @@ contract: |
     by
       def project_state(again: bool = True) -> dict:
           """The state; {} without a readable one. A read that fails is tried once more after two seconds, because a tool
-          may be replacing the file. An entry of a gate or phase without content counts as pending."""
+          may be replacing the file. An empty entry of a gate or phase counts as pending. `gates`, `phases`, or an entry
+          of them that is no object is a failed read: handoff.write() after a round cannot read such a file either."""
           try:
               state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
               for key in ("gates", "phases"):
-                  state[key] = {name: entry if entry and isinstance(entry, dict) else {"status": "pending"}
-                                for name, entry in (state.get(key) or {}).items()}
+                  entries = state.get(key, {})
+                  if not all(isinstance(entry, dict) for entry in entries.values()):
+                      raise ValueError(key)
+                  state[key] = {name: entry or {"status": "pending"} for name, entry in entries.items()}
           except FileNotFoundError:  # no project yet
               return {}
-          except (OSError, ValueError, AttributeError):  # AttributeError: the file or `gates` is no object
+          except (OSError, ValueError, AttributeError):  # AttributeError: the file, `gates`, or `phases` is no object
               if not again:
                   return {}
               time.sleep(2)
@@ -280,11 +286,14 @@ contract: |
                   path.write_text('{"phase": "depl', encoding="utf-8")  # a tool is replacing the file
                   sleep.side_effect = lambda seconds: path.write_text(json.dumps(released), encoding="utf-8")
                   self.assertEqual(autopilot.next_step(), "done")  # the second read is good
-                  for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "phase"),
-                                       ({"phases": {"deployment": None}}, "phase"), ({"gates": {"G3": None}}, "phase"),
-                                       ({"gates": {"G3": "approved"}}, "phase")):
+                  sleep.side_effect = None
+                  for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "blocked"),
+                                       ({"phases": {"deployment": None}}, "blocked"), ({"gates": None}, "blocked"),
+                                       ({"gates": {"G3": None}}, "blocked"), ({"gates": {"G3": "approved"}}, "blocked"),
+                                       ({"phases": {"deployment": {}}}, "phase"), ({"gates": {"G3": {}}}, "phase")):
                       path.write_text(json.dumps({**released, **change}), encoding="utf-8")
                       self.assertEqual(autopilot.next_step(), step, change)
+                  self.assertEqual(self.project_state()["gates"], {"G3": {"status": "pending"}})  # an empty entry
 
           def test_people_before_the_end(self) -> None:
 
@@ -407,7 +416,7 @@ contract: |
       - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia (gdy wypada ono za więcej niż 8 dni, zatrzymuje się i podaje datę); limit bez podanej godziny sprawdza ponownie po 30 minutach, potem za każdym razem po dwa razy dłuższym czasie, najwyżej po dobie; gdy godzina odnowienia jest znana, czeka do niej, a od drugiego limitu z rzędu co najmniej 30 minut, potem godzinę i tak dalej, najwyżej dobę; po 13 limitach jednego narzędzia bez udanej rundy pomiędzy nimi zatrzymuje się ze stanem `error`;
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-472 autopilot-limits --type Fixed --text 'autopilot does not count sleeping until a limit resets as a round, runs up to 500 rounds by default, and goes on when a released project returns to an earlier phase. It stops with an error when a reset is more than 8 days away, when one harness meets 13 limits without a productive round, and when .sdlc/state.json is damaged or has no known phase. A limit without a reset time is tried again after 30 minutes, then after twice as long each time, at most a day; a known reset is waited for, from the second limit in a row for at least that long. A read of state.json that fails is tried once more after two seconds.'
+    python sdlc/tools/changelog.py new TASK-472 autopilot-limits --type Fixed --text 'autopilot does not count sleeping until a limit resets as a round, runs up to 500 rounds by default, and goes on when a released project returns to an earlier phase. It stops with an error when a reset is more than 8 days away, when one harness meets 13 limits without a productive round, and when .sdlc/state.json is damaged, has no known phase, or has a gate or phase entry that is no object. A limit without a reset time is tried again after 30 minutes, then after twice as long each time, at most a day; a known reset is waited for, from the second limit in a row for at least that long. A read of state.json that fails is tried once more after two seconds.'
 
   Commit message and pull request title: `fix(autopilot): count only real rounds [TASK-472]`
 
@@ -429,7 +438,7 @@ acceptance:
 out_of_scope:
   - "a new release after a released project went back: TASK-477 opens G2 and G3 again, so autopilot does not say done when the project reaches deployment again. It touches no file of this spec and can be merged before or after it"
   - "state.py: how it names broken entries (TASK-475 and 478)"
-  - "the other readers of a gate entry that is empty or no object, or of a file that is no object: handoff.state_summary(), questions.decisions_snapshot(), and the dashboard routes decisions.py and project.py. Only an edit by hand leaves such a file"
+  - "the other readers of state.json: handoff.state_summary(), questions.decisions_snapshot(), and the dashboard routes decisions.py and project.py stay as they are. No round starts on `gates` or `phases` they cannot read; `blockers` or `checkpoints` that are no list are not checked here (TASK-484 ends such a run with a final status). Only an edit by hand leaves such a file"
   - "the exit code 0 after --max-runs: the status says stopped with the reason since TASK-454"
   - "runner.py: its own loop sleeps until any reset; its rounds per limited task are bounded (MAX_LIMIT_RETRIES)"
   - "settings in sdlc/harnesses.json for the two new bounds; cooldown_minutes stays the only setting of the wait"
@@ -453,7 +462,7 @@ notes: |
   mock.patch.multiple(), which leaves 17.
   Mutants that the tests catch, for the review: done without looking at the phase, or without a finished deployment; a
   broken state that ends as done; a missing file that blocks; a phase that only has to be there; no check before a round;
-  an empty entry or one that is no object kept as it is; no second read; a second read for a missing file; a pause that
+  an empty entry kept as it is; an entry that is no object, or `gates` that is null, read as pending or as empty; no second read; a second read for a missing file; a pause that
   is not 2 seconds; held_tasks() of every phase; `phase` rounds that never count as stalled; a takeover that resumes the
   session of the other harness; the interrupted session forgotten while every harness is limited; a nap that counts as a
   round; no bound for a far reset, or one below a week; no bound for limits; limits counted over all harnesses, for the
