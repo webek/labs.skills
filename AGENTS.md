@@ -56,7 +56,7 @@ Long sessions are the main cost: every call re-reads the whole conversation. So:
 - **One task, one fresh session.** Implementation runs per task spec (`tasks/<ID>.yaml`, `sdlc/standards/task-spec.md`) in a new session (`sdlc/tools/runner.py`, started by a person, or a delegation with `spec.py brief <ID>` as the whole brief). Do not carry several items in one session.
 - **Read narrowly.** `grep -n -m 20` and line ranges instead of `cat`; never print whole files, diffs, or logs (`tail -n 40`); read `.sdlc/decisions-pending.md` by heading.
 - **Never stream builds or tests.** Run local tests, lint, and builds through `python sdlc/tools/run_capture.py --id <name> -- <command>` (run-script.md). Read the JSON status file it prints the path of, not console output; open the full log only on failure, in bounded ranges.
-- **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start. The only exception is `python sdlc/tools/ci_preflight.py confirm`: one bounded command (at most 8 minutes) that waits for its own test run and cancels it when the time is up.
+- **No waiting loops.** Never `sleep`, `until`, or `--watch` for CI, PRs, or subagents inside a session. Open the PR, finish, check states once at the next start. The only exception is `python sdlc/tools/ci_preflight.py confirm` (and `switch`, which ends with the same test run): one bounded command (at most 8 minutes) that waits for its own test run and cancels it when the time is up.
 - **Precise specs, then execution.** `task-planner` does the thinking once; the developer executes the spec. A spec that is too big or unclear goes back to the planner, not to a bigger model.
 - **One work item per session.** The orchestrator dispatches one item (a bug, a spec batch, a phase step), saves the next step (`handoff.py next "<step>"`), and ends the turn (Operating mode above). Follow the **Context budget** line of the prompt hook when it appears.
 - **Runner sessions** (`SDLC_RUNNER_TASK` set) do not orient, do not read the board instructions, and do not touch other tasks.
@@ -95,6 +95,7 @@ The factory hooks run in Claude Code, Codex (once a person trusts the project's 
 - Commit secrets, credentials, real personal data, or `.env` files.
 - Push to `main` or `release/*`, merge without the required checks and approvals, merge with `--admin`, or force-push anything but your own work branch (`--force-with-lease`). Everything reaches `main` and `release/*` through a squash-merged PR.
 - Approve a pull request, record a gate decision, cut a `release/*` branch, create a `v*` tag, change the collaboration profile or GitHub rulesets, or register or remove a self-hosted Actions runner (`sdlc/actions-runner/setup-runner.ps1`). These are human actions; prepare them and ask.
+- Change the variable `SDLC_RUNS_ON` with anything but `python sdlc/tools/ci_preflight.py switch` (undo: `switch --back`). That command moves CI to the self-hosted runner only when GitHub refuses hosted jobs for billing, the repository is private, workflows of pull requests from forks are off, a runner registered for this repository is online, and no runner of the organization has the label `self-hosted`; what it cannot see counts as no. When it refuses, a person decides.
 - Delete data, cloud resources, or repositories; run destructive migrations on shared environments.
 - Deploy to production before gate G3 is approved.
 - Start `autopilot.py run` or run any harness with `bypassPermissions` / `--dangerously-skip-permissions` (or another flag that turns permission checks off); a person starts autopilot from a terminal.
@@ -118,6 +119,7 @@ backlog task list --labels phase:<phase> --plain   # open work of the current ph
 python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012 --ids UC-007
 python sdlc/tools/ci_preflight.py check      # can CI run, on which runner: exit 0 ready, 1 blocked (prints who does what), 3 test run needed, 4 no answer
 python sdlc/tools/ci_preflight.py confirm    # that one test run, at most 8 minutes; its green result counts for 24 hours
+python sdlc/tools/ci_preflight.py switch     # GitHub refuses hosted jobs: let the self-hosted runner take them, when its conditions hold (--back: undo)
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository
 ./run.sh setup | dev | test | lint | seed | reset | stop
 ```
