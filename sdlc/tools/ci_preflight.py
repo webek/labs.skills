@@ -436,11 +436,15 @@ def decide_self_hosted(f: dict, setup: str) -> dict:
         return decision("blocked", f, f"the self-hosted runner {shown(serving[0]['name'])} is offline",
                         f"{setup.split(' -Repo')[0]} -KeepAliveOnly")
     register = setup if label in ("self-hosted", DEFAULT_LABEL) else f"{setup} -Labels '{DEFAULT_LABEL},{label}'"
+    options = [register]
     if f["runners"]:  # setup-runner.ps1 leaves the labels of a registered runner as they are
-        page = f"https://{f['host']}/{f['repo']}/settings/actions/runners"
-        return decision("blocked", f, f"no self-hosted runner has the label {label}",
-                        f"add the label {label} to a runner: {page}", f"or, on a machine without a runner: {register}")
-    return decision("blocked", f, f"no self-hosted runner has the label {label}", register)
+        place = f["repo"] if f.get("own") or not f["org"] else f"organizations/{f['repo'].split('/')[0]}"
+        page = f"https://{f['host']}/{place}/settings/actions/runners"
+        options = [f"add the label {label} to a runner: {page}", f"or, on a machine without a runner: {register}"]
+    if f["org"] and has_hosted(f["host"]) and label != LOCAL:  # a larger GitHub-hosted runner: its name is its label
+        return decision("confirm", {**f, "options": options}, f"no self-hosted runner has the label {label}; the test "
+                        "run shows whether a larger GitHub-hosted runner has it")
+    return decision("blocked", f, f"no self-hosted runner has the label {label}", *options)
 
 
 def decide(f: dict) -> dict:
@@ -620,7 +624,8 @@ def prove(found: dict) -> dict:
     owner, name = slug.split("/")
     look = f".\\sdlc\\actions-runner\\check-runner.ps1 -Org {owner} -Repo {name} -SkipRunnerTest"
     return decision("blocked", f, f"the test run ended with: {saved['conclusion']}", saved["url"],
-                    *([look] if found["runner"] == "self-hosted" else []))
+                    *([look] if found["runner"] == "self-hosted" else []),
+                    *(f.get("options", []) if saved["conclusion"] == "never started" else []))
 
 
 def ensure() -> dict:
@@ -656,7 +661,7 @@ def set_value(host: str, slug: str, before: str | None, value: str | None, why: 
             code, _ = api(host, path, body)
         else:
             code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
-    except Unreachable as e:
+    except (Unreachable, ValueError) as e:  # ValueError: an answer that is no JSON, for example the page of a proxy
         after_change(lambda: emit_event("note", note=f"{VARIABLE} of {slug}: {change}, asked for, "
                                                      f"not confirmed ({why})"))
         raise Unreachable(f"no answer to the change of {VARIABLE} ({change}), so GitHub may have made it; "
@@ -747,7 +752,7 @@ def main() -> None:
         found = bounded(CONFIRM_SECONDS, switch_back if args.back else switch)
     else:
         found = check() if args.cmd == "check" else confirm(args.timeout)
-    print(json.dumps(found, ensure_ascii=False, indent=1)) if args.json else show(found)
+    print(json.dumps(found, indent=1)) if args.json else show(found)  # escaped: runner names come from outside
     sys.exit(EXIT[found["status"]])
 
 

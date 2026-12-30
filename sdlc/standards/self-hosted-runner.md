@@ -96,7 +96,7 @@ gh variable delete SDLC_RUNS_ON -R <org>/<repo>                   # back to GitH
 
 1. `SDLC_RUNS_ON` is not set, or names a hosted label: GitHub-hosted runners, as long as GitHub starts jobs on them. Evidence against it is a job of the last 24 hours that GitHub did not start for a billing reason, or a used-up Actions budget of the organization that stops usage. No API tells the minutes left for every account, so without evidence the test run decides.
 2. GitHub refuses hosted jobs: a private repository moves to the self-hosted runner. When the conditions below hold, an agent does it with `python sdlc/tools/ci_preflight.py switch`. Otherwise the tool names the condition that fails and prints the commands (`setup-runner.ps1` when no runner is online, then `gh variable set SDLC_RUNS_ON --body self-hosted`), and a person runs them. A public repository never gets a self-hosted runner; there only the billing settings help.
-3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online, and workflows of pull requests from forks have to be off.
+3. `SDLC_RUNS_ON` names a self-hosted label: a runner with that label has to be online, and workflows of pull requests from forks have to be off. In an organization on github.com, a label that no self-hosted runner has can be the name of a larger GitHub-hosted runner; then the test run decides.
 
 `python sdlc/tools/ci_preflight.py switch` starts a new test run first, so an old refusal is never enough. It sets the repository variable to `self-hosted` only when all of this holds:
 
