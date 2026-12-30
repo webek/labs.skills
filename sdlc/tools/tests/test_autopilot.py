@@ -68,7 +68,8 @@ class RoundLimitTests(unittest.TestCase):
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
         with self.assertRaises(KeyboardInterrupt):
             signal.raise_signal(signal.SIGTERM)
-        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)  # the clean-up is not interrupted
+        self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)  # a switch races with a second signal
+        signal.raise_signal(signal.SIGTERM)  # the second one does not interrupt the clean-up
 
     def test_a_child_that_holds_the_output_open_does_not_hold_the_round(self) -> None:
         parent = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); "
@@ -146,7 +147,6 @@ class NextStepTests(unittest.TestCase):
         self.tasks: list[dict] = []
         self.waiting: list[dict] = []
         self.answers: list[dict] = []
-        self.decisions = {"G2": "pending"}
         self.state = {"mode": "auto", "phase": "implementation", "phases": {}, "gates": {
             "G1": {"status": "approved"}, "G2": {"status": "pending"}, "G3": {"status": "pending"}}}
         for target, name, value in (
@@ -154,7 +154,6 @@ class NextStepTests(unittest.TestCase):
                 (autopilot.stop_check, "TREE", self.root),
                 (autopilot, "project_state", lambda: self.state),
                 (autopilot.questions, "pending", lambda root: self.answers),
-                (autopilot.questions, "decisions_snapshot", lambda root: dict(self.decisions)),
                 (autopilot.questions, "collect", lambda root: self.waiting),
                 (autopilot, "held_specs", lambda: {"TASK-9"})):
             patch = mock.patch.object(target, name, value)
@@ -228,7 +227,7 @@ class NextStepTests(unittest.TestCase):
     def wait(self, *answers: list[dict] | None, seconds: float = 600,
              meanwhile: Callable[[], object] = lambda: None) -> tuple[str, int]:
         """(result, number of polls that found nothing); `meanwhile` runs in each pause, and the clock is a fake."""
-        queue, pauses = list(answers), []
+        queue, pauses, decided = list(answers), [], autopilot.decisions()
 
         def sleep(s: float) -> None:
             pauses.append(s)
@@ -236,7 +235,7 @@ class NextStepTests(unittest.TestCase):
         with mock.patch.object(autopilot, "my_pull_requests", lambda: queue.pop(0) if len(queue) > 1 else queue[0]), \
                 mock.patch.object(autopilot, "now", lambda: sum(pauses)), \
                 mock.patch.object(autopilot.time, "sleep", sleep):
-            return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds), len(pauses)
+            return autopilot.wait_for_review(["TASK-1", "TASK-2"], seconds, decided), len(pauses)
 
     def test_wait_ends_when_a_pull_request_changes(self) -> None:
         self.assertEqual(self.wait([pr(1)], [pr(1)], []), ("review", 2))  # merged or closed: not open any more
@@ -256,18 +255,28 @@ class NextStepTests(unittest.TestCase):
                             ((passed, check("FAILURE", "2026-12-22T20:15:44Z")), False),
                             ((failed, cancelled), False), ((passed, cancelled), True), ((cancelled,), True),
                             ((failed, check("", "0001-01-01T00:00:00Z")), True),  # the new run has not started
+                            ((failed, {**check(""), "startedAt": None}), True),
+                            ((failed, {k: v for k, v in check("").items() if k != "startedAt"}), True),
                             ((failed, {**passed, "name": "dashboard"}), False),  # another check
                             ((failed, {**passed, "workflowName": "other"}), False)):
             with self.subTest(runs=runs):
                 self.assertEqual(self.wait([pr(1, *runs)]), ("", 11) if waits else ("review", 0))
 
     def test_an_answer_or_a_decision_ends_the_wait(self) -> None:
-        self.assertEqual(self.wait([pr(1)], meanwhile=lambda: self.decisions.update(G2="approved")), ("answers", 1))
+        gate, checkpoint = self.state["gates"]["G2"], {"id": "CP-001"}
+        self.state["checkpoints"] = [checkpoint]
+        for entry, ready, field in ((gate, "pending", "date"), (checkpoint, "ready-for-review", "reviewed")):
+            entry.update({"status": "rejected", field: "10:00"})
+            steps = iter(({"status": ready, field: "10:05"}, {"status": "rejected", field: "10:10"}))
+            again = self.wait([pr(1)], meanwhile=lambda e=entry, s=steps: e.update(next(s)))
+            self.assertEqual(again, ("answers", 2), field)  # offered again: no decision; rejected again: a new one
         self.assertEqual(self.wait([pr(1)], meanwhile=lambda: self.answers.append({"id": "Q-001"})), ("answers", 1))
         self.assertEqual(self.wait([pr(1, conclusion="FAILURE")]), ("answers", 0))  # still there: before gh is asked
 
     def test_a_failed_gh_is_not_an_empty_list(self) -> None:
         self.assertEqual(self.wait(None, [pr(1)], None, [pr(1)], []), ("review", 4))
+        self.assertEqual(self.wait(None), ("gh", 11))  # it never answered
+        self.assertEqual(self.wait(None, [pr(1)], None), ("", 11))
         for code, expected in ((0, []), (4, None)):  # 4: gh is not signed in
             out = autopilot.output_of(sys.executable, "-c", f"print('[]'); raise SystemExit({code})")
             with mock.patch.object(autopilot, "output_of", lambda *cmd, out=out: out):
@@ -275,7 +284,7 @@ class NextStepTests(unittest.TestCase):
 
     def test_no_task_in_review_ends_the_wait(self) -> None:
         with mock.patch.object(autopilot, "my_pull_requests", lambda: [pr(1)]):
-            self.assertEqual(autopilot.wait_for_review([], -1), "review")
+            self.assertEqual(autopilot.wait_for_review([], -1, set()), "review")
 
     def test_a_pull_request_without_a_review_needs_a_round(self) -> None:
         for review in ("", "PENDING", "FAILURE"):  # solo: a required check; team: the subagent reviews first as well
@@ -299,6 +308,9 @@ class NextStepTests(unittest.TestCase):
             marks = [autopilot.progress_mark()]
             events_.append({"type": "session.start"})
             self.assertEqual(autopilot.progress_mark(), marks[0])  # a round that only talks is no progress
+            for value in ("UNKNOWN", "CONFLICTING", "MERGEABLE"):
+                prs[0].update(mergeable=value)
+                self.assertEqual(autopilot.progress_mark(), marks[0], value)  # GitHub computed it, not the round
             for change in (lambda: prs.append(pr(2)), lambda: prs[1].update(statusCheckRollup=[]),
                            lambda: prs.__setitem__(1, pr(2, review="FAILURE")),  # reviewed, without a commit
                            lambda: prs.pop(0),  # merged
