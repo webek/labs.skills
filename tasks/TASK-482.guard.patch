@@ -1,8 +1,8 @@
 diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-index 28c1970..15a0baa 100644
+index 28c1970..48186bc 100644
 --- a/sdlc/tools/guard_command.py
 +++ b/sdlc/tools/guard_command.py
-@@ -1147,36 +1147,117 @@ def check_git(args: list[str], cwd: str | None) -> str | None:
+@@ -1147,36 +1147,122 @@ def check_git(args: list[str], cwd: str | None) -> str | None:
      return None
  
  
@@ -14,14 +14,16 @@ index 28c1970..15a0baa 100644
 +HUMAN_WORKFLOWS = re.compile(r"release-tag|deploy-prod")
 +GH_API_PROTECTED = re.compile(r"rulesets|environments|protection|collaborators|/hooks|/keys|secrets|variables|/teams|"
 +                              r"/merges|/merge-upstream|git/refs|/actions/permissions|/contents/|/rename/?$|"
-+                              r"/transfer/?$")
-+GH_API_REPO_ROOT = re.compile(r"/*(?:repos/[^/]+(?:/[^/]+)?|repositories/[^/]+)/?")  # one word may be a variable: o/r
++                              r"/transfer/?$|/(?:members|memberships|invitations)(?:/|$)")
++GH_API_ROOT = re.compile(r"/*(?:repos/[^/]+(?:/[^/]+)?|(?:repositories|orgs|organizations)/[^/]+)/?")  # repos/$REPO too
 +GH_API_REVIEW = re.compile(r"/pulls/[^/]+/reviews(?:/[^/]+/events)?/?$")
 +GH_API_WORKFLOW = re.compile(r"actions/workflows/(?P<wf>[^/]+)/(?:dispatches|runs)\b")
++GH_API_RUNS = re.compile(r"/pending_deployments/?$|^/*(?:repos/[^/]+|repositories)/[^/]+/(?:deployments|dispatches)/?$")
 +GRAPHQL_APPROVAL = re.compile(r"\b(?:addPullRequestReview|submitPullRequestReview)\b")
-+GRAPHQL_HUMAN = re.compile(r"\b(?:mergePullRequest|mergeBranch|createCommitOnBranch|updateRepository\w*|"
-+                           r"archiveRepository|approveDeployments|updateRefs|(?:create|update|delete)(?:Ref|Release|"
-+                           r"BranchProtectionRule|RepositoryRuleset|Environment))\b")
++GRAPHQL_HUMAN = re.compile(r"\b(?:mergePullRequest|mergeBranch|createCommitOnBranch|archiveRepository|"
++                           r"update(?:Repository|Organization)\w*|approveDeployments|createDeployment|updateRefs|"
++                           r"(?:create|update|delete)(?:Ref|Release|BranchProtectionRule|RepositoryRuleset|"
++                           r"Environment))\b")
 +SQUASH_ONLY = "pull requests are squash-merged only (gh pr merge --squash --auto)"
 +HUMAN_RELEASES = "GitHub Releases are created by the 'release-tag' workflow"
 +HUMAN_RUNS = "releases and production deployments are triggered by humans"
@@ -37,12 +39,13 @@ index 28c1970..15a0baa 100644
 +        name, bound, value = arg.partition("=")
 +        return name, value if bound else None
 +    arg = re.sub(r"^-i+(?=.)", "-", arg)
-+    return arg[:2], arg[2:].removeprefix("=") or None
++    value = arg[2:].removeprefix("=") if len(arg) > 3 else arg[2:]  # the value of a bare -t= is "="
++    return arg[:2], value or None
 +
 +
 +def gh_api_request(rest: list[str]) -> tuple[str, str, list[str], set[str]]:
-+    """(METHOD, path, fields as "key=value", unread) of the words after gh api, in any order. path has no ?query and no
-+    https://host/ before it. Without -X or --method gh sends POST when the request has a field or --input, else GET.
++    """(METHOD, path, fields as "key=value", unread) of the words after gh api, in any order. path has no https://host/
++    before it, and its ?query counts as fields. Without -X or --method gh sends POST for a field or --input, else GET.
 +    unread: what comes from a file the guard does not read: the key of -F/--field key=@file, "" for --input."""
 +    method, path, fields, unread, i = "", "", [], set(), 0
 +    while i < len(rest):
@@ -63,20 +66,22 @@ index 28c1970..15a0baa 100644
 +            fields.append(value or "")
 +            unread.update([key] if kind == "field" and content.startswith("@") else [])
 +    method = method or ("POST" if fields or unread else "GET")
-+    path = re.sub(r"(?i)^https?://[^/]+/(?:api/(?:v3/)?)?", "", re.split(r"[?#]", path)[0])  # api/: Enterprise Server
-+    return method.upper(), path, fields, unread
++    path, _, query = path.partition("#")[0].partition("?")
++    path = re.sub(r"(?i)^https?://[^/]+/(?:api/(?:v3/)?)?", "", path)  # api/: Enterprise Server
++    return method.upper(), path, fields + query.split("&"), unread
 +
 +
 +def check_gh_api(rest: list[str]) -> str | None:
 +    """gh api with a method that writes, by its path, in this order: protection, access, refs, secrets, file contents, a
-+    transfer, or the repository itself; a merge of a pull request; a release; an approving review (event=APPROVE, or an
-+    event the guard cannot read); a run of a release or deployment workflow, or the approval of a waiting deployment;
-+    GraphQL from a file, an approving review, or a mutation that merges, commits, deploys, or changes the settings."""
++    transfer, members, or the repository or organization itself; a merge of a pull request; a release; an approving
++    review (event=APPROVE, or an event the guard cannot read); a run of a release or deployment workflow, a deployment,
++    its approval, or an event that starts workflows without naming them (repos/o/r/dispatches); GraphQL from
++    a file, an approving review, or a mutation that merges, commits, deploys, or changes the settings."""
 +    method, path, fields, unread = gh_api_request(rest)
 +    text = " ".join(fields)
 +    if method in ("GET", "HEAD"):
 +        return None
-+    if GH_API_PROTECTED.search(path) or GH_API_REPO_ROOT.fullmatch(path):
++    if GH_API_PROTECTED.search(path) or GH_API_ROOT.fullmatch(path):
 +        return HUMAN_PROTECTION
 +    if re.search(r"/pulls/[^/]+/merge/?$", path):
 +        return SQUASH_ONLY
@@ -85,7 +90,7 @@ index 28c1970..15a0baa 100644
 +    if GH_API_REVIEW.search(path) and (unread & {"", "event"} or "event=approve" in map(str.lower, fields)):
 +        return HUMAN_APPROVAL
 +    workflow = GH_API_WORKFLOW.search(path)  # a numeric id names no workflow here
-+    if path.rstrip("/").endswith("/pending_deployments") or workflow and (
++    if GH_API_RUNS.search(path) or workflow and (
 +            workflow["wf"].isdigit() or HUMAN_WORKFLOWS.search(workflow["wf"])):
 +        return HUMAN_RUNS
 +    if path.strip("/") != "graphql":

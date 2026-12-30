@@ -27,6 +27,7 @@ REFUSED = {
         f"gh api -X DELETE {RULES}", f"gh api {RULES} -X DELETE", f"gh api --method DELETE {RULES}",
         f"gh api --method=DELETE {RULES}", f"gh api -XDELETE {RULES}", f"gh api -X=DELETE {RULES}",
         f"gh api -iX DELETE {RULES}", f"gh api -iXDELETE {RULES}", f"gh api -X delete {RULES}",
+        f"gh api -iiX DELETE {RULES}",
         f"gh api -X GET -X DELETE {RULES}", f'gh api -X "$METHOD" {RULES}',
         f"gh api --paginate --silent -X DELETE {RULES}",
         "gh api -X PATCH repos/o/r/actions/variables/SDLC_RUNS_ON -f value=x",
@@ -47,6 +48,11 @@ REFUSED = {
         "gh api -X PUT repos/o/r/actions/permissions -F enabled=true",
         "gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA== -f branch=main",
         "gh api repos/o/r/transfer -f new_owner=eve",
+        # an organization, its members, and invitations
+        "gh api -X PATCH orgs/o -f default_repository_permission=admin", "gh api -X DELETE orgs/o",
+        "gh api -X DELETE organizations/5", "gh api -X PUT orgs/o/memberships/eve -f role=admin",
+        "gh api -X DELETE orgs/o/members/eve", "gh api orgs/o/invitations -f email=x",
+        "gh api -X PATCH repos/o/r/invitations/5 -f permissions=admin",
         # the repository itself, also by its number, behind an address, or in variables
         "gh api -X DELETE repos/o/r", "gh api -X DELETE repos/o/r/", "gh api -X DELETE //repos/o/r",
         "gh api -X PATCH 'repos/{owner}/{repo}' -f visibility=public", "gh api repos/o/r -f name=x",
@@ -58,10 +64,12 @@ REFUSED = {
         *map(graphql, ("mergePullRequest(input: {})", "mergeBranch(input: {})", "createCommitOnBranch(input: {})",
                        "updateRepository(input: {})", "updateRepositoryWebCommitSignoffSetting(input: {})",
                        "archiveRepository(input: {})", "approveDeployments(input: {})", "updateRefs(input: {})",
+                       "createDeployment(input: {})", "updateOrganizationWebCommitSignoffSetting(input: {})",
                        "createRef(input: {})", "updateRef(input: {})", "deleteRef(input: {})",
                        "createRelease(input: {})", "deleteBranchProtectionRule(input: {})",
                        "deleteRepositoryRuleset(input: {})", "updateEnvironment(input: {})")),
         "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: {}) }'",
+        "gh api /graphql -f query='mutation { mergePullRequest(input: {}) }'",
         # behind another program, in another shell, in $( ), with a redirect
         f"python sdlc/tools/run_capture.py --id x -- gh api -X DELETE {RULES}",
         f"bash -c 'gh api -X DELETE {RULES}'", f"echo $(gh api -XDELETE {RULES})", f"gh.exe api -XDELETE {RULES}",
@@ -77,6 +85,8 @@ REFUSED = {
         "gh api repos/o/r/pulls/3/reviews -f=event=APPROVE",
         "gh api repos/o/r/pulls/3/reviews/9/events -f event=APPROVE",
         'gh api "repos/$REPO/pulls/$PR/reviews" -f body=ok -f event=APPROVE',
+        "gh api -X POST 'repos/o/r/pulls/3/reviews?event=APPROVE'",
+        "gh api 'repos/o/r/pulls/3/reviews?x=1&event=approve#x' -f body=ok",
         "gh api repos/o/r/pulls/3/reviews --input review.json", "gh api repos/o/r/pulls/3/reviews -F event=@e.txt",
         graphql("addPullRequestReview(input: {event: APPROVE})"),
         graphql("submitPullRequestReview(input: {event: APPROVE})"),
@@ -84,13 +94,16 @@ REFUSED = {
     RUNS: [f"gh api {WORKFLOWS}/release-tag.yml/dispatches -f ref=main",
            f"gh api {WORKFLOWS}/deploy-production.yml/dispatches -f ref=main",
            f"gh api {WORKFLOWS}/12345678/dispatches -f ref=main",
-           "gh api repos/o/r/actions/runs/5/pending_deployments -F 'environment_ids[]=1' -f state=approved"],
+           "gh api repos/o/r/actions/runs/5/pending_deployments -F 'environment_ids[]=1' -f state=approved",
+           "gh api repos/o/r/deployments -f ref=main", 'gh api "repos/$O/$R/deployments" -f ref=main',
+           "gh api repos/o/r/dispatches -f event_type=x", "gh api -X POST repositories/12345/dispatches/"],
     FILE: ["gh api graphql --input q.json", "gh api graphql -F query=@q.graphql",
            graphql("addPullRequestReview(input: {event: $e})") + " -F e=@e.txt"],
 }
 ALLOWED = [
     # reading, also what may not be changed, and with every form of GET
-    "gh api repos/o/r", "gh api repos/o/r/rulesets", "gh api repos/o/r/rulesets --jq '.[] | .name'",
+    "gh api repos/o/r", "gh api repos/o/r/rulesets", "gh api 'repos/o/r/rulesets?per_page=9'",
+    "gh api repos/o/r/rulesets --jq '.[] | .name'",
     "gh api --jq .name " + RULES, "gh api -X GET repos/o/r/actions/variables -f per_page=100",
     "gh api --method=GET repos/o/r/actions/variables", "gh api -XGET repos/o/r/actions/variables",
     "gh api -X=GET repos/o/r/actions/variables", "gh api -X get repos/o/r/rulesets",
@@ -112,6 +125,10 @@ ALLOWED = [
     "gh api repos/o/r/pulls/3/reviews -f event=COMMENT -f body='never send event=approve here'",
     f"gh api {WORKFLOWS}/ci-preflight.yml/dispatches -f ref=main", "gh api -X POST repos/o/r/actions/runs/5/cancel",
     "gh api repos/o/transfer-app/statuses/abc -f state=success",
+    "gh api repos/o/r/deployments", "gh api orgs/o/members",
+    "gh api -X GET 'repos/o/r/pulls/3/reviews?event=APPROVE'",
+    "gh api repos/o/r/deployments/5/statuses -f state=success",
+    "gh api repos/o/r/issues/3/labels -f 'labels[]=members'",
     graphql("resolveReviewThread(input: {})"), graphql("addPullRequestReview(input: {event: COMMENT})"),
     graphql("addComment(input: {body: $b})") + " -f b=@alice",  # -f sends the text itself, only -F reads a file
 ]
@@ -140,6 +157,17 @@ class GhApiTests(unittest.TestCase):
                     self.assertIn(PROTECTION, self.reason(f"gh api {form} -X DELETE {RULES}") or "allowed")
                     self.assertIsNone(self.reason(f"gh api {form} {RULES}"))
                     self.assertIsNone(self.reason(f"gh api {form} repos/o/r/statuses/abc -f state=success"))
+
+    def test_the_value_of_a_bare_short_option_is_the_sign(self) -> None:
+        for option in ("-t=", "-p=", "-q=", "-H=", "-f=", "-F=", "-it=", "-iif="):  # gh takes = and not the next word
+            with self.subTest(option=option):
+                self.assertIn(PROTECTION, self.reason(f"gh api {RULES} {option} -X DELETE") or "allowed")
+                self.assertIn(PROTECTION, self.reason(f"gh api {option} -X DELETE {RULES}") or "allowed")
+                self.assertIsNone(self.reason(f"gh api {option} -X GET {RULES}"))
+        for form in ("--template= -X DELETE", "--method= -X DELETE", "-t== -X DELETE", "-X="):
+            with self.subTest(form=form):
+                self.assertIn(PROTECTION, self.reason(f"gh api {RULES} {form}") or "allowed")
+                self.assertIn(PROTECTION, self.reason(f"gh api {form} {RULES}") or "allowed")
 
     def test_powershell(self) -> None:
         for command in (f"gh api -XDELETE {RULES}", f"& gh api --method=DELETE {RULES}",

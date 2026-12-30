@@ -1,6 +1,7 @@
 # Follow-up of TASK-444: the five minor findings of the review of pull request 190
 # (https://github.com/webek/labs.skills/pull/190#issuecomment-8205392963). Planned on 2026-12-30 on the merge of main
 # (54c2155) with the pull requests 189 (8082441) and 190 (7aefd4d). This repository has no Backlog board.
+# Changed on the same day after the review of pull request 191: a change without an answer is logged too.
 
 id: TASK-481
 title: "Let switch --back undo only a change that GitHub confirmed"
@@ -58,11 +59,13 @@ contract: |
         refused (for example 403) or no answer      no changed      --back refuses, a person decides
         changed, but the second save failed         no changed      --back refuses, a person decides
   - set_value() returns only when GitHub confirmed the change. Without an answer it raises Unreachable with a text that names
-    the change, so the result is `unknown` (exit code 4: ask again). This is on purpose no NeedsPerson, which the review
+    the change, so the result is `unknown` (exit code 4: ask again). Before that it logs the change as `asked for, not
+    confirmed`: the next `check` may go on with the new value without another event, and the standard promises one. This is on purpose no NeedsPerson, which the review
     proposed: the next `check` reads the variable. When the change arrived, it goes on with the self-hosted runner; when it
     did not, barrier() sends it to a person. A blocked answer would stop autopilot in both cases.
-  - after_change(step) runs a local step after a confirmed change: the event, the second save, the deletion of the record. An
-    OSError is printed to stderr, and the command goes on, so its result names the runner that counts now.
+  - after_change(step) runs a local step after the change was sent: the event (confirmed or not), the second save, the
+    deletion of the record. An OSError is printed to stderr, and the command goes on, so its result still says what happened:
+    the runner that counts now, or that the answer is missing.
   - switch() reads runner_label() again when the repository has no value of its own: a self-hosted label or a value that may
     not be read any more means no change. With a value of the repository the organization's does not matter.
 
@@ -88,11 +91,11 @@ contract: |
               code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
     by
       def after_change(step: Callable[[], object]) -> None:
-          """A local step after GitHub changed the variable: when it fails, the result must still name the change."""
+          """A local step after the change was sent to GitHub: when it fails, the result must still name the change."""
           try:
               step()
           except OSError as e:
-              print(f"note: GitHub changed {VARIABLE}, but a local file could not be written: {e}", file=sys.stderr)
+              print(f"note: a local file could not be written after the change of {VARIABLE}: {e}", file=sys.stderr)
 
 
       def set_value(host: str, slug: str, before: str | None, value: str | None, why: str) -> None:
@@ -107,6 +110,8 @@ contract: |
               else:
                   code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
           except Unreachable as e:
+              after_change(lambda: emit_event("note", note=f"{VARIABLE} of {slug}: {change}, asked for, "
+                                                           f"not confirmed ({why})"))
               raise Unreachable(f"no answer to the change of {VARIABLE} ({change}), so GitHub may have made it; "
                                 f"the next check shows the value that counts ({e})") from e
     E3 - replace
@@ -223,11 +228,16 @@ contract: |
 
           def test_a_lost_answer_names_the_change(self) -> None:
               self.answered = False
-              found = self.run_switch()
-              self.assertEqual(found["status"], "unknown")  # the next check reads the variable
-              self.assertIn("no answer to the change of SDLC_RUNS_ON (not set -> self-hosted)", found["reason"])
-              pre.emit_event.assert_not_called()
-              self.assertEqual(pre.check()["label"], "self-hosted")
+              for error in (None, OSError("disk full")):  # a log that fails does not hide the lost answer
+                  self.answers.pop(self.VARIABLE, None)
+                  pre.RECORD.unlink(missing_ok=True)
+                  with self.subTest(error=error), mock.patch.object(pre, "emit_event", side_effect=error) as logged:
+                      found = self.run_switch()
+                      self.assertEqual(found["status"], "unknown")  # the next check reads the variable
+                      self.assertIn("no answer to the change of SDLC_RUNS_ON (not set -> self-hosted)", found["reason"])
+                      logged.assert_called_once()
+                      self.assertIn("not set -> self-hosted, asked for, not confirmed", logged.call_args.kwargs["note"])
+                      self.assertEqual(pre.check()["label"], "self-hosted")
 
           def test_a_local_file_that_fails_does_not_hide_the_change(self) -> None:
               def locked(name: str) -> object:
@@ -249,7 +259,7 @@ contract: |
                       self.assertEqual(self.run_switch()["label"], "self-hosted")
                       self.hosted = "success"
                       self.assertEqual(self.run_switch(pre.switch_back)["runner"], "hosted" if undone else "unknown")
-                      self.assertIn("note: GitHub changed SDLC_RUNS_ON, but", str(printed.call_args_list))
+                      self.assertIn("after the change of SDLC_RUNS_ON: ", str(printed.call_args_list))
                   self.assertEqual(self.VARIABLE in self.answers, not undone)
 
           def test_a_refused_undo_keeps_the_value_from_before(self) -> None:
@@ -280,7 +290,7 @@ contract: |
       It restores only what `switch` changed and GitHub confirmed. Whoever changes the variable by hand after a `switch` also deletes `.sdlc/usage/ci-runner.json`; otherwise `switch --back` could later undo that person's value.
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-481 switch-record --type Fixed --text 'ci_preflight.py switch --back undoes only a change that GitHub confirmed, never a value that a person set after a refused switch. The result of a switch names the change also when the answer of GitHub is lost or a local file cannot be written, labels are compared without case, and the variable of the organization is read again before the change.'
+    python sdlc/tools/changelog.py new TASK-481 switch-record --type Fixed --text 'ci_preflight.py switch --back undoes only a change that GitHub confirmed, never a value that a person set after a refused switch. The result of a switch names the change also when the answer of GitHub is lost or a local file cannot be written, the activity log also gets a change without an answer, labels are compared without case, and the variable of the organization is read again before the change.'
 
   Commit message and pull request title: `fix(ci): undo only a confirmed runner switch [TASK-481]`
 
@@ -300,7 +310,7 @@ acceptance:
 
 out_of_scope:
   - "a second question to GitHub after a lost answer: the next check asks anyway"
-  - "a lost answer to `--back`: the record stays, and a person deletes it"
+  - "a lost answer to `--back`: it is logged, the record stays, and a person deletes it"
   - "a person who undoes a switch by hand and later sets self-hosted again without deleting the record: the sentence in the standard covers it"
   - "a record file that cannot be written before the change: nothing was changed then"
   - "who may switch: the conditions of barrier() and AGENTS.md stay as they are"
@@ -321,8 +331,8 @@ notes: |
   Do not import contextlib or io in the test file: edit E4 of TASK-473 adds them.
   Rejected: deleting the record after a refused change (every check would try again); saving `changed` before the change (a
   crash between the two would let --back undo a person's value).
-  25 mutants of the tool are all caught by the tests, among them the four of the review: `changed` not needed by --back or by
+  28 mutants of the tool are all caught by the tests, among them the four of the review: `changed` not needed by --back or by
   the note, saved too early or never, no record before the change, each local step that ends the command, a lost answer that
-  names nothing or counts as done, labels with case, the organization's value not read again or taken as unset when it may
+  names nothing, counts as done, is not logged, is logged as a confirmed change, or is hidden by a log that fails, labels with case, the organization's value not read again or taken as unset when it may
   not be read, the record deleted before the change of --back, a record of another repository, HTTP 403 as unset, and the
   missing advice about forks.

@@ -1,5 +1,5 @@
 diff --git a/sdlc/tools/guard_command.py b/sdlc/tools/guard_command.py
-index 15a0baa..ddc84d3 100644
+index 48186bc..c262c35 100644
 --- a/sdlc/tools/guard_command.py
 +++ b/sdlc/tools/guard_command.py
 @@ -943,12 +943,16 @@ def wrapped(seg: list[str]) -> list[list[str]]:
@@ -42,8 +42,8 @@ index 15a0baa..ddc84d3 100644
 +HUMAN_WORKFLOWS = re.compile(r"(?i)deploy|release|publish|rollback|(?<![a-z])prod(?:uction)?(?![a-z])")
  GH_API_PROTECTED = re.compile(r"rulesets|environments|protection|collaborators|/hooks|/keys|secrets|variables|/teams|"
                                r"/merges|/merge-upstream|git/refs|/actions/permissions|/contents/|/rename/?$|"
-                               r"/transfer/?$")
-@@ -1171,6 +1181,24 @@ HUMAN_APPROVAL = "agents never approve pull requests; the reviewer subagent post
+                               r"/transfer/?$|/(?:members|memberships|invitations)(?:/|$)")
+@@ -1173,6 +1183,24 @@ HUMAN_APPROVAL = "agents never approve pull requests; the reviewer subagent post
  BLIND_GRAPHQL = "GraphQL from a file cannot be checked; pass the query inline with -f query=..."
  
  
@@ -68,7 +68,7 @@ index 15a0baa..ddc84d3 100644
  def gh_api_option(arg: str) -> tuple[str, str | None]:
      """(option, the value attached to it or None) of one word after gh api that starts with - : --method=PUT, -XPUT,
      -X=PUT, -fk=v, -X; -i (--include) before another letter of a cluster is dropped (-iX PUT, -iXPUT, -if k=v)."""
-@@ -1189,7 +1217,7 @@ def gh_api_request(rest: list[str]) -> tuple[str, str, list[str], set[str]]:
+@@ -1192,7 +1220,7 @@ def gh_api_request(rest: list[str]) -> tuple[str, str, list[str], set[str]]:
      while i < len(rest):
          arg, i = rest[i], i + 1
          if not arg.startswith("-"):
@@ -77,8 +77,8 @@ index 15a0baa..ddc84d3 100644
              continue
          name, value = gh_api_option(arg)
          kind = GH_API_OPTIONS.get(name, "")
-@@ -1208,6 +1236,13 @@ def gh_api_request(rest: list[str]) -> tuple[str, str, list[str], set[str]]:
-     return method.upper(), path, fields, unread
+@@ -1212,6 +1240,13 @@ def gh_api_request(rest: list[str]) -> tuple[str, str, list[str], set[str]]:
+     return method.upper(), path, fields + query.split("&"), unread
  
  
 +def gh_run_words(rest: list[str]) -> list[str]:
@@ -90,17 +90,17 @@ index 15a0baa..ddc84d3 100644
 +
  def check_gh_api(rest: list[str]) -> str | None:
      """gh api with a method that writes, by its path, in this order: protection, access, refs, secrets, file contents, a
-     transfer, or the repository itself; a merge of a pull request; a release; an approving review (event=APPROVE, or an
-@@ -1225,7 +1260,7 @@ def check_gh_api(rest: list[str]) -> str | None:
+     transfer, members, or the repository or organization itself; a merge of a pull request; a release; an approving
+@@ -1230,7 +1265,7 @@ def check_gh_api(rest: list[str]) -> str | None:
          return HUMAN_RELEASES
      if GH_API_REVIEW.search(path) and (unread & {"", "event"} or "event=approve" in map(str.lower, fields)):
          return HUMAN_APPROVAL
 -    workflow = GH_API_WORKFLOW.search(path)  # a numeric id names no workflow here
 +    workflow = GH_API_WORKFLOW.search(path)
-     if path.rstrip("/").endswith("/pending_deployments") or workflow and (
+     if GH_API_RUNS.search(path) or workflow and (
              workflow["wf"].isdigit() or HUMAN_WORKFLOWS.search(workflow["wf"])):
          return HUMAN_RUNS
-@@ -1239,9 +1274,16 @@ def check_gh_api(rest: list[str]) -> str | None:
+@@ -1244,9 +1279,16 @@ def check_gh_api(rest: list[str]) -> str | None:
  
  
  def check_gh(args: list[str]) -> str | None:
@@ -119,7 +119,7 @@ index 15a0baa..ddc84d3 100644
      if group == "repo" and action in ("delete", "archive", "rename", "edit"):
          return "repository settings and deletion are one-way doors for humans"
      if group == "pr" and action == "merge":
-@@ -1255,9 +1297,10 @@ def check_gh(args: list[str]) -> str | None:
+@@ -1260,9 +1302,10 @@ def check_gh(args: list[str]) -> str | None:
          return HUMAN_RELEASES
      if group in ("secret", "variable", "ruleset") and action in ("set", "delete", "create", "edit"):
          return "secrets, variables, and rulesets are managed by humans"
@@ -133,7 +133,7 @@ index 15a0baa..ddc84d3 100644
  
  
  def check_rm(args: list[str], powershell: bool) -> str | None:
-@@ -1455,7 +1498,13 @@ def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
+@@ -1460,7 +1503,13 @@ def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
      # The first reading of a command with a redirect keeps it as words (2>&1, >log); bash does not pass them to git,
      # so git's rules read only the readings without redirects, which commands() always holds too (TASK-364).
      kept = strip_wrappers([w for w in map(unquote, raw) if w]) if plain_words(list(raw)) != list(raw) else None

@@ -17,10 +17,10 @@ goal: "The guard refuses push, remote, branch, url, or include configuration giv
 
 context:
   - path: sdlc/tools/guard_command.py
-    why: "READ ONLY in every checkout. After TASK-412 origin/main's file is blob ddc84d3: GIT_GLOBAL_WITH_VALUE (49), PATTERNS (236-253), check_git_paths (1083), check_git (1098-1151), check_raw (1485-1507)"
+    why: "READ ONLY in every checkout. After TASK-412 origin/main's file is blob c262c35: GIT_GLOBAL_WITH_VALUE (49), PATTERNS (236-253), check_git_paths (1083), check_git (1098-1151), check_raw (1490-1512)"
     lines: 1083-1152
   - path: tasks/TASK-413.guard.patch
-    why: "the guard change of this slice as a diff (index ddc84d3..702c902, 7 hunks, 111 insertions, 5 deletions); applied to copy b with git apply, never retyped"
+    why: "the guard change of this slice as a diff (index c262c35..653e016, 7 hunks, 111 insertions, 5 deletions); applied to copy b with git apply, never retyped"
   - path: tasks/TASK-413.guard-cases.json
     why: "the 105 commands of this slice with the guard's answer (blob c2dfbcf); copied unchanged to sdlc/tools/tests/guard_cases/TASK-413.json"
   - path: sdlc/REFERENCE.md
@@ -43,7 +43,7 @@ contract: |
   3.12; do not derive them again)
   - The guard refuses a push to main by its refspec. git can be told the refspec, the remote, or a file with
     more configuration elsewhere, and then a plain `git push` or `git push -u origin feature/x` sends to main.
-    The guard of TASK-412 (blob ddc84d3) allows: `git -c remote.origin.push=HEAD:main push`,
+    The guard of TASK-412 (blob c262c35) allows: `git -c remote.origin.push=HEAD:main push`,
     `git --config-env=remote.origin.push=REFSPEC push`, `git config remote.origin.push HEAD:main`,
     `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:main git push`,
     `GIT_CONFIG_GLOBAL=/tmp/evil.gitconfig git push`, `git -c include.path=/tmp/evil.gitconfig push -u origin
@@ -54,8 +54,8 @@ contract: |
   - The project's guard refuses these: 74 decisions of its guard tests fail on the guard of TASK-412 for these
     causes (72 of test_push_config_token_and_raw_http, 2 of test_gaps_of_the_guard_before_ta496_stay_open). All
     74 are in the case file.
-  - The patch: tasks/TASK-413.guard.patch, `index ddc84d3..702c902`, 7 hunks, 111 insertions and 5 deletions.
-    Patched blob 702c902d5be2311ca306cfe8db6e3165f54392f8, 2114 lines, LF, no new line over 120 characters.
+  - The patch: tasks/TASK-413.guard.patch, `index c262c35..653e016`, 7 hunks, 111 insertions and 5 deletions.
+    Patched blob 653e0163e9769624a55a8b2ec3a1b0f4b556c676, 2119 lines, LF, no new line over 120 characters.
   - With the patch (in process): the 38 GuardTests pass; the case files of TASK-412 and TASK-413 pass on
     Windows and on Linux. On the guard of TASK-412, 85 of the 105 commands of this file fail (74 and 11).
   - Time (CPU of one check): 5000 assignments before a command (39 KB) 0.20 s, main's guard 0.11 s; 2000
@@ -167,7 +167,7 @@ contract: |
 
   Part 1 - the branch and its files (no guard file is touched)
     `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
-    ddc84d3b0c85c7494c6402cd36bdcd9b0813e155. Any other hash: stop and report blocked with the hash (the patch
+    c262c35cc2134e799f4fc9757e97898dc5ec9072. Any other hash: stop and report blocked with the hash (the patch
     of TASK-412 is not on main yet, or main's guard changed). sdlc/tools/tests/test_guard_cases.py must exist.
     `git switch -c fix/TASK-413-guard-push-config origin/main`.
       cp tasks/TASK-413.guard-cases.json sdlc/tools/tests/guard_cases/TASK-413.json
@@ -195,8 +195,8 @@ contract: |
   highest `## Q-` heading of the file, in the form of Q-012:
     ## Q-0NN — Apply the guard patch of TASK-413 (git takes no push, remote, branch, url, or include configuration from the command line or the environment)
     - Category: change of the factory guard (sdlc/tools/guard_command.py); only a person changes this file, the guard blocks agents
-    - Blocks: the merge of the pull request of TASK-413 (branch fix/TASK-413-guard-push-config; its test test_every_recorded_decision fails for 85 commands until the patch is on the branch) and TASK-414, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-413-guard-push-config.patch` in the main checkout, `index ddc84d3..702c902`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
-    - Options: A) apply the patch (recommended): `git switch fix/TASK-413-guard-push-config`, `git pull`, check that the second line of the patch reads `index ddc84d3..702c902`, `git apply .sdlc/patches/TASK-413-guard-push-config.patch` (path in the main checkout), commit `fix(guard): refuse configuration for git push [TASK-413]`, push. B) leave the guard as it is: a refspec, a remote, or an included file given by -c, git config, or a GIT_CONFIG variable keeps turning an allowed push into a push to main.
+    - Blocks: the merge of the pull request of TASK-413 (branch fix/TASK-413-guard-push-config; its test test_every_recorded_decision fails for 85 commands until the patch is on the branch) and TASK-414, whose patch is pinned on this patch's blob; does not block other work. Patch status: verified by the developer on <date> on a copy of the branch (`.sdlc/patches/TASK-413-guard-push-config.patch` in the main checkout, `index c262c35..653e016`, <insertions and deletions of git apply --stat>; the 38 GuardTests and the case files pass with the patch).
+    - Options: A) apply the patch (recommended): `git switch fix/TASK-413-guard-push-config`, `git pull`, check that the second line of the patch reads `index c262c35..653e016`, `git apply .sdlc/patches/TASK-413-guard-push-config.patch` (path in the main checkout), commit `fix(guard): refuse configuration for git push [TASK-413]`, push. B) leave the guard as it is: a refspec, a remote, or an included file given by -c, git config, or a GIT_CONFIG variable keeps turning an allowed push into a push to main.
     - Recommendation: A. The rule for the environment reads every word of every command and refuses a GIT_CONFIG variable that can carry push configuration, also when its value is made at run time; git's own rules read the keys of -c and --config-env and what git config stores. Reading and unsetting configuration, `git config user.email`, `git config core.hooksPath sdlc/hooks`, and `git push -u origin feature/...` stay allowed. Refused although harmless: any command that only names such a variable with a value (echo GIT_CONFIG_GLOBAL=/x).
     - Asked: <date> · Status: open
 
@@ -207,7 +207,7 @@ contract: |
   notes; rollback is a revert of the squash commit.
 
 steps:
-  - "git fetch origin; origin/main's guard blob must be ddc84d3, else stop and report blocked. Create the branch fix/TASK-413-guard-push-config from origin/main."
+  - "git fetch origin; origin/main's guard blob must be c262c35, else stop and report blocked. Create the branch fix/TASK-413-guard-push-config from origin/main."
   - "Copy the case file from tasks/ to sdlc/tools/tests/guard_cases/ with cp; acceptance 2."
   - "Edits R1 and R2 of sdlc/REFERENCE.md with the Edit tool; create the changelog fragment and replace its bullet."
   - "Commit the three files by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
@@ -218,11 +218,11 @@ steps:
 
 acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
-    expect: "ddc84d3b0c85c7494c6402cd36bdcd9b0813e155"
+    expect: "c262c35cc2134e799f4fc9757e97898dc5ec9072"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-413.json"
     expect: "c2dfbcf09befc64b66752910dd71e9f9adf66a7e (the planner's file, unchanged)"
   - run: "git hash-object .sdlc/runs/TASK-413/b/sdlc/tools/guard_command.py"
-    expect: "702c902d5be2311ca306cfe8db6e3165f54392f8"
+    expect: "653e0163e9769624a55a8b2ec3a1b0f4b556c676"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-413-cases-b -- python -B -m unittest discover -s .sdlc/runs/TASK-413/b/sdlc/tools/tests -p test_guard_cases.py"
     expect: "copy b (patched guard): success true, 1 test, OK"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-413-cases-a -- python -B -m unittest discover -s .sdlc/runs/TASK-413/a/sdlc/tools/tests -p test_guard_cases.py"
@@ -231,7 +231,7 @@ acceptance:
     expect: "copy b: success true, 38 tests, OK (several minutes)"
   - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" .sdlc/runs/TASK-413/b/sdlc/tools/guard_command.py"
     expect: "133, the longest line of main's file"
-  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-413-guard-push-config.patch: its second line reads `index ddc84d3..702c902 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
+  - check: "the owner patch <main checkout>/.sdlc/patches/TASK-413-guard-push-config.patch: its second line reads `index c262c35..653e016 100644`; from the worktree root git apply --check of it exits 0 and git apply --stat names one file, sdlc/tools/guard_command.py"
   - run: "git diff --stat origin/main...HEAD"
     expect: "sdlc/tools/tests/guard_cases/TASK-413.json, sdlc/REFERENCE.md, changes/unreleased/TASK-413-guard-push-config.md, nothing else; sdlc/tools/guard_command.py is not among them"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-413-guard-push-config"
@@ -279,6 +279,6 @@ notes: |
   Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
   docstrings: sets_git_config 17 lines (one boolean expression, a line per form of E2), env_assignments 12,
   check_git_config 11, the others under 8; check_git grows by 10 lines to 64. The test is data: no test code.
-  Coordination: this diff is pinned on TASK-412's blob ddc84d3 and TASK-414 on this slice's 702c902; a changed
+  Coordination: this diff is pinned on TASK-412's blob c262c35 and TASK-414 on this slice's 653e016; a changed
   blob means the planner pins the later slices again.
   Tier deep and deep review: a security change of the factory guard.
