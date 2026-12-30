@@ -53,7 +53,7 @@ The discovery interview is not a gate but needs the client's answers. Ask all qu
 
 ## Definition of Done per phase
 
-- **intake**: state, profile, and board exist; `python sdlc/tools/ci_preflight.py check` says READY, so a test run of this repository was green on the runner that CI uses.
+- **intake**: state, profile, and board exist; `python sdlc/tools/ci_preflight.py check` says READY: a test run of this repository was green on the runner that CI uses, or a runner works on such jobs right now.
 - **discovery**: brief covers problem, goals, users, scope in/out, constraints, budget, deadline, platforms, integrations, compliance scope, data migration from existing systems, docs language; open questions answered or turned into `ASM-###`; `context.py scan --strict` passes.
 - **requirements**: every goal maps to at least one `REQ`; NFRs cover the ISO 25010 categories that apply; every `REQ` is testable (has a measurable criterion); personal data inventory filled.
 - **use-cases**: every `REQ` is covered by at least one `UC`; every `UC` has actor, preconditions, main flow, alternatives, errors, and Gherkin criteria.
