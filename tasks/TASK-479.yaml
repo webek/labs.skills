@@ -684,7 +684,7 @@ steps:
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-479 -- python -m unittest discover -s sdlc/tools/tests -p test_ci_preflight.py"
-    expect: "success true, 87 passed"
+    expect: "success true, 88 passed"
   - run: "git grep -c -F 'repeat the command when it is free' -- sdlc/standards/self-hosted-runner.md"
     expect: "no output, exit code 1: the old text is gone"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-479-busy-runner"

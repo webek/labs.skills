@@ -1,6 +1,8 @@
 """Preflight of the CI runners (sdlc/tools/ci_preflight.py). GitHub is never called: gh answers come from a table."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -67,6 +69,8 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(self.decide(**local, runners=[runner("offline")])[2], [f"{SETUP} -KeepAliveOnly"])
         self.assertEqual(self.decide(**local)[2], [f"{SETUP} -Repo app"])
         register = f"{SETUP} -Repo app -Labels 'ubuntu-latest,ci'"  # quoted: PowerShell makes an array of a,b
+        self.assertEqual(self.decide(**{**local, "label": "ci"}), ("confirm", "self-hosted", []))  # a larger runner?
+        local["org"] = False  # a user has none
         self.assertEqual(self.decide(**{**local, "label": "ci"})[2], [register])
         self.assertEqual(self.decide(**{**local, "label": "ci"}, runners=[runner("online")])[2],  # one is registered
                          ["add the label ci to a runner: https://github.com/acme/app/settings/actions/runners",
@@ -78,6 +82,12 @@ class DecideTests(unittest.TestCase):
                          "the self-hosted runner x????calc?? is online")
         self.assertEqual(self.decide(**local, public=True, runners=[runner("online")]),
                          ("blocked", "self-hosted", [USE_HOSTED]))  # right for a value of the organization too
+
+    def test_the_page_of_a_registered_runner(self) -> None:
+        server = {"host": "ghe.acme.com", "hosted": ["unused", ""], "label": "ci", "runners": [runner("online")]}
+        for own, page in ((server["runners"], "acme/app"), ([], "organizations/acme")):
+            self.assertEqual(self.decide(**server, own=own)[2][0],
+                             f"add the label ci to a runner: https://ghe.acme.com/{page}/settings/actions/runners")
 
     def test_labels_are_compared_without_case(self) -> None:
         for label in ("Self-Hosted", "linux"):
@@ -226,6 +236,19 @@ class CheckTests(GitHubCase):
         self.answers["repos/acme/app"]["visibility"] = "private"
         self.answers[LABEL_PATH] = {"value": "a" * 100}  # the longest label
         self.assertIn("no self-hosted runner has the label", pre.check()["reason"])
+        del self.answers[LABEL_PATH]  # the value of the organization follows the same rule
+        self.answers[SHARED_LABELS] = {"variables": [{"name": "SDLC_RUNS_ON", "value": "ci "}]}
+        self.assertEqual(pre.check()["reason"], "SDLC_RUNS_ON is not one runner label: ci?")
+
+    def test_json_is_safe_to_print(self) -> None:
+        names = ["a\x9b2J", "\u202eb", "\ud800"]
+        found, out = pre.decision("confirm", {"label": "ci", "runners": names}, "x"), io.StringIO()
+        with mock.patch.object(pre, "check", lambda: found), contextlib.redirect_stdout(out), \
+                mock.patch.object(sys, "argv", ["ci_preflight.py", "check", "--json"]), \
+                self.assertRaises(SystemExit):
+            pre.main()
+        self.assertTrue(out.getvalue().isascii())
+        self.assertEqual(json.loads(out.getvalue())["facts"]["runners"], names)
 
     def test_enterprise_server_has_no_hosted_runners(self) -> None:
         setup = SETUP.replace("github.com", "ghe.acme.com") + " -Repo app"
@@ -245,6 +268,7 @@ class CheckTests(GitHubCase):
             del self.answers[LABEL_PATH]
         with mock.patch.object(pre, "repository", lambda: ("acme.ghe.com", "acme/app")):
             self.assertEqual(pre.check()["runner"], "hosted")
+        self.assertFalse(pre.has_hosted("acmeghe.com"))
 
     def test_a_policy_without_actions_checkout_blocks(self) -> None:
         for allowed, status in (("local_only", "blocked"), ("selected", "confirm"), ("all", "confirm")):
@@ -259,6 +283,9 @@ class CheckTests(GitHubCase):
             found = pre.check()
             self.assertEqual((found["status"], found["runner"], found["label"]), ("confirm", "unknown", "unknown"))
             self.assertIn("may not read SDLC_RUNS_ON", found["reason"])
+            self.answers["repos/acme/app"]["visibility"] = "public"
+            self.assertIn("may not read SDLC_RUNS_ON", pre.check()["reason"])
+            self.answers["repos/acme/app"]["visibility"] = "private"
             del self.answers[f"repos/acme/app/actions/{path}"]
 
     def test_no_answer_from_github(self) -> None:
@@ -637,6 +664,20 @@ class ConfirmTests(RunCase):
             self.assertEqual(found["status"], "blocked")
             self.assertIn(conclusion, found["reason"])
             self.assertIn((f"{self.RUN}/cancel", {}), self.calls)
+
+    def test_a_label_that_no_runner_has_names_what_a_person_can_do(self) -> None:
+        self.answers[LABEL_PATH] = {"value": "ci"}
+        register = f"{SETUP} -Repo app -Labels 'ubuntu-latest,ci'"
+        page = "https://github.com/acme/app/settings/actions/runners"
+        for runners, options in (([], [register]), ([runner("online")], [
+                f"add the label ci to a runner: {page}", f"or, on a machine without a runner: {register}"])):
+            self.answers[OWN_RUNNERS] = {"runners": runners}
+            self.assertEqual(pre.check()["fix"], [])  # not before the test run
+            for state, named in (("queued", options), ("in_progress", [])):  # in_progress: a runner has the label
+                self.answers[self.RUN] = {"status": state, "conclusion": None}
+                self.clock = 0.0
+                found = pre.confirm()
+                self.assertEqual((found["status"], found["fix"][2:]), ("blocked", named))
 
     def test_slow_answers_stay_within_the_deadline(self) -> None:
         limits: list[float] = []
@@ -1057,6 +1098,16 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ["gh", "api", "--hostname", "github.com", "x", *method])
             self.assertEqual(run.call_args.kwargs["input"], stdin)
 
+    def test_a_write_whose_answer_is_no_json_names_the_change(self) -> None:
+        for before, value in ((None, "self-hosted"), ("ci", "self-hosted"), ("self-hosted", None)):
+            change = f"{before or 'not set'} -> {value or 'not set'}"
+            with self.subTest(change), mock.patch.object(pre, "emit_event") as logged, \
+                    mock.patch.object(pre, "run_gh", lambda *_: (0, "<html>", "")):
+                with self.assertRaisesRegex(pre.Unreachable, f"SDLC_RUNS_ON \\({change}\\), so GitHub may have"):
+                    pre.set_value("github.com", "acme/app", before, value, "why")
+                logged.assert_called_once()
+                self.assertIn(f"{change}, asked for, not confirmed (why)", logged.call_args.kwargs["note"])
+
     def test_a_remote_names_the_repository(self) -> None:
         remotes = "up\tgit@ghe.acme.com:acme/lib (fetch)\norigin\thttps://github.com/Acme/app.git (push)\n"
         with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=remotes)):
@@ -1095,6 +1146,8 @@ class ApiTests(unittest.TestCase):
     def test_why_gh_does_not_see_the_repository(self) -> None:
         for err, status, reason in (
                 ("HTTP 401: Bad credentials (https://api.github.com/graphql)", "blocked", "has no access"),
+                ("HTTP 403: Resource not accessible by personal access token", "blocked", "has no access"),
+                ("HTTP 404: Not Found (https://ghe.acme.com/api/graphql)", "blocked", "has no access"),
                 ("GraphQL: Could not resolve to a Repository with the name 'acme/app'.", "blocked", "has no access"),
                 ("GraphQL: Resource protected by organization SAML enforcement.", "blocked", "has no access"),
                 ("unknown flag: --json\n\nUsage:  gh repo view", "blocked", "too old"),
