@@ -870,7 +870,13 @@ class BusyRunnerTests(RunCase):
             {"id": 5, "event": "pull_request", "path": ".github/workflows/sdlc-checks.yml", **(run or {})}]}
         self.answers["repos/acme/app/actions/runs/5/jobs"] = {"jobs": [
             {"id": 1, "status": "queued", "labels": ["self-hosted"], "runner_name": None},
-            {"id": 2, "status": "in_progress", "labels": ["Self-Hosted", "linux"], "runner_name": "pc-wsl", **job}]}
+            {"id": 2, "status": "in_progress", "labels": ["Self-Hosted", "linux"], "runner_name": "pc-wsl",
+             "started_at": pre.hours_ago(1), **job}]}
+
+    def hang(self, hours: float | None) -> None:
+        """The next test run is in progress at the deadline; its job started so long ago (None: not known)."""
+        self.finish("", started_at=None if hours is None else pre.hours_ago(hours))
+        self.clock, self.answers[self.RUN] = 0.0, {"status": "in_progress", "conclusion": None}
 
     def started(self) -> int:
         return [path for path, _ in self.calls].count(self.DISPATCH)
@@ -959,14 +965,62 @@ class BusyRunnerTests(RunCase):
         self.finish("success")
         self.assertEqual((pre.ensure()["status"], pre.check()["status"]), ("ready", "ready"))
         for change, status in (({}, "confirm"), ({"conclusion": "timed_out"}, "confirm"),
-                               ({"conclusion": "cancelled"}, "ready"), ({"label": "ubuntu-latest"}, "ready"),
+                               ({"conclusion": "cancelled"}, "confirm"), ({"conclusion": "hung"}, "confirm"),
+                               ({"label": "ubuntu-latest"}, "ready"),
                                ({"repo": "acme/other"}, "ready"), ({"at": "2026-01-01T00:00:00Z"}, "ready")):
             self.save(1, **{"conclusion": "failure", "label": "self-hosted", **change})
             self.assertEqual(pre.check()["status"], status, change)
         self.runners(idle)
         self.save(1, conclusion="failure", label="self-hosted")
         self.finish("cancelled")
-        self.assertEqual(pre.ensure()["status"], "unknown")  # nor does a run that somebody cancelled
+        self.assertEqual(pre.ensure()["status"], "unknown")  # GitHub ends a job at its time limit like this
+
+    def test_a_cancelled_test_run_needs_a_green_one(self) -> None:
+        self.finish("cancelled")
+        self.assertEqual(pre.ensure()["status"], "unknown")
+        self.work()  # the same runner takes the next job
+        self.assertEqual(pre.check()["status"], "confirm")
+        self.finish("success")
+        self.assertEqual((pre.ensure()["status"], pre.check()["status"]), ("ready", "ready"))
+
+    def test_a_test_run_that_hangs_at_the_deadline_is_a_failure(self) -> None:
+        now = pre.utcnow()
+        with mock.patch.object(pre, "utcnow", lambda: now):
+            for seconds, end, status in ((119, "timeout", "ready"), (120, "timeout", "ready"), (121, "hung", "confirm"),
+                                         (None, "timeout", "ready")):
+                pre.RESULT.unlink(missing_ok=True)
+                self.answers[WORKING] = {"workflow_runs": []}
+                self.hang(None if seconds is None else seconds / 3600)
+                found = pre.ensure()
+                self.assertEqual(found["status"], "unknown", seconds)
+                self.assertIn(f"ended with: {end};", found["reason"])
+                self.work()
+                self.assertEqual(pre.check()["status"], status, seconds)
+            pre.RESULT.unlink(missing_ok=True)
+            self.answers[WORKING] = {"workflow_runs": []}
+            self.hang(1)
+            self.answers[self.RUN]["status"] = "queued"  # the time of a job that waits is not its start on a runner
+            self.assertIn("ended with: never started;", pre.ensure()["reason"])
+
+    def test_a_job_counts_for_six_hours(self) -> None:
+        now = pre.utcnow()
+        with mock.patch.object(pre, "utcnow", lambda: now):
+            for at, status in ((pre.hours_ago(5.9), "ready"), (pre.hours_ago(6), "ready"),
+                               (pre.hours_ago(6.1), "confirm"), (pre.hours_ago(-0.01), "ready"),  # the clock of this computer is behind
+                               (None, "confirm"), ("", "confirm"), (5, "confirm"), ("yesterday", "confirm")):
+                self.work(started_at=at)
+                self.assertEqual(pre.check()["status"], status, at)
+
+    def test_a_runner_that_hangs_is_never_ready(self) -> None:
+        """Each answer is unknown, and three in a row end the loop of the caller (AutopilotTests in test_tools.py)."""
+        for end in (lambda: self.finish("cancelled"), lambda: self.hang(0.1)):
+            pre.RESULT.unlink(missing_ok=True)
+            self.answers[WORKING] = {"workflow_runs": []}
+            self.calls.clear()
+            for tries in (1, 2, 3):
+                end()
+                self.answers[self.DISPATCH] = lambda: self.work() or {"workflow_run_id": 7}  # it takes the next job too
+                self.assertEqual((pre.ensure()["status"], self.started()), ("unknown", tries))
 
     def test_a_failed_test_run_counts_for_24_hours_with_any_setting(self) -> None:
         self.runners([{**runner("online"), "busy": True}])

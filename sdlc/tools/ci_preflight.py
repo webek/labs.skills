@@ -59,8 +59,11 @@ CALL_SECONDS = 30  # one gh call
 CONFIRM_SECONDS = 480  # all of confirm; fits into one command of an agent session (10 minutes)
 RESERVE = 60  # its last part: cancel the run and read why it did not finish
 MAX_HOURS = 8760  # a larger SDLC_CI_PREFLIGHT_HOURS (or a negative one) is a mistake: the default counts
-UNPROVEN = ("never started", "timeout", "cancelled")  # ends of a test run that say nothing about the runner
-FAILED = ("failure", "timed_out")  # ends that speak against it; the next test run may still be green
+TEST_MINUTES = 2  # the test takes seconds: a job that ran longer when the time was up hangs
+JOB_HOURS = 6  # GitHub's default limit of a job; an older one says nothing about the runner now
+UNPROVEN = ("never started", "timeout")  # ends of a test run that say nothing about the runner
+# ends that speak against it; the next test run may still be green. GitHub ends a job at its time limit as cancelled
+FAILED = ("failure", "timed_out", "cancelled", "hung")
 _end: float | None = None  # while confirm runs: the time.monotonic() at which it has to be finished
 
 
@@ -317,7 +320,8 @@ def at_work(host: str, slug: str, label: str) -> str:
                 continue  # GitHub's own runs are free, and a test run that hangs must not prove its runner
             for job in entries(api(host, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")[1], "jobs"):
                 asked = [str(name).lower() for name in job.get("labels") or []]
-                if job.get("status") == "in_progress" and label.lower() in asked:
+                recent = written(job.get("started_at")) >= hours_ago(JOB_HOURS)
+                if job.get("status") == "in_progress" and recent and label.lower() in asked:
                     return runner_name(job.get("runner_name"))
     return ""
 
@@ -538,10 +542,14 @@ def oldest() -> str:
     return hours_ago(hours if 0 <= hours <= MAX_HOURS else MAX_AGE_HOURS)
 
 
+def written(at: object) -> str:
+    """A time in the form of stamp(), which GitHub uses too; "" for anything else, which is before every time."""
+    return at if isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at) else ""
+
+
 def still_counts(at: object, since: str) -> bool:
-    """The time of a saved result: one that stamp() wrote, after `since` and not in the future."""
-    written = isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)
-    return bool(written) and since < at <= stamp(utcnow())
+    """The time of a saved result: after `since` and not in the future."""
+    return since < written(at) <= stamp(utcnow())
 
 
 def newest_run(host: str, path: str) -> int:
@@ -661,8 +669,10 @@ def prove(found: dict) -> dict:
     run = watch(host, slug, run_id)
     job = (api(host, f"repos/{slug}/actions/runs/{run_id}/jobs")[1].get("jobs") or [{}])[0]
     why = refusal(host, slug, job)
-    saved = {"repo": slug, "label": found["label"], "conclusion": run["conclusion"], "at": stamp(utcnow()),
-             "runner": runner_name(job.get("runner_name")), "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
+    hung = run["conclusion"] == "timeout" and "" < written(job.get("started_at")) < hours_ago(TEST_MINUTES / 60)
+    saved = {"repo": slug, "label": found["label"], "conclusion": "hung" if hung else run["conclusion"],
+             "at": stamp(utcnow()), "runner": runner_name(job.get("runner_name")),
+             "url": f"https://{host}/{slug}/actions/runs/{run_id}"}
     if saved["conclusion"] not in UNPROVEN:  # else a failed run before this one still counts
         RESULT.parent.mkdir(parents=True, exist_ok=True)
         RESULT.write_text(json.dumps(saved, indent=1), encoding="utf-8")

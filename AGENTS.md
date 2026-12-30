@@ -117,7 +117,7 @@ python sdlc/tools/trace_check.py --write     # verify and regenerate docs/tracea
 python sdlc/tools/changelog.py new <ID> <slug> --type Added|Changed|Fixed|Removed|Security   # changelog fragment for a PR (never edit CHANGELOG.md)
 backlog task list --labels phase:<phase> --plain   # open work of the current phase
 python sdlc/tools/events.py emit --type task.start --role <role> --task TASK-012 --ids UC-007
-python sdlc/tools/ci_preflight.py check      # can CI run, on which runner: exit 0 ready, 1 blocked (prints who does what), 3 test run needed, 4 no answer
+python sdlc/tools/ci_preflight.py check      # can CI run, on which runner: exit 0 ready, 1 blocked (prints who does what), 3 test run needed, 4 not known, ask again
 python sdlc/tools/ci_preflight.py confirm    # that one test run, at most 8 minutes; its green result counts for 24 hours
 python sdlc/tools/ci_preflight.py switch     # GitHub refuses hosted jobs: let the self-hosted runner take them, when its conditions hold (--back: undo)
 .\sdlc\actions-runner\setup-runner.ps1 -Org <org> -Repo <repo>   # HUMAN ONLY, Windows + WSL2: self-hosted Actions runner for this repository
