@@ -383,7 +383,7 @@ def not_known(e: Exception) -> dict:
 
 
 def carries_local(runner: dict) -> bool:
-    return LOCAL in [x["name"] for x in runner.get("labels", [])]
+    return LOCAL in [x["name"].lower() for x in runner.get("labels", [])]  # GitHub ignores the case of a label
 
 
 def barrier(f: dict) -> str:  # noqa: PLR0911 - one condition per line; what is not known counts as no
@@ -637,37 +637,55 @@ def own_value(host: str, slug: str) -> str | None:
     return str(data["value"]) if code == 200 else None
 
 
+def after_change(step: Callable[[], object]) -> None:
+    """A local step after the change was sent to GitHub: when it fails, the result must still name the change."""
+    try:
+        step()
+    except OSError as e:
+        print(f"note: a local file could not be written after the change of {VARIABLE}: {e}", file=sys.stderr)
+
+
 def set_value(host: str, slug: str, before: str | None, value: str | None, why: str) -> None:
-    """Change SDLC_RUNS_ON of the repository (None: not set) and log it."""
+    """Change SDLC_RUNS_ON of the repository (None: not set) and log it. Returns only when GitHub confirmed it."""
     path, body = f"repos/{slug}/actions/variables", {"name": VARIABLE, "value": value}
-    if value is None:
-        code, _ = api(host, f"{path}/{VARIABLE}", {}, "DELETE")
-    elif before is None:
-        code, _ = api(host, path, body)
-    else:
-        code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
+    change = f"{before or 'not set'} -> {value or 'not set'}"
+    try:
+        if value is None:
+            code, _ = api(host, f"{path}/{VARIABLE}", {}, "DELETE")
+        elif before is None:
+            code, _ = api(host, path, body)
+        else:
+            code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
+    except Unreachable as e:
+        after_change(lambda: emit_event("note", note=f"{VARIABLE} of {slug}: {change}, asked for, "
+                                                     f"not confirmed ({why})"))
+        raise Unreachable(f"no answer to the change of {VARIABLE} ({change}), so GitHub may have made it; "
+                          f"the next check shows the value that counts ({e})") from e
     if code != 200:
         command = f"delete {VARIABLE}" if value is None else f"set {VARIABLE} --body {value}"
         raise NeedsPerson(f"GitHub did not change {VARIABLE} (HTTP {code})", f"gh variable {command} -R {host}/{slug}")
-    emit_event("note", note=f"{VARIABLE} of {slug}: {before or 'not set'} -> {value or 'not set'} ({why})")
+    after_change(lambda: emit_event("note", note=f"{VARIABLE} of {slug}: {change} ({why})"))
 
 
 def switch() -> dict:
     """Let the self-hosted runner take the jobs when a new test run shows that GitHub still refuses them and nothing
     in barrier() speaks against it; then prove that runner. When that run fails, the variable stays: GitHub would
     refuse the jobs anyway, and the result names what a person has to look at. barrier() refuses while a record of
-    this repository exists, so the value from before is never overwritten."""
+    this repository exists, so the value from before is never overwritten and a refused change is not tried again. Only
+    a record with `changed` says that the value on GitHub comes from here."""
     found = ensure_now()
     f = found["facts"]
     if found["fix"] != [SWITCH]:
         return found
     host, slug, why = f["host"], f["repo"], f["hosted"][1]
     before = own_value(host, slug)
-    if not is_hosted(before or ""):  # another session was faster: keep its record
+    label = runner_label(host, slug, f["org"]) if before is None else before  # the organization's value may be new too
+    if label is None or not is_hosted(label):  # a person or another session was faster: keep its record
         return ensure_now()
-    RECORD.write_text(json.dumps({"repo": slug, "before": before, "at": stamp(utcnow()), "why": why}, indent=1),
-                      encoding="utf-8")
+    record = {"repo": slug, "before": before, "at": stamp(utcnow()), "why": why}
+    RECORD.write_text(json.dumps(record, indent=1), encoding="utf-8")
     set_value(host, slug, before, LOCAL, why)
+    after_change(lambda: RECORD.write_text(json.dumps({**record, "changed": True}, indent=1), encoding="utf-8"))
     return prove_change(LOCAL)
 
 
@@ -676,11 +694,12 @@ def switch_back() -> dict:
     host, slug = repository()
     record = load(RECORD)
     before = record.get("before")
-    if record.get("repo") != slug or own_value(host, slug) != LOCAL or not is_hosted(before or ""):
+    ours = record.get("changed") and record.get("repo") == slug and is_hosted(before or "")
+    if not ours or own_value(host, slug) != LOCAL:
         raise NeedsPerson(f"{VARIABLE} was not set by `switch`, so a person decides about it",
                           f"gh variable delete {VARIABLE} -R {host}/{slug}")
     set_value(host, slug, LOCAL, before, "back to the runners of GitHub")
-    RECORD.unlink()
+    after_change(RECORD.unlink)
     return prove_change(before)
 
 
@@ -705,7 +724,7 @@ def show(d: dict) -> None:
         print(f"  {d['owner']}: {line}")
     if d["status"] == "confirm" or (d["retry"] and d["fix"] != [SWITCH]):
         print("  then: python sdlc/tools/ci_preflight.py confirm")
-    if d["label"] == LOCAL and (record := load(RECORD)):
+    if d["label"] == LOCAL and (record := load(RECORD)).get("changed"):
         print(f"  note: switched to this runner on {record['at']} ({record['why']}); when GitHub starts jobs again: "
               f"{SWITCH} --back")
 

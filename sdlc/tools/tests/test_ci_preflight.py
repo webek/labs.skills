@@ -784,7 +784,7 @@ class SwitchTests(RunCase):
     def setUp(self) -> None:
         super().setUp()
         self.written: list[tuple[str, str | None]] = []
-        self.status = 200
+        self.status, self.answered = 200, True  # what a write does, and whether the tool hears of it
         self.local, self.hosted = "success", "refused"
         self.answers[self.FORKS] = {"run_workflows_from_fork_pull_requests": False}
         self.answers[self.RUNNERS] = {"runners": [runner("online")]}
@@ -808,6 +808,8 @@ class SwitchTests(RunCase):
             self.answers.pop(self.VARIABLE, None)
             if method != "DELETE":
                 self.answers[self.VARIABLE] = {"value": body["value"]}
+        if not self.answered:
+            raise pre.Unreachable("HTTP 502")
         return self.status, {}
 
     def run_switch(self, step: object = None) -> dict:
@@ -860,6 +862,8 @@ class SwitchTests(RunCase):
                 ("is online", {self.RUNNERS: {"runners": []}, self.SHARED: shared}),
                 ("a runner of the organization", {self.SHARED: shared}),  # it could take the jobs, now or later
                 ("a runner of the organization", {self.SHARED: offline}),
+                ("a runner of the organization", {self.SHARED: {"runners": [
+                    {**runner("online"), "labels": [{"name": "Self-Hosted"}]}]}}),  # GitHub ignores the case
                 ("whether runners of the organization", {self.SHARED: (403, {})}),
                 ("whether runners of the enterprise", {GROUPS: {"runner_groups": [{"id": 1, "inherited": True}]}}),
                 ("whether runners of the enterprise", {GROUPS: (403, {})}),
@@ -870,6 +874,7 @@ class SwitchTests(RunCase):
                     found = self.run_switch(step)
                     self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
                     self.assertIn(reason, found["reason"])
+                    self.assertEqual("switch off 'Run workflows" in found["fix"][0], reason == "from forks may start")
         self.assertEqual((self.written, pre.RECORD.exists()), ([], False))
 
     def test_no_switch_without_a_new_refusal(self) -> None:
@@ -885,6 +890,92 @@ class SwitchTests(RunCase):
         self.answers["repos/acme/app"] = mock.Mock(side_effect=pre.Unreachable("no network"))
         self.assertEqual(self.run_switch()["status"], "unknown")
         self.assertEqual(self.written, [])
+
+    def test_the_variable_is_read_again_after_the_test_run(self) -> None:
+        for path, answer, reason, written in (
+                (SHARED_LABELS, {"variables": [{"name": "SDLC_RUNS_ON", "value": "Self-Hosted"}]},
+                 "already names a self-hosted runner", []),
+                (SHARED_LABELS, (403, {}), "may not read SDLC_RUNS_ON", []),
+                (self.VARIABLE, (403, {}), "may not read SDLC_RUNS_ON (HTTP 403)", []),
+                (SHARED_LABELS, {"variables": [{"name": "SDLC_RUNS_ON", "value": "ubuntu-24.04"}]}, "was green",
+                 [("POST", "self-hosted")])):
+            def start(path: str = path, answer: object = answer) -> dict:
+                """The first test run: meanwhile a person changes something."""
+                self.answers[self.DISPATCH] = self.start_run
+                self.answers[path] = answer
+                return self.start_run()
+            with self.subTest(path=path, answer=answer), mock.patch.dict(self.answers, {self.DISPATCH: start}):
+                found = self.run_switch()
+                self.assertIn(reason, found["reason"])
+                self.assertEqual((self.written, pre.RECORD.exists()), (written, bool(written)))
+
+    def test_a_record_of_another_repository_does_not_count(self) -> None:
+        pre.RECORD.parent.mkdir(exist_ok=True)
+        pre.RECORD.write_text(json.dumps({"repo": "acme/other", "before": None, "at": "2026-01-01T10:00:00Z", "why": "",
+                                          "changed": True}), encoding="utf-8")
+        self.assertEqual(self.run_switch()["status"], "ready")
+        self.assertEqual(self.written, [("POST", "self-hosted")])
+
+    def test_a_value_that_a_person_set_is_never_undone(self) -> None:
+        for self.status, self.answered in ((403, True), (502, False), (200, False)):  # 200: only the answer is lost
+            with self.subTest(status=self.status):
+                self.answers.pop(self.VARIABLE, None)
+                pre.RECORD.unlink(missing_ok=True)
+                self.run_switch()
+                self.assertTrue(pre.RECORD.exists())  # no second attempt
+                self.answers[self.VARIABLE] = {"value": "self-hosted"}  # as the tool asks
+                self.written.clear()
+                with mock.patch("builtins.print") as printed:
+                    pre.show(pre.check())
+                self.assertNotIn("switched to this runner", str(printed.call_args_list))
+                self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+                self.assertEqual(self.written, [])
+
+    def test_a_lost_answer_names_the_change(self) -> None:
+        self.answered = False
+        for error in (None, OSError("disk full")):  # a log that fails does not hide the lost answer
+            self.answers.pop(self.VARIABLE, None)
+            pre.RECORD.unlink(missing_ok=True)
+            with self.subTest(error=error), mock.patch.object(pre, "emit_event", side_effect=error) as logged:
+                found = self.run_switch()
+                self.assertEqual(found["status"], "unknown")  # the next check reads the variable
+                self.assertIn("no answer to the change of SDLC_RUNS_ON (not set -> self-hosted)", found["reason"])
+                logged.assert_called_once()
+                self.assertIn("not set -> self-hosted, asked for, not confirmed", logged.call_args.kwargs["note"])
+                self.assertEqual(pre.check()["label"], "self-hosted")
+
+    def test_a_local_file_that_fails_does_not_hide_the_change(self) -> None:
+        def locked(name: str) -> object:
+            real = getattr(Path, name)
+
+            def step(path: Path, *args: str, **options: object) -> object:
+                if path == pre.RECORD and (name == "unlink" or "changed" in args[0]):
+                    raise PermissionError("locked")
+                return real(path, *args, **options)
+            return step
+        for place, name, step, undone in ((pre, "emit_event", mock.Mock(side_effect=OSError("disk full")), True),
+                                          (Path, "write_text", locked("write_text"), False),
+                                          (Path, "unlink", locked("unlink"), True)):
+            self.answers.pop(self.VARIABLE, None)
+            pre.RECORD.unlink(missing_ok=True)
+            pre.RESULT.unlink(missing_ok=True)
+            self.hosted = "refused"
+            with self.subTest(name), mock.patch.object(place, name, step), mock.patch("builtins.print") as printed:
+                self.assertEqual(self.run_switch()["label"], "self-hosted")
+                self.hosted = "success"
+                self.assertEqual(self.run_switch(pre.switch_back)["runner"], "hosted" if undone else "unknown")
+                self.assertIn("after the change of SDLC_RUNS_ON: ", str(printed.call_args_list))
+            self.assertEqual(self.VARIABLE in self.answers, not undone)
+
+    def test_a_refused_undo_keeps_the_value_from_before(self) -> None:
+        self.answers[self.VARIABLE] = {"value": "ubuntu-24.04"}
+        self.run_switch()
+        self.status, self.hosted = 403, "success"
+        found = self.run_switch(pre.switch_back)
+        self.assertEqual((found["owner"], found["fix"]), ("person", [USE_HOSTED.replace("latest", "24.04")]))
+        self.status = 200
+        self.assertEqual(self.run_switch(pre.switch_back)["status"], "ready")
+        self.assertEqual(self.written[-1], ("PATCH", "ubuntu-24.04"))
 
     def test_a_failed_switch_ends_with_a_person(self) -> None:
         self.status = 403
@@ -927,9 +1018,10 @@ class SwitchTests(RunCase):
         self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
         pre.RECORD.parent.mkdir(exist_ok=True)
         for record in ({"repo": "acme/other", "before": None}, {"repo": "acme/app", "before": "other-machine"}):
-            pre.RECORD.write_text(json.dumps({**record, "at": "", "why": ""}), encoding="utf-8")
+            pre.RECORD.write_text(json.dumps({**record, "at": "", "why": "", "changed": True}), encoding="utf-8")
             self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
-        pre.RECORD.write_text(json.dumps({"repo": "acme/app", "before": None, "at": "", "why": ""}), encoding="utf-8")
+        pre.RECORD.write_text(json.dumps({"repo": "acme/app", "before": None, "at": "", "why": "", "changed": True}),
+                              encoding="utf-8")
         self.answers[self.VARIABLE] = {"value": "ubuntu-24.04"}  # a person changed it after the switch
         self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
         self.assertEqual(self.written, [])
