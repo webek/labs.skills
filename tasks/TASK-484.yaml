@@ -1,0 +1,385 @@
+# Autonomy of the factory (owner request 2026-12-22): minor findings 1, 2, 3, and 5 of the deep review of TASK-454 (pull
+# request 200, comment 8229006832). Split from TASK-483, which alone would have passed 200 changed lines. This
+# repository has no Backlog board.
+
+id: TASK-484
+title: "Make autopilot miss no decision and always say how it ended"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-483]
+branch: fix/TASK-484-autopilot-decisions-status
+base: main
+goal: "Autopilot starts a round for every decision made during one, leaves a final status with its reason however it ends, and writes none in a dry run."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "decisions(), stop_on_signals(), cmd_run(), and run_rounds(): its start, the part before a round, the lines after next_step(), and its last lines; find them by name"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "AutopilotTests.run_autopilot(), test_a_decision_since_the_round_began_is_not_missed, and test_the_status_says_how_autopilot_ended"
+  - path: sdlc/tools/tests/test_autopilot.py
+    why: "RoundLimitTests: the two signal tests; NextStepTests: setUp() and the test of a damaged state"
+  - path: sdlc/GUIDE.md
+    why: "the part about autopilot: the line about questions or a gate, and the sentence about nohup"
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E9"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E10 to E15"
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: modify
+    what: "edits E16 to E19"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E20 to E21"
+  - path: changes/unreleased/TASK-484-autopilot-decisions-status.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Rules and where each one lives
+  1. A decision made during a round (run_rounds() after next_step(), E7 and E8). When decisions() differs from what it
+     was before the round, the next step is "answers", whatever next_step() said. Before, this held only for "people":
+     "done" ended a supervised run whose gate a person approved during the round, and "blocked" stopped the run after
+     a rejected checkpoint. "review" already did the same inside wait_for_review(). Such a round is not stalled, so a
+     decision made during the third stalled round in a row no longer ends the run with error; the rounds after it can
+     stall again. What a round sets itself (pending, ready-for-review, reopened) is no decision, as before. When the
+     session of that round has applied the decision already, the answers round finds nothing to apply: one short
+     round is the price of missing none.
+  2. decisions() never raises (E1). After TASK-472 project_state() gives `gates` as an object of objects. `checkpoints`
+     that are no list count as none, an entry that is no object is skipped, and every value goes through str(), so a
+     list as status or time is hashable. str(None) is "None" on both sides of the comparison.
+  3. The final status (cmd_run() and the start of run_rounds(), E4 and E5). Any exception other than Ctrl+C writes
+     state stopped with the reason "autopilot failed: <type>: <text>" (300 characters at most) and is raised again;
+     main() still prints a ValueError as "error: ...". The first status (running, round 0) is now written before
+     harnesses.json is read, so a wrong configuration ends this run with round 0, not with the round and the harness
+     of the run before. SystemExit is not caught: those ends write their own status.
+  4. A dry run writes no status (E4, E6, E9): not after an interrupt or another exception, not without a harness, with
+     every harness limited, with a far reset or a damaged state, not for a refused command, and not after
+     `--max-runs 0`. It prints the same lines and ends with the same exit code as before.
+  5. Signals (stop_on_signals(), E2 and E3). One handler with one flag for SIGINT, SIGHUP, and SIGTERM; on Windows for
+     SIGINT alone (it has no SIGHUP, and nothing sends SIGTERM there). The first signal raises KeyboardInterrupt; every
+     later one of any kind does nothing, so a second Ctrl+C cannot interrupt the clean-up or the final status. The
+     clean-up is short: run_round() waits at most 10 seconds for the harness. A signal that is ignored when autopilot
+     starts stays ignored.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (e85f804, with TASK-455) with the edits of TASK-472 and TASK-483, and ran the tests there.
+  Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply the same
+  intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+          sets itself (a package or a checkpoint is ready) is none."""
+          state = project_state()
+          entries = [(name, gate.get("status"), gate.get("date")) for name, gate in state.get("gates", {}).items()]
+          entries += [(cp.get("id"), cp.get("status"), cp.get("reviewed")) for cp in state.get("checkpoints", [])]
+          return {entry for entry in entries if entry[1] not in ("pending", "ready-for-review", "reopened")}
+    by
+          sets itself (a package or a checkpoint is ready) is none. Only a file edited by hand has checkpoints that are no
+          list of objects, or a value that is no text: such an entry is skipped, and such a value counts as its text."""
+          state = project_state()
+          entries = [(name, gate.get("status"), gate.get("date")) for name, gate in state.get("gates", {}).items()]
+          checkpoints = state.get("checkpoints")
+          entries += [(cp.get("id"), cp.get("status"), cp.get("reviewed"))
+                      for cp in (checkpoints if isinstance(checkpoints, list) else []) if isinstance(cp, dict)]
+          return {tuple(map(str, entry)) for entry in entries if entry[1] not in ("pending", "ready-for-review", "reopened")}
+    E2 - replace
+          """A closed terminal (SIGHUP) or SIGTERM ends autopilot like Ctrl+C, so run_round() ends the harness, which gets
+          neither in its own session. A signal that is ignored stays ignored (nohup)."""
+    by
+          """Ctrl+C, a closed terminal (SIGHUP), and SIGTERM end autopilot once, so run_round() ends the harness: in its own
+          session it gets none of them (on Windows it shares the console and gets Ctrl+C itself). A later signal of any of
+          these, also a second Ctrl+C, does not interrupt the clean-up or the final status. A signal that is ignored stays
+          ignored (nohup)."""
+    E3 - replace
+          signals = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
+    by
+          signals = (signal.SIGINT,) if os.name == "nt" else (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+    E4 - replace
+                  print("[autopilot] stopped: interrupted (Ctrl+C, SIGTERM, or a closed terminal)", flush=True)
+              sys.exit(130)
+    by
+                  print("[autopilot] stopped: interrupted (Ctrl+C, SIGTERM, or a closed terminal)", flush=True)
+              sys.exit(130)
+          except Exception as e:  # a defect, a wrong configuration, a file no tool wrote: the status must not stay running
+              if not a.dry_run:
+                  mark_stopped(f"autopilot failed: {type(e).__name__}: {e}"[:300])
+              raise
+    E5 - replace
+          config = load_config()
+          limits = round_limits(config)
+          if not a.dry_run:
+              stop_on_signals()
+              write_status(state="running", round=0)  # until the first round starts; an earlier run is over
+              cleared
+    by
+          if not a.dry_run:
+              stop_on_signals()
+              write_status(state="running", round=0)  # until the first round starts; an earlier run is over
+          config = load_config()  # after the first status: a wrong configuration ends this run, not the one before
+          limits = round_limits(config)
+          if not a.dry_run:
+              cleared
+    E6 - replace
+                  if not earliest:
+                      write_status(state="stopped", round=n, reason="no harness installed or enabled")
+                      sys.exit("error: no harness available; check sdlc/harnesses.json and `autopilot.py harnesses`")
+                  if earliest > now() + MAX_SLEEP:
+                      reason = f"every harness is limited, the first one until {stamp(earliest)}"
+                      write_status(state="stopped", round=n, reason=reason)
+                      sys.exit(f"error: {reason}. If the date is wrong, a person removes it from harnesses.json (Claude: "
+                               "live.json) in .sdlc/usage/; then start autopilot again")
+                  write_status(state="paused-limit", round=n, until=earliest, harnesses=overview(config, state))
+                  print(f"[autopilot] every harness is limited; sleeping until {stamp(earliest)}", flush=True)
+                  if a.dry_run:
+                      return
+                  time.sleep(max(60, min(earliest + 60 - now(), 3600)))
+                  state = load_state()
+                  name, earliest = pick(config, state, allowed)
+              if broken_state():
+                  write_status(state="stopped", round=n, reason=BROKEN_STATE)
+    by
+                  if not earliest:
+                      if not a.dry_run:  # a dry run writes no status
+                          write_status(state="stopped", round=n, reason="no harness installed or enabled")
+                      sys.exit("error: no harness available; check sdlc/harnesses.json and `autopilot.py harnesses`")
+                  if earliest > now() + MAX_SLEEP:
+                      reason = f"every harness is limited, the first one until {stamp(earliest)}"
+                      if not a.dry_run:
+                          write_status(state="stopped", round=n, reason=reason)
+                      sys.exit(f"error: {reason}. If the date is wrong, a person removes it from harnesses.json (Claude: "
+                               "live.json) in .sdlc/usage/; then start autopilot again")
+                  print(f"[autopilot] every harness is limited; sleeping until {stamp(earliest)}", flush=True)
+                  if a.dry_run:
+                      return
+                  write_status(state="paused-limit", round=n, until=earliest, harnesses=overview(config, state))
+                  time.sleep(max(60, min(earliest + 60 - now(), 3600)))
+                  state = load_state()
+                  name, earliest = pick(config, state, allowed)
+              if broken_state():
+                  if not a.dry_run:
+                      write_status(state="stopped", round=n, reason=BROKEN_STATE)
+    E7 - replace
+              step = next_step()
+              if step == "people" and decisions() - decided:  # questions.py wait only sees what comes later
+                  step = "answers"
+    by
+              step = next_step()
+              news = bool(decisions() - decided)  # a person decided while the round ran, and no round has applied it yet
+              if news:  # whatever the step: questions.py wait only sees what comes later, done and blocked end the run
+                  step = "answers"
+    E8 - replace
+              stalled = mark is not None and mark == last_mark
+    by
+              stalled = mark is not None and mark == last_mark and not news
+    E9 - replace
+          mark_stopped(f"--max-runs {a.max_runs} reached")
+    by
+          if not a.dry_run:  # --dry-run --max-runs 0
+              mark_stopped(f"--max-runs {a.max_runs} reached")
+
+  sdlc/tools/tests/test_tools.py
+    E10 - replace
+              Afterwards self.notes has
+    by
+              dry="1" stands for --dry-run. Afterwards self.notes has
+    E11 - replace
+      max_runs=len(results), dry_run=False,
+    by
+      max_runs=len(results), dry_run=bool(given.get("dry")),
+    E12 - replace
+              signals.assert_called_once_with()
+    by
+              self.assertEqual(signals.call_count, 0 if given.get("dry") else 1)
+    E13 - replace
+              for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people")):
+                  for made in (lambda: state["gates"]["G2"].update(status="approved"),
+                               lambda: state["gates"]["G1"].update(date="10:05"),  # offered and rejected again
+                               lambda: state["checkpoints"][0].update(reviewed="10:05")):
+                      self.assertEqual(run(moment, step, made), (0, 1, 0), (moment, step))  # 1: it waited to the end
+    by
+              for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people"),
+                                   ("round", "blocked"), ("round", "done"), ("next_step", "done")):
+                  for made in (lambda: state["gates"]["G2"].update(status="approved"),
+                               lambda: state["gates"]["G1"].update(date="10:05"),  # offered and rejected again
+                               lambda: state["checkpoints"][0].update(reviewed="10:05")):
+                      self.assertEqual(run(moment, step, made), (0, 1, 0), (moment, step))  # 1: it waited to the end
+                      self.assertEqual(self.written[-1].get("reason"), "--max-runs 1 reached", (moment, step))  # not done
+    E14 - replace
+              self.assertEqual(run("round", "people", prepare), (1, 1, 1))
+    by
+              self.assertEqual(run("round", "people", prepare), (1, 1, 1))
+              self.assertEqual(run("round", "blocked", prepare), (1, 1, 0))
+              self.assertEqual((run("round", "done", prepare), self.written[-1]["state"]), ((0, 1, 0), "done"))
+
+          def test_a_decision_during_a_stalled_round_is_progress(self) -> None:
+              import autopilot
+              state, ok = {"gates": {"G1": {"status": "pending"}}}, {"result": "ok"}
+
+              def decided() -> dict:  # a person approves G1 while round 4 runs, the third stalled one in a row
+                  state["gates"]["G1"] = {"status": "approved", "date": "10:05"}
+                  return ok
+              with mock.patch.object(autopilot, "project_state", lambda: state):
+                  self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6)[:3], (1, 4, "error"))
+                  self.assertEqual(self.run_autopilot([ok, ok, ok, decided, ok, ok], ["same"] * 6)[:2], (0, 6))
+              self.assertIn(autopilot.RESUME["answers"], self.rounds[4][-1])  # round 5 applies it, also with open tasks
+              self.assertIn(autopilot.RESUME["tasks"], self.rounds[5][-1])  # and the rounds after it can stall again
+    E15 - replace
+              self.assertEqual(status(), {"state": "stopped", "round": 1, "harness": "claude",
+                                          "reason": "the claude command turns permission checks off ('yolo')"})
+    by
+              self.assertEqual(status(), {"state": "stopped", "round": 1, "harness": "claude",
+                                          "reason": "the claude command turns permission checks off ('yolo')"})
+              with mock.patch("autopilot.decisions", side_effect=TypeError("unhashable")), self.assertRaises(TypeError):
+                  self.run_autopilot([{"result": "ok"}], ["a"])  # a defect does not leave the status at running
+              self.assertEqual(status(), {"state": "stopped", "round": 1, "harness": "claude", "session": None,
+                                          "reason": "autopilot failed: TypeError: unhashable"})
+              with self.assertRaises(ValueError):  # main() prints it; the status is of this run, not of the one before
+                  self.run_autopilot([{"result": "ok"}], ["a"], limits={"max_rounds": 1})
+              self.assertEqual(status(), {"state": "stopped", "round": 0, "reason": "autopilot failed: ValueError: one.json: "
+                                          "autopilot.max_rounds is unknown; use max_failed_rounds, round_timeout_minutes, "
+                                          "wait_people_hours"})
+
+              def closed(text: str = "", **_: object) -> None:  # the terminal is gone when autopilot says why it stops
+                  if "interrupted" in text:
+                      raise OSError("closed")
+              with mock.patch("builtins.print", closed):
+                  self.assertEqual(self.run_autopilot([interrupt], [])[0], 130)
+              self.assertEqual(status()["reason"], "interrupted")
+
+          def test_a_dry_run_writes_no_status(self) -> None:
+              import autopilot
+              soon, far = autopilot.now() + 3600, autopilot.now() + 9 * 86400
+              for name, value, code in (("pick", lambda *a: ("claude", None), 0),  # it prints the command
+                                        ("pick", lambda *a: (None, None), "error: no harness available"),
+                                        ("pick", lambda *a: (None, soon), 0),  # it would sleep
+                                        ("pick", lambda *a: (None, far), "error: every harness is limited"),
+                                        ("pick", mock.Mock(side_effect=KeyboardInterrupt), 130),
+                                        ("broken_state", lambda: True, "error: .sdlc/state.json is damaged"),
+                                        ("build_command", lambda *a: ["x", "--yolo", a[1]], "error: the claude command")):
+                  with mock.patch.object(autopilot, name, value):
+                      found = self.run_autopilot([{"result": "ok"}], [], dry="1")
+                  self.assertTrue(str(found[0]).startswith(str(code)), (name, found))
+                  self.assertEqual((found[1:3], self.written), ((0, ""), []), name)
+              self.assertEqual((self.run_autopilot([], [], dry="1")[:3], self.written), ((0, 0, ""), []))  # --max-runs 0
+              with mock.patch.object(autopilot, "pick", side_effect=RuntimeError("a defect")), self.assertRaises(RuntimeError):
+                  self.run_autopilot([{"result": "ok"}], [], dry="1")
+              self.assertFalse((self.root / "autopilot.json").exists())
+
+  sdlc/tools/tests/test_autopilot.py
+    E16 - replace
+              for sig in (signal.SIGHUP, signal.SIGTERM):
+                  with self.subTest(sig=sig), tempfile.TemporaryDirectory() as tmp:
+    by
+              for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+                  with self.subTest(sig=sig), tempfile.TemporaryDirectory() as tmp:
+    E17 - replace
+              for sig in (signal.SIGHUP, signal.SIGTERM):
+                  self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+    by
+              for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+                  self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+    E18 - replace
+              signal.raise_signal(signal.SIGTERM)  # the second one does not interrupt the clean-up
+    by
+              signal.raise_signal(signal.SIGTERM)  # the second one does not interrupt the clean-up
+              try:
+                  signal.raise_signal(signal.SIGINT)  # nor does Ctrl+C after it
+              except KeyboardInterrupt:  # a failed test, not the end of the whole test run
+                  self.fail("Ctrl+C after another signal interrupts the clean-up")
+
+          def test_ctrl_c_counts_once_like_the_other_signals(self) -> None:
+              installed = {}
+              with mock.patch.object(autopilot.signal, "signal", lambda sig, handler: installed.update({sig: handler})), \
+                      mock.patch.object(autopilot.signal, "getsignal", lambda sig: signal.SIG_DFL):
+                  autopilot.stop_on_signals()
+              others = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
+              self.assertEqual(set(installed), {signal.SIGINT, *others})
+              self.assertEqual(len(set(installed.values())), 1)  # one handler, so one flag for all of them
+              with self.assertRaises(KeyboardInterrupt):
+                  installed[signal.SIGINT]()
+              try:
+                  for handler in installed.values():
+                      handler()  # a later signal of any kind does not interrupt the clean-up
+              except KeyboardInterrupt:
+                  self.fail("a later signal interrupts the clean-up")
+    E19 - replace
+          def test_people_before_the_end(self) -> None:
+    by
+          def test_decisions_of_a_state_edited_by_hand(self) -> None:
+              path = self.root / "state.json"
+              cases = (({"gates": None, "checkpoints": None}, set()),
+                       ({"gates": {"G1": None, "G2": {"status": "approved", "date": "d"}}, "checkpoints": 5},
+                        {("G2", "approved", "d")}),
+                       ({"gates": {"G1": {"status": ["approved"]}}}, {("G1", "['approved']", "None")}),
+                       ({"checkpoints": [None, "CP-001", ["x"], {"id": "CP-002", "status": "accepted", "reviewed": {"at": 1}}]},
+                        {("CP-002", "accepted", "{'at': 1}")}))
+              with mock.patch.object(autopilot, "project_state", self.project_state):
+                  for change, found in cases:
+                      path.write_text(json.dumps({"phase": "ux", **change}), encoding="utf-8")
+                      self.assertEqual(autopilot.decisions(), found, change)
+
+          def test_people_before_the_end(self) -> None:
+
+  sdlc/GUIDE.md
+    E20 - replace
+      - pytania albo bramka → czeka na Twoje odpowiedzi (panel albo czat), potem wznawia;
+    by
+      - pytania albo bramka → czeka na Twoje odpowiedzi (panel albo czat), potem wznawia; decyzja o bramce albo punkcie kontrolnym podjęta w czasie rundy zawsze uruchamia kolejną rundę, która ją uwzględnia (także gdy poza tym nie zostało nic do zrobienia albo zostały tylko zablokowane zadania), a runda, w czasie której zapadła, nie liczy się jako runda bez postępu;
+    E21 - replace
+      uruchom go przez `nohup`.
+    by
+      uruchom go przez `nohup`. Kolejne Ctrl+C albo kolejny sygnał nie przerywa już sprzątania. Gdy autopilot kończy się błędem programu albo złą konfiguracją, stan też zmienia się na `stopped`, a pole `reason` podaje błąd. Uruchomienie z `--dry-run` (pokazuje komendę pierwszej rundy) nie zmienia stanu.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-484 autopilot-decisions-status --type Fixed --text 'A decision on a gate or a checkpoint made while an autopilot round runs always starts a round that applies it, also when nothing else is left or only blocked tasks are, and that round does not count as stalled. A program error or a wrong configuration ends with the status stopped and its reason, a second Ctrl+C no longer interrupts the clean-up, a dry run writes no status, and a state.json whose checkpoints are no list of objects no longer ends the run with a traceback.'
+
+  Commit message and pull request title: `fix(autopilot): miss no decision and name every end [TASK-484]`
+
+steps:
+  - "Check the base: TASK-483 is merged (require_ci() in autopilot.py returns a pair). If not, stop and report blocked."
+  - "Apply E10 to E19 with the Edit tool and run the first two acceptance commands: both fail. Then apply E1 to E9, E20, and E21."
+  - "Never start autopilot or a harness; run the loop only through the unit tests."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-484 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true, 26 tests: on Windows 24 passed and 2 skipped; on Linux 26 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-484 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
+    expect: "on Windows success true, 33 passed. On Linux (Python 3.12) 31 passed, 1 skipped, and 1 error, test_batch_shims_get_safe_arguments_on_windows, which main has too when this class runs alone; the whole suite passes there"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-484-autopilot-decisions-status"
+    expect: "ok"
+
+out_of_scope:
+  - "the reason in the dashboard: views/Usage.tsx shows only the state (finding 4 of the review of pull request 200); `autopilot.py status` prints it"
+  - "SIGBREAK (Ctrl+Break) and a closed console window on Windows: both end the program at once, as before"
+  - "the other readers of state.json: handoff.py, questions.py, and the dashboard"
+  - "what a dry run prints, and its exit codes"
+  - "the prompt of a round after a decision: RESUME[answers] stays as it is"
+
+limits:
+  max_changed_lines: 200
+  max_files: 5
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  No new function, module, option, or setting: one more `except` in cmd_run(), guards and conditions in place. The
+  guards `if not a.dry_run:` follow the four that run_rounds() has already; do not replace write_status() by a wrapper.
+  Not in parallel with a spec that changes autopilot.py, test_tools.py, test_autopilot.py, or GUIDE.md.
+  The two tests of real signals run only on Linux and macOS (CI); test_ctrl_c_counts_once_like_the_other_signals runs
+  everywhere.
+  Mutants that the tests catch, for the review: a decision noticed only for people, or not for done, or not for
+  blocked; a round with a decision that counts as stalled; a decision that leaves the usual prompt; what a round sets
+  itself read as a decision; decisions() that raises for checkpoints that are no list, for an entry that is no
+  object, or for a list as status or time; no final status after an exception; in a dry run a status after one; the
+  first status after the configuration is read; a dry run that writes a status without a harness, with every harness
+  limited, with a far reset, with a damaged state, after an interrupt, for a refused command, or after --max-runs 0;
+  the print after a closed terminal without its protection; Ctrl+C without the handler (Windows and Linux), or with a
+  handler of its own (Linux).

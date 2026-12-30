@@ -1,5 +1,8 @@
 # Autonomy of the factory (owner request 2026-12-22): minor findings of the reviews of TASK-437 (pull request 167) and
-# TASK-468 (pull request 161), and of the review of this spec (pull request 168). This repository has no Backlog board.
+# TASK-468 (pull request 161), and of both reviews of this spec (pull request 168). The second review asked for the
+# second read of state.json, the bound of a day for every wait, the growing least wait, and the test with two
+# harnesses. TASK-483 (the CI check) and TASK-484 (decisions, the final status) follow. This repository has no
+# Backlog board.
 
 id: TASK-472
 title: "Let autopilot finish a whole project and bound its limits"
@@ -30,10 +33,10 @@ change:
     what: "edits E18 to E22"
   - path: sdlc/tools/tests/test_tools.py
     action: modify
-    what: "edits E23 to E33"
+    what: "edits E23 to E34"
   - path: sdlc/GUIDE.md
     action: modify
-    what: "edit E34"
+    what: "edit E35"
   - path: changes/unreleased/TASK-472-autopilot-limits.md
     action: create
     what: "changelog fragment, written by the command of the contract"
@@ -49,6 +52,11 @@ contract: |
     means that there is no project yet: "done".
   - project_state() reads an entry of a gate or phase that is empty or no object as pending, like state.py reads an empty
     one. That can only close a gate, never open one.
+  - A read of state.json can fail while a tool replaces the file (state.py: os.replace). On Windows 167 of 4061 reads
+    failed in a stress test with constant replacing. One failed read must not end an unattended run, and must not read
+    as "no project", which next_step() answers with done. So project_state() reads a second time after 2 seconds, in
+    this one place for every reader. A missing file is no failed read: {} at once. Only when both reads fail does it
+    return {}; a damaged file then costs 2 seconds per read until the loop stops, which is the next check.
   - Sleeping until a reset is no round. A weekly limit can take 168 naps of one hour, more than the old limit of 100
     rounds. The new default of 500 is a last resort: a simulated project with one task per phase needed 58 rounds, and
     failed or stalled rounds end the run after max_failed_rounds (3).
@@ -57,30 +65,50 @@ contract: |
        window is a week, so a reset more than 8 days away ends the run at once. This also ends a run whose only harness
        has a monthly quota; a person has to know that, too.
     2. Rounds that end at a limit do not count as failed, and an error like "disk quota exceeded" looks like a limit.
-       Only a productive round, not a stalled or failed one, starts the count of a harness again. Without a reset time
-       the wait grows from 30 minutes to a day, so 13 rounds take 7.3 days and a real weekly limit is over before. A
-       known reset is never waited for longer.
+       Only a productive round, not a stalled or failed one, starts the count of a harness again. The count is per
+       harness: three limited harnesses may meet 12 limits each.
+  - The wait after a limit. This rule lives in one place, the `if limited:` block of run_rounds() (E13):
+      k        = rounds of this harness that ended at a limit since the last productive round, with this one (1, 2, ...)
+      cooldown = cooldown_minutes of the harness in seconds (default 1800)
+      pause(j) = min(cooldown * 2 ** (j - 1), 86400) for j >= 1, and pause(0) = 0
+      no reset time:  until = now + pause(k)        30 min, 1 h, 2, 4, 8, 16 h, then a day each time
+      reset time T:   until = max(T, now + pause(k - 1))   T as it is at the first limit; then at least 30 min, 1 h, ...
+      k = 13: the run stops (E14).
+    The bound is on the wait, not on the factor: cooldown_minutes of 60 gave two days, and above 240 the wait passed
+    the 8 days and ended the run. With the default cooldown 12 waits without a reset time take 7.3 days, so a real
+    weekly limit is over before the 13th round. The least wait of a known reset is there for "retry in 1 minute"
+    during an overload: without it 13 limits take 24 minutes and end a healthy run; with it they take 6.3 days. An
+    honest reset is waited for as it is. A work item that meets its limit again and again waits longer than a reset
+    3 hours away only from the fifth limit in a row (4, 8, 16 hours, a day); a productive round starts the count again.
   - The clock of the test helper moves when autopilot sleeps. Without that the inner loop would never end in a test.
+    The helper fails after 5000 pauses (the longest run of these tests has 288): in the trial a loop without an end
+    wrote a log of 1 GB in four minutes, and run_capture.py has no time limit of its own.
+  - The test helper reads no state.json of the checkout (SDLC_DIR is its own folder). In a project with a real
+    .sdlc/state.json the check before every round would otherwise read that file, while tests replace project_state().
+  - The clock and the folder must not be a 19th context manager of the helper: see notes.
 
   How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
   start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
-  them to an export of main (4c449fd) with the pull requests 163 to 167 and the edits of TASK-438, 440 to 445, 447, 454,
-  and 455, and ran the tests there. Find a place by its text, not by a line number. When a fragment does not match, main
-  has moved: apply the same intent, and name it in the pull request.
+  them to an export of main (e85f804, with TASK-454 and TASK-455) and ran the tests there. Find a place by its text,
+  not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it in the pull
+  request.
 
   sdlc/tools/autopilot.py
     E1 - replace
-      [--max-runs 100]
+      [--resume SESSION_ID] [--max-runs 100] [--dry-run]
     by
-      [--max-runs 500]
+      [--resume SESSION_ID] [--from-harness NAME]
+                         [--max-runs 500] [--dry-run] [--skip-ci-check]
     E2 - replace
       usage limit interrupted is resumed, by the same harness. When every harness is limited, autopilot sleeps until the
       earliest reset. Interactive
     by
       usage limit interrupted is resumed, by the same harness. When every harness is limited, autopilot sleeps until the
       earliest reset, and stops when that is more than 8 days away. A limit without a reset time is tried again after 30
-      minutes, then after twice as long, up to a day; a harness that meets 13 limits without a productive round in between
-      stops the run. Interactive
+      minutes (cooldown_minutes), then after twice as long each time, at most a day. A known reset is waited for, from
+      the second limit in a row for at least 30 minutes, then twice as long each time, at most a day. A harness that
+      meets 13 limits without a productive round in between stops the run.
+      Interactive
     E3 - replace
       import handoff  # noqa: E402
       import models
@@ -102,15 +130,21 @@ contract: |
           except (OSError, ValueError):
               return {}
     by
-      def project_state() -> dict:
-          """The state; {} without a readable one. An entry of a gate or phase without content counts as pending."""
+      def project_state(again: bool = True) -> dict:
+          """The state; {} without a readable one. A read that fails is tried once more after two seconds, because a tool
+          may be replacing the file. An entry of a gate or phase without content counts as pending."""
           try:
               state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
               for key in ("gates", "phases"):
                   state[key] = {name: entry if entry and isinstance(entry, dict) else {"status": "pending"}
                                 for name, entry in (state.get(key) or {}).items()}
-          except (OSError, ValueError, AttributeError):  # AttributeError: the file or `gates` is no object
+          except FileNotFoundError:  # no project yet
               return {}
+          except (OSError, ValueError, AttributeError):  # AttributeError: the file or `gates` is no object
+              if not again:
+                  return {}
+              time.sleep(2)
+              return project_state(again=False)
           return state
 
 
@@ -173,8 +207,11 @@ contract: |
     by
               if limited:
                   limit_rounds.append(name)
-                  factor = min(2 ** (limit_rounds.count(name) - 1), 48)  # without a reset time: twice as long, up to a day
-                  until = until or now() + cfg.get("cooldown_minutes", DEFAULT_COOLDOWN // 60) * 60 * factor
+                  # Without a reset time: the cooldown, then twice as long each time, at most a day. A known reset stays, but
+                  # from the second limit in a row the wait is at least the one before: "retry in 1 minute" ends no run.
+                  doubled = limit_rounds.count(name) - (2 if until else 1)
+                  cooldown = cfg.get("cooldown_minutes", DEFAULT_COOLDOWN // 60) * 60
+                  until = max(until or 0, now() + (min(cooldown * 2 ** doubled, 86400) if doubled >= 0 else 0))
     E14 - replace
                   failures = 0
               elif result["is_error"]:
@@ -231,12 +268,18 @@ contract: |
               path = self.root / "state.json"
               released = {"phase": "deployment", "phases": {"deployment": {"status": "done"}},
                           "gates": {"G3": {"status": "approved"}}}
-              with mock.patch.object(autopilot, "project_state", self.project_state):
+              with mock.patch.object(autopilot, "project_state", self.project_state), \
+                      mock.patch.object(autopilot.time, "sleep") as sleep:
                   self.assertEqual(autopilot.next_step(), "done")  # no file: no project yet
+                  sleep.assert_not_called()  # and no second read
                   for text in ('{"phase": "depl', "[]", "{}", '{"phase": "ux", "gates": ["G1"]}', '{"phase": "design"}',
                                '{"phase": ["ux"]}', '{"phase": 5}'):
                       path.write_text(text, encoding="utf-8")
                       self.assertEqual(autopilot.next_step(), "blocked", text)
+                  self.assertEqual(sleep.call_args_list, [mock.call(2)] * 6)  # 3 texts cannot be read: 2 readers each
+                  path.write_text('{"phase": "depl', encoding="utf-8")  # a tool is replacing the file
+                  sleep.side_effect = lambda seconds: path.write_text(json.dumps(released), encoding="utf-8")
+                  self.assertEqual(autopilot.next_step(), "done")  # the second read is good
                   for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "phase"),
                                        ({"phases": {"deployment": None}}, "phase"), ({"gates": {"G3": None}}, "phase"),
                                        ({"gates": {"G3": "approved"}}, "phase")):
@@ -252,66 +295,89 @@ contract: |
               self.assertAlmostEqual(usage.cost_of("claude-haiku-4-5", {"input": 200_000}), 0.2, places=9)  # one price
               for tokens, cost in (({"input": 10, "cache_read": 99_990, "output": 1000}, 0.0015009),  # exactly 100,000
     E24 - replace
+              config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
+                  "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go",
+                  **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})}}}))
               queue, mark_queue, rounds, waits = list(results), list(marks), [], []
     by
+              names = harness.split(",")  # "claude,other": two harnesses, in this order
+              config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": names, "harnesses": {name: {
+                  "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go",
+                  **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})} for name in names}}))
               queue, mark_queue, rounds, waits = list(results), list(marks), [], []
               start, slept = autopilot.now(), []  # the clock moves when autopilot sleeps
               self.slept = slept
               (self.root / "harnesses-state.json").unlink(missing_ok=True)  # the limits of the run before
+
+              def nap(seconds: float) -> None:
+                  slept.append(seconds)
+                  if len(slept) > 5000:  # a loop without an end fails here, before its log fills the disk
+                      raise RuntimeError("autopilot sleeps without end")
     E25 - replace
-                      mock.patch.object(autopilot.time, "sleep", lambda s: None):
-                  try:
-                      autopilot.cmd_run(args)
+                      mock.patch.object(autopilot, "CONFIG", config), \
+                      mock.patch.object(autopilot, "STATE", self.root / "harnesses-state.json"), \
     by
-                      mock.patch.object(autopilot, "now", lambda: start + sum(slept)), \
-                      mock.patch.object(autopilot.time, "sleep", slept.append):
-                  try:
-                      autopilot.cmd_run(args)
+                      mock.patch.multiple(autopilot, CONFIG=config, STATE=self.root / "harnesses-state.json",
+                                          SDLC_DIR=self.root, now=lambda: start + sum(slept)), \
     E26 - replace
+                      mock.patch.object(autopilot.time, "sleep", lambda s: None):
+    by
+                      mock.patch.object(autopilot.time, "sleep", nap):
+    E27 - replace
               with mock.patch("autopilot.pick", lambda config, state, allowed: ("claude", None)):  # the limit is over
                   self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)
     by
               self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)  # it sleeps until the limit is over
-    E27 - replace
+    E28 - replace
               self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex")
     by
               self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex", resume=True, session="s0")
               self.assertEqual(self.rounds[0][1], "x")  # the session belongs to codex
-    E28 - replace
+    E29 - replace
               self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
     by
               self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
               with mock.patch("autopilot.held_tasks", lambda state: []):  # none: the state cannot be read
                   self.run_autopilot([{"result": "done"}], [], step="blocked")
               self.assertIn("a person has to act: .sdlc/state.json", self.written[-1]["reason"])
-    E29 - replace
+    E30 - replace
               self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6)[:3], (1, 4, "error"))
     by
               for step in ("tasks", "phase"):
                   self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
-    E30 - replace
+    E31 - replace
               self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[1], 2)
     by
               self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[:3], (1, 3, "error"))
               self.assertIn("paused-limit", [w["state"] for w in self.written])
-    E31 - replace
+    E32 - replace
               self.assertEqual(rounds, 1)  # the only harness is limited: it sleeps until the reset
     by
               self.assertEqual(rounds, 4)  # the only harness is limited: it sleeps until each reset, which is no round
-    E32 - replace
+    E33 - replace
           def test_stops_on_billing_error(self) -> None:
     by
           def test_endless_limits_stop_the_run(self) -> None:
+              import autopilot
               full = {"is_error": True, "result": "write failed: disk quota exceeded"}  # only looks like a limit
-              limit = {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
               error, ok = {"is_error": True, "result": "API Error: 500"}, {"result": "done"}
-              self.assertEqual(self.run_autopilot([full] * 20, [])[:3], (1, 13, "error"))
-              self.assertTrue(7 < sum(self.slept) / 86400 < 8, sum(self.slept))  # a real weekly limit is over before that
-              self.assertEqual(self.run_autopilot([limit] * 20, [])[:3], (1, 13, "error"))
-              self.assertLess(sum(self.slept), 37 * 3600)  # 12 times 3 hours: a known reset is not waited for longer
-              self.assertEqual(self.run_autopilot([full, error] * 20, [])[:3], (1, 25, "error"))
-              self.assertEqual(self.run_autopilot([ok, *[full] * 12, ok, full], ["a", "a"])[:3], (1, 15, "error"))  # stalled
-              self.assertEqual(self.run_autopilot([*[full] * 12, ok] * 2, ["a", "b"])[:2], (0, 26))  # productive
+
+              def days(results: list, marks: tuple = (), expected: tuple = (1, 13, "error"), **options: str) -> float:
+                  """How long autopilot slept in a run that ends as `expected`."""
+                  self.assertEqual(self.run_autopilot(results, list(marks), **options)[:len(expected)], expected)
+                  return round(sum(self.slept) / 86400, 2)
+              self.assertEqual(days([full] * 20), 7.31)  # 0.5, 1, 2, 4, 8, 16 hours, 6 days: a weekly limit is over
+              with mock.patch.object(autopilot, "DEFAULT_COOLDOWN", 20 * 86400):  # cooldown_minutes of 20 days
+                  self.assertEqual(days([full] * 20), 12.0)  # a day each time, and no reset after more than 8 days
+              known = [{"is_error": True, "result": f"usage limit. Try again in {reset}."} for reset in ("3 hours", "1 minute")]
+              self.assertEqual(days([known[0]] * 20), 6.67)  # 4 times 3 hours, then at least 4, 8, 16 hours, 5 days
+              self.assertEqual(self.slept[:12], [3600] * 12)  # the known reset itself, in naps of an hour
+              self.assertEqual(days([known[1]] * 20), 6.31)  # 2 minutes, then at least 0.5, 1, 2, ... hours: not 24 minutes
+              days([full, error] * 20, expected=(1, 25, "error"))
+              days([ok, *[full] * 12, ok, full], ("a", "a"), (1, 15, "error"))  # a stalled round starts no new count
+              days([*[full] * 12, ok] * 2, ("a", "b"), (0, 26))  # a productive one does
+              self.assertEqual(days([full] * 40, expected=(1, 25, "error"), harness="claude,other"), 7.31)  # per harness
+              self.assertEqual(self.written[-1]["harness"], "claude")  # its 13th limit; the other one met 12
 
           def test_a_reset_after_more_than_eight_days_stops_the_run(self) -> None:
               def limit(days: int) -> dict:
@@ -329,35 +395,36 @@ contract: |
                   self.assertEqual(found[1:3], (rounds, "stopped"))
 
           def test_stops_on_billing_error(self) -> None:
-    E33 - replace
+    E34 - replace
               self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3)
     by
               self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3 * 3)  # one nap per hour
 
   sdlc/GUIDE.md
-    E34 - replace
+    E35 - replace
       - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia;
     by
-      - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia (gdy wypada ono za więcej niż 8 dni, zatrzymuje się i podaje datę); limit bez podanej godziny sprawdza ponownie po 30 minutach, potem po dwa razy dłuższym czasie, najwyżej po dobie; po 13 limitach jednego narzędzia bez udanej rundy pomiędzy nimi zatrzymuje się ze stanem `error`;
+      - wszystkie narzędzia z limitem → czeka do najbliższego odnowienia (gdy wypada ono za więcej niż 8 dni, zatrzymuje się i podaje datę); limit bez podanej godziny sprawdza ponownie po 30 minutach, potem za każdym razem po dwa razy dłuższym czasie, najwyżej po dobie; gdy godzina odnowienia jest znana, czeka do niej, a od drugiego limitu z rzędu co najmniej 30 minut, potem godzinę i tak dalej, najwyżej dobę; po 13 limitach jednego narzędzia bez udanej rundy pomiędzy nimi zatrzymuje się ze stanem `error`;
 
   Changelog fragment (one command; the text is one line)
-    python sdlc/tools/changelog.py new TASK-472 autopilot-limits --type Fixed --text 'autopilot does not count sleeping until a limit resets as a round, runs up to 500 rounds by default, and goes on when a released project returns to an earlier phase. It stops with an error when a reset is more than 8 days away, when one harness meets 13 limits without a productive round, and when .sdlc/state.json is damaged or has no known phase.'
+    python sdlc/tools/changelog.py new TASK-472 autopilot-limits --type Fixed --text 'autopilot does not count sleeping until a limit resets as a round, runs up to 500 rounds by default, and goes on when a released project returns to an earlier phase. It stops with an error when a reset is more than 8 days away, when one harness meets 13 limits without a productive round, and when .sdlc/state.json is damaged or has no known phase. A limit without a reset time is tried again after 30 minutes, then after twice as long each time, at most a day; a known reset is waited for, from the second limit in a row for at least that long. A read of state.json that fails is tried once more after two seconds.'
 
   Commit message and pull request title: `fix(autopilot): count only real rounds [TASK-472]`
 
 steps:
   - "Check the base: TASK-454 and TASK-455 are merged. If not, stop and report blocked."
-  - "Apply the edits of the contract in order with the Edit tool."
+  - "Apply the edits of the contract in order with the Edit tool. Add no context manager to the `with` of run_autopilot() (see notes)."
   - "Never start autopilot or a harness; run the loop only through the unit tests."
   - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
 
 acceptance:
   - run: "python sdlc/tools/run_capture.py --id unit1-TASK-472 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
-    expect: "success true, 24 tests: on Windows 22 passed and 2 skipped"
+    expect: "success true, 24 tests: on Windows 22 passed and 2 skipped; on Linux none is skipped"
   - run: "python sdlc/tools/run_capture.py --id unit2-TASK-472 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests -k test_haiku_costs"
-    expect: "success true, 30 passed (on Linux this class alone has one error, test_batch_shims_get_safe_arguments_on_windows, also without this change; the whole suite passes there)"
+    expect: "on Windows success true, 32 passed. On Linux (Python 3.12) 30 passed, 1 skipped, and 1 error, test_batch_shims_get_safe_arguments_on_windows, which main has too when this class runs alone; the whole suite passes there"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-472-autopilot-limits"
     expect: "ok"
+  - check: "The `with` of run_autopilot() in test_tools.py has 17 context managers (18 on main). The CI job factory runs Python 3.12 and shows that test_tools.py still loads; name it in the pull request and do not wait for it"
 
 out_of_scope:
   - "a new release after a released project went back: TASK-477 opens G2 and G3 again, so autopilot does not say done when the project reaches deployment again. It touches no file of this spec and can be merged before or after it"
@@ -365,7 +432,9 @@ out_of_scope:
   - "the other readers of a gate entry that is empty or no object, or of a file that is no object: handoff.state_summary(), questions.decisions_snapshot(), and the dashboard routes decisions.py and project.py. Only an edit by hand leaves such a file"
   - "the exit code 0 after --max-runs: the status says stopped with the reason since TASK-454"
   - "runner.py: its own loop sleeps until any reset; its rounds per limited task are bounded (MAX_LIMIT_RETRIES)"
-  - "settings in sdlc/harnesses.json for the two new bounds"
+  - "settings in sdlc/harnesses.json for the two new bounds; cooldown_minutes stays the only setting of the wait"
+  - "the CI check before a round: TASK-483. Decisions made during a round, a state.json whose checkpoints are no list, Ctrl+C, and the status of a dry run: TASK-484"
+  - "a status reason of its own for the stop after 13 limits: the status says error, and the message names limits"
 
 limits:
   max_changed_lines: 200
@@ -375,12 +444,20 @@ limits:
 
 review: deep
 notes: |
-  One new function, broken_state(). Not in parallel with a spec that changes test_tools.py (TASK-372, 373) or GUIDE.md.
+  One new function, broken_state(); project_state() calls itself once for the second read. No new module, no option, no
+  constant for the day (86400 stands in the one expression that uses it). Not in parallel with a spec that changes
+  test_tools.py (TASK-372, 373) or GUIDE.md.
+  The `with` in run_autopilot() has 18 context managers on main, and Python 3.12, which CI uses, takes no more there:
+  a 19th is a SyntaxError (too many statically nested blocks) that keeps all of test_tools.py from loading. Python
+  3.14 takes one more, so a test run on a newer Python does not show it. E25 puts four values into one
+  mock.patch.multiple(), which leaves 17.
   Mutants that the tests catch, for the review: done without looking at the phase, or without a finished deployment; a
   broken state that ends as done; a missing file that blocks; a phase that only has to be there; no check before a round;
-  an empty entry or one that is no object kept as it is; held_tasks() of every phase; `phase` rounds that never count as
-  stalled; a takeover that resumes the session of the other harness; the interrupted session forgotten while every
-  harness is limited; a nap that counts as a round; no bound for a far reset, or one below a week; no bound for limits;
-  a stalled or a failed round that starts their count again; a productive one that does not; a wait that does not grow,
-  that grows without end, or that grows with a known reset; the higher price for every Haiku; the message without its new
-  part.
+  an empty entry or one that is no object kept as it is; no second read; a second read for a missing file; a pause that
+  is not 2 seconds; held_tasks() of every phase; `phase` rounds that never count as stalled; a takeover that resumes the
+  session of the other harness; the interrupted session forgotten while every harness is limited; a nap that counts as a
+  round; no bound for a far reset, or one below a week; no bound for limits; limits counted over all harnesses, for the
+  stop or for the wait; a stalled or a failed round that starts their count again; a productive one that does not; a
+  wait that does not grow, that grows without end (the factor bounded instead of the wait), or that ignores a known
+  reset; no least wait for a known reset, or one from the first limit on; the higher price for every Haiku; the message
+  without its new part.
