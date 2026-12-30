@@ -5,10 +5,13 @@
                                            4 not known (GitHub did not answer)
   ci_preflight.py confirm [--timeout 480]  one run of .github/workflows/ci-preflight.yml and its result, all within
                                            the timeout: 0 green, 1 not, 4 not known
+  ci_preflight.py switch [--back]          let the self-hosted runner of this private repository take the jobs while
+                                           GitHub refuses them (--back: undo it), then the same test run and exit codes
 
 GitHub-hosted runners are used while the variable SDLC_RUNS_ON is not set and GitHub starts jobs on them; otherwise
-the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). The tool changes no
-setting: registering a runner and setting the variable are human actions, so it prints their commands. Whether hosted
+the self-hosted runner whose label the variable names (sdlc/standards/self-hosted-runner.md). Registering a runner is
+a human action, so the tool prints its command. `switch` is the only way an agent changes the variable; its conditions
+are in barrier(), and .sdlc/usage/ci-runner.json keeps the value from before for `switch --back`. Whether hosted
 minutes are left is not in any API for every account; the tool reports a refusal it can see (a job GitHub did not
 start for a billing reason, a used-up Actions budget of the organization) and says so when it cannot know; the test
 run then gives the proof. A green test run counts for 24 hours (SDLC_CI_PREFLIGHT_HOURS); it is saved in
@@ -25,14 +28,19 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from events import emit_event  # noqa: E402
 from paths import SDLC_DIR, TREE  # noqa: E402
 
 VARIABLE = "SDLC_RUNS_ON"
 WORKFLOW = "ci-preflight.yml"
 RESULT = SDLC_DIR / "usage" / "ci-preflight.json"
+RECORD = SDLC_DIR / "usage" / "ci-runner.json"  # what `switch` changed: the value before, when, and why
+LOCAL = "self-hosted"  # the label every self-hosted runner has; the only value `switch` sets
+SWITCH = "python sdlc/tools/ci_preflight.py switch"
 HOSTED_LABEL = re.compile(r"(?:ubuntu|macos|windows)-", re.I)
 DEFAULT_LABEL = "ubuntu-latest"  # the workflows ask for it while the variable is not set; setup-runner.ps1 gives it
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # one runner label; any other value is refused
@@ -130,9 +138,9 @@ def first_line(err: str) -> str:
     return next(filter(None, lines), "gh failed")
 
 
-def api(host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
-    """(HTTP status, answer) of a GitHub API call: GET, or POST with a body. Unreachable: no HTTP answer."""
-    post = ["--method", "POST", "--input", "-"] if body is not None else []
+def api(host: str, path: str, body: dict | None = None, method: str = "POST") -> tuple[int, dict | list]:
+    """(HTTP status, answer) of a GitHub API call: GET, or `method` with a body. Unreachable: no HTTP answer."""
+    post = ["--method", method, "--input", "-"] if body is not None else []
     code, out, err = run_gh(["api", "--hostname", host, path, *post], json.dumps(body) if post else None)
     if code == 0:
         return 200, json.loads(out) if out.strip() else {}
@@ -222,7 +230,12 @@ def local_facts(host: str, slug: str, org: bool) -> dict:
             shared = [r for r in shared if r.get("runner_group_id") in (None, *(g["id"] for g in groups))]
         if code != 200 or any(g.get("inherited") for g in groups):  # a group of the enterprise, or not known
             hidden.append("the enterprise")
-    return {"runners": [*own, *shared], "hidden": hidden}
+    code, data = api(host, f"repos/{slug}/actions/permissions/fork-pr-workflows-private-repos")
+    record = load(RECORD)
+    return {"runners": [*own, *shared], "hidden": hidden, "own": own,
+            "shared": None if "the organization" in hidden else shared,  # None: not known
+            "forks": data.get("run_workflows_from_fork_pull_requests") if code == 200 else None,  # None: not known
+            "tried": record.get("at", "?") if record.get("repo") == slug else ""}  # when a `switch` was tried here
 
 
 def visible_runners(host: str, slug: str, org: bool) -> dict:
@@ -310,7 +323,7 @@ def gather(host: str, slug: str, since: str) -> dict:
         raise NeedsPerson(f"no access to {slug} on {host} (HTTP {code})", *sign_in(host))
     org = repo["owner"]["type"] == "Organization"
     facts = {"host": host, "repo": slug, "public": repo["visibility"] == "public", "org": org,
-             "branch": repo["default_branch"],
+             "private": repo["visibility"] == "private", "branch": repo["default_branch"],
              "label": runner_label(host, slug, org), "hosted": ["unused", ""]}
     facts["workflow"] = workflow_state(host, slug)
     code, data = try_api(host, f"repos/{slug}/actions/permissions")
@@ -369,12 +382,49 @@ def not_known(e: Exception) -> dict:
     return decision("unknown", {}, f"GitHub cannot be asked: {detail}", "gh auth status")
 
 
+def carries_local(runner: dict) -> bool:
+    return LOCAL in [x["name"] for x in runner.get("labels", [])]
+
+
+def barrier(f: dict) -> str:  # noqa: PLR0911 - one condition per line; what is not known counts as no
+    """Why an agent must not let the self-hosted runner take the jobs; "" when it may."""
+    if f["label"] is None:
+        return f"this account may not read {VARIABLE}"
+    if not is_hosted(f["label"]):
+        return f"{VARIABLE} already names a self-hosted runner"
+    if f.get("tried"):
+        return f"the switch of {f['tried']} failed or was undone; a person deletes .sdlc/usage/{RECORD.name} to retry"
+    if not f.get("private"):  # internal: readable for a whole enterprise
+        return "an agent switches only a private repository, never a public or internal one"
+    if f.get("forks") is None:
+        return "this account cannot see whether pull requests from forks may start workflows"
+    if f["forks"]:
+        return "pull requests from forks may start workflows"
+    if not any(r["status"] == "online" and carries_local(r) for r in f.get("own") or []):
+        return "no self-hosted runner registered for this repository is online"
+    if f["org"] and f.get("shared") is None:
+        return "this account cannot see whether runners of the organization would take the jobs"
+    if any(carries_local(r) for r in f.get("shared") or []):
+        return f"a runner of the organization has the label {LOCAL} too and could take the jobs"
+    if "the enterprise" in (f.get("hidden") or []):
+        return "this account cannot see whether runners of the enterprise would take the jobs"
+    return ""
+
+
+def close_forks(f: dict) -> list[str]:
+    page = f"https://{f['host']}/{f['repo']}/settings/actions"
+    return [f"switch off 'Run workflows from fork pull requests': {page}"] if f.get("forks") else []
+
+
 def decide_self_hosted(f: dict, setup: str) -> dict:
     """Only a self-hosted runner can take the jobs: one that carries the label has to be online. Blocked only when every
     list was read; else the test run decides."""
     label = (f["label"] or DEFAULT_LABEL).lower()  # GitHub compares labels without regard to case
     if f["public"]:
         return decision("blocked", f, "a self-hosted runner must not serve a public repository", *usable_values(f))
+    if f.get("forks"):
+        return decision("blocked", f, "pull requests from forks may start jobs on the self-hosted runner",
+                        *close_forks(f))
     serving = [r for r in f["runners"] if label in [x["name"].lower() for x in r.get("labels", [])]]
     online = [r["name"] for r in serving if r["status"] == "online"]
     if online:
@@ -416,19 +466,23 @@ def decide(f: dict) -> dict:
     if status != "refused":
         free = "standard GitHub-hosted runners are free for a public repository"
         return decision("confirm", f, free if f["public"] and f["label"] is not None else detail)
-    reason = f"GitHub does not start hosted jobs: {detail}"
-    if f["public"]:
+    reason = f"GitHub does not start {'hosted ' if is_hosted(f['label'] or '') else ''}jobs: {detail}"
+    why = barrier(f)
+    if not why:
+        return decision("blocked", f, reason, SWITCH, owner="agent", retry=True)
+    reason += f"; an agent may not switch the runner: {why}"
+    if f["public"] or not is_hosted(f["label"] or ""):  # refused on the self-hosted runner too: only billing helps
         return decision("blocked", f, reason, billing, retry=True)
     online = any(r["status"] == "online" for r in f["runners"] or [])
-    return decision("blocked", f, reason, *([] if online else [setup]), use_local,
+    return decision("blocked", f, reason, *close_forks(f), *([] if online else [setup]), use_local,
                     f"or restore the hosted runners: {billing}", retry=True)
 
 
 # ---------- the test run ----------
 
-def load_result() -> dict:
+def load(path: Path) -> dict:
     try:
-        data = json.loads(RESULT.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -500,7 +554,7 @@ def watch(host: str, slug: str, run_id: int) -> dict:
 
 def check() -> dict:
     """The decision; ready when a green test run on the same label still counts."""
-    saved = load_result()
+    saved = load(RESULT)
     green = saved.get("conclusion") == "success" and still_counts(saved.get("at"))
     try:
         host, slug = repository()
@@ -522,16 +576,26 @@ def check() -> dict:
 
 def confirm(timeout: float = CONFIRM_SECONDS, found: dict | None = None) -> dict:
     """Prove the decision with one test run, everything within `timeout` seconds. Status ready, blocked, or unknown."""
+    return bounded(timeout, lambda: prove(found or check()))
+
+
+def bounded(timeout: float, step: Callable[[], dict]) -> dict:
+    """The result of `step`, with one deadline for all its gh calls."""
     global _end  # noqa: PLW0603 - one deadline for every gh call below
     _end = time.monotonic() + timeout
     try:
-        return prove(found or check())
+        return attempt(step)
+    finally:
+        _end = None
+
+
+def attempt(step: Callable[[], dict]) -> dict:
+    try:
+        return step()
     except NeedsPerson as e:
         return decision("blocked", {}, *e.args)
     except Exception as e:  # noqa: BLE001 - as in check
         return not_known(e)
-    finally:
-        _end = None
 
 
 def prove(found: dict) -> dict:
@@ -565,12 +629,85 @@ def ensure() -> dict:
     return found if found["status"] == "ready" else confirm(found=found)
 
 
+def own_value(host: str, slug: str) -> str | None:
+    """SDLC_RUNS_ON of the repository itself; None when it is not set there."""
+    code, data = api(host, f"repos/{slug}/actions/variables/{VARIABLE}")
+    if code not in (200, 404):
+        raise NeedsPerson(f"this account may not read {VARIABLE} (HTTP {code})", f"gh variable list -R {host}/{slug}")
+    return str(data["value"]) if code == 200 else None
+
+
+def set_value(host: str, slug: str, before: str | None, value: str | None, why: str) -> None:
+    """Change SDLC_RUNS_ON of the repository (None: not set) and log it."""
+    path, body = f"repos/{slug}/actions/variables", {"name": VARIABLE, "value": value}
+    if value is None:
+        code, _ = api(host, f"{path}/{VARIABLE}", {}, "DELETE")
+    elif before is None:
+        code, _ = api(host, path, body)
+    else:
+        code, _ = api(host, f"{path}/{VARIABLE}", body, "PATCH")
+    if code != 200:
+        command = f"delete {VARIABLE}" if value is None else f"set {VARIABLE} --body {value}"
+        raise NeedsPerson(f"GitHub did not change {VARIABLE} (HTTP {code})", f"gh variable {command} -R {host}/{slug}")
+    emit_event("note", note=f"{VARIABLE} of {slug}: {before or 'not set'} -> {value or 'not set'} ({why})")
+
+
+def switch() -> dict:
+    """Let the self-hosted runner take the jobs when a new test run shows that GitHub still refuses them and nothing
+    in barrier() speaks against it; then prove that runner. When that run fails, the variable stays: GitHub would
+    refuse the jobs anyway, and the result names what a person has to look at. barrier() refuses while a record of
+    this repository exists, so the value from before is never overwritten."""
+    found = ensure_now()
+    f = found["facts"]
+    if found["fix"] != [SWITCH]:
+        return found
+    host, slug, why = f["host"], f["repo"], f["hosted"][1]
+    before = own_value(host, slug)
+    if not is_hosted(before or ""):  # another session was faster: keep its record
+        return ensure_now()
+    RECORD.write_text(json.dumps({"repo": slug, "before": before, "at": stamp(utcnow()), "why": why}, indent=1),
+                      encoding="utf-8")
+    set_value(host, slug, before, LOCAL, why)
+    return prove_change(LOCAL)
+
+
+def switch_back() -> dict:
+    """Undo `switch`: the value from before, then the test run. Refused when the variable is not what `switch` set."""
+    host, slug = repository()
+    record = load(RECORD)
+    before = record.get("before")
+    if record.get("repo") != slug or own_value(host, slug) != LOCAL or not is_hosted(before or ""):
+        raise NeedsPerson(f"{VARIABLE} was not set by `switch`, so a person decides about it",
+                          f"gh variable delete {VARIABLE} -R {host}/{slug}")
+    set_value(host, slug, LOCAL, before, "back to the runners of GitHub")
+    RECORD.unlink()
+    return prove_change(before)
+
+
+def prove_change(value: str | None) -> dict:
+    """The test run after the variable was changed to `value`; also without a result it says what changed."""
+    found = attempt(ensure_now)
+    if "host" in found["facts"]:
+        return found
+    changed = f"{VARIABLE} is now {value or 'not set'}"
+    return decision(found["status"], {"label": value or ""}, f"{changed}; {found['reason']}", *found["fix"])
+
+
+def ensure_now() -> dict:
+    """ensure() within the deadline that already runs."""
+    found = check()
+    return found if found["status"] == "ready" else prove(found)
+
+
 def show(d: dict) -> None:
     print(f"CI preflight: {d['status'].upper()} ({d['runner']} runner, label {d['label']}): {d['reason']}")
     for line in d["fix"]:
         print(f"  {d['owner']}: {line}")
-    if d["status"] == "confirm" or d["retry"]:
+    if d["status"] == "confirm" or (d["retry"] and d["fix"] != [SWITCH]):
         print("  then: python sdlc/tools/ci_preflight.py confirm")
+    if d["label"] == LOCAL and (record := load(RECORD)):
+        print(f"  note: switched to this runner on {record['at']} ({record['why']}); when GitHub starts jobs again: "
+              f"{SWITCH} --back")
 
 
 def main() -> None:
@@ -583,8 +720,14 @@ def main() -> None:
     sp = sub.add_parser("confirm")
     sp.add_argument("--timeout", type=float, default=CONFIRM_SECONDS, help="seconds for all of it (default 480)")
     sp.set_defaults(json=False)
+    sp = sub.add_parser("switch")
+    sp.add_argument("--back", action="store_true", help="the value from before the switch")
+    sp.set_defaults(json=False)
     args = p.parse_args()
-    found = check() if args.cmd == "check" else confirm(args.timeout)
+    if args.cmd == "switch":
+        found = bounded(CONFIRM_SECONDS, switch_back if args.back else switch)
+    else:
+        found = check() if args.cmd == "check" else confirm(args.timeout)
     print(json.dumps(found, ensure_ascii=False, indent=1)) if args.json else show(found)
     sys.exit(EXIT[found["status"]])
 

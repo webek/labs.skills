@@ -101,7 +101,8 @@ class GitHubCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         for name, value in (("api", self.api), ("repository", lambda: ("github.com", "acme/app")),
                             ("is_remote", lambda slug: slug == "acme/app"),
-                            ("RESULT", Path(tmp.name) / "usage" / "ci-preflight.json")):
+                            ("RESULT", Path(tmp.name) / "usage" / "ci-preflight.json"),
+                            ("RECORD", Path(tmp.name) / "usage" / "ci-runner.json"), ("emit_event", mock.Mock())):
             patch = mock.patch.object(pre, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -115,12 +116,18 @@ class GitHubCase(unittest.TestCase):
             return {"total_count": len(entries), key: entries[start:start + size]}
         self.answers[path] = answer
 
-    def api(self, host: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
+    def api(self, host: str, path: str, body: dict | None = None, method: str = "POST") -> tuple[int, dict | list]:
         self.calls.append((path, body))
+        if "/actions/variables" in path and body is not None:
+            return self.write(method, path, body)
         answer = self.answers.get(path.split("?")[0], (404, {}))
         if callable(answer):
             answer = answer()
         return answer if isinstance(answer, tuple) else (200, answer)
+
+
+    def write(self, method: str, path: str, body: dict) -> tuple[int, dict]:
+        raise AssertionError(f"{method} {path}: only SwitchTests may write a variable")
 
 
 class CheckTests(GitHubCase):
@@ -430,7 +437,8 @@ class HostedEvidenceTests(GitHubCase):
         self.assertEqual(pre.check()["status"], "confirm")
 
 
-class ConfirmTests(GitHubCase):
+class RunCase(GitHubCase):
+    """One test run with a clock that only moves when the tool sleeps."""
     RUN = "repos/acme/app/actions/runs/7"
     DISPATCH = "repos/acme/app/actions/workflows/ci-preflight.yml/dispatches"
     LISTED = "repos/acme/app/actions/workflows/ci-preflight.yml/runs"
@@ -457,6 +465,8 @@ class ConfirmTests(GitHubCase):
         self.answers[f"{self.RUN}/jobs"] = {
             "jobs": [{"id": 9, "runner_name": "GitHub Actions 1", "steps": [{}], **job}]}
 
+
+class ConfirmTests(RunCase):
     def save(self, hours_ago: float, **change: str) -> None:
         at = pre.stamp(pre.utcnow() - pre.dt.timedelta(hours=hours_ago))
         pre.RESULT.parent.mkdir(exist_ok=True)
@@ -765,6 +775,173 @@ class ConfirmTests(GitHubCase):
                     self.assertEqual(pre.check()["status"], "unknown", (path, answer))
 
 
+class SwitchTests(RunCase):
+    VARIABLE = "repos/acme/app/actions/variables/SDLC_RUNS_ON"
+    FORKS = "repos/acme/app/actions/permissions/fork-pr-workflows-private-repos"
+    RUNNERS = "repos/acme/app/actions/runners"
+    SHARED = "orgs/acme/actions/runners"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.written: list[tuple[str, str | None]] = []
+        self.status = 200
+        self.local, self.hosted = "success", "refused"
+        self.answers[self.FORKS] = {"run_workflows_from_fork_pull_requests": False}
+        self.answers[self.RUNNERS] = {"runners": [runner("online")]}
+        self.answers[self.SHARED] = {"runners": []}
+        self.answers["repos/acme/app/check-runs/9/annotations"] = [{"message": "your spending limit was reached"}]
+        self.answers[self.DISPATCH] = self.start_run
+
+    def start_run(self) -> dict:
+        local = self.answers.get(self.VARIABLE) == {"value": "self-hosted"}
+        result = self.local if local else self.hosted  # success, failure, refused, or unreachable
+        if result == "unreachable":
+            raise pre.Unreachable("no network")
+        conclusion = "success" if result == "success" else "failure"
+        self.finish(conclusion, conclusion=conclusion, steps=[] if result == "refused" else [{}])
+        return {"workflow_run_id": 7}
+
+    def write(self, method: str, path: str, body: dict) -> tuple[int, dict]:
+        self.assertEqual(path, self.VARIABLE.rsplit("/", 1)[0] if method == "POST" else self.VARIABLE)
+        self.written.append((method, body.get("value")))
+        if self.status == 200:
+            self.answers.pop(self.VARIABLE, None)
+            if method != "DELETE":
+                self.answers[self.VARIABLE] = {"value": body["value"]}
+        return self.status, {}
+
+    def run_switch(self, step: object = None) -> dict:
+        self.clock = 0.0
+        return pre.bounded(pre.CONFIRM_SECONDS, step or pre.switch)
+
+    def test_switch_and_back(self) -> None:
+        for before, there, back in ((None, "POST", ("DELETE", None)),
+                                    ("ubuntu-24.04", "PATCH", ("PATCH", "ubuntu-24.04"))):
+            self.written.clear()
+            pre.RESULT.unlink(missing_ok=True)
+            self.hosted = "refused"
+            if before:  # and a repository of a user: there is no organization whose runners could take the jobs
+                self.answers[self.VARIABLE] = {"value": before}
+                self.answers["repos/acme/app"]["owner"] = {"type": "User"}
+                del self.answers[self.SHARED]
+            self.assertEqual((pre.confirm()["owner"], self.written), ("agent", []))  # only names the command
+            found = self.run_switch()
+            self.assertEqual((found["status"], found["label"]), ("ready", "self-hosted"))
+            record = json.loads(pre.RECORD.read_text(encoding="utf-8"))
+            self.assertEqual((record["repo"], record["before"]), ("acme/app", before))
+            self.assertIn("spending limit", record["why"])
+            self.assertIn(f"{before or 'not set'} -> self-hosted (your spending", pre.emit_event.call_args[1]["note"])
+            self.hosted = "success"
+            self.assertEqual(self.run_switch(pre.switch_back)["runner"], "hosted")
+            self.assertEqual(self.written, [(there, "self-hosted"), back])
+            self.assertFalse(pre.RECORD.exists())
+            self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")  # nothing to undo
+            self.assertEqual(len(self.written), 2)
+        for args, self.hosted, text in ((["confirm"], "refused", f"agent: {pre.SWITCH}'"),
+                                        (["switch"], "refused", f"{pre.SWITCH} --back"),
+                                        (["switch", "--back"], "success", "READY (hosted runner")):
+            self.clock = 0.0
+            with mock.patch.object(sys, "argv", ["ci_preflight.py", *args]), \
+                    mock.patch("builtins.print") as printed, self.assertRaises(SystemExit):
+                pre.main()
+            self.assertIn(text, str(printed.call_args_list))
+            self.assertNotIn("then: ", str(printed.call_args_list))  # switch ends with the test run itself
+
+    def test_no_switch(self) -> None:
+        self.local, repo = "refused", self.answers["repos/acme/app"]
+        offline, shared = {"runners": [runner("offline")]}, {"runners": [runner("online")]}
+        for reason, change in (
+                ("only a private repository", {"repos/acme/app": {**repo, "visibility": "public"}}),
+                ("only a private repository", {"repos/acme/app": {**repo, "visibility": "internal"}}),
+                ("from forks may start", {self.FORKS: {"run_workflows_from_fork_pull_requests": True}}),
+                ("cannot see whether", {self.FORKS: (403, {})}),
+                ("is online", {self.RUNNERS: offline}),
+                ("is online", {self.RUNNERS: {"runners": [{**runner("online"), "labels": []}]}}),
+                ("is online", {self.RUNNERS: {"runners": []}, self.SHARED: shared}),
+                ("a runner of the organization", {self.SHARED: shared}),  # it could take the jobs, now or later
+                ("a runner of the organization", {self.SHARED: offline}),
+                ("whether runners of the organization", {self.SHARED: (403, {})}),
+                ("whether runners of the enterprise", {GROUPS: {"runner_groups": [{"id": 1, "inherited": True}]}}),
+                ("whether runners of the enterprise", {GROUPS: (403, {})}),
+                ("already names a self-hosted", {self.VARIABLE: {"value": "self-hosted"}}),
+                ("may not read SDLC_RUNS_ON", {self.VARIABLE: (403, {})})):
+            for step in (pre.ensure, pre.switch):  # neither names the command nor runs it
+                with self.subTest(change=change, step=step), mock.patch.dict(self.answers, change):
+                    found = self.run_switch(step)
+                    self.assertEqual((found["status"], found["owner"]), ("blocked", "person"))
+                    self.assertIn(reason, found["reason"])
+        self.assertEqual((self.written, pre.RECORD.exists()), ([], False))
+
+    def test_no_switch_without_a_new_refusal(self) -> None:
+        self.hosted = "success"  # the budget is back
+        old = pre.decide({**FACTS, "hosted": ["refused", "spending limit"]})
+        with mock.patch.object(pre, "check", return_value=old):
+            self.assertEqual(self.run_switch()["status"], "ready")
+        pre.RESULT.unlink()
+        self.hosted = "refused"
+        with mock.patch.object(pre, "own_value", return_value="self-hosted"):  # another session was faster
+            self.run_switch()
+        self.assertFalse(pre.RECORD.exists())
+        self.answers["repos/acme/app"] = mock.Mock(side_effect=pre.Unreachable("no network"))
+        self.assertEqual(self.run_switch()["status"], "unknown")
+        self.assertEqual(self.written, [])
+
+    def test_a_failed_switch_ends_with_a_person(self) -> None:
+        self.status = 403
+        found = self.run_switch()
+        self.assertEqual((found["owner"], found["fix"]), ("person", [USE_LOCAL]))
+        pre.emit_event.assert_not_called()
+        for step in (pre.ensure, pre.switch):  # what autopilot asks before the next round, and a second attempt
+            found = self.run_switch(step)
+            self.assertEqual((found["status"], found["owner"], found["fix"][0]), ("blocked", "person", USE_LOCAL))
+            self.assertRegex(found["reason"], r"failed or was undone; a person deletes \.sdlc/usage/ci-runner\.json")
+        self.assertEqual(len(self.written), 1)
+        pre.RECORD.unlink()  # a person allows a new attempt
+        self.status, self.local = 200, "failure"
+        for _ in range(2):  # the second one changes nothing: the jobs are on the runner already
+            found = self.run_switch()
+            self.assertEqual((found["status"], found["owner"], found["runner"]), ("blocked", "person", "self-hosted"))
+        self.assertEqual(self.written, [("POST", "self-hosted")] * 2)
+
+    def test_a_refusal_on_the_self_hosted_runner_keeps_the_record(self) -> None:
+        self.answers[self.VARIABLE] = {"value": "ubuntu-24.04"}
+        self.local = "refused"
+        for step in (pre.switch, pre.ensure, pre.switch):
+            found = self.run_switch(step)
+            self.assertEqual((found["owner"], found["fix"]),
+                             ("person", ["https://github.com/organizations/acme/settings/billing"]))
+            self.assertIn("GitHub does not start jobs: your spending", found["reason"])
+        self.assertEqual(self.written, [("PATCH", "self-hosted")])
+        self.hosted = "success"
+        self.assertEqual(self.run_switch(pre.switch_back)["status"], "ready")
+        self.assertEqual(self.written[-1], ("PATCH", "ubuntu-24.04"))
+
+    def test_a_failure_after_the_write_says_what_changed(self) -> None:
+        self.local = "unreachable"
+        found = self.run_switch()
+        self.assertEqual((found["status"], found["label"]), ("unknown", "self-hosted"))
+        self.assertIn("SDLC_RUNS_ON is now self-hosted; ", found["reason"])
+
+    def test_back_only_restores_what_switch_changed(self) -> None:
+        self.answers[self.VARIABLE] = {"value": "self-hosted"}  # set by a person: no record
+        self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+        pre.RECORD.parent.mkdir(exist_ok=True)
+        for record in ({"repo": "acme/other", "before": None}, {"repo": "acme/app", "before": "other-machine"}):
+            pre.RECORD.write_text(json.dumps({**record, "at": "", "why": ""}), encoding="utf-8")
+            self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+        pre.RECORD.write_text(json.dumps({"repo": "acme/app", "before": None, "at": "", "why": ""}), encoding="utf-8")
+        self.answers[self.VARIABLE] = {"value": "ubuntu-24.04"}  # a person changed it after the switch
+        self.assertEqual(self.run_switch(pre.switch_back)["owner"], "person")
+        self.assertEqual(self.written, [])
+
+    def test_forks_block_a_runner_that_is_in_use(self) -> None:
+        self.answers[self.VARIABLE] = {"value": "self-hosted"}
+        self.answers[self.FORKS] = {"run_workflows_from_fork_pull_requests": True}
+        found = pre.check()
+        self.assertEqual((found["status"], found["fix"][0].split()[-1]),
+                         ("blocked", "https://github.com/acme/app/settings/actions"))
+
+
 class ApiTests(unittest.TestCase):
     def test_http_status_and_missing_answers(self) -> None:
         def answer(code: int, out: str, err: str) -> object:
@@ -780,10 +957,11 @@ class ApiTests(unittest.TestCase):
                 answer(1, "", err)
 
     def test_only_a_body_makes_a_post(self) -> None:
-        for body, method, stdin in ((None, [], None), ({}, ["--method", "POST", "--input", "-"], "{}")):
+        for body, method, stdin in ((None, [], None), ({}, ["--method", "POST", "--input", "-"], "{}"),
+                                    ({}, ["--method", "DELETE", "--input", "-"], "{}")):
             done = mock.Mock(returncode=0, stdout="", stderr="")
             with mock.patch.object(subprocess, "run", return_value=done) as run:
-                pre.api("github.com", "x", body)
+                pre.api("github.com", "x", body, *method[1:2])
             self.assertEqual(run.call_args.args[0], ["gh", "api", "--hostname", "github.com", "x", *method])
             self.assertEqual(run.call_args.kwargs["input"], stdin)
 
