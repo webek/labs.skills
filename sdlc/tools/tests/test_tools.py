@@ -15,6 +15,7 @@ import contextlib
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from unittest import mock
 from pathlib import Path
 
@@ -3331,6 +3332,7 @@ class AutopilotTests(ToolTestCase):
             self.timeout = timeout
             rounds.append(cmd)
             r = queue.pop(0) if queue else {"result": "ok", "session_id": "s1"}
+            r = r() if callable(r) else r
             return json.dumps({"type": "result", "session_id": "s1", **r}), "", 1 if r.get("is_error") else 0
 
         def fake_run(cmd: list[str], **kwargs: object) -> mock.Mock:
@@ -3348,7 +3350,7 @@ class AutopilotTests(ToolTestCase):
                 mock.patch.object(autopilot, "STATUS", status), mock.patch.object(autopilot, "MAX_ERRORS", max_errors), \
                 mock.patch.object(autopilot, "run_round", fake_round), \
                 mock.patch("ci_preflight.ensure", lambda: ci), \
-                mock.patch.object(autopilot, "next_step", lambda: step), \
+                mock.patch.object(autopilot, "next_step", lambda: step() if callable(step) else step), \
                 mock.patch.object(autopilot, "progress_mark", lambda: mark_queue.pop(0)), \
                 mock.patch.object(autopilot, "waiting_for_people", lambda: ["Q-001"]), \
                 mock.patch.object(autopilot.subprocess, "run", fake_run), \
@@ -3358,28 +3360,86 @@ class AutopilotTests(ToolTestCase):
                 mock.patch.object(autopilot.usage, "limits",
                                   lambda: {"paused": None, "billing": {"since": "x"} if billing else None}), \
                 mock.patch.object(autopilot, "stop_on_signals") as signals, \
+                mock.patch.object(autopilot, "write_status", wraps=autopilot.write_status) as written, \
                 mock.patch.object(autopilot.time, "sleep", lambda s: None):
             try:
                 autopilot.cmd_run(args)
             except SystemExit as e:
                 code = e.code
         signals.assert_called_once_with()
+        self.written = [call.kwargs for call in written.call_args_list]
         state = json.loads(status.read_text(encoding="utf-8"))["state"] if status.exists() else ""
         return code, len(rounds), state, waits
 
     def test_waits_for_pull_requests_between_rounds(self) -> None:
         import autopilot
-        for kind, expected in (("review", (0, 2)), ("answers", (0, 2)), ("", (1, 1))):
+        for kind, expected in (("review", (0, 2)), ("answers", (0, 2)), ("", (1, 1)), ("gh", (1, 1))):
             with mock.patch.object(autopilot, "wait_for_review", return_value=kind) as wait, \
+                    mock.patch.object(autopilot, "decisions", lambda: {("G1", "approved")}), \
                     mock.patch.object(autopilot, "build_command", wraps=autopilot.build_command) as build:
                 code, rounds, state, _ = self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], step="review")
             self.assertEqual((code, rounds), expected)
-            wait.assert_called_with([], 6 * 3600)
-            if kind:
+            wait.assert_called_with([], 6 * 3600, {("G1", "approved")})
+            self.assertEqual(state, "stopped")
+            status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
+            if kind in autopilot.RESUME:
                 self.assertIn(autopilot.RESUME[kind], build.call_args[0][1])  # the prompt of round 2
-                status = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
-                self.assertEqual(status["waiting"], ["Q-001", "pull requests"])
-        self.assertEqual(state, "stopped")
+            else:
+                self.assertIn("GitHub did not answer" if kind else "no pull request was merged", status["reason"])
+
+    def test_a_decision_since_the_round_began_is_not_missed(self) -> None:
+        import autopilot
+        state = {}
+
+        def run(moment: str, step: str, made: Callable[[], object]) -> tuple:
+            """One round and what follows it; made() happens at `moment`: round, next_step, or wait."""
+            def at(now: str, result: object) -> object:
+                if now == moment:
+                    made()
+                return result
+            state.update(gates={"G1": {"status": "rejected", "date": "10:00"}, "G2": {"status": "pending"}},
+                         checkpoints=[{"id": "CP-001", "status": "rejected", "reviewed": "10:00"}])
+            with mock.patch.object(autopilot, "project_state", lambda: state), \
+                    mock.patch.object(autopilot.questions, "pending", lambda root: []), \
+                    mock.patch.object(autopilot, "in_review", lambda state: at("wait", ["TASK-1"])), \
+                    mock.patch.object(autopilot, "my_pull_requests", lambda: None):
+                code, rounds, _, waits = self.run_autopilot(
+                    [lambda: at("round", {"result": "ok"})], ["a"], step=lambda: at("next_step", step),
+                    limits={"wait_people_hours": 0.0001}, wait_code=3)
+            return code, rounds, len(waits)
+        for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people")):
+            for made in (lambda: state["gates"]["G2"].update(status="approved"),
+                         lambda: state["gates"]["G1"].update(date="10:05"),  # offered and rejected again
+                         lambda: state["checkpoints"][0].update(reviewed="10:05")):
+                self.assertEqual(run(moment, step, made), (0, 1, 0), (moment, step))  # 1: it waited to the end
+
+        def prepare() -> None:  # what a round sets itself is no decision
+            state["gates"].update(G1={"status": "pending", "date": "10:05"}, G2={"status": "reopened", "date": "10:05"})
+            state["checkpoints"][0].update(status="ready-for-review", reviewed="10:05")
+            state["checkpoints"].append({"id": "CP-002", "status": "ready-for-review"})
+        self.assertEqual(run("round", "review", prepare), (1, 1, 0))
+        self.assertEqual(run("round", "people", prepare), (1, 1, 1))
+
+    def test_the_status_says_how_autopilot_ended(self) -> None:
+        def interrupt() -> None:
+            raise KeyboardInterrupt
+
+        def status() -> dict:
+            data = json.loads((self.root / "autopilot.json").read_text(encoding="utf-8"))
+            return {k: v for k, v in data.items() if k != "ts"}
+        code, rounds, _, _ = self.run_autopilot([{"result": "ok"}, interrupt, {"result": "ok"}], ["a", "b"])
+        self.assertEqual((code, rounds), (130, 2))
+        self.assertEqual(status(), {"state": "stopped", "round": 2, "harness": "claude", "session": None,
+                                    "reason": "interrupted"})
+        with mock.patch("autopilot.require_ci", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.run_autopilot([{"result": "ok"}], [], ci={})[:2], (130, 0))
+        self.assertEqual(status(), {"state": "stopped", "round": 0, "reason": "interrupted"})  # not the run before
+        self.assertEqual(self.run_autopilot([{"result": "ok"}], ["a"])[0], 0)
+        self.assertEqual((status()["state"], status()["reason"]), ("stopped", "--max-runs 1 reached"))
+        with mock.patch("autopilot.build_command", lambda cfg, prompt, session: ["x", "--yolo", prompt]):
+            self.assertIn("error: the claude command", self.run_autopilot([{"result": "ok"}], [])[0])
+        self.assertEqual(status(), {"state": "stopped", "round": 1, "harness": "claude",
+                                    "reason": "the claude command turns permission checks off ('yolo')"})
 
     def test_no_round_starts_while_ci_cannot_run(self) -> None:
         found = {"status": "blocked", "runner": "hosted", "label": "ubuntu-latest", "reason": "spending limit",
@@ -3473,7 +3533,11 @@ class AutopilotTests(ToolTestCase):
         code, rounds, state, _ = self.run_autopilot([limit] * 4, [])
         self.assertEqual(code, 0)
         self.assertEqual(rounds, 1)  # the only harness is limited: it sleeps until the reset
-        self.assertEqual(state, "paused-limit")
+        self.assertEqual(state, "stopped")  # --max-runs is reached
+        paused = self.written[2]  # after "running" for the start and for round 1
+        self.assertEqual((paused["state"], paused["round"]), ("paused-limit", 2))
+        self.assertGreater(paused["until"], __import__("time").time() + 2.5 * 3600)
+        self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3)
 
     def test_stops_on_billing_error(self) -> None:
         self.assertEqual(self.run_autopilot([{"is_error": True}] * 3, [], billing=True)[:3], (1, 1, "billing"))

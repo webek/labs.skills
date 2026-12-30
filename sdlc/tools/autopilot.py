@@ -440,8 +440,10 @@ def my_pull_requests() -> list[dict] | None:
 
 def newest_checks(pr: dict) -> list[dict]:
     """The newest run of each check: GitHub lists every run on the head commit, also those that a later run replaced.
-    A cancelled run says nothing. gh prints the year 0001 as the start of a run that has not started."""
-    runs = [c for c in pr.get("statusCheckRollup") or [] if c.get("conclusion") != "CANCELLED"]
+    A cancelled run says nothing. gh prints the year 0001 as the start of a run that has not started; no start at all
+    means the same."""
+    runs = [{**c, "startedAt": c.get("startedAt") or "0001"} for c in pr.get("statusCheckRollup") or []
+            if c.get("conclusion") != "CANCELLED"]
     runs.sort(key=lambda c: (c["startedAt"].startswith("0001"), c["startedAt"]))
     return list({(c.get("workflowName"), c.get("name") or c.get("context")): c for c in runs}.values())
 
@@ -466,16 +468,26 @@ def in_review(state: dict) -> list[str]:
             if phase in t["labels"] and t["status"] == "In Review" and "needs-decision" not in t["labels"]]
 
 
-def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> str:
+def decisions() -> set[tuple]:
+    """Decisions of people on gates and checkpoints, each with its time: the same one made again is new. What a round
+    sets itself (a package or a checkpoint is ready) is none."""
+    state = project_state()
+    entries = [(name, gate.get("status"), gate.get("date")) for name, gate in state.get("gates", {}).items()]
+    entries += [(cp.get("id"), cp.get("status"), cp.get("reviewed")) for cp in state.get("checkpoints", [])]
+    return {entry for entry in entries if entry[1] not in ("pending", "ready-for-review", "reopened")}
+
+
+def wait_for_review(tasks: list[str], seconds: float, decided: set, poll: float = 60) -> str:
     """Block while the pull requests of `tasks` (their ID is in the branch name) only need time. Returns the next
-    prompt: answers when a person answered or decided; review when a pull request was merged or closed or needs a
-    round, also when none is open; "" when nothing changed within `seconds`."""
+    prompt: answers when a person answered or made a decision that is not in `decided` (decisions()); review when a
+    pull request was merged or closed or needs a round, also when none is open. Without one after `seconds`: "" when
+    nothing changed, "gh" when gh never answered."""
     if not tasks:  # the task left In Review in the meantime
         return "review"
     branch = re.compile("|".join(rf"{re.escape(t)}(?!\d)" for t in tasks), re.I)
-    deadline, watched, decided = now() + seconds, None, questions.decisions_snapshot(STATE_ROOT)
+    deadline, watched = now() + seconds, None
     while True:
-        if questions.pending(STATE_ROOT) or questions.decisions_snapshot(STATE_ROOT) != decided:
+        if questions.pending(STATE_ROOT) or decisions() - decided:
             return "answers"
         prs = my_pull_requests()
         if prs is not None:
@@ -485,7 +497,7 @@ def wait_for_review(tasks: list[str], seconds: float, poll: float = 60) -> str:
                 return "review"
             watched = waiting
         if now() > deadline:
-            return ""
+            return "gh" if watched is None else ""
         time.sleep(poll)
 
 
@@ -495,8 +507,9 @@ def progress_mark() -> str:
     round that only talks leaves the mark as it was."""
     import events  # noqa: PLC0415
     state, prs = project_state(), my_pull_requests()
-    if prs is not None:
-        last_prs[:] = [[pr["number"], pr["headRefOid"], review_state(pr), waits_for_github(pr)] for pr in prs]
+    if prs is not None:  # without mergeable: GitHub computes it again when main moves, whatever the round did
+        last_prs[:] = [[pr["number"], pr["headRefOid"], review_state(pr), waits_for_github({**pr, "mergeable": ""})]
+                       for pr in prs]
     done = sum(1 for e in events.read_events() if e.get("type") in PROGRESS_EVENTS)
     return json.dumps([
         output_of("git", "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes/origin/main"),
@@ -507,10 +520,13 @@ def progress_mark() -> str:
 def stop_on_signals() -> None:
     """A closed terminal (SIGHUP) or SIGTERM ends autopilot like Ctrl+C, so run_round() ends the harness, which gets
     neither in its own session. A signal that is ignored stays ignored (nohup)."""
+    stopping = False
+
     def stop(*_: object) -> None:
-        for sig in signals:
-            signal.signal(sig, signal.SIG_IGN)  # a second one must not interrupt the clean-up
-        raise KeyboardInterrupt
+        nonlocal stopping
+        if not stopping:  # a second signal must not interrupt the clean-up
+            stopping = True
+            raise KeyboardInterrupt
     signals = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
     for sig in signals:
         if signal.getsignal(sig) != signal.SIG_IGN:
@@ -618,7 +634,27 @@ def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict)
     sys.exit(1)
 
 
+def mark_stopped(reason: str) -> None:
+    """The final status of a run that ends between two steps; the last status names its round and harness."""
+    try:
+        last = json.loads(STATUS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    write_status(state="stopped", **{k: last[k] for k in ("round", "harness", "session") if k in last}, reason=reason)
+
+
 def cmd_run(a: argparse.Namespace) -> None:
+    try:
+        run_rounds(a)
+    except KeyboardInterrupt:  # Ctrl+C or stop_on_signals(); run_round() has ended the harness
+        if not a.dry_run:
+            mark_stopped("interrupted")
+        with contextlib.suppress(OSError):  # the terminal may be closed
+            print("[autopilot] stopped: interrupted (Ctrl+C, SIGTERM, or a closed terminal)", flush=True)
+        sys.exit(130)
+
+
+def run_rounds(a: argparse.Namespace) -> None:
     if inside_agent_session() and not a.dry_run:
         sys.exit("error: autopilot is started by a person from a terminal, not from an agent session "
                  f"({', '.join(n for n in SESSION_ENV if os.environ.get(n))} is set). "
@@ -629,6 +665,7 @@ def cmd_run(a: argparse.Namespace) -> None:
     limits = round_limits(config)
     if not a.dry_run:
         stop_on_signals()
+        write_status(state="running", round=0)  # until the first round starts; an earlier run is over
         cleared = usage.clear_stale_pauses()  # a person (re)starting autopilot is the signal they were handled
         if cleared:
             print(f"[autopilot] cleared earlier state: {', '.join(cleared)}", flush=True)
@@ -679,7 +716,10 @@ def cmd_run(a: argparse.Namespace) -> None:
         cmd = build_command(cfg, prompt, session)
         flags = " ".join(part for part in cmd[1:] if part != prompt)
         if BYPASS.search(flags):
-            sys.exit(f"error: the {name} command turns permission checks off ({BYPASS.search(flags)[0]!r})")
+            reason = f"the {name} command turns permission checks off ({BYPASS.search(flags)[0]!r})"
+            if not a.dry_run:
+                write_status(state="stopped", round=n, harness=name, reason=reason)
+            sys.exit(f"error: {reason}")
         print(f"[autopilot] round {n}: {name} ({cmd[0]})" + (f" (resume {session})" if session else "")
               + (f", taking over from {previous}" if takeover else ""), flush=True)
         if a.dry_run:
@@ -689,6 +729,7 @@ def cmd_run(a: argparse.Namespace) -> None:
         if takeover:
             usage.emit("harness.switch", role="orchestrator", platform=name,
                        note=f"{previous} -> {name}: {note_reason or 'preferred harness available'}"[:200])
+        decided = decisions()  # what this session finds when it reads the state
         stdout, stderr, code = run_round(cmd, cfg.get("env") or {}, limits["round_timeout_minutes"] * 60)
         result = parse_output(cfg.get("output", "text"), stdout, stderr, code)
         s.update(session=result["session"] or session, last_run=usage.iso(usage.utcnow()),
@@ -741,6 +782,8 @@ def cmd_run(a: argparse.Namespace) -> None:
             continue
         reason = note_reason = ""
         step = next_step()
+        if step == "people" and decisions() - decided:  # questions.py wait only sees what comes later
+            step = "answers"
         usage.emit("note", role="orchestrator", platform=name, note=f"autopilot round {n} ({name}): {step}")
         mark = None if step in ("people", "blocked", "done") else progress_mark()
         stalled = mark is not None and mark == last_mark
@@ -771,15 +814,18 @@ def cmd_run(a: argparse.Namespace) -> None:
             write_status(state="waiting-people", round=n, harness=name,
                          waiting=[*waiting_for_people(), "pull requests"])
             print("[autopilot] checking the open pull requests; waiting while they only need time", flush=True)
-            prompt_kind = wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600)
-            if not prompt_kind:
-                write_status(state="stopped", round=n, harness=name, reason="no pull request changed in time")
-                print(f"[autopilot] stopped: no answer came, and no pull request was merged or needed a repair "
-                      f"within {limits['wait_people_hours']:g} h (gh pr list)", flush=True)
+            prompt_kind = wait_for_review(in_review(project_state()), limits["wait_people_hours"] * 3600, decided)
+            if prompt_kind not in RESUME:
+                why = ("GitHub did not answer; check `gh auth status` and the network" if prompt_kind == "gh" else
+                       "no pull request was merged or needed a repair (a comment alone starts no round)")
+                write_status(state="stopped", round=n, harness=name, reason=why)
+                print(f"[autopilot] stopped: no answer came within {limits['wait_people_hours']:g} h, and {why}",
+                      flush=True)
                 sys.exit(1)
         else:
             prompt_kind = step
         time.sleep(2)
+    mark_stopped(f"--max-runs {a.max_runs} reached")
     print(f"[autopilot] stopped after --max-runs {a.max_runs}")
 
 
