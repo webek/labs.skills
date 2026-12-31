@@ -11,11 +11,16 @@ If the project's files are other blobs, it moved on after this was measured. See
     git diff 40e91b2 HEAD:sdlc/tools/guard_command.py
     git diff a649b32 HEAD:sdlc/tools/tests/test_tools.py
 
-Of the second, only the parts whose `@@` line names `class GuardTests` count. Before anything is copied, the
-decisions that those newer guard tests assert go into a new case file in the template
-(`sdlc/tools/tests/guard_cases/`, format in `test_guard_cases.py`), named with its count in `PROJECT_ROWS` of
-`test_guard_merge.py`, and `test_guard_cases.py` asks the template's guard each of them. A changed project guard
-can also hold a rule that the template lacks: its new tests show it as a decision the template answers differently.
+Of the second, every part that adds or changes a test of the guard counts. The `@@` line of a part is only a
+hint: it names the last class that starts above the part, not the class that changed. A new row in the first
+lines of `GuardTests` stands under the name of the class before it, and a new class with guard tests under the
+name of the class it follows, so read the changed lines themselves.
+
+Before anything is copied, the decisions that those newer guard tests assert go into a new case file in the
+template, `sdlc/tools/tests/guard_cases/<task>-project-guard.json` (format in `test_guard_cases.py`), named with
+its count in `PROJECT_ROWS` of `test_guard_merge.py`, which fails for a file of that ending it does not name.
+`test_guard_cases.py` asks the template's guard each of them. A changed project guard can also hold a rule that
+the template lacks: its new tests show it as a decision the template answers differently.
 
 ## What the merge proved
 

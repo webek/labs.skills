@@ -13,8 +13,9 @@ from test_tools import ToolTestCase  # noqa: E402  (test_tools puts REPO/sdlc/to
 CASES = Path(__file__).resolve().parent / "guard_cases"
 # The ledger of the project's guard tests: these files and no others, each with the number of commands in its
 # groups with "from" (the project's test). A case file that is not named here is not read by this test, whatever
-# keys its groups have. Name a file here only when it records rows of the project's tests; the sum of the numbers
-# is the count of decisions that sdlc/GUARD-HANDOVER.md names.
+# keys its groups have. Name a file here only when it records rows of the project's tests; a new one is called
+# <task>-project-guard.json, and the test fails for a file of that ending that is not named here. The sum of the
+# numbers is the count of decisions that sdlc/GUARD-HANDOVER.md names.
 PROJECT_ROWS = {"TASK-412.json": 77, "TASK-413.json": 74, "TASK-414.json": 43, "TASK-415.json": 19,
                 "TASK-416.json": 19, "TASK-417-project-guard.json": 997, "TASK-486-project-guard.json": 24}
 KEPT = {"allow": 65, "refuse": 11}  # the project expected this answer, the template keeps the other one
@@ -23,6 +24,8 @@ KEPT = {"allow": 65, "refuse": 11}  # the project expected this answer, the temp
 class GuardMergeTests(ToolTestCase):
     def test_every_project_row_is_in_a_case_file(self) -> None:
         rows, kept = {}, {"allow": 0, "refuse": 0}
+        for path in CASES.glob("*-project-guard.json"):
+            self.assertIn(path.name, PROJECT_ROWS, "a file of the project's tests that PROJECT_ROWS does not name")
         for name in PROJECT_ROWS:
             for group in json.loads((CASES / name).read_text(encoding="utf-8"))["groups"]:
                 if "from" in group:
