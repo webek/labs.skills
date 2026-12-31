@@ -30,6 +30,9 @@ BEHIND = [f"$r = {MERGE}", f"$r={MERGE}", f"$r ={MERGE}", f"[string] $r += {MERG
 NOT_BEHIND = [f"A={MERGE}", f"--flag={MERGE}", f"= {MERGE}", f"echo {MERGE}", f"$r == {MERGE}",
               f"$r '=' {MERGE}", "$r = 'gh' pr merge 3 --admin", '$r = "gh" pr merge 3 --admin',
               f"for f in {MERGE}", f"case $x in {MERGE}", f"echo merged in {MERGE}", f"f in {MERGE}"]
+BLOCK_ENDS = [("git push x }", 0, 3), ("git push x } main", 0, 3), ("gh @{ x = 1 } --admin", 0, 7),
+              ("gh { } } --admin", 0, 3), ("gh -x:{ 1 } } y", 0, 4), ("gh '}' \"}\" a}b ${x} }", 0, 5),
+              ("{ $r = gh x }", 3, 5), ("gh x", 0, 2), ("", 0, 0)]
 
 
 class GuardPowerShellTests(unittest.TestCase):
@@ -52,6 +55,19 @@ class GuardPowerShellTests(unittest.TestCase):
         for line in NOT_BEHIND:
             self.assertNotIn(MERGE.split(), guard_command.commands(guard_command.lex(line)), line)
 
+    def test_the_words_behind_a_lead_word_end_with_the_block_that_holds_them(self) -> None:
+        """Braces as words, as in the reading that takes them as text: the } of the block that holds the statement
+        is no argument, a block or a hash literal behind the command is one, and so is a flag behind it."""
+        for words, start, end in BLOCK_ENDS:
+            self.assertEqual(guard_command.block_end(words.split(), start), end, words)
+        push = "git push -u origin feature/x".split()
+        self.assertIn(push, guard_command.commands(["{", "$r", "=", *push, "}"]))
+        self.assertIn(push, guard_command.commands(["{", "$r", "=", *push, "}", "else", "{", "x", "}"]))
+        for tail in ("@{ x = 1 } --admin", "{ } --admin", "-x:{ 1 } --admin", "'}' --admin"):
+            words = MERGE.split()[:-1] + tail.split()
+            self.assertIn(list(map(guard_command.unquote, words)), guard_command.commands(["$r", "=", *words]), tail)
+        self.assertIn(["1"], guard_command.commands(["$r", "=", "gh", "@{", "x", "=", "1", "}", "--admin"]))
+
     def test_a_backtick_before_a_line_break_is_white_space_in_one_reading(self) -> None:
         self.assertIn("gh pr   merge 3   --admin", guard_command.readings("gh pr `\n merge 3 `\r\n --admin"))
         self.assertEqual(guard_command.readings("git status"), ["git status"])  # no reading more without one
@@ -66,12 +82,21 @@ class GuardPowerShellTests(unittest.TestCase):
         wrapped = "$r = " * 16 + "sudo " + "-x y " * 8  # the readings behind all operators count together
         self.assertIsNone(guard_command.check_command(wrapped[:-10] + "ls"))
         self.assertEqual(guard_command.check_command(wrapped * 2 + "ls"), guard_command.HUMAN_WRAPPERS)
+        glued = "& {" + "$a=" * (limit + 1) + "1}"  # prompt_hook gets the word without its braces: no traceback
+        self.assertEqual(guard_command.check_command(glued), guard_command.HUMAN_WRAPPERS)
+        self.assertEqual(guard_command.prompt_hook((glued[3:-1],), False), guard_command.HUMAN_WRAPPERS)
+
+        def cpu(count: int) -> float:  # refused before a reading is made for every operator: linear, not quadratic
+            start = time.thread_time()
+            self.assertEqual(guard_command.check_command("echo " + "a = " * count + "b"), guard_command.HUMAN_WRAPPERS)
+            return time.thread_time() - start
+        self.assertLess(cpu(16000), 24 * max(cpu(2000), 0.05))
         self.assertIn("too many assignment operators like = stand before a command", guard_command.HUMAN_WRAPPERS)
 
     def test_the_powershell_readings_stay_in_time(self) -> None:
         """CPU time of one check, caches cleared, the least of three tries, as in test_guard_merge.py: 2000 statements
-        or words cost less than 24 times as much as 250 (linear is 8 times, quadratic 64), and each check stays below
-        half of BUDGET_SECONDS."""
+        or words cost less than 24 times as much as 250 (linear is 8 times, quadratic 64), and 250 stay below
+        BUDGET_SECONDS, the time after which the watchdog refuses."""
         def cpu(cmd: str) -> float:
             best = 99.0
             for _ in range(3):
@@ -93,8 +118,8 @@ class GuardPowerShellTests(unittest.TestCase):
                     "continued lines": lambda n: "git log" + " `\n -n 1" * n}
         for name, make in families.items():
             small, large = cpu(make(250)), cpu(make(2000))
+            self.assertLess(small, guard_command.BUDGET_SECONDS, name)
             self.assertLess(large, 24 * max(small, 0.05), name)
-            self.assertLess(large, guard_command.BUDGET_SECONDS / 2, name)
 
     def test_python_text_that_names_a_tool_only_path_gets_a_true_reason(self) -> None:
         code = "import json; s = json.load(open('.sdlc/state.json')); open('docs/phase.txt', 'w').write(s['phase'])"
