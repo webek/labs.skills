@@ -11,6 +11,13 @@
 # CPU time against a limit of 5 s). Its limits now leave room for such a machine and still refuse a quadratic
 # rule: see the Facts "Time" and "Time under load" and the notes. The test file is a new blob (d8c7e51, 68
 # lines). Also corrected: the line numbers of the two context files and the commit trailer.
+# Amended 2026-12-31 (planner) after review round 1 of pull request 209, on the branch of that pull request: the
+# hand-over text is a new blob (see context). It now asks for a decision on Factory Droid before anything is
+# copied (the template gave Droid up, the measured project still has it; two paths, each rehearsed in a scratch
+# copy up to the project's whole tool tests), has a step in which a person trusts the changed Codex hooks, and
+# says that the counts are answers of check_command, not of the hook. See the Facts "Hand-over rehearsal",
+# "Codex hook trust", and "What the counts measure". The case file and the test file are unchanged. The pull
+# request therefore also changes tasks/TASK-417.GUARD-HANDOVER.md and this spec.
 
 id: TASK-417
 title: Prove the guard merge with the project's decisions and write the hand-over steps
@@ -28,7 +35,7 @@ context:
   - path: tasks/TASK-417.test_guard_merge.py.txt
     why: "the acceptance tests (blob d8c7e51, 68 lines); copied unchanged to sdlc/tools/tests/test_guard_merge.py"
   - path: tasks/TASK-417.GUARD-HANDOVER.md
-    why: "the hand-over steps (blob 6752fac, 101 lines); copied unchanged to sdlc/GUARD-HANDOVER.md"
+    why: "the hand-over steps (blob b7c1034, 141 lines; 6752fac with 101 lines before review round 1); copied unchanged to sdlc/GUARD-HANDOVER.md"
   - path: sdlc/REFERENCE.md
     why: "chapter Hooki i guard: the paragraph after the guard table that starts with `Guard sprawdza komendy, nie tekst` (line 257 once TASK-416 is on main, 256 before); edit R1 inserts a paragraph before it. That paragraph is one line of 4,900 characters (its first words are in the file once and are enough for the edit), and the last row of the table above (253) is one line of 11,500 characters: never print it whole"
     lines: 255-257
@@ -46,6 +53,9 @@ change:
   - path: sdlc/GUARD-HANDOVER.md
     action: create
     what: "a copy of tasks/TASK-417.GUARD-HANDOVER.md"
+  - path: tasks/TASK-417.GUARD-HANDOVER.md
+    action: modify
+    what: "round 1 of the review, by the planner on this branch: the decision on Factory Droid, the Codex trust step, what the counts measure; copied again to sdlc/GUARD-HANDOVER.md. This spec changes in the same commit and is not listed"
   - path: sdlc/REFERENCE.md
     action: modify
     what: "edit R1: one new paragraph (Polish) that names the case files and the hand-over steps"
@@ -117,6 +127,47 @@ contract: |
   - Every command written in the project's repository (32,569: code of every .md, run lines of YAML, lines of
     .sh and .ps1): the merged guard refuses 32 that main's guard of today allows, each an example of a refused
     command in the project's documentation of its guard.
+  - What the counts measure (2026-12-31, both guards read into memory, no command run; the reviewer's numbers of
+    round 1, reproduced): the ledger asks each decision the way the project's test does. Of the 997 in this
+    slice's file, 764 go to check_command and 233 to evaluate (212 tool calls, 21 files). The hook answers a
+    Bash command through evaluate, which first takes message text in single quotes or in a quoted heredoc out
+    of a message command (message_free). Asked as Bash tool calls, the template allows 14 of the 65 (all among
+    the 56 that are check_command rows), and it allows 5 of the 921 that the project's guard refuses as a Bash
+    tool call: 4 rows of test_bypasses_of_the_r11_review_stay_blocked and 1 of
+    test_the_same_text_in_an_executing_position_stays_blocked. All 19 are message text in single quotes or in
+    a quoted heredoc (read one by one).
+  - Codex hook trust (documentation only, read 2026-12-31; not tried in Codex): "Codex records trust against
+    the hook's current hash, so new or changed hooks are marked for review and skipped until trusted"; a person
+    reviews them with /hooks, and Codex prints a warning at startup (developers.openai.com/codex/hooks, section
+    "Review and trust hooks"). The hand-over changes all seven commands of .codex/hooks.json (each gains
+    SDLC_HOOK_SOURCE=codex), so Codex would skip the guard until a person trusts them: steps 4, 7, and 8.
+  - Hand-over rehearsal (2026-12-31; scratch copies made with git archive of the measured project at its HEAD
+    of that day, guard 40e91b2, test_tools.py a649b32; Windows 11, Python 3.14, two test runs side by side;
+    each run is `python -B -m pytest -q sdlc/tools/tests`, the command of the project's checks):
+      the project unchanged   303 tests: 300 passed, 1 expected failure, 2 failed (GuardTests of the shell
+                              write rule that its guard does not apply; the hand-over replaces that class)
+      path A (give up Droid)  291 tests: all passed (825 s), with .factory/ and hook.py still in the copy (see
+                              "Not rehearsed"). Without the test edits of the hand-over table 5 of 289
+                              failed (4 SyncAdaptersTests, test_shipped_task_commands); with the template's
+                              SyncAdaptersTests whole, 1 of 291 (its assertion that events.py mutes the hook
+                              copy Copilot runs, which the project's events.py does not do)
+      path B (keep Droid)     289 tests: all passed (765 s). Without the test edit of the hand-over table 288
+                              passed and test_hooks_for_factory_and_copilot failed on the Copilot env
+    On both paths sync_adapters.py writes .codex/hooks.json and .github/hooks/sdlc.json only, both then equal
+    to the template's blobs (67476ba, 347c399), and --check prints `adapters up to date`; on path B .factory/
+    stays byte for byte. The two commands of step 6 gave exit 2 and exit 0 on both paths, and on path B also
+    through hook.py with the tool name Execute.
+    Not rehearsed: the deletion of .factory/ and sdlc/tools/hook.py on path A. This repository's guard refuses
+    an agent the removal of a harness's hook files in any folder, a scratch copy included, so the copy of path
+    A kept both. By reading: after the test edits of the hand-over table nothing under sdlc/tools reads
+    .factory/ or starts hook.py (the guard names them as protected paths, trace_check.py skips the folder), and
+    the two tests that read .factory/ from the repository are among those edits. Step 5 of the person who
+    follows the steps is the proof. Also not tried: a Codex session and a Droid session.
+  - The measured project moved on: its test_tools.py is blob a649b32 now, not 7699a38. GuardTests gained 20
+    plain rows in test_shell_writes_to_tool_only_files (10 refused, 10 allowed), one row that needs an 8.3 file
+    name, and the test test_shell_write_checks_stay_within_the_deadline. The template's guard gives the
+    expected answer for all 20 (check_command, 2026-12-31). They are in no case file, so step 1 of the
+    hand-over finds another blob there and sends the person to add them first. Not part of this slice.
 
   The files (copies, never retyped)
     sdlc/tools/tests/guard_cases/TASK-417-project-guard.json   from tasks/TASK-417.guard-cases.json
@@ -136,9 +187,11 @@ contract: |
           a quadratic one 64 times). For the eight long inputs of the Facts without write targets, python -c
           with 70 KB: under BUDGET_SECONDS / 2. Every input is allowed.
     sdlc/GUARD-HANDOVER.md                                      from tasks/TASK-417.GUARD-HANDOVER.md
-      What the merge proved (the four counts), the decisions that differ and why they stay, what changes for
-      agents in the project, what to take file by file, and six steps with two commands that ask the guard
-      itself. It is written for a person; agents do not run it.
+      What the merge proved (the four counts and what they measure), the decisions that differ and why they
+      stay, what changes for agents in the project, the decision on Factory Droid (path A gives it up, path B
+      keeps it), what to take file by file on each path, and eight steps with two commands that ask the guard
+      itself; steps 4, 7, and 8 keep Codex and autopilot from running before a person has trusted the changed
+      Codex hooks. It is written for a person; agents do not run it.
 
   Edit of sdlc/REFERENCE.md (Polish; with the Edit tool)
     R1 - directly before the paragraph that starts with `Guard sprawdza komendy, nie tekst` insert this
@@ -184,12 +237,13 @@ steps:
   - "Run acceptance 3 to 5; a failure is reported with its subTest lines, no case file is changed."
   - "Commit the five files by name (message from a file, git_lint commit), push, open the pull request."
   - "Report the commit, the test counts and times; status done."
+  - "Review round 1 (planner, done): correct tasks/TASK-417.GUARD-HANDOVER.md, copy it to sdlc/GUARD-HANDOVER.md with cp, pin the new blob here; a new commit, no amend."
 
 acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
     expect: "24cbe0bedfce02317dbfe57eb687c94a9a078b8d"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-417-project-guard.json sdlc/tools/tests/test_guard_merge.py sdlc/GUARD-HANDOVER.md"
-    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, d8c7e515b601935269a8931a4308a2c6ee89cb51, 6752fac2406af5f72a9a4e9af6553a1f5373bd16 (the planner's files, unchanged)"
+    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, d8c7e515b601935269a8931a4308a2c6ee89cb51, b7c10347658caa62659146abfce1a649555a39bd (the planner's files, unchanged)"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-merge -- python -B -m unittest discover -s sdlc/tools/tests -p \"test_guard*.py\""
     expect: "success true, 14 tests, OK: the six of test_guard_prompt.py (TASK-467, TASK-480), the five of test_guard_gh.py (TASK-482), and test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (about 80 s together, 95 s on a machine under full load). When only the time test fails while other work loads the machine, run test_guard_merge.py once more alone and report both runs with the two numbers of the failing assertion"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-guard -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
@@ -197,7 +251,7 @@ acceptance:
   - run: "python -c \"import json, pathlib; print(sum(len(g['commands']) for p in pathlib.Path('sdlc/tools/tests/guard_cases').glob('*.json') for g in json.loads(p.read_text(encoding='utf-8'))['groups']))\""
     expect: "1449"
   - run: "git diff --stat origin/main...HEAD"
-    expect: "the five files of change, nothing else; no guard file, no hook file, no settings file"
+    expect: "the six files of change and tasks/TASK-417.yaml (both task files since review round 1), nothing else; no guard file, no hook file, no settings file"
   - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-417-guard-merge-acceptance"
     expect: ok
 
@@ -211,9 +265,11 @@ out_of_scope:
   - "comparing sdlc/hooks/ (the git hooks) of the two repositories: named in the hand-over steps as a check for the person"
   - "the 38 GuardTests of test_tools.py: unchanged"
 
+# Since review round 1: the six files of `change` (the developer's five and the planner's hand-over text), 400
+# changed lines against main. This spec is the seventh file of the pull request and is not counted here.
 limits:
-  max_changed_lines: 320
-  max_files: 5
+  max_changed_lines: 400
+  max_files: 6
   max_turns: 40
   timeout_minutes: 45
 
