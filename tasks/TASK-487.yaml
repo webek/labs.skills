@@ -1,0 +1,424 @@
+# Guard reader, PowerShell statements (planner, 2026-12-31). The guard takes the first word of a command, behind
+# its wrappers, as the program. PowerShell puts other words there with no bracket between them (the targets and
+# the operator of an assignment, the variable of foreach, the keywords return, throw, exit) and continues a line
+# at a backtick, so `$r = gh pr merge 3 --admin` and a merge continued over two lines are allowed today. This
+# slice closes that in the command reader, with no rule for a single command, and makes the refusal for Python
+# text that only names a tool-only path true (finding F3 of the review of pull request 204). Only a person
+# changes the guard: the change is tasks/TASK-487.guard.patch, the developer opens a draft pull request with
+# the recorded decisions, the tests, and the documents, and the owner applies the patch on that branch.
+# How the planner worked: the running guard refuses every write of a file named guard_command.py, also in a
+# scratch copy outside the checkouts, so no guard file was written. The edits were applied in memory on main's
+# guard (blob 24cbe0b, read from a `git archive` copy), the tests ran in that process, and the diff was written
+# from the two texts; git confirms it (`git apply --check`, and `git apply --cached` in a scratch index gives
+# the blob named below). This repository has no Backlog board.
+
+id: TASK-487
+title: Read the command behind a PowerShell assignment in the guard
+covers: []
+role: developer
+tier: deep
+depends_on: [TASK-486]
+branch: fix/TASK-487-guard-powershell-reading
+base: main
+goal: "The guard refuses a command for people also behind a PowerShell assignment or on a line continued with a backtick, and its reason for Python text that only names a tool-only path is true."
+
+context:
+  - path: sdlc/tools/guard_command.py
+    why: "READ ONLY in every checkout. origin/main's file must be blob 24cbe0b: ASSIGNED and HUMAN_WRAPPERS (230-233), python_writes (476-485), readings (748-755), wrapped and commands (1029-1063), strip_wrappers (1138-1162), check_raw (1823-1851), main (2314-2332)"
+    lines: 1029-1063
+  - path: tasks/TASK-487.guard.patch
+    why: "the guard change as a diff (index 24cbe0b..49df6cc, 7 hunks, 75 insertions, 17 deletions); the owner applies it on the branch; in part 2 it is applied to copy b with git apply, never retyped"
+  - path: tasks/TASK-487.guard-cases.json
+    why: "the 207 decisions of this slice with the guard's answer (blob 6ae2cee, 236 lines); copied unchanged to sdlc/tools/tests/guard_cases/TASK-487.json. It has no group with a `from` or `project` key: it adds no project row"
+  - path: tasks/TASK-487.test_guard_powershell.py.txt
+    why: "the seven tests of the reader's parts, its limit, its time, and the hook message (blob ba07e47, 114 lines); copied unchanged to sdlc/tools/tests/test_guard_powershell.py"
+  - path: sdlc/REFERENCE.md
+    why: "guard rules table (Polish): the rows that start with `| gh: flagi i aliasy |` and `| Zapisy z powłoki do plików tylko dla narzędzi |` (lines 249 and 251 on main at ac08a31; find them by their first cell). Rows are single lines of up to 11,000 characters: never print one whole. Edits R1 and R2"
+    lines: 249-251
+  - path: sdlc/GUARD-HANDOVER.md
+    why: "the table `What to take` names the guard test files to copy (line 107 on main at ac08a31, line 137 in the text of TASK-486, which replaces this document and keeps that row word for word; find the row by its first cell). Edit H1"
+    lines: 94-140
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-487.json
+    action: create
+    what: "a copy of tasks/TASK-487.guard-cases.json; test_guard_cases.py runs every file of guard_cases/"
+  - path: sdlc/tools/tests/test_guard_powershell.py
+    action: create
+    what: "a copy of tasks/TASK-487.test_guard_powershell.py.txt: GuardPowerShellTests with seven tests"
+  - path: sdlc/REFERENCE.md
+    action: modify
+    what: "edit R1 (a new row after the row gh: flagi i aliasy) and edit R2 (one sentence of the row Zapisy z powłoki do plików tylko dla narzędzi), Polish"
+  - path: sdlc/GUARD-HANDOVER.md
+    action: modify
+    what: "edit H1: the row of the guard test files also names test_guard_powershell.py; only when its old text is in the file exactly once"
+  - path: changes/unreleased/TASK-487-guard-powershell-reading.md
+    action: create
+    what: "changelog fragment, type Security, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-31 on Windows 11 with Python 3.14.5 and Git Bash, the edits applied
+  in memory on main's guard; do not derive them again)
+  - The cause. check_raw asks commands() for the commands a list of words may run, and commands() takes the
+    first word behind the wrappers as the program. PowerShell runs a command that stands behind other words
+    of its statement, with no bracket between them. Main's guard (blob 24cbe0b) therefore allows, as a command
+    and as a call of the PowerShell tool: `$r = gh pr merge 3 --admin`, `$null = gh pr merge 3 --admin`,
+    `$r=gh pr merge 3 --admin`, `$r += gh ...`, `[string]$r = gh ...`, `$script:r = gh ...`, `$a, $b = gh ...`,
+    `$a = $b = gh ...`, `$o.Out = gh ...`, `@{ Out = gh ... }`, `if ($true) { $r = gh ... }`, `cd x; $r = gh ...`,
+    `pwsh -Command '$r = gh ...'`, `$out = git push origin main 2>&1`, `$r = git push --force origin feature/x`,
+    `$r = Remove-Item -Recurse -Force C:\`, `$r = Set-Content .sdlc/state.json '{}'`,
+    `$r = gh pr review 3 --approve`, `for ($i = gh pr merge 3 --admin; $i; ) { }`,
+    `foreach ($l in gh pr merge 3 --admin) { $l }`, and `return gh pr merge 3 --admin` (also throw and exit).
+    It refuses today only what a bracket or the call operator starts as a command (`$r = (gh ...)`,
+    `$r = $(gh ...)`, `$r = & gh ...`), `$r= gh ...` (the word `$r=` is skipped like NAME=value), and what a
+    whole-command pattern finds in the text (`$r = npm publish`).
+  - The second cause. PowerShell reads a backtick before a line break as white space: the line goes on. lex()
+    takes the backtick and the line break as separators, so `gh pr` + backtick + line break + `merge 3 --admin`
+    is read as the two commands `gh pr` and `merge 3 --admin`: allowed today.
+  - The message. python_writes refuses Python code that holds a write call and names a tool-only path, also
+    when the code only reads that file and writes another one. Its reason is `<path> is not edited directly:
+    <reason>`, and main() adds `If this is required, add a Q-### entry ...`: the agent is told a file was
+    edited that it did not edit, and is sent to a person although the Edit or Write tool does the work. (It
+    met the planner too: a script that corrected this spec and quoted such a path was refused.)
+  - The patch: tasks/TASK-487.guard.patch, `index 24cbe0b..49df6cc`, 7 hunks, 75 insertions and 17 deletions.
+    Patched blob 49df6ccf82bd5e1fc0dfa2192786c187b0e85312, 2415 lines, LF, no new line over 119 characters
+    (the longest line of the file stays main's 133). `git apply --check` accepts it on main's file; applied
+    with `git apply --cached` in a scratch index, git gives that blob.
+  - With the patch (in process, the patched text loaded as the module guard_command of a `git archive` copy of
+    main with this slice's two test files): `test_guard*.py` 21 tests, OK (test_guard_cases with seven case
+    files, test_guard_gh 5, test_guard_merge 2, test_guard_prompt 6, test_guard_powershell 7); the 38
+    GuardTests of test_tools.py: 38 tests, OK (160 s). The same way on Linux (WSL Ubuntu, Python 3.12.3):
+    `test_guard*.py` 21 tests, OK.
+    The tests that start the guard as a process (run_tool, the hook launchers) read the file of the copy,
+    which is main's guard: the planner did not run them against the patch. Part 2 does.
+  - Without the patch (main's guard, the same copy): test_guard_cases.py fails for 125 of the 207 decisions
+    (121 commands that main allows, `AssertionError: unexpectedly None`, and 4 Python reasons without the new
+    text); test_guard_powershell.py ends with `FAILED (failures=4, errors=2)` (one test of seven passes: the
+    time test). Together under `-p "test_guard*.py"`: `FAILED (failures=129, errors=2)`.
+  - Nothing refused becomes allowed: every reading of main's guard is kept (commands() only adds readings,
+    readings() only adds a text, strip_wrappers only drops three more words that no rule names). Measured:
+    of the 3952 commands written in this repository (fenced code and code spans of every .md, run lines of
+    YAML, lines of .sh and .ps1; main at ac08a31), each asked through check_command and as a tool call, the
+    patched guard refuses the same 257 answers of 7904 as main's, no other. And of the 23,524 distinct calls
+    of the shell tools recorded in this repository's session transcripts on the planner's computer (23,165
+    Bash, 359 PowerShell; 47,048 answers) it refuses the same 848 answers as main's, no other; 284 of them
+    (142 calls with Python code) carry the new reason of P6. So no recorded command and no command written in
+    the repository is newly refused or newly allowed. Two drafts of the reader did refuse ordinary commands
+    and were changed for it (notes): a quoted string behind `=`, and every `in`.
+  - Time (CPU seconds of one check, least of three, main's guard first; measured while other work used the
+    computer, which made main's guard several times slower than in TASK-416, so compare the pairs, not
+    the numbers): 2000 statements `$r<i> = git status` 1.31 and 1.81 (250 of them: 0.17 and 0.20); the same
+    glued 1.06 and 1.59; 2000 words behind `=` 0.09 and 0.13, behind the `in` of foreach 0.17 and 0.17; 2000
+    continued lines 0.17 and 0.50 (one more text is read); the families of TASK-417 as before (2000
+    redirects 6.97 and 7.41, tee 4.05 and 4.27, sed -i 5.92 and 5.47); 5000 `gh api` fields 0.25 and 0.23;
+    one word of 200 KB with `$` and `=` 1.03 and 0.92; a command of 145 KB with 32 operators spread over
+    its words, the most that is still read, 2.33 and 2.86. All 23,524 recorded calls together: 344 and 351,
+    the slowest single check 0.62 and 0.55. Refused unchecked now and allowed by main: 5000 words `=` in one
+    command, 5000 words `$a<i>=1` before one command, one word with 30,000 glued operators.
+    BUDGET_SECONDS is 5; a check that takes longer is refused by the watchdog as before.
+
+  Guard change (the owner patch; the code is the diff, this is what it holds and where it is called)
+    Constants directly behind ASSIGNED: PS_LEADS = {"=", "+=", "-=", "*=", "/=", "%=", "??="}; PS_GLUED (an
+    assignment operator inside a word); PS_KEYWORDS = {"return", "throw", "exit"}; PS_CONTINUED (a backtick
+    before a line break: LF, CRLF, or CR). HUMAN_WRAPPERS gets a second cause in its text (P2). Behind
+    PYTHON_WORD: TEXT_MATCH (P6).
+    Two functions directly before commands():
+      spaced(raw: list[str]) -> list[str]                          assignment operators as words of their own (P1)
+      behind(raw: list[str], empty: str = "") -> list[list[str]]   the words behind each lead word (P2)
+    Changed: commands() (P3), strip_wrappers() (P4), readings() (P5), python_writes() and main() (P6).
+    Not changed: lex(), word_segments(), nested(), wrapped(), check_raw(), check_run(), and every rule.
+
+  Decision tables
+  P1 spaced(raw), for each raw word (with its quotes) that holds a `=`. PS_GLUED is tried at the start of the
+     word and again directly behind each cut, until it does not match; what is left is the last word:
+       the word is an operator alone (=, +=, ??=, ...)                      one word, as it is
+       it starts with an operator and text follows (=gh, +=gh)              the operator, then the rest
+       it starts with a variable, `$...`, or with `[` and has a `$`         the text before the operator, the
+         before the operator ($r=gh, $r+=gh, [int]$r=gh, $a,$b=gh, $r=)     operator, then the rest
+       the rest starts like that again ($a=$b=gh, $a=$b+=gh)                cut again: $a = $b = gh
+       the first = is followed by another = ($a==b, ==)                     one word, as it is
+       any other word or rest (A=1, k0=v, --flag=x, [a]=1, "$a=1",          one word, as it is
+         '$r=gh', [x(y=$true)], the "x=y" of $a="x=y")
+     The operators: = alone or behind one of + - * / % or behind ??. A word without = is never looked at.
+     The search is linear in the word (re.match with a start position, no slicing).
+  P2 behind(raw, empty): words = spaced(raw). The lead words, in order:
+       every word that is in PS_LEADS and is not the first word. More than WRAPPED_LIMIT (32) of them:
+         OverflowError, which check_raw turns into HUMAN_WRAPPERS as before (refused unchecked, fail closed);
+       the second word when it is `in` (any case), the first word starts with `$`, and a word follows: the
+         words nested() cuts out of `foreach ($l in gh pr merge 3)`. bash's `for f in a b` and
+         `case $x in a)` have their `in` as the third word and are not read: a for loop over file names is
+         ordinary work (see the Fact about the recorded commands).
+     For each lead word: the words behind it without their quotes (empty words dropped, or kept as `empty`,
+     as in commands), unless none follows or the next raw word starts with ' or " (for PowerShell a string,
+     not a command: `$r = 'gh'`, `prompt = 'human_input.py'`).
+       `$r = gh pr merge 3`           -> [gh pr merge 3]
+       `$a = $b = gh pr merge 3`      -> [$b = gh pr merge 3], [gh pr merge 3]
+       `$l in gh pr merge 3`          -> [gh pr merge 3]
+       `$l in $r = gh pr merge 3`     -> [$r = gh pr merge 3], [gh pr merge 3]
+       `for f in gh pr merge 3`       -> nothing        `case $x in gh pr merge 3` -> nothing
+       `$r = 'gh' pr merge 3`         -> nothing        `$r '=' gh pr merge 3`     -> nothing
+       `= gh pr merge 3`              -> nothing (the operator is the first word)
+     The target of an assignment is not parsed: any words may stand before the operator, so
+     `echo a = gh pr merge 3 --admin` has the reading `gh pr merge 3 --admin` too (P9).
+     HUMAN_WRAPPERS = "too many options stand between a wrapper (sudo, env, nice, xargs, ...) and the command
+     it runs, or too many assignment operators like = stand before a command, to check each reading (more
+     than 32): run the command without the wrapper or split it" (one string).
+  P3 commands(raw, empty): as before `[first] + wrapped(rest)`, then for each tail of behind(plain, empty),
+     plain being the raw words without redirects: wrapped(strip_wrappers(tail)). So a wrapper, its options,
+     and an empty argument (EMPTY_WORD) behind an assignment are read like in the command alone:
+     `$r = sudo gh pr merge 3 --admin`, `$r = gh pr --repo "" merge 3 --admin`. The readings behind all lead
+     words together are at most WRAPPED_LIMIT (32): one more is OverflowError, so 32 chained assignments are
+     read, 33 are refused, and fewer are enough when a wrapper with options stands behind them (wrapped()
+     gives one reading per option). Each reading once.
+  P4 strip_wrappers: a word that in lower case is return, throw, or exit is skipped like a wrapper, at the
+     start and wherever a wrapper is skipped (`return gh ...`, `Return gh ...`, `EXIT gh ...`).
+  P5 readings(command): one more text, last: the command with every PS_CONTINUED (a backtick and the LF,
+     CRLF, or CR behind it) replaced by one space. No backtick before a line break: the same text, no reading
+     more. A backtick before any other character is not touched (P8).
+  P6 python_writes(code) -> "Python code with a write call names <path>, and <path> is not edited directly:
+     <reason of the TOOL_ONLY_FILES entry>. " + TEXT_MATCH, where TEXT_MATCH = "The guard matched this text
+     and cannot tell which file the code writes: write any other file with the Edit or Write tool, or with
+     code that does not name this path". The old text `<path> is not edited directly: <reason>` stays a part
+     of it, so the recorded decisions of TASK-416 hold. main(): when the reason holds TEXT_MATCH the message
+     is `Blocked by factory guard: <reason>.` with no sentence about a Q-### entry; every other refusal keeps
+     that sentence word for word.
+  P7 Where the new readings count, because they all go through commands(): every rule of check_run (git, gh,
+     writes, tool-only files, harness configuration, removals, interpreters and shells, downloads, subcommands
+     for people), prompt_hook, the stdin checks of check_segments, and shell_line. A block, a `;`, a pipe, a
+     line break, `$(...)`, the brackets of for and while, and the code of `pwsh -Command` were cut into
+     commands before this slice; the new readings apply to each of them.
+  P8 Open after this slice (allowed as before; the first four are recorded as allowed in the case file):
+       a backtick inside a word, PowerShell's escape character: `g` + backtick + `h pr merge 3 --admin`
+         (TASK-368, PowerShell's own quoting);
+       a hash literal with the operator glued to a plain key, `@{a=gh pr merge 3 --admin}`: the word reads
+         like bash's NAME=value before a command, which runs `pr`, not `gh`;
+       a program named at run time or handed to a cmdlet as text: `& $g pr merge 3 --admin`,
+         `Start-Process gh -ArgumentList 'pr','merge','3','--admin'`;
+       a block comment of PowerShell before the command: `<# c #> gh pr merge 3 --admin`, also behind an
+         assignment (the reader does not know PowerShell's comments; open before this slice too);
+       a target list whose word with the operator starts with a comma (`$a ,$b=gh ...`) and a target with a
+         = inside its index (`$h['a=b']=gh ...`): written with spaces around the operator both are read;
+       cmd.exe's caret before a line break, and a backtick followed by a space before the line break (for
+         PowerShell that is no continuation).
+  P9 Refused although harmless, on purpose (in the case file): an unquoted assignment operator between plain
+     words when a refused command follows it (`echo a = gh pr merge 3 --admin`,
+     `x = gh pr merge 3 --admin`); more than 32 assignment operators, or readings behind them, in one command
+     (a statement, the content of one bracket, or the text between two separators).
+
+  Cases (sdlc/tools/tests/guard_cases/TASK-487.json, 207 decisions in 22 groups; the file is the test data,
+  read it there; the fixture folder `docs` is made first). 134 refused, 73 allowed:
+    refused, allowed by main (121): 38 assignment forms of `gh pr merge 3 --admin` (every operator, glued and
+      spaced, chained with and without spaces, scoped, typed, several targets, member and index targets, a
+      hash literal, `gh.exe`, `GH`, an empty `--repo ""`, behind `.`, sudo, and env); 16 inside a block,
+      behind `;`, a line break, a pipe, in a function, in the brackets of for and while, in `$( )`, and as
+      code of pwsh, powershell, bash -c, cmd /c, iex; 9 as calls of the PowerShell tool and 2 of the Bash
+      tool; 6 for `git push ... main`; 22 for the other rules (force-push, Remove-Item and rm, Set-Content
+      and Copy-Item on .sdlc/state.json, New-Item, cp, sed -i on harness and guard files, approve, merge
+      commit, release, tag, terraform, kubectl, publish, claude without permission checks, the token, gh
+      api, raw HTTP, autopilot, questions.py answer, human_input.py); 9 continued lines (LF, CRLF, and CR,
+      several lines, with an assignment, inside pwsh -Command) and 6 continued lines for whole-command
+      patterns and other rules; 8 for foreach, return, throw, exit; 2 of P9; 2 over the limit; 1 Python
+      write behind an assignment.
+    refused before too (13): 9 forms with a bracket, the call operator, or the command first; 4 Python
+      commands whose reason now holds the new text (`says` is the whole reason of P6).
+    allowed (73): 39 PowerShell tool calls (assignments of read commands, `$out = git push -u origin
+      feature/TASK-1-x 2>&1`, `$r = gh pr merge 3 --squash --auto`, hash literals, `$env:X = ...`, foreach
+      over `git diff --name-only`, `exit 1`, a throw with a message, continued lines of allowed commands,
+      a commit message in single quotes that names the refused form); 24 Bash tool calls (`[ "$a" = "$b" ]`,
+      `test`, for loops over words and over file names such as sdlc/tools/human_input.py, a case statement,
+      `echo merged in gh pr merge 3 --admin`, an associative array with 34 entries, NAME=value before a
+      command, `cmd || exit 1`, backtick substitutions); 1 command with exactly 32 assignment operators;
+      6 open forms of P8; 3 Python commands that only read or do not name a tool-only path.
+
+  Tests (sdlc/tools/tests/test_guard_powershell.py, class GuardPowerShellTests, in process like
+  test_guard_gh.py; the file is copied, not written)
+    test_spaced_cuts_only_an_assignment_of_powershell                   the rows of P1 as word -> words
+    test_the_command_behind_a_lead_word_is_a_reading                    13 lines whose commands() holds [gh, pr,
+                                                                        merge, 3, --admin], 12 that must not
+    test_a_backtick_before_a_line_break_is_white_space_in_one_reading   P5, and `git status` has one reading
+    test_more_assignments_than_readings_are_refused_unchecked           32 operators: None; 33: HUMAN_WRAPPERS;
+                                                                        the readings behind them count together
+    test_the_powershell_readings_stay_in_time                           five families, 2000 against 250 (below)
+    test_python_text_that_names_a_tool_only_path_gets_a_true_reason     the whole reason of P6; main() prints
+                                                                        `Blocked by factory guard: <reason>.`
+    test_every_other_refusal_keeps_the_question_sentence                three refusals end with the Q-### sentence
+    The time test measures like test_guard_merge.py (CPU of one check, caches cleared, least of three): 2000
+    statements `$r<i> = git status`, the same glued, 2000 words behind `=`, behind `in`, and 2000 continued
+    lines; each must cost less than 24 times the same with 250 (linear is 8, quadratic 64) and less than
+    BUDGET_SECONDS / 2.
+
+  Edits of sdlc/REFERENCE.md (Polish; with the Edit tool; find the rows by their first cell)
+    R1 - directly after the row that starts with `| gh: flagi i aliasy |` insert this row (one line):
+           | PowerShell: komenda nie na początku instrukcji | Komenda jest czytana także wtedy, gdy w instrukcji PowerShella stoi za innymi słowami bez nawiasu: za operatorem przypisania (`$r = gh pr merge 3 --admin`, `$r=gh …`, `$r += …`, `[string]$r = …`, `$script:r = …`, `$a, $b = …`, `$a = $b = …`, `$o.Out = …`, `@{ Out = … }`; także w bloku `{ }`, po `;`, w nawiasach `for` i `while` oraz w kodzie dla `pwsh -Command`), za `in` w `foreach` (`foreach ($l in gh pr merge 3 --admin) { … }`) oraz za `return`, `throw` i `exit`. Linia zakończona odwrotnym apostrofem jest czytana razem z następną (`` gh pr ` `` i w kolejnej linii `merge 3 --admin`). Obowiązują wtedy wszystkie reguły z tej tabeli. Guard nie analizuje lewej strony przypisania: każde `=`, `+=`, `-=`, `*=`, `/=`, `%=` i `??=` jako osobne słowo poza cudzysłowami liczy się jako możliwy początek komendy, więc `echo a = gh pr merge 3 --admin` też jest blokowane, a więcej niż 32 takie operatory (albo odczyty za nimi) w jednej komendzie blokują ją bez sprawdzania. Napis w cudzysłowie albo apostrofach za operatorem nie jest komendą (`$r = 'gh'`), a `in` z pętli basha (`for f in a b`, `case $x in …`) nie jest czytane. Otwarte pozostają: odwrotny apostrof w środku słowa (`` g`h pr merge ``), klucz tablicy skrótów sklejony z operatorem (`@{a=gh …}`), program podany w zmiennej (`& $g pr merge …`) albo jako tekst dla cmdletu (`Start-Process gh -ArgumentList …`) i komentarz blokowy przed komendą (`<# … #> gh …`) |
+    R2 - in the row that starts with `| Zapisy z powłoki do plików tylko dla narzędzi |` replace
+           taki plik zmienia się wtedy narzędziem Edit.
+         by
+           taki plik zmienia się wtedy narzędziem Edit albo Write. Powód odmowy mówi wtedy, że guard dopasował tekst i nie wie, który plik kod zapisuje, i nie odsyła do wpisu Q.
+         The old text is in the file once on main at ac08a31. If it is not there exactly once after TASK-486:
+         stop and report blocked with the row's sentence about Python.
+
+  Edit of sdlc/GUARD-HANDOVER.md (with the Edit tool)
+    H1 - replace
+           | `sdlc/tools/tests/test_guard_prompt.py`, `test_guard_gh.py` | whole | the rules that keep agents from recording a person's decision (TASK-467, TASK-480) and the reading of `gh api` (TASK-482);
+         by
+           | `sdlc/tools/tests/test_guard_prompt.py`, `test_guard_gh.py`, `test_guard_powershell.py` | whole | the rules that keep agents from recording a person's decision (TASK-467, TASK-480), the reading of `gh api` (TASK-482), and the reading of PowerShell statements (TASK-487);
+         If the old text is not in the file exactly once (TASK-486 rewrote the row): leave the file as it is,
+         and say in the pull request body under Documentation that the hand-over table does not name
+         test_guard_powershell.py yet. This is no reason to stop.
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-487 guard-powershell-reading --type Security`,
+  then replace its bullet line with the Edit tool by this one line:
+    - Guard: a command behind a PowerShell assignment is read as a command, so `$r = gh pr merge 3 --admin` is refused like the command alone, for every target and operator (`$r=`, `+=`, `[string]$r =`, `$script:r =`, `$a, $b =`, `$a = $b =`, a hash literal), inside a block, after `;`, and in the brackets of `for` and `while`. The same holds behind the `in` of `foreach`, behind `return`, `throw`, and `exit`, and for a line that a backtick continues. Every rule of the guard applies there. An unquoted assignment operator between words counts as such, and more than 32 of them in one command are refused unchecked. The refusal for Python code that names a tool-only path next to a write call now says that the guard matched the text and that the Edit or Write tool writes other files, and no longer points to a Q entry.
+
+  Working under today's guard: it checks the text of every shell command, also text in double quotes. Never
+  put a command of the case file or another refused command into a shell command, not even as a quoted
+  argument; copy the planner's files with cp; write the commit message and the pull request body with the
+  Write tool (files under .sdlc/runs/) and pass them with `git commit -F <file>` and `gh pr create --body-file
+  <file>`. The guard refuses the Edit and Write tools and every shell write for a file named guard_command.py
+  in any folder: the copies of part 2 are made by git, and nothing else writes a guard file. A refusal is not
+  worked around: report it.
+
+  Part 1 - the branch and its files (no guard file is touched)
+    `git fetch origin`; `git rev-parse origin/main:sdlc/tools/guard_command.py` must print
+    24cbe0bedfce02317dbfe57eb687c94a9a078b8d. Any other hash: stop and report blocked with the hash (main's
+    guard changed, the planner pins the patch again).
+    `git switch -c fix/TASK-487-guard-powershell-reading origin/main`.
+      cp tasks/TASK-487.guard-cases.json sdlc/tools/tests/guard_cases/TASK-487.json
+      cp tasks/TASK-487.test_guard_powershell.py.txt sdlc/tools/tests/test_guard_powershell.py
+    Acceptance 2, then edits R1, R2, H1, then the changelog fragment. Commit the files of `change` by name
+    (never git add -A) with the message `fix(guard): read the command behind a PowerShell assignment
+    [TASK-487]` from a file, checked with `python sdlc/tools/git_lint.py commit <file>`, ending with the
+    attribution line your session sets. Push with the explicit branch name. Open a draft pull request with
+    the same title, no auto-merge. In this checkout the two new test files now fail as the Facts say:
+    expected until the owner applies the patch.
+
+  Part 2 - the patch on a copy (guard_command.py is changed only in copy b, by git, never in a checkout)
+    <D> is a new empty folder outside every checkout (under the session's temporary folder); <W> is the
+    absolute path of the worktree root. After the commit of part 1, from the worktree root:
+      mkdir -p <D>/a <D>/b
+      git -c core.autocrlf=false archive HEAD | tar -x -C <D>/a
+      git -c core.autocrlf=false archive HEAD | tar -x -C <D>/b
+      git -c core.autocrlf=false -C <D>/b apply <W>/tasks/TASK-487.guard.patch
+    Copy a is never changed; `git status --short` shows the checkout unchanged. If git apply refuses the diff,
+    the guard refuses one of these commands, or acceptance 3 prints another hash: stop and report blocked
+    with the output; do not change the copy another way. Run acceptance 3 to 7. The planner did not try
+    these commands (see the header): the first run of them is yours.
+
+  The commands for the person (the owner applies the patch on the branch; put them first in the pull request
+  body under the heading `Guard patch: for a person to apply`, with your results of acceptance 3 to 7):
+      git fetch origin
+      git switch fix/TASK-487-guard-powershell-reading
+      git pull --ff-only
+      git rev-parse HEAD:sdlc/tools/guard_command.py        (prints 24cbe0bedfce02317dbfe57eb687c94a9a078b8d)
+      git apply --check tasks/TASK-487.guard.patch
+      git apply tasks/TASK-487.guard.patch
+      git hash-object sdlc/tools/guard_command.py           (prints 49df6ccf82bd5e1fc0dfa2192786c187b0e85312)
+      python -m unittest discover -s sdlc/tools/tests -p "test_guard*.py"        (ends with OK)
+      git add sdlc/tools/guard_command.py
+      git commit -m "fix(guard): apply the PowerShell reading patch [TASK-487]"
+      git push origin fix/TASK-487-guard-powershell-reading
+    The commit holds only sdlc/tools/guard_command.py. Then the check `factory` runs with the patched guard,
+    and the person marks the pull request ready.
+
+  Pull request body (sections of .github/pull_request_template.md, after the heading above): Ticket TASK-487,
+  Refs TASK-416 (finding F3 of pull request 204), TASK-417, TASK-486; What and why: the first three Facts in
+  your words, and that the guard change is the patch a person applies; How to test: a table of the test files
+  without and with the patch from acceptance 4 to 6, and what you did not run; Documentation: REFERENCE.md,
+  the hand-over table (or that H1 did not apply), the changelog fragment; Security and privacy: what is
+  refused now (the changelog bullet) and what stays open (P8); Risks and rollback: P9, the time Fact, and
+  that a session of the PowerShell tool that assigns the output of a refused command is now stopped; rollback
+  is a revert of the squash commit. End the body with the line your session sets for pull requests.
+
+steps:
+  - "git fetch origin; origin/main's guard blob must be 24cbe0b, else stop and report blocked. Create the branch fix/TASK-487-guard-powershell-reading from origin/main."
+  - "Copy the case file and the test file from tasks/ with cp; acceptance 2."
+  - "Edits R1 and R2 of sdlc/REFERENCE.md and H1 of sdlc/GUARD-HANDOVER.md with the Edit tool; create the changelog fragment and replace its bullet."
+  - "Commit the files of change by name (message from a file, git_lint commit), push, open a draft pull request without auto-merge."
+  - "Make copies a and b with git archive outside every checkout; apply tasks/TASK-487.guard.patch to copy b with git apply."
+  - "Run acceptance 3 to 7 on the copies."
+  - "Write the pull request body with the commands for the person and your results; report the commit, the blobs, the test counts; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
+    expect: "24cbe0bedfce02317dbfe57eb687c94a9a078b8d"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-487.json sdlc/tools/tests/test_guard_powershell.py"
+    expect: "6ae2ceeb1cf835a52233d2a12b776ceca6db95fd and ba07e47a701553e1269480ea4ca7fa3202c84b79 (the planner's files, unchanged)"
+  - run: "git hash-object --no-filters <D>/b/sdlc/tools/guard_command.py"
+    expect: "49df6ccf82bd5e1fc0dfa2192786c187b0e85312"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-487-guard-b -- python -B -m unittest discover -s <D>/b/sdlc/tools/tests -p \"test_guard*.py\""
+    expect: "copy b (patched guard): success true, OK; 21 tests when TASK-486 added none (test_guard_cases 1, test_guard_gh 5, test_guard_merge 2, test_guard_prompt 6, test_guard_powershell 7). If a test of TASK-486 fails because of the new case file or test file: stop and report blocked with the assertion"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-487-guard-a -- python -B -m unittest discover -s <D>/a/sdlc/tools/tests -p \"test_guard*.py\""
+    expect: "copy a (main's guard): success false; the log ends with FAILED (failures=129, errors=2): 125 decisions of TASK-487.json (121 times AssertionError: unexpectedly None, 4 times a Python reason without the new text) and six of the seven tests of test_guard_powershell.py"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-487-tools-b -- python -B -m unittest discover -s <D>/b/sdlc/tools/tests -p test_tools.py -k GuardTests"
+    expect: "copy b: success true, 38 tests, OK (about five minutes). test_brace_lists_are_written_out_as_bash_does_within_limits has a wall-clock limit of 5 s per command that main's guard also breaks on a loaded computer: when only that test fails, run it once more alone and report both results"
+  - run: "python -c \"import sys; print(max(len(l.rstrip()) for l in open(sys.argv[1], encoding='utf-8')))\" <D>/b/sdlc/tools/guard_command.py"
+    expect: "133, the longest line of main's file"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the files of change (four when H1 did not apply), nothing else; sdlc/tools/guard_command.py is not among them"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-487-guard-powershell-reading"
+    expect: ok
+  - check: "the pull request is a draft without auto-merge and starts with the commands for the person; guard_command.py, hook.sh, hook.ps1, and .claude/settings.json were written in no checkout"
+
+out_of_scope:
+  - "writing sdlc/tools/guard_command.py, hook.sh, hook.ps1, or .claude/settings.json in any checkout: the owner applies the patch"
+  - "changing the diff, the case file, or the test file of the planner: a wrong one is reported, not repaired"
+  - "the open forms of P8: PowerShell's escape character inside a word (TASK-368), a hash key glued to the operator, a program named at run time or handed to Start-Process, PowerShell's comments, cmd.exe's caret"
+  - "parsing the target of an assignment or PowerShell's grammar: the reader only knows the words behind which a command may start"
+  - "the other reasons of the guard and the Q-### sentence behind them; the texts of hook.sh and hook.ps1"
+  - "later follow-ups of the guard: raw HTTP and token gaps, the subcommands for people, option clusters of git and gh (TASK-368)"
+  - "the totals of the case files and the other parts of sdlc/GUARD-HANDOVER.md: TASK-486"
+  - "refactoring, renames, or moving existing functions; a new module, class, or import"
+
+limits:
+  max_changed_lines: 380
+  max_files: 5
+  max_turns: 70
+  timeout_minutes: 70
+
+review: deep
+notes: |
+  Design (decided, do not reopen). One cause, one place: commands() is where the guard decides which word is
+  the program, and every rule reads its answer. So the fix is a reading more there, not a pattern per command:
+  the words behind a lead word of PowerShell are read as a command of their own, through the same wrapped()
+  and strip_wrappers() as the command alone. wrapped() itself is not changed.
+  Why the target is not parsed: PowerShell's targets are many ([int]$r, $a, $b, $script:r, $o.p, $h[0], a hash
+  key), and a reader that knows them all would have gaps of its own. Any operator behind the first word
+  counts; the price is P9, and it only ever adds a refusal.
+  Why `in` is read only as the second word behind a variable: that is what foreach has inside its brackets.
+  A first draft read every `in`; it refused four recorded commands, all bash loops over file names that begin
+  with sdlc/tools/human_input.py, and would refuse a case statement the same way.
+  Why a quoted word behind a lead word is not read: for PowerShell it is a string, and reading it refused a
+  line of this repository's own hook.ps1 (`prompt = 'human_input.py'` in a hash literal). A program in quotes
+  needs the call operator (`& 'gh' ...`), which starts a command for the guard already.
+  Why the lead words are found on raw words: the quotes still say what is text ('=' is no operator, "$a=1" is
+  one string).
+  Why a glued operator is cut only behind a variable: bash writes `[a]=1` in an array and `--flag=x`
+  everywhere; cutting those would count them as assignments and refuse a long array as "too many".
+  Why the limit counts the readings behind all lead words together: each tail goes through wrapped(), which
+  may give 32 readings itself; without the common limit one command could ask for 32 times 32 checks.
+  Why behind() removes the quotes itself: once per command. Unquoting every tail again cost three times the
+  check of a 145 KB command with 32 operators.
+  Why return, throw, exit are in strip_wrappers: they stand at the start of the command like a wrapper, and no
+  rule names them, so dropping them takes no refusal away.
+  Why the backtick is one more text of readings() and not a change of lex(): for bash a backtick opens a
+  command, and every reading of today must stay. The new text exists only for a command that has a backtick
+  directly before a line break.
+  Why only the continuation: a backtick inside a word is PowerShell's escape character, a rule of its own
+  quoting (TASK-368); dropping every backtick would change how bash substitutions are read.
+  Why the old text stays inside the new Python reason: the file named there is not edited directly, which is
+  true and what the recorded decisions of TASK-416 assert; the reason now also says what was matched.
+  Alternative rejected: a pattern like `=\s*gh pr merge` per rule, or adding `$r` forms to WRAPPERS: both
+  repeat the gap for the next command and the next target form.
+
+  Refused although harmless (for the pull request body, Risks): P9.
+  What this guard allows that main's guard refuses: nothing was found (the 38 GuardTests, the six case files
+  of TASK-412 to TASK-417, the commands of this repository, and the recorded tool calls named in the Facts).
+
+  Complexity budget: no new module, class, or import; the diff is applied, not rewritten. Sizes with
+  docstrings: spaced 14 lines, behind 16, commands 19 (was 11); one changed line each in strip_wrappers and
+  readings. No test code is written: both test files are copies.
+  Coordination: the diff is pinned on main's blob 24cbe0b; a guard change that lands first means the planner
+  pins it again. TASK-486 changes sdlc/GUARD-HANDOVER.md and how the totals of the case files are checked:
+  this slice's case file has no `from` and no `project` key, so it adds nothing to the project rows of
+  test_guard_merge.py, and no total of all cases is pinned here.
+  Tier deep and deep review: the reading of commands is security code of the factory guard.
