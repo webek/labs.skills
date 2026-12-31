@@ -7,7 +7,9 @@ description: Manually-run maintenance skill that checks this factory's Claude Co
 
 You are auditing and updating the factory's own tooling (`.claude/`, `.github/agents/`,
 `sdlc/tools/sync_adapters.py`, `sdlc/tools/guard_command.py`) — not a client's `docs/` or
-`backlog/`. This is a manual, human-supervised pass: run it when asked, never as part of the
+`backlog/`. `sdlc/tools/sync_adapters.py`, `sdlc/harnesses.json`, and the guard are tool-only files: propose
+their changes (for example `COPILOT_TOOL_MAP`, `CODEX_MATCHER`, generated paths) as a patch for the
+supervising person, who applies and commits it. This is a manual, human-supervised pass: run it when asked, never as part of the
 autonomous SDLC phases, and never let it block or replace a phase's Definition of Done.
 
 ## 1. Baseline
@@ -57,9 +59,10 @@ Compare field by field, not only what the factory already uses:
 ## 4. Apply, regenerate, verify
 
 - Edit only the canonical sources: `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
-  `sdlc/tools/sync_adapters.py`, `AGENTS.md`, `CLAUDE.md`. Never
+  `AGENTS.md`, `CLAUDE.md`. Never
   hand-edit `.github/agents/`, `.agents/`, or `.codex/` — all are generated.
-- The guard itself (`sdlc/tools/guard_command.py`, `hook.sh`, `hook.ps1`) is changed by a
+- The guard itself (`sdlc/tools/guard_command.py`, `hook.sh`, `hook.ps1`), `sdlc/tools/sync_adapters.py`,
+  and `sdlc/harnesses.json` are changed by a
   person: the guard blocks agents from editing it. Put the proposed change (diff and tests) in your
   final report for the person supervising the pass.
 - `python sdlc/tools/sync_adapters.py` then `python sdlc/tools/sync_adapters.py --check`.
