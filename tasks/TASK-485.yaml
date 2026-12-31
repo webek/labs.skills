@@ -1,0 +1,413 @@
+# Autonomy of the factory (owner request 2026-12-22): minor findings 1 to 5 of the deep review of TASK-472 (pull
+# request 205, comment 8251332431), and one of the owner about `questions.py wait`, which TASK-484 made visible (a wait
+# that fails now stops the run). Left out, for a task of its own: `state.py validate` (see out_of_scope). This
+# repository has no Backlog board.
+
+id: TASK-485
+title: "Keep autopilot from ending or waiting wrongly after a failed read or a guessed limit"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-484]
+branch: fix/TASK-485-autopilot-one-read
+base: main
+goal: "Autopilot judges the state it read, tries a guessed wait again when a person restarts it, reads a Codex limit only from Codex, survives one failed read of the question files."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "the module text, parse_output(), limit_of(), billing_error(), broken_state(), waiting_for_people(), next_step(), and in run_rounds() the start, the far reset, and `if limited:`; find them by name"
+  - path: sdlc/tools/questions.py
+    why: "decision_questions(), interview_questions(), and their callers pending() and collect()"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "QuestionsTests; AutopilotTests.run_autopilot(), test_a_reset_after_more_than_eight_days_stops_the_run, and test_codex_jsonl_output"
+  - path: sdlc/tools/tests/test_autopilot.py
+    why: "NextStepTests: setUp() and test_a_state_that_is_damaged_or_went_back_is_not_done"
+  - path: sdlc/GUIDE.md
+    why: "the part about autopilot: the line that starts with `- wszystkie narzędzia z limitem`"
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E10"
+  - path: sdlc/tools/questions.py
+    action: modify
+    what: "edits E11 to E12"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E13 to E18"
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: modify
+    what: "edits E19 to E20"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edit E21"
+  - path: changes/unreleased/TASK-485-autopilot-one-read.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Rules and where each one lives
+  1. One read of the state decides the next step (next_step(), E6 and E7).
+     - Before, next_step() read state.json up to three times: itself, in broken_state(), and in waiting_for_people().
+       project_state() gives {} for a file it cannot read (after its second try, two seconds later) and for no file.
+       When the first read failed and the one in broken_state() was good, `not state` returned "done": exit code 0
+       with work left. When the first read was good and the one in waiting_for_people() failed, a gate package that
+       waits was not seen: "done" in the supervised mode, and otherwise the step without it, for example a round
+       that completes the phase.
+     - Now next_step() reads once and passes that state on. Decision table of broken_state(state):
+         state.json does not exist                                  -> False (no project yet; next_step() says "done"
+                                                                       or "people", as before)
+         it exists, and state["phase"] is a known phase             -> False
+         it exists, and the state is {} or has no known phase       -> True ("blocked": the run stops with exit code 1)
+       `state is None` means "read it yourself"; {} is a state that was read and is judged as it is.
+     - run_rounds() calls broken_state() and waiting_for_people() without a state, as before: one read each, for the
+       check before a round and for what the status shows. Do not change those calls: the tests replace both
+       functions by fakes without a parameter.
+  2. The message for a reset more than 8 days away (run_rounds(), E9). A round that ends at a limit saves the date as
+     `until` in .sdlc/usage/harnesses.json; for Claude the hook also keeps it in live.json, and availability() takes
+     the later one. The message named only live.json for Claude. New end of the message:
+     "If the date is wrong, a person removes it from harnesses.json (Claude: also from live.json) in .sdlc/usage/;
+     then start autopilot again".
+  3. A guessed wait ends when a person starts autopilot again (run_rounds(), E8 and E10).
+     - `until` of a limit is a guess when autopilot chose it: the harness named no reset time, or the wait was raised
+       to the least wait of a limit in a row. E10 saves it next to `until`: `guess` is the same number for a guess
+       and null for the date of the harness.
+     - At the start of a run that is no dry run, every harness whose `until` is set and equals its `guess` becomes
+       ready: status "ready", `until` and `guess` null, reason "". Autopilot prints
+       "[autopilot] cleared waits without a known reset: <names, comma and blank between them>". This stands next to
+       the billing errors and usage.clear_stale_pauses(), which the start clears already.
+     - Why the number and not a flag: runner.py writes `status` and `until` into the same entry with update() and
+       knows no `guess`. A flag would stay and make the next start clear a date that runner.py read from the
+       harness; a number that no longer equals `until` clears nothing.
+     - A known reset in the future stays: for a date of the harness `guess` is null. When the least wait was longer
+       than a known reset, the whole wait is cleared, also when that reset is not over yet: the round then meets the
+       limit again and waits for its date. A dry run clears nothing, as for billing errors.
+  4. A limit and a billing error of Codex are read from Codex alone (parse_output(), limit_of(), billing_error(); E2
+     to E5). For `codex-jsonl`, result["text"] holds the messages of the agent and the errors, for the handoff. An
+     agent that wrote "Added rate limiting. Old sessions are deleted in 30 days." before an API error was read as a
+     limit for 30 days, which ends a run with one harness since TASK-472. New key result["own"]: stderr (its last
+     2000 characters) and the message of every `turn.failed` and `error` event, joined by line breaks; no agent
+     message. limit_of() and billing_error() read result.get("own", result["text"]): the other kinds of output and
+     runner.py, which builds its own result without the key, behave as before. runner.py reads the same way already
+     (its error_text()).
+  5. The help text and the guide (E1 and E21) say what holds for Claude: while live.json has a limit that the Claude
+     Code hook recorded without a reset time, availability() keeps Claude limited until 5 hours after that moment
+     (usage.UNKNOWN_RESET_PAUSE), so the waits of 30 minutes, 1, 2, and 4 hours are 5 hours there. No code changes
+     for this.
+  6. One failed read of the question files is tried again (questions.py, E11 and E12). decision_questions() and
+     interview_questions() read .sdlc/decisions-pending.md and docs/00-discovery/interview.md, which a person or a
+     session may be saving. A read that failed raised: `questions.py wait` ended with a traceback and exit code 1
+     after hours, and autopilot, which calls pending() and collect() after every round and every minute while it
+     waits for pull requests, ended with "autopilot failed". New function, the only place of this rule:
+       text_of(path: Path, again: bool = True) -> str
+         the file is missing (FileNotFoundError)            -> ""
+         OSError or ValueError, and again                   -> time.sleep(2), then text_of(path, again=False)
+         OSError or ValueError, and not again               -> raised, as before
+     ValueError covers UnicodeDecodeError: half a character of a file that is being written. Two seconds and one
+     more try are what autopilot.project_state() does for state.json. A file that stays unreadable still ends the
+     caller with its error; the callers do not catch it. The other callers get the same second try: the Stop hook
+     (stop_check.py), intent.py, and handoff.py take two seconds longer for a file whose read failed, and no
+     longer otherwise.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (0b2554f, with TASK-415) with the edits of TASK-472, TASK-483, and TASK-484, and ran the
+  tests there. Find a place by its text, not by a line number. When a fragment does not match, main has moved: apply
+  the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+      minutes (cooldown_minutes), then after twice as long each time, at most a day. A known reset is waited for, from
+      the second limit in a row for at least 30 minutes, then twice as long each time, at most a day. A harness that
+      meets 13 limits without a productive round in between stops the run.
+    by
+      minutes (cooldown_minutes), then after twice as long each time, at most a day; Claude not before 5 hours after its
+      hook recorded a limit without a reset time. A known reset is waited for, from the second limit in a row for at
+      least 30 minutes, then twice as long each time, at most a day. A harness that meets 13 limits without a productive
+      round in between stops the run. A wait whose length autopilot chose itself (no reset time, or longer than the
+      harness said) ends when a person starts autopilot again; a known reset stays.
+    E2 - replace
+              messages: list[str] = []
+              for line in stdout.splitlines():
+    by
+              messages: list[str] = []
+              own = [stderr.strip()[-2000:]]  # what Codex itself says: limit_of() and billing_error() read nothing else
+              for line in stdout.splitlines():
+    E3 - replace
+                      messages.append(str(err.get("message") if isinstance(err, dict) else err or event.get("message", "")))
+              result["text"] = "\n".join(m for m in messages if m)[-6000:]
+    by
+                      own.append(str(err.get("message") if isinstance(err, dict) else err or event.get("message", "")))
+                      messages.append(own[-1])
+              result["text"] = "\n".join(m for m in messages if m)[-6000:]
+              result["own"] = "\n".join(m for m in own if m)
+    E4 - replace
+          if not result["is_error"] or not LIMIT.search(result["text"]):
+              return False, None
+          return True, parse_retry(result["text"], at)
+    by
+          text = result.get("own", result["text"])  # Codex: its own errors, not what the agent wrote before them
+          if not result["is_error"] or not LIMIT.search(text):
+              return False, None
+          return True, parse_retry(text, at)
+    E5 - replace
+          return bool(result["is_error"] and BILLING.search(result["text"]))
+    by
+          return bool(result["is_error"] and BILLING.search(result.get("own", result["text"])))
+    E6 - replace
+      def broken_state() -> bool:
+          """True when no round can use state.json and only a person may repair it. No file: no project yet."""
+          return (SDLC_DIR / "state.json").exists() and project_state().get("phase") not in PHASES
+
+
+      def waiting_for_people() -> list[str]:
+          reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
+          state = project_state()
+    by
+      def broken_state(state: dict | None = None) -> bool:
+          """True when no round can use state.json and only a person may repair it. No file: no project yet. A caller that
+          has read the state passes it: a second read can be good after one that failed, and would hide the failure."""
+          state = project_state() if state is None else state
+          return (SDLC_DIR / "state.json").exists() and state.get("phase") not in PHASES
+
+
+      def waiting_for_people(state: dict | None = None) -> list[str]:
+          reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
+          state = project_state() if state is None else state
+    E7 - replace
+          if broken_state():
+              return "blocked"
+          waiting = waiting_for_people()
+    by
+          if broken_state(state):  # the one read above decides: a later read may differ
+              return "blocked"
+          waiting = waiting_for_people(state)
+    E8 - replace
+                  print(f"[autopilot] cleared billing errors: {', '.join(billed)}", flush=True)
+    by
+                  print(f"[autopilot] cleared billing errors: {', '.join(billed)}", flush=True)
+              guessed = [name for name, s in state.items()
+                         if isinstance(s, dict) and s.get("until") and s.get("guess") == s["until"]]
+              for name in guessed:  # a wait autopilot chose itself, up to a day: a person who starts it says "try now"
+                  state[name].update(status="ready", until=None, guess=None, reason="")
+              if guessed:
+                  save_state(state)
+                  print(f"[autopilot] cleared waits without a known reset: {', '.join(guessed)}", flush=True)
+    E9 - replace
+                               "live.json) in .sdlc/usage/; then start autopilot again")
+    by
+                               "also from live.json) in .sdlc/usage/; then start autopilot again")
+    E10 - replace
+                  until = max(until or 0, now() + (min(cooldown * 2 ** doubled, 86400) if doubled >= 0 else 0))
+                  reason = note_reason = f"{name} usage limit until {stamp(until)}"
+                  s.update(status="limited", until=until, reason=reason, errors=0)
+    by
+                  known = until  # the date of the harness; a later one is a guess, which the next start of autopilot ends
+                  until = max(until or 0, now() + (min(cooldown * 2 ** doubled, 86400) if doubled >= 0 else 0))
+                  reason = note_reason = f"{name} usage limit until {stamp(until)}"
+                  s.update(status="limited", until=until, guess=None if until == known else until, reason=reason, errors=0)
+
+  sdlc/tools/questions.py
+    E11 - replace
+      def decision_questions(root: Path) -> list[dict]:
+          """Q-### blocks of .sdlc/decisions-pending.md with options, recommendation, and status."""
+          path = root / ".sdlc" / "decisions-pending.md"
+          text = path.read_text(encoding="utf-8") if path.exists() else ""
+    by
+      def text_of(path: Path, again: bool = True) -> str:
+          """The text of a file that a person or a session may be saving; "" without the file. A read that fails is tried
+          once more after two seconds, as autopilot.py does for state.json: `questions.py wait` and autopilot read these
+          files for hours, and one failed read must not end them. A second failure is raised."""
+          try:
+              return path.read_text(encoding="utf-8")
+          except FileNotFoundError:
+              return ""
+          except (OSError, ValueError):  # ValueError: half a character of a file that is being written
+              if not again:
+                  raise
+              time.sleep(2)
+              return text_of(path, again=False)
+
+
+      def decision_questions(root: Path) -> list[dict]:
+          """Q-### blocks of .sdlc/decisions-pending.md with options, recommendation, and status."""
+          text = text_of(root / ".sdlc" / "decisions-pending.md")
+    E12 - replace
+          for line in path.read_text(encoding="utf-8").splitlines():
+    by
+          for line in text_of(path).splitlines():
+
+  sdlc/tools/tests/test_tools.py
+    E13 - replace
+              code, out = self.run_tool("questions.py", "wait", "--timeout", "0.5", "--interval", "0.1")
+              self.assertEqual(code, 3, out)
+    by
+              code, out = self.run_tool("questions.py", "wait", "--timeout", "0.5", "--interval", "0.1")
+              self.assertEqual(code, 3, out)
+
+          def test_a_read_that_fails_for_a_moment_is_tried_again(self) -> None:
+              import questions
+              real, failures = Path.read_text, {}  # file name: the errors of its next reads
+
+              def read(path: Path, *args: object, **kwargs: object) -> str:
+                  if failures.get(path.name):
+                      raise failures[path.name].pop(0)
+                  return real(path, *args, **kwargs)
+              busy, cut = PermissionError("in use"), UnicodeDecodeError("utf-8", b"\xc5", 0, 1, "half a character")
+              with mock.patch.object(Path, "read_text", read), mock.patch.object(questions.time, "sleep") as sleep, \
+                      mock.patch.object(questions, "STATE_ROOT", self.root), \
+                      contextlib.redirect_stdout(io.StringIO()) as out:
+                  failures.update({"decisions-pending.md": [busy], "interview.md": [cut]})  # one failed read of each
+                  self.assertEqual([q["id"] for q in questions.collect(self.root)], ["Q-001", "IQ-1.1"])
+                  self.assertEqual(sleep.call_args_list, [mock.call(2)] * 2)
+                  self.write(".sdlc/answers.json", json.dumps({"submitted": {"Q-001": {"answer": "A"}}}))
+                  failures["interview.md"] = [busy]
+                  questions.cmd_wait(mock.Mock(timeout=5, interval=0))  # before: a traceback and exit code 1
+                  self.assertIn("answers handed over: Q-001", out.getvalue())
+                  failures["decisions-pending.md"] = [busy, busy]  # unreadable two seconds later too: that is no moment
+                  with self.assertRaises(PermissionError):
+                      questions.pending(self.root)
+                  (self.root / ".sdlc" / "decisions-pending.md").unlink()  # no file: no question, and no second read
+                  self.assertEqual(([q["id"] for q in questions.collect(self.root)], sleep.call_count), (["IQ-1.1"], 4))
+    E14 - replace
+              dry="1" stands for --dry-run. Afterwards
+    by
+              dry="1" stands for --dry-run; keep="1" keeps the limits of the run before. Afterwards
+    E15 - replace
+              (self.root / "harnesses-state.json").unlink(missing_ok=True)  # the limits of the run before
+    by
+              if not given.get("keep"):  # the limits of the run before
+                  (self.root / "harnesses-state.json").unlink(missing_ok=True)
+    E16 - replace
+              self.assertRegex(code, "error: every harness is limited, the first one until 20")
+    by
+              self.assertRegex(code, "error: every harness is limited, the first one until 20")
+              self.assertIn("removes it from harnesses.json (Claude: also from live.json) in .sdlc/usage/", code)
+    E17 - replace
+              self.assertEqual(self.run_autopilot([limit(7), {"result": "done"}], ["a"])[:2], (0, 2))
+    by
+              self.assertEqual(self.run_autopilot([limit(7), {"result": "done"}], ["a"])[:2], (0, 2))
+
+          def test_a_guessed_wait_ends_when_a_person_starts_autopilot_again(self) -> None:
+              ok, path = {"result": "done"}, self.root / "harnesses-state.json"
+              full = {"is_error": True, "result": "write failed: disk quota exceeded"}  # a limit without a reset time
+              soon, later = ({"is_error": True, "result": f"usage limit. Try again in {reset}."}
+                             for reset in ("5 minutes", "3 hours"))
+
+              def again() -> tuple:  # a person starts autopilot again: (the round ran at once, it said what it cleared)
+                  with contextlib.redirect_stdout(io.StringIO()) as out:
+                      self.assertEqual(self.run_autopilot([ok], ["a"], keep="1")[:2], (0, 1))
+                  return self.slept[0] == 2, "cleared waits without a known reset: claude\n" in out.getvalue()
+              # no reset time; 5 minutes raised to the 30 of a second limit in a row; twice the date of the harness
+              for limits, guessed in (([full], True), ([soon, soon], True), ([soon], False), ([later], False)):
+                  self.run_autopilot(limits, [])
+                  saved = json.loads(path.read_text(encoding="utf-8"))
+                  self.assertEqual(saved["claude"]["guess"], saved["claude"]["until"] if guessed else None, limits)
+                  with contextlib.redirect_stdout(io.StringIO()):
+                      self.run_autopilot([ok], ["a"], keep="1", dry="1")
+                  self.assertEqual(json.loads(path.read_text(encoding="utf-8")), saved, limits)  # a dry run clears nothing
+                  self.assertEqual(again(), (guessed, guessed), limits)
+              at = __import__("time").time()  # runner.py wrote a later date over a guess: its `guess` is of no use
+              path.write_text(json.dumps({"claude": {"status": "limited", "until": at + 7200, "guess": at + 1800}}),
+                              encoding="utf-8")
+              self.assertEqual(again(), (False, False))
+    E18 - replace
+              self.assertFalse(autopilot.limit_of("codex", {**ok, "is_error": False}, 0)[0])
+    by
+              self.assertFalse(autopilot.limit_of("codex", {**ok, "is_error": False}, 0)[0])
+              said = {"type": "item.completed", "item": {"type": "agent_message", "text": "Added rate limiting and the "
+                      "answer 402 Payment Required. Old sessions are deleted in 30 days."}}
+              failed = {"type": "turn.failed", "error": {"message": "stream disconnected before completion"}}
+              out = "\n".join(json.dumps(event) for event in (said, failed))
+              result = autopilot.parse_output("codex-jsonl", out, "", 1)
+              self.assertIn("deleted in 30 days", result["text"])  # the handoff keeps what the agent wrote
+              self.assertEqual((autopilot.limit_of("codex", result, 0), autopilot.billing_error("codex", result)),
+                               ((False, None), False))  # but its words are no limit and no billing error
+              result = autopilot.parse_output("codex-jsonl", out, "error: 429 Too Many Requests, try again in 2 hours", 1)
+              self.assertEqual(autopilot.limit_of("codex", result, 1_800_000_000.0), (True, 1_800_000_000.0 + 7200))
+              result = autopilot.parse_output("codex-jsonl", out, "error: 402 Payment Required", 1)
+              self.assertEqual((autopilot.limit_of("codex", result, 0)[0], autopilot.billing_error("codex", result)),
+                               (False, True))
+
+  sdlc/tools/tests/test_autopilot.py
+    E19 - replace
+                  self.assertEqual(sleep.call_args_list, [mock.call(2)] * 6)  # 3 texts cannot be read: 2 readers each
+    by
+                  self.assertEqual(sleep.call_args_list, [mock.call(2)] * 3)  # 3 texts cannot be read: one reader each
+    E20 - replace
+          def test_decisions_of_a_state_edited_by_hand(self) -> None:
+    by
+          def test_one_read_of_the_state_decides(self) -> None:
+              (self.root / "state.json").write_text("{}", encoding="utf-8")  # the file is there; the reads are these fakes
+              self.tasks = [self.task("TASK-1", "To Do")]
+              with mock.patch.object(autopilot, "project_state", side_effect=[{}, self.state, self.state]) as read:
+                  self.assertEqual(autopilot.next_step(), "blocked")  # a read that failed, good ones after it: not done
+                  self.assertEqual(read.call_count, 1)
+              self.assertEqual(autopilot.next_step(), "tasks")
+              self.state.update(mode="supervised", phase="acceptance")  # its gate package waits for a person
+              (self.root / "docs" / "gates").mkdir(parents=True)
+              (self.root / "docs" / "gates" / "G2-report.md").write_text("# G2", encoding="utf-8")
+              with mock.patch.object(autopilot, "project_state", side_effect=[self.state, {}, {}]) as read:
+                  self.assertEqual(autopilot.next_step(), "people")  # a good read, failed ones after it: not done either
+                  self.assertEqual(read.call_count, 1)
+              self.assertEqual((autopilot.broken_state(), autopilot.waiting_for_people()), (False, ["G2"]))  # they read
+
+          def test_decisions_of_a_state_edited_by_hand(self) -> None:
+
+  sdlc/GUIDE.md
+    E21 - replace
+      zatrzymuje się i podaje datę); limit bez podanej godziny sprawdza ponownie po 30 minutach, potem za każdym razem po dwa razy dłuższym czasie, najwyżej po dobie; gdy godzina odnowienia jest znana, czeka do niej, a od drugiego limitu z rzędu co najmniej 30 minut, potem godzinę i tak dalej, najwyżej dobę; po 13 limitach
+    by
+      zatrzymuje się i podaje datę; błędną datę usuń z `.sdlc/usage/harnesses.json`, a dla Claude także z `.sdlc/usage/live.json`); limit bez podanej godziny sprawdza ponownie po 30 minutach, potem za każdym razem po dwa razy dłuższym czasie, najwyżej po dobie (Claude: nie wcześniej niż 5 godzin po tym, jak jego hook zapisał limit bez godziny odnowienia); gdy godzina odnowienia jest znana, czeka do niej, a od drugiego limitu z rzędu co najmniej 30 minut, potem godzinę i tak dalej, najwyżej dobę; czekanie, którego długość autopilot wybrał sam (limit bez godziny albo czas dłuższy, niż podało narzędzie), kończy się, gdy uruchomisz autopilota ponownie: sprawdza wtedy od razu, a znana godzina odnowienia zostaje; po 13 limitach
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-485 autopilot-one-read --type Fixed --text 'After a read of state.json that failed, autopilot no longer ends as done when a later read is good: the next step is judged from one read, and a gate package that waits is not lost either. A person who starts autopilot again ends a wait whose length autopilot chose itself (a limit without a reset time, or a longer wait than the harness named); a known reset stays. A Codex round counts as a usage limit or a billing error only for what Codex itself reports, not for the messages of the agent. One failed read of decisions-pending.md or interview.md is tried again after two seconds, so it no longer ends questions.py wait or an autopilot run. The message for a reset more than 8 days away names both files that hold the date, and the help text and the guide say that Claude is tried again 5 hours after its hook recorded a limit without a reset time.'
+
+  Commit message and pull request title: `fix(autopilot): judge one read and end guessed waits [TASK-485]`
+
+steps:
+  - "Check the base: TASK-484 is merged (cmd_run() in autopilot.py has `except Exception as e`). If not, stop and report blocked."
+  - "Apply E13 to E20 with the Edit tool and run the first two acceptance commands: both fail. Then apply E1 to E12 and E21."
+  - "Never start autopilot or a harness; run the loop only through the unit tests."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-485 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true, 27 tests: on Windows 25 passed and 2 skipped; on Linux 27 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-485 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests -k QuestionsTests"
+    expect: "on Windows success true, 39 passed. On Linux (Python 3.12) 37 passed, 1 skipped, and 1 error, test_batch_shims_get_safe_arguments_on_windows, which main has too when this class runs alone; the whole suite passes there"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-485-autopilot-one-read"
+    expect: "ok"
+
+out_of_scope:
+  - "`state.py validate`, which says `state ok` for `gates`, `phases`, or an entry of them that is null, although autopilot stops for it, and `\"blockers\": null`, for which handoff.py raises after a round: a task of its own, it needs state.py, test_state_phases.py (one test there expects `state ok` for null entries), and handoff.py"
+  - "the other reads of state.json after a round: decisions(), progress_mark(), and the ones for a message or a status. One that fails gives at most one more round or another text, never the end as done"
+  - "`questions.py wait` when a read of state.json fails: it reports a decision, and autopilot starts one round that finds none"
+  - "the 30 minutes that runner.py waits for a limit without a reset time: runner.py marks no guess, and `runner.py run` clears none"
+  - "Claude (json-result) and the harnesses with plain text output: the text that is read for a limit stays as it is"
+  - "the line `sleeping until ...`: it does not say whether the date is a guess"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  One new function, questions.text_of(); no new module, option, or setting. broken_state() and waiting_for_people()
+  get an optional parameter, the limit entry of harnesses.json one more key, the result of parse_output() one more key
+  for codex-jsonl. Do not turn `guess` into a flag, and do not catch the error of a second failed read.
+  Not in parallel with a spec that changes autopilot.py, questions.py, test_tools.py, test_autopilot.py, or GUIDE.md.
+  The `with` of run_autopilot() keeps its 17 context managers (Python 3.12 allows 18 there).
+  Mutants that the tests catch, for the review: broken_state() or waiting_for_people() that reads again, the first
+  also only for an empty state; next_step() that passes no state to one of them; broken_state() that needs a state,
+  or that takes an empty one for no project; the old text of the message; no `guess`; every `until` a guess; a
+  raised wait that is no guess; a start that clears nothing, every limit, or an entry whose `guess` is not its
+  `until`; a start that leaves `until`, or prints nothing; a dry run that clears; a limit or a billing error read
+  from the whole text; `own` with the messages of the agent, without stderr, or without the error events; text_of()
+  without a second try, with a third one, without the pause or with a shorter one, for OSError alone, that raises or
+  waits for a missing file, or that gives no text after the second failure; a question file read without text_of().
+  No test tells these two apart, and neither changes what a person sees: waiting_for_people() that reads again for
+  an empty state (next_step() has returned by then, or there is no file), and a start that does not save what it
+  cleared (the round that follows saves it).
