@@ -1,0 +1,238 @@
+# Autonomy of the factory (owner request 2026-12-22): minor findings 2, 3, and 5 of the deep review of TASK-442 (pull
+# request 184, comment 8197722903), and finding 5 of the review of this spec (pull request 203): the reason names the
+# last cause. TASK-484 follows with the findings of pull request 200. This repository has no Backlog board.
+
+id: TASK-483
+title: "Ask the CI check again without using a round"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-472]
+branch: fix/TASK-483-ci-check-rounds
+base: main
+goal: "A CI check without an answer is asked again within the same round; the stop after such checks names the check in the status, the message, and the event log."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "require_ci(), stop_after_failures(), and in run_rounds() the call of require_ci(); find them by name"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "AutopilotTests.run_autopilot() and the four tests of the CI check after it"
+  - path: sdlc/GUIDE.md
+    why: "the sentence about a check every 5 minutes, in the part about autopilot"
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E5"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E6 to E12"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edit E13"
+  - path: changes/unreleased/TASK-483-ci-check-rounds.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Rules and where each one lives
+  1. The CI check without an answer (require_ci() and its call in run_rounds(), E1 to E3 and E5).
+     - require_ci(n, name) returns (repair, unanswered), two texts. Both empty: CI can run. `repair`: the text for the
+       prompt, as before. `unanswered`: "the CI check got no answer: <reason of ci_preflight>". Never both.
+     - The loop asks again in the same round every CI_RETRY_SECONDS (300). Each check without an answer adds 1 to
+       `failures`, the count of failed or stalled rounds in a row, and the run stops when that reaches
+       max_failed_rounds. The order is: count, stop or not, wait, ask. So the default 3 gives two waits, and a limit
+       of 1 gives none.
+     - Asking again uses no round of --max-runs up. Before, `--max-runs 1` with one check without an answer waited 5
+       minutes, started no round, and ended with exit code 0.
+     - The harness is not chosen again during these waits (at most max_failed_rounds times 5 minutes). When it met a
+       limit in the meantime, its round ends at once with that limit, which the loop handles.
+  2. The reason of a stop after failures (stop_after_failures(), E4). `cause` is "<what>: <detail>" or "", and "" means
+     the usual list of causes. A cause is that of the last failure only: after two failed rounds and one check without
+     an answer the count is 3, and the CI check must not be blamed for all of them. So all three texts say "the last
+     one: <cause>". The status gets it as `reason` (300 characters at most) and the terminal in full. The event log is
+     shared and gets only the part of the cause before the first ": ", because the detail is text of GitHub or of a
+     CLI. Every error status has a reason now, also the one after failed or stalled rounds and after 13 limits.
+
+  How to read the edits: each fragment is exact file text, shown with six extra blanks of indentation; a fragment can
+  start or end in the middle of a line, and then the rest of the line stays. Apply them in order. The planner applied
+  them to an export of main (e85f804, with TASK-455) with the edits of TASK-472, and ran the tests there. Find a place
+  by its text, not by a line number. When a fragment does not match, main has moved: apply the same intent, and name it
+  in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+      CI_RETRY_SECONDS = 300  # after a CI check without an answer; each one counts as a failed round
+    by
+      CI_RETRY_SECONDS = 300  # after a CI check without an answer; each one counts as a failed round, but uses no round up
+    E2 - replace
+      def require_ci(n: int, name: str) -> str | None:
+          """What the check of the CI runner (ci_preflight.py) means for this round: "" CI can run; a text for the prompt
+          when a session has to repair it first; None not known, for example a network failure: ask again later. Stops
+          autopilot when a person has to act, because the pull requests of a round could not merge."""
+    by
+      def require_ci(n: int, name: str) -> tuple[str, str]:
+          """What the check of the CI runner (ci_preflight.py) means for this round, as (repair, unanswered). Both are empty
+          when CI can run. `repair` is a text for the prompt when a session has to repair it first. `unanswered` says why
+          nothing is known, for example in a network failure: ask again later. Stops autopilot when a person has to act,
+          because the pull requests of a round could not merge."""
+    E3 - replace
+              return ""
+          if found["status"] == "unknown":
+              return None
+          if found["owner"] == "agent":
+              return (f"Repair CI before any other work: {found['reason']}. What to do: {'; '.join(found['fix'])}. When a "
+                      "pull request for this is open already, check it instead of opening a second one.")
+    by
+              return "", ""
+          if found["status"] == "unknown":
+              return "", f"the CI check got no answer: {found['reason']}"
+          if found["owner"] == "agent":
+              return (f"Repair CI before any other work: {found['reason']}. What to do: {'; '.join(found['fix'])}. When a "
+                      "pull request for this is open already, check it instead of opening a second one."), ""
+    E4 - replace
+      def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict) -> None:
+          if failures < allowed:
+              return
+          write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures)
+          usage.emit("note", role="orchestrator", platform=name,
+                     note=f"autopilot stopped: {failures} failed or stalled rounds in a row")
+          print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row (errors, limits, permission denials, "
+                "or no new commit, pull request, or task state); see `autopilot.py harnesses` and .sdlc/handoff.md",
+                flush=True)
+    by
+      def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict, cause: str = "") -> None:
+          """Ends the run at `allowed` failed or stalled rounds in a row. `cause` is "<what>: <detail>" of the last one, when
+          the caller knows it; the ones before may have failed for another reason. The detail is text of GitHub or of a
+          CLI: it goes to the status and the terminal, not to the shared event log."""
+          if failures < allowed:
+              return
+          last = "the last one: " if cause else ""
+          cause = cause or "errors, limits, permission denials, or no new commit, pull request, or task state"
+          write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures,
+                       reason=(last + cause)[:300])
+          usage.emit("note", role="orchestrator", platform=name,
+                     note=f"autopilot stopped: {failures} failed or stalled rounds in a row ({last}{cause.split(': ')[0]})")
+          print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row ({last}{cause}); see `autopilot.py "
+                "harnesses` and .sdlc/handoff.md", flush=True)
+    E5 - replace
+              repair = "" if a.dry_run or a.skip_ci_check else require_ci(n, name)
+              if repair is None:
+                  failures += 1
+                  stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
+                  time.sleep(CI_RETRY_SECONDS)
+                  continue
+    by
+              repair, unanswered = ("", "") if a.dry_run or a.skip_ci_check else require_ci(n, name)
+              while unanswered:  # asking again is no round
+                  failures += 1
+                  stop_after_failures(failures, limits["max_failed_rounds"], n, name, s, unanswered)
+                  time.sleep(CI_RETRY_SECONDS)
+                  repair, unanswered = require_ci(n, name)
+
+  sdlc/tools/tests/test_tools.py
+    E6 - replace
+              `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0."""
+    by
+              `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0.
+              Afterwards self.notes has the notes of the events, self.slept the pauses, self.written the statuses."""
+    E7 - replace
+              self.slept = slept
+    by
+              self.slept, self.notes = slept, []
+    E8 - replace
+                      mock.patch.object(autopilot.usage, "emit", lambda *a, **k: None), \
+    by
+                      mock.patch.object(autopilot.usage, "emit", lambda *a, **k: self.notes.append(k.get("note"))), \
+    E9 - replace
+              self.assertIn("Repair CI before any other work: ci-preflight.yml is missing. What to do: merge it to main.",
+                            self.rounds[0][-1])
+    by
+              self.assertIn("Repair CI before any other work: ci-preflight.yml is missing. What to do: merge it to main.",
+                            self.rounds[0][-1])
+              self.assertRegex(self.rounds[0][-1], r"(?s)^go\n\nTake one work item.+\n\nRepair CI")  # after the usual prompt
+    E10 - replace
+              self.assertEqual(self.run_autopilot([{"result": "ok"}] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
+              with mock.patch("autopilot.require_ci", side_effect=[None, None, "", ""]):
+                  self.assertEqual(self.run_autopilot([{"result": "ok"}] * 4, ["a", "b"], ci=found)[:2], (0, 2))
+    by
+              ok, why = {"result": "ok"}, "the last one: the CI check got no answer"
+              with contextlib.redirect_stdout(io.StringIO()) as out:
+                  self.assertEqual(self.run_autopilot([ok] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
+              self.assertEqual(self.written[-1], {"state": "error", "round": 1, "harness": "claude", "session": None,
+                                                  "errors": 3, "reason": f"{why}: no network"})
+              self.assertEqual(self.notes[-1], f"autopilot stopped: 3 failed or stalled rounds in a row ({why})")  # no detail
+              self.assertIn(f"3 failed or stalled rounds in a row ({why}: no network); see", out.getvalue())
+              self.assertEqual(self.slept, [300, 300])  # no wait after the last check
+              self.assertEqual(self.run_autopilot([ok], [], ci=found, limits={"max_failed_rounds": 1})[:3], (1, 0, "error"))
+              self.assertEqual(self.slept, [])  # the configured limit, not 3
+              asked = []
+
+              def check(n: int, name: str) -> tuple[str, str]:
+                  asked.append(list(self.slept))
+                  return ("", "no answer: no network") if len(asked) < 3 else ("", "")
+              with mock.patch("autopilot.require_ci", check):
+                  self.assertEqual(self.run_autopilot([ok], ["a"], ci=found)[:2], (0, 1))  # asking again uses no round up
+              self.assertEqual(asked, [[], [300], [300, 300]])  # and it waits 300 seconds before it asks again
+              error = {"is_error": True, "result": "API Error: 500"}
+              with mock.patch("autopilot.require_ci", side_effect=[("", ""), ("", ""), ("", "no answer: no network")]):
+                  self.assertEqual(self.run_autopilot([error] * 3, [], ci=found)[:3], (1, 2, "error"))  # two failed rounds
+              self.assertEqual(self.written[-1]["reason"], "the last one: no answer: no network")  # the check is the third
+    E11 - replace
+              with mock.patch("autopilot.require_ci", side_effect=[None, ""]):
+                  self.run_autopilot([{"result": "ok"}] * 2, ["a"], ci=offline, resume=True, session="s0")
+    by
+              with mock.patch("autopilot.require_ci", side_effect=[("", "offline"), ("", "")]):
+                  self.run_autopilot([{"result": "ok"}], ["a"], ci=offline, resume=True, session="s0")
+    E12 - replace
+                  self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
+    by
+                  self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
+                  self.assertRegex(self.written[-1]["reason"], "^errors, limits, .+ or task state$")  # the usual list
+
+  sdlc/GUIDE.md
+    E13 - replace
+      próbuje ponownie co 5 minut, najwyżej `max_failed_rounds` razy; potem zatrzymuje się, a powód, link do przebiegu i komendy widać w terminalu nad komunikatem o zatrzymaniu.
+    by
+      próbuje ponownie co 5 minut, najwyżej `max_failed_rounds` razy, i nie zużywa przy tym rund (`--max-runs`); potem zatrzymuje się ze stanem `error`, a powód podaje w stanie (`autopilot.py status`, pole `reason`) i w komunikacie o zatrzymaniu; link do przebiegu i komendy widać w terminalu nad nim.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-483 ci-check-rounds --type Fixed --text 'autopilot asks the CI check again without using a round of --max-runs up. When it stops after such checks, the status, the message, and the event say that the last failure was a CI check without an answer; every error status now has a reason.'
+
+  Commit message and pull request title: `fix(autopilot): ask ci again within the round [TASK-483]`
+
+steps:
+  - "Check the base: TASK-472 is merged (autopilot.py has broken_state(), and run_autopilot() in test_tools.py has self.slept). If not, stop and report blocked."
+  - "Apply E6 to E12 with the Edit tool and run the first acceptance command: it fails. Then apply E1 to E5 and E13."
+  - "Never start autopilot or a harness; run the loop only through the unit tests."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-483 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests"
+    expect: "on Windows success true, 31 passed. On Linux (Python 3.12) 29 passed, 1 skipped, and 1 error, test_batch_shims_get_safe_arguments_on_windows, which main has too when this class runs alone; the whole suite passes there"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-483-ci-check-rounds"
+    expect: "ok"
+
+out_of_scope:
+  - "ci_preflight.py: which results of a test run it answers with unknown (finding 1 of the review of pull request 184)"
+  - "a second choice of the harness while the CI check is asked again"
+  - "a status reason of its own for the stop after 13 limits: it gets the usual list"
+  - "the reason in the dashboard: views/Usage.tsx shows only the state; `autopilot.py status` prints it"
+  - "decisions made during a round, the final status after an exception, Ctrl+C, and the status of a dry run: TASK-484"
+
+limits:
+  max_changed_lines: 100
+  max_files: 4
+  max_turns: 40
+  timeout_minutes: 30
+
+review: quick
+notes: |
+  No new function, module, option, or setting: require_ci() returns a pair instead of a text or None, and
+  stop_after_failures() gets one optional parameter. The loop stays in run_rounds(); do not move it into require_ci().
+  Not in parallel with a spec that changes autopilot.py, test_tools.py, or GUIDE.md (TASK-484 comes after this one).
+  Mutants that the tests catch, for the review: a check without an answer that uses a round up; no wait before the
+  next check; a wait after the last check; a fixed limit of 3 for the checks; the status, the message, or the event
+  without the CI check, or without "the last one"; "the last one" before the usual list; the detail of GitHub in the
+  event; a status without a reason after stalled rounds; the repair
+  text instead of the usual prompt.
