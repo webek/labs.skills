@@ -6,6 +6,11 @@
 # How the planner got the data: the project's GuardTests were run with a recorder in place of the guard (1331
 # assertions), and every decision was evaluated on the guard of each slice in memory, on Windows and on Linux.
 # This repository has no Backlog board.
+# Amended 2026-12-31 (planner) with the review of TASK-416 (pull request 204): the time test failed three times of
+# three on the owner's Windows computer while other work used every processor (2000 redirects took 5.7 to 6.1 s of
+# CPU time against a limit of 5 s). Its limits now leave room for such a machine and still refuse a quadratic
+# rule: see the Facts "Time" and "Time under load" and the notes. The test file is a new blob (d8c7e51, 68
+# lines). Also corrected: the line numbers of the two context files and the commit trailer.
 
 id: TASK-417
 title: Prove the guard merge with the project's decisions and write the hand-over steps
@@ -21,15 +26,15 @@ context:
   - path: tasks/TASK-417.guard-cases.json
     why: "the 997 decisions of the project's guard tests that no slice carries, one group per line (blob d731fbe); copied unchanged to sdlc/tools/tests/guard_cases/TASK-417-project-guard.json. Do not print it whole: lines reach 3,700 characters"
   - path: tasks/TASK-417.test_guard_merge.py.txt
-    why: "the acceptance tests (blob 10361f2, 67 lines); copied unchanged to sdlc/tools/tests/test_guard_merge.py"
+    why: "the acceptance tests (blob d8c7e51, 68 lines); copied unchanged to sdlc/tools/tests/test_guard_merge.py"
   - path: tasks/TASK-417.GUARD-HANDOVER.md
     why: "the hand-over steps (blob 6752fac, 101 lines); copied unchanged to sdlc/GUARD-HANDOVER.md"
   - path: sdlc/REFERENCE.md
-    why: "chapter Hooki i guard: the paragraph after the guard table that starts with `Guard sprawdza komendy, nie tekst` (253); edit R1 inserts a paragraph before it. The last row of the table above is one line of 11,000 characters: never print it whole"
-    lines: 250-253
+    why: "chapter Hooki i guard: the paragraph after the guard table that starts with `Guard sprawdza komendy, nie tekst` (line 257 once TASK-416 is on main, 256 before); edit R1 inserts a paragraph before it. That paragraph is one line of 4,900 characters (its first words are in the file once and are enough for the edit), and the last row of the table above (253) is one line of 11,500 characters: never print it whole"
+    lines: 255-257
   - path: sdlc/tools/tests/test_tools.py
-    why: "REPO and the sys.path line (21-22) and ToolTestCase (25-47), which the new test file imports"
-    lines: 18-47
+    why: "REPO and the sys.path line (22-23) and ToolTestCase (26-51), which the new test file imports"
+    lines: 18-51
 
 change:
   - path: sdlc/tools/tests/guard_cases/TASK-417-project-guard.json
@@ -77,15 +82,36 @@ contract: |
     "branch": "" (no repository, as in the project's fixture), where both guards refuse; on the default branch
     fix/x of the test the template allows a lease push of the current work branch.
   - With the guard of TASK-416 (blob 24cbe0b, in process): test_guard_cases.py passes with all six files
-    (1449 commands) and test_guard_merge.py passes, on Windows and on Linux; both together took 20 s (80 s with test_guard_prompt.py in a later run). The 38
-    GuardTests of test_tools.py pass.
-  - Time (CPU of one check on the planner's machine, main's guard of today in brackets): 2000 redirects 1.41 s
+    (1449 commands) and test_guard_merge.py passes, on Windows and on Linux; both together took 20 s (80 s with
+    test_guard_prompt.py in a later run; the 14 tests of acceptance 3 took 95 s on Windows under full load on
+    2026-12-31). The 38 GuardTests of test_tools.py pass.
+  - Time (CPU of one check on the planner's machine, main's guard of 2026-12-16 in brackets): 2000 redirects 1.41 s
     (0.64), tee with 2000 targets 1.02 s (0.53), sed -i with 2000 files 1.06 s (0.05), 5000 fields after gh api
     0.17 s (0.14), 5000 flags before a gh command 0.13 s (0.13), npm with 5000 options 0.08 s (0.05), yarn with
     5000 times `--x npm` 0.17 s (0.14), 5000 assignments 0.20 s (0.11), curl with 5000 clusters 0.08 s (0.06),
     2000 times `-c a.b=c` after git 0.06 s (0.05), python -c with 200 KB 0.77 s (0.48). BUDGET_SECONDS is 5; the
     watchdog refuses a check that takes longer, as before. The cost is linear: 4 times the write targets take
     about 4 times the time.
+  - Time under load (2026-12-31, the same checks on the guard blob 24cbe0b; the owner's Windows computer with
+    Python 3.14 while other work kept its 16 processors at 97 percent; single tries): 2000 redirects 3.0 to
+    6.5 s, tee with 2000 targets 2.4 to 4.6 s, sed -i with 2000 files 2.8 to 4.9 s; 250 targets of the three
+    0.33 to 0.94 s; 5000 fields after gh api 0.50 to 0.91 s and the six inputs after it in the list above less;
+    python -c with 200 KB 1.6 to 2.6 s, with 70 KB 0.42 to 0.94 s. On Linux (WSL, Python 3.12, load average 25
+    on 16 processors): 2000 redirects 2.6 to 3.3 s, 250 targets 0.21 to 0.66 s, 5000 fields after gh api 0.94
+    to 1.05 s, the slowest long input there. The load explains the distance to the figures of 2026-12-16 (the
+    spec has carried them unchanged since, through three changes of the pinned guard blob): main's guard
+    of that day (blob f5aacc8), read into memory and measured in turn with the guard of TASK-416, took 2.5 to
+    4.4 times its figures in brackets (2000 redirects 2.67 s), and 2000 redirects cost 2.2 times as much on the
+    guard of TASK-416 as on that guard, then (1.41 against 0.64 s) and now (5.86 against 2.67 s).
+    The time of 2000 targets divided by the time of 250, each the least of three tries, was between 5.4 and
+    12.2 in 15 samples drawn from ten tries of each (8 is linear); with 500 targets in place of 250 it was
+    between 2.5 and 6.9 (4 is linear), too close to the 8 the first version of the test allowed.
+    So the test applies BUDGET_SECONDS to 250 targets, allows 2000 targets 24 times the time of 250, and feeds
+    python -c 70 KB: every time limit is at least 2.4 times the slowest single try measured under that load
+    (5000 fields after gh api on Linux; 2.6 times on Windows), and the ratio of 24 is almost twice the highest
+    sample. A check that takes longer than 5 s in the hook, as 2000 redirects can on a machine that loaded, is
+    refused by the watchdog (fail closed, as designed; not tried in the hook for this amendment): the test no
+    longer demands that such a check fits.
   - The project's own timing inputs are not carried over and one of them is slow on the template's guard in
     process (`echo` followed by a long run of `<>`: 270 s); in the hook the watchdog refuses it after 5 s.
   - Every command written in the project's repository (32,569: code of every .md, run lines of YAML, lines of
@@ -105,9 +131,10 @@ contract: |
           "why"; their commands count 65 (project allow) and 11 (project refuse).
         test_the_rules_of_the_merge_stay_in_time    CPU time of one check (time.thread_time, the caches of
           check_raw, shell_line, path_forms, missing_folder, tool_only, holding_checkout cleared, the least of
-          three tries). For redirects, tee targets, and sed -i files: 2000 targets stay under BUDGET_SECONDS and
-          under 8 times the time of 500 (linear; a quadratic cost would be 16 times). For the eight long inputs
-          of the Facts without write targets: under BUDGET_SECONDS / 2. Every input is allowed.
+          three tries). For redirects, tee targets, and sed -i files: 250 targets stay under BUDGET_SECONDS, and
+          2000 targets under 24 times the time of 250, which counts as at least 0.05 s (a linear cost is 8 times,
+          a quadratic one 64 times). For the eight long inputs of the Facts without write targets, python -c
+          with 70 KB: under BUDGET_SECONDS / 2. Every input is allowed.
     sdlc/GUARD-HANDOVER.md                                      from tasks/TASK-417.GUARD-HANDOVER.md
       What the merge proved (the four counts), the decisions that differ and why they stay, what changes for
       agents in the project, what to take file by file, and six steps with two commands that ask the guard
@@ -135,7 +162,7 @@ contract: |
   Part 2 - commit and pull request
     Commit the five files by name (never git add -A) with the message `test(guard): record the project's
     guard decisions and the hand-over steps [TASK-417]` from a file, checked with `python
-    sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+    sdlc/tools/git_lint.py commit <file>`; trailer `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
     Push with the explicit branch name and open the pull request with the same title. There is no owner patch
     and no Q entry: `gh pr merge <n> --squash --auto --delete-branch`, and only when `python
     sdlc/tools/github_setup.py check` passes (sdlc/standards/git.md); otherwise leave the pull request open.
@@ -143,7 +170,8 @@ contract: |
     How to test: your results of acceptance 3 to 5 with times; Documentation: REFERENCE.md and
     sdlc/GUARD-HANDOVER.md; Security and privacy: no guard rule changes, and the 11 decisions the template
     allows where the project expected a refusal, with their reasons; Risks and rollback: a test that pins time
-    can fail on a slow machine (the limits are BUDGET_SECONDS and a ratio of 8); rollback is a revert.
+    can fail on a slow machine (the limits are BUDGET_SECONDS for 250 write targets, half of it for the long
+    inputs, and a ratio of 24 where a linear cost gives 8); rollback is a revert.
 
   Working under today's guard: never put a command of a case file into a shell command, not even as a quoted
   argument; copy the planner's files with cp; pass the commit message and the pull request body as files. A
@@ -161,9 +189,9 @@ acceptance:
   - run: "git rev-parse origin/main:sdlc/tools/guard_command.py"
     expect: "24cbe0bedfce02317dbfe57eb687c94a9a078b8d"
   - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-417-project-guard.json sdlc/tools/tests/test_guard_merge.py sdlc/GUARD-HANDOVER.md"
-    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, 10361f220aa5a4293f7f6c29feaabd69b82b915b, 6752fac2406af5f72a9a4e9af6553a1f5373bd16 (the planner's files, unchanged)"
+    expect: "d731fbedc3ba351d4197e83bb758e57868a0ea86, d8c7e515b601935269a8931a4308a2c6ee89cb51, 6752fac2406af5f72a9a4e9af6553a1f5373bd16 (the planner's files, unchanged)"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-merge -- python -B -m unittest discover -s sdlc/tools/tests -p \"test_guard*.py\""
-    expect: "success true, 14 tests, OK: the six of test_guard_prompt.py (TASK-467, TASK-480), the five of test_guard_gh.py (TASK-482), and test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (about 80 s together). When only the time test fails while other work loads the machine, run test_guard_merge.py once more alone before you report it"
+    expect: "success true, 14 tests, OK: the six of test_guard_prompt.py (TASK-467, TASK-480), the five of test_guard_gh.py (TASK-482), and test_every_recorded_decision with six case files, test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (about 80 s together, 95 s on a machine under full load). When only the time test fails while other work loads the machine, run test_guard_merge.py once more alone and report both runs with the two numbers of the failing assertion"
   - run: "python sdlc/tools/run_capture.py --id unit-TASK-417-guard -- python -B -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests"
     expect: "success true, 38 tests, OK: the template's own guard tests on the merged guard (several minutes)"
   - run: "python -c \"import json, pathlib; print(sum(len(g['commands']) for p in pathlib.Path('sdlc/tools/tests/guard_cases').glob('*.json') for g in json.loads(p.read_text(encoding='utf-8'))['groups']))\""
@@ -203,12 +231,26 @@ notes: |
   Why no reason text in the ledger: the slices' files pin the reasons of the new rules; the ledger would pin
   the wording of every old rule too and break on an edit of a message.
   Why the time test measures CPU time and a ratio: wall time on a loaded machine fails without a cause in the
-  code (TASK-357 met this); the least of three tries and a factor of 8 against the expected 4 leave room.
+  code (TASK-357 met this). CPU time grows under load as well (Facts, Time under load), which the first version
+  of this test did not allow for: it held 2000 targets to BUDGET_SECONDS and to 8 times the time of 500. Now
+  the time limit is on 250 targets, an input far larger than any real command, and the ratio compares 250
+  with 2000: the least of three tries, and a factor of 24 between the 8 of a linear cost and the 64 of a
+  quadratic one, leave room on both sides. Moving the time limit to 500 targets and keeping the factor of 8
+  (the reviewer's smaller proposal) was measured and not taken: under load that ratio came to 6.9.
+  The test still refuses a quadratic rule (2026-12-31; the guard text was changed in memory in the test
+  process, no guard file was written; the test file as pinned). Three changed guards, each with work added
+  that grows with the square of one kind of write target and is about one to two times the linear work at 250
+  targets, failed at the ratio, the unchanged guard loaded the same way passed: redirects 36.4 s against a
+  limit of 26.3 s (33 times the time of 250), tee 40.6 against 20.6 s (47 times), sed 38.8 against 20.6 s (45
+  times), on Linux redirects 19.0 against 10.6 s (43 times). A quadratic part below about 40 percent of the
+  linear work at 250 targets passes (the ratio stays under 24); the first version had the same kind of blind
+  spot at 500 targets.
+  Do not loosen a limit when the test fails: report the two numbers of the assertion; the planner decides.
   Workflow names of the project (deploy-vps, "Deploy to VPS") need no list in the template: TASK-412 refuses
   every workflow whose name, file, or input holds deploy, release, publish, rollback, or prod.
 
   Complexity budget: no code is written by hand in this slice; the three files are copies with pinned blobs,
-  plus one paragraph and one changelog bullet. test_guard_merge.py is 67 lines, two tests, one local helper
+  plus one paragraph and one changelog bullet. test_guard_merge.py is 68 lines, two tests, one local helper
   for the CPU time.
   Tier deep and deep review: the acceptance of a security change of the factory guard; the reviewer checks the
   ledger's 76 differences and the hand-over table against the Facts.
