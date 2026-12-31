@@ -3324,7 +3324,7 @@ class AutopilotTests(ToolTestCase):
                       ci: dict | None = None, **given: str) -> tuple[int, int, str, list]:
         """Run cmd_run in-process with fake rounds (ci: answer of the CI check, None skips it). Returns (exit code, rounds run, final status state, wait calls).
         `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0.
-        Afterwards self.notes has the notes of the events, self.slept the pauses, self.written the statuses."""
+        dry="1" stands for --dry-run. Afterwards self.notes has the notes of the events, self.slept the pauses, self.written the statuses."""
         import autopilot
         names = harness.split(",")  # "claude,other": two harnesses, in this order
         config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": names, "harnesses": {name: {
@@ -3350,10 +3350,10 @@ class AutopilotTests(ToolTestCase):
 
         def fake_run(cmd: list[str], **kwargs: object) -> mock.Mock:
             waits.append(cmd)
-            return mock.Mock(returncode=wait_code)
+            return mock.Mock(returncode=wait_code() if callable(wait_code) else wait_code)
 
         args = mock.Mock(harness=None, resume=given.get("session"), prompt=given.get("prompt"),
-                         from_harness=given.get("from_harness"), max_runs=len(results), dry_run=False,
+                         from_harness=given.get("from_harness"), max_runs=len(results), dry_run=bool(given.get("dry")),
                          skip_ci_check=ci is None)
         status = self.root / "autopilot.json"
         code = 0
@@ -3379,7 +3379,7 @@ class AutopilotTests(ToolTestCase):
                 autopilot.cmd_run(args)
             except SystemExit as e:
                 code = e.code
-        signals.assert_called_once_with()
+        self.assertEqual(signals.call_count, 0 if given.get("dry") else 1)
         self.written = [call.kwargs for call in written.call_args_list]
         state = json.loads(status.read_text(encoding="utf-8"))["state"] if status.exists() else ""
         return code, len(rounds), state, waits
@@ -3420,11 +3420,13 @@ class AutopilotTests(ToolTestCase):
                     [lambda: at("round", {"result": "ok"})], ["a"], step=lambda: at("next_step", step),
                     limits={"wait_people_hours": 0.0001}, wait_code=3)
             return code, rounds, len(waits)
-        for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people")):
+        for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people"),
+                             ("round", "blocked"), ("round", "done"), ("next_step", "done")):
             for made in (lambda: state["gates"]["G2"].update(status="approved"),
                          lambda: state["gates"]["G1"].update(date="10:05"),  # offered and rejected again
                          lambda: state["checkpoints"][0].update(reviewed="10:05")):
                 self.assertEqual(run(moment, step, made), (0, 1, 0), (moment, step))  # 1: it waited to the end
+                self.assertEqual(self.written[-1].get("reason"), "--max-runs 1 reached", (moment, step))  # not done
 
         def prepare() -> None:  # what a round sets itself is no decision
             state["gates"].update(G1={"status": "pending", "date": "10:05"}, G2={"status": "reopened", "date": "10:05"})
@@ -3432,6 +3434,41 @@ class AutopilotTests(ToolTestCase):
             state["checkpoints"].append({"id": "CP-002", "status": "ready-for-review"})
         self.assertEqual(run("round", "review", prepare), (1, 1, 0))
         self.assertEqual(run("round", "people", prepare), (1, 1, 1))
+        self.assertEqual(run("round", "blocked", prepare), (1, 1, 0))
+        self.assertEqual((run("round", "done", prepare), self.written[-1]["state"]), ((0, 1, 0), "done"))
+
+        def approve() -> dict:  # in a round that ends at a limit: the session resumed after it does not know
+            state["gates"]["G2"].update(status="approved")
+            return {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
+        for step, end in (("done", (0, 3, "done")), ("blocked", (1, 3, "stopped"))):
+            state.update(gates={"G2": {"status": "pending"}})
+            with mock.patch.object(autopilot, "project_state", lambda: state):
+                found = self.run_autopilot([approve, {"result": "ok"}, {"result": "ok"}], ["a"], step=step, resume=True)
+            self.assertEqual(found[:3], end, step)
+            self.assertIn(autopilot.RESUME["answers"], self.rounds[2][-1])  # round 3 applies it
+
+    def test_a_decision_spares_one_stalled_round(self) -> None:
+        import autopilot
+        state, ok, times = {}, {"result": "ok"}, iter(range(999))
+        full = {"is_error": True, "result": "write failed: disk quota exceeded"}  # reads as a limit
+
+        def told() -> dict:  # a person decides while the round runs, or the session records feedback itself
+            state["checkpoints"] = [{"id": "CP-001", "status": "accepted", "reviewed": next(times)}]
+            return ok
+
+        def run(results: list, marks: list | None = None, step: str = "tasks") -> tuple:
+            return self.run_autopilot(results, marks or ["same"] * len(results), step=step)[:3]
+        with mock.patch.object(autopilot, "project_state", lambda: state):
+            self.assertEqual(run([ok] * 6), (1, 4, "error"))
+            self.assertEqual(run([ok, ok, ok, told, ok, ok]), (1, 5, "error"))  # round 4 is spared, round 5 stalls too
+            self.assertIn(autopilot.RESUME["answers"], self.rounds[4][-1])  # but round 5 was there to apply it
+            self.assertEqual(run([ok, ok, ok, told, ok, ok], ["same"] * 4 + ["new"] * 2)[:2], (0, 6))  # round 5 moved
+            self.assertIn(autopilot.RESUME["tasks"], self.rounds[5][-1])
+            for step in ("tasks", "people", "done", "blocked"):  # feedback recorded in every round is no progress
+                self.assertEqual(run([told] * 9, step=step), (1, 4, "error"), step)
+            self.assertEqual(run([told, ok] * 6), (1, 6, "error"))  # in every other round: the count is kept
+            self.assertEqual(run([ok, told] * 6), (1, 7, "error"))
+            self.assertEqual(run([ok] + [full, told, full, ok] * 8), (1, 26, "error"))  # so is the count of limits
 
     def test_the_status_says_how_autopilot_ended(self) -> None:
         def interrupt() -> None:
@@ -3453,6 +3490,41 @@ class AutopilotTests(ToolTestCase):
             self.assertIn("error: the claude command", self.run_autopilot([{"result": "ok"}], [])[0])
         self.assertEqual(status(), {"state": "stopped", "round": 1, "harness": "claude",
                                     "reason": "the claude command turns permission checks off ('yolo')"})
+        with mock.patch("autopilot.decisions", side_effect=TypeError("unhashable")), self.assertRaises(TypeError):
+            self.run_autopilot([{"result": "ok"}], ["a"])  # a defect does not leave the status at running
+        self.assertEqual(status(), {"state": "stopped", "round": 1, "harness": "claude", "session": None,
+                                    "reason": "autopilot failed: TypeError: unhashable"})
+        with self.assertRaises(ValueError):  # main() prints it; the status is of this run, not of the one before
+            self.run_autopilot([{"result": "ok"}], ["a"], limits={"max_rounds": 1})
+        self.assertEqual(status(), {"state": "stopped", "round": 0, "reason": "autopilot failed: ValueError: one.json: "
+                                    "autopilot.max_rounds is unknown; use max_failed_rounds, round_timeout_minutes, "
+                                    "wait_people_hours"})
+
+        def closed(text: str = "", **_: object) -> None:  # the terminal is gone when autopilot says why it stops
+            if "interrupted" in text:
+                raise OSError("closed")
+        with mock.patch("builtins.print", closed):
+            self.assertEqual(self.run_autopilot([interrupt], [])[0], 130)
+        self.assertEqual(status()["reason"], "interrupted")
+
+    def test_a_dry_run_writes_no_status(self) -> None:
+        import autopilot
+        soon, far = autopilot.now() + 3600, autopilot.now() + 9 * 86400
+        for name, value, code in (("pick", lambda *a: ("claude", None), 0),  # it prints the command
+                                  ("pick", lambda *a: (None, None), "error: no harness available"),
+                                  ("pick", lambda *a: (None, soon), 0),  # it would sleep
+                                  ("pick", lambda *a: (None, far), "error: every harness is limited"),
+                                  ("pick", mock.Mock(side_effect=KeyboardInterrupt), 130),
+                                  ("broken_state", lambda: True, "error: .sdlc/state.json is damaged"),
+                                  ("build_command", lambda *a: ["x", "--yolo", a[1]], "error: the claude command")):
+            with mock.patch.object(autopilot, name, value):
+                found = self.run_autopilot([{"result": "ok"}], [], dry="1")
+            self.assertTrue(str(found[0]).startswith(str(code)), (name, found))
+            self.assertEqual((found[1:3], self.written), ((0, ""), []), name)
+        self.assertEqual((self.run_autopilot([], [], dry="1")[:3], self.written), ((0, 0, ""), []))  # --max-runs 0
+        with mock.patch.object(autopilot, "pick", side_effect=RuntimeError("a defect")), self.assertRaises(RuntimeError):
+            self.run_autopilot([{"result": "ok"}], [], dry="1")
+        self.assertFalse((self.root / "autopilot.json").exists())
 
     def test_no_round_starts_while_ci_cannot_run(self) -> None:
         found = {"status": "blocked", "runner": "hosted", "label": "ubuntu-latest", "reason": "spending limit",
@@ -3630,6 +3702,12 @@ class AutopilotTests(ToolTestCase):
         # no answers before the timeout (questions.py wait exits 3): stop instead of waiting forever
         code, rounds, state, _ = self.run_autopilot([ok, ok], ["a", "b"], step="people", wait_code=3)
         self.assertEqual((code, rounds, state), (1, 1, "stopped"))
+        for failed in (1, 2, -15):  # questions.py failed or was ended: that is no answer, and no reason for a round
+            self.assertEqual(self.run_autopilot([ok, ok], [], step="people", wait_code=failed)[:3], (1, 1, "stopped"))
+            self.assertEqual(self.written[-1]["reason"], f"questions.py wait ended with exit code {failed}")
+        stop = mock.Mock(side_effect=KeyboardInterrupt)  # Ctrl+C during the wait is still reported as that
+        self.assertEqual(self.run_autopilot([ok, ok], [], step="people", wait_code=stop)[:3], (130, 1, "stopped"))
+        self.assertEqual(self.written[-1]["reason"], "interrupted")
 
     def test_parse_retry_formats(self) -> None:
         import autopilot
