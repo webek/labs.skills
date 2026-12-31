@@ -25,6 +25,12 @@ The 38 decisions of `TASK-415.json` and `TASK-416.json` are refused by neither g
 project's tests name them as open gaps (an expected failure) or as a rule designed but not applied (its TA-499).
 For the project they are new protection, not protection it would lose.
 
+The counts are answers of guard functions, asked as the project's tests ask: `check_command` for 764 of the 997
+decisions in `TASK-417-project-guard.json`, `evaluate` with a tool call or a file for the other 233. The hook can
+answer a Bash command differently: it first takes message text in single quotes or in a quoted heredoc out of a
+command that only sends it, such as `git commit` or `gh pr`. Asked as Bash tool calls, the template allows 14 of
+the 65, and 5 of the 921 that the project's hook refuses. All 19 hold only such message text.
+
 ## Decisions that differ, and why they stay
 
 The template refuses, the project allowed (65):
@@ -63,22 +69,43 @@ Not carried over (102 of the 1331 assertions of the project's guard tests):
   of project workflow names is kept: `deploy-vps.yml` and "Deploy to VPS" are refused by the word `deploy`.
 - Text in double quotes that names a refused command is refused (see above).
 
+## Decide first: Factory Droid
+
+The template gave up Factory Droid (TASK-423, TASK-426): it has no `.factory/` and no `sdlc/tools/hook.py`, and
+its `sync_adapters.py` neither writes nor checks `.factory/`. The measured project has both, and its
+`.factory/hooks.json` starts the guard through `hook.py`. A person chooses one path before anything is copied:
+
+- **A, give up Droid** (recommended, as the template did). Removed, in this order:
+  1. the use: every Droid session in the project is closed and none is started again, in any clone. After the
+     merge Droid finds no hooks there and would run without the guard;
+  2. `factory` from `order` and the entry `factory` under `harnesses` in `sdlc/harnesses.json`, so that autopilot
+     and `runner.py` never start Droid;
+  3. `.factory/` and `sdlc/tools/hook.py`, together (`git rm -r .factory sdlc/tools/hook.py`);
+  4. the tests that read them (table below). Other mentions of Droid in the project's tools and texts start
+     nothing and can wait for a later update.
+- **B, keep Droid.** The project keeps `.factory/`, `hook.py`, the `factory` entry, and its own
+  `sync_adapters.py`, and takes only the new hook commands into that file (table below). `.factory/hooks.json`
+  stays byte for byte, so Droid keeps a guard at every moment: `hook.py` starts the template's guard, which still
+  reads Droid's tool calls. The price: the project merges later changes of the template's `sync_adapters.py` by
+  hand, and `hook.py`, which starts the guard without `-P`, is the project's alone to keep and test.
+
 ## What to take
 
 | File | Take | Note |
 |---|---|---|
 | `sdlc/tools/guard_command.py` | the whole file | the project's reader (its own `lex`, `masked_mentions`, `baseline_check`) goes; the template's readings replace it |
-| `sdlc/tools/hook.py`, `hook.sh`, `hook.ps1` | the whole files | the template's are newer: Python 3.11+ started with `-P`, a refusal also on stdout for GitHub Copilot, the payload read as UTF-8 in PowerShell |
-| `.claude/settings.json` | the whole file | only the 12 hook commands differ: each runs in sh and in PowerShell and names its source (`SDLC_HOOK_SOURCE`) |
-| `sdlc/tools/sync_adapters.py` | the whole file | `claude_hook_command`, `copilot_hook_command`, the `-P` launcher; it checks that `settings.json` holds exactly these commands. The project's file has nothing the template's lacks |
+| `sdlc/tools/hook.sh`, `hook.ps1` | the whole files | the template's are newer: Python 3.11+ started with `-P`, a refusal also on stdout for GitHub Copilot, the payload read as UTF-8 in PowerShell |
+| `sdlc/tools/hook.py`, `.factory/`, `sdlc/harnesses.json` | nothing | the template has no `hook.py` and no `.factory/`. A: removed or edited as decided above. B: the project's stay as they are |
+| `.claude/settings.json` | the whole file | only the 12 hook commands differ: each runs in sh and in PowerShell and names its source (`SDLC_HOOK_SOURCE`, which the project's `events.py` does not read yet) |
+| `sdlc/tools/sync_adapters.py` | A: the whole file. B: the lines `HOOK_CALL` and `CLAUDE_PS_ROOT`, the functions `claude_hook_command` and `copilot_hook_command`, and in `hook_files` the check of the `settings.json` commands, the Copilot values `powershell` and `env`, and the Codex command | the new hook commands; the file checks that `settings.json` holds exactly these. The project's file also generates `.factory/` (skills, droids, hooks) and removes stale files there, which the template's no longer does: on path B all of that stays |
 | `.claude/agents/code-reviewer.md` | only the `command:` line of its hook (line 14) | the rest of the file is the project's |
 | `.claude/agents/security-auditor.md` | only the `command:` line of its hook (line 13) | the rest of the file is the project's |
-| `sdlc/REFERENCE.md` | the chapter `Hooki i guard` from its heading up to the heading `### Hook Stop` | replaces the project's description of its own reader |
+| `sdlc/REFERENCE.md` | the chapter `Hooki i guard` from its heading up to the heading `### Hook Stop` | replaces the project's description of its own reader. B: keep the project's row `Factory Droid` in the table of hook files and its words on `hook.py` below that table |
 | `sdlc/standards/git.md` | the bullet that starts with "Message text on the command line goes where no shell expands it" | the project keeps its paragraph "Scenario 5 in detail" |
 | `sdlc/tools/spec.py` | in `RULES`, rule 3: the sentence in brackets about passing a message in single quotes or with `-F` | everything else in the project's file stays (its checkout root, its slug rule, its turn budget) |
 | `sdlc/tools/tests/test_guard_cases.py`, `test_guard_merge.py`, `guard_cases/` | whole | the decisions as data |
-| `sdlc/tools/tests/test_guard_prompt.py`, `test_guard_gh.py` | whole | the rules that keep agents from recording a person's decision (TASK-467, TASK-480) and the reading of `gh api` (TASK-482); the pattern of step 4 runs them too |
-| `sdlc/tools/tests/test_tools.py` | the class `GuardTests` | replaces the project's `GuardTests`; keep the project's other test classes |
+| `sdlc/tools/tests/test_guard_prompt.py`, `test_guard_gh.py` | whole | the rules that keep agents from recording a person's decision (TASK-467, TASK-480) and the reading of `gh api` (TASK-482); the pattern of step 5 runs them too |
+| `sdlc/tools/tests/test_tools.py` | the class `GuardTests`; A: also the class `SyncAdaptersTests` | each replaces the project's class of that name; keep the project's other test classes. A: also delete `EventsTests.test_droid_hook_commands_label_their_events`, the path `.factory/skills/sdlc-factory/SKILL.md` in `HandoffTests.test_every_platform_resumes_through_handoff_resume`, the line `assertNotIn("session.start", ...)` in the new `test_claude_hook_commands_run_the_hook_in_sh_and_in_powershell` (the project's `events.py` does not read `SDLC_HOOK_SOURCE`), and in `test_runner.py` the last line of `test_shipped_task_commands` (it reads the `factory` entry). B: in `SyncAdaptersTests.test_hooks_for_factory_and_copilot` the expected Copilot `env` becomes `{"SDLC_PLATFORM": "copilot", "SDLC_HOOK_SOURCE": "github"}` |
 | `.claude/skills/sdlc-platform-update/SKILL.md` | nothing | the project's text already says that people change `sync_adapters.py` and `harnesses.json` |
 
 Not compared here: `sdlc/hooks/` (the git hooks). Compare them with `git diff --no-index` before the hand-over.
@@ -87,15 +114,28 @@ Not compared here: `sdlc/hooks/` (the git hooks). Compare them with `git diff --
 
 1. In the project, on a work branch: confirm the two blobs above
    (`git rev-parse HEAD:sdlc/tools/guard_command.py`, `git rev-parse HEAD:sdlc/tools/tests/test_tools.py`).
-2. Copy the whole files from the template's `main` and make the partial edits of the table.
+2. Copy the whole files from the template's `main` and make the partial edits of the table; on path A also remove
+   what the decision lists, in its order. Until step 4 is done, no Codex session or autopilot runs in this checkout.
 3. Run `python sdlc/tools/sync_adapters.py`, then `python sdlc/tools/sync_adapters.py --check`: it prints
-   `adapters up to date` (it regenerates `.factory/`, `.github/hooks/`, `.github/agents/`, `.agents/skills/`,
-   `.codex/`).
-4. Run `python -m unittest discover -s sdlc/tools/tests -p "test_guard*.py"` and
-   `python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests`: both pass.
-5. Ask the guard itself, from the project root in Git Bash or another POSIX shell. The first prints a refusal
+   `adapters up to date`. Only `.github/hooks/sdlc.json` and `.codex/hooks.json` change; on path B
+   `git status --short .factory` prints nothing, on path A nothing writes or checks `.factory/` any more.
+4. Codex skips a new or changed hook until a person has trusted it, and step 3 changed all seven commands of
+   `.codex/hooks.json`, the guard's among them. Start `codex` in this checkout, open `/hooks`, review the changed
+   hooks and trust them. A session that autopilot or `runner.py` starts skips them too, and nobody reads its
+   warning. Source: the Codex documentation alone ("Review and trust hooks", developers.openai.com/codex/hooks,
+   read 2026-12-31); not tried in a Codex session.
+5. Run `python -m unittest discover -s sdlc/tools/tests -p "test_guard*.py"` and
+   `python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests`: both pass. Then run all tool
+   tests the way the project's checks do (`python -m unittest discover -s sdlc/tools/tests` or
+   `python -m pytest -q sdlc/tools/tests`): no test fails.
+6. Ask the guard itself, from the project root in Git Bash or another POSIX shell. The first prints a refusal
    and exit code 2, the second only exit code 0:
    `echo '{"tool_name":"Bash","tool_input":{"command":"gh workflow run deploy-vps.yml"}}' | python sdlc/tools/guard_command.py; echo $?`
    `echo '{"tool_name":"Bash","tool_input":{"command":"git push -u origin feature/x"}}' | python sdlc/tools/guard_command.py; echo $?`
-6. Commit, open the pull request, and let the project's checks run. Start a new agent session afterwards: a
-   running session keeps the hook commands it started with.
+   On path B ask Droid's launcher the same way: `"tool_name":"Execute"` in both lines, and
+   `SDLC_PLATFORM=factory python sdlc/tools/hook.py guard` in place of `python sdlc/tools/guard_command.py`.
+7. Commit, open the pull request, and let the project's checks run. Before the merge, stop autopilot and close
+   Codex in every other clone and worktree of the project, on every person's computer and on the one that runs
+   autopilot: a session that takes the new `main` gets the changed hooks. On path A close Droid there, for good.
+8. After the merge, there and in this checkout: pull, do step 4, and only then start Codex or autopilot again.
+   Start new sessions of the other harnesses too: a running session keeps the hook commands it started with.
