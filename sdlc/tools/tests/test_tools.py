@@ -3323,7 +3323,8 @@ class AutopilotTests(ToolTestCase):
                       wait_code: int = 0, billing: bool = False, max_errors: int = 99, resume: bool = False,
                       ci: dict | None = None, **given: str) -> tuple[int, int, str, list]:
         """Run cmd_run in-process with fake rounds (ci: answer of the CI check, None skips it). Returns (exit code, rounds run, final status state, wait calls).
-        `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0."""
+        `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0.
+        Afterwards self.notes has the notes of the events, self.slept the pauses, self.written the statuses."""
         import autopilot
         names = harness.split(",")  # "claude,other": two harnesses, in this order
         config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": names, "harnesses": {name: {
@@ -3331,7 +3332,7 @@ class AutopilotTests(ToolTestCase):
             **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})} for name in names}}))
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
         start, slept = autopilot.now(), []  # the clock moves when autopilot sleeps
-        self.slept = slept
+        self.slept, self.notes = slept, []
         (self.root / "harnesses-state.json").unlink(missing_ok=True)  # the limits of the run before
 
         def nap(seconds: float) -> None:
@@ -3367,7 +3368,7 @@ class AutopilotTests(ToolTestCase):
                 mock.patch.object(autopilot, "waiting_for_people", lambda: ["Q-001"]), \
                 mock.patch.object(autopilot.subprocess, "run", fake_run), \
                 mock.patch.object(autopilot.handoff, "write", lambda *a, **k: None), \
-                mock.patch.object(autopilot.usage, "emit", lambda *a, **k: None), \
+                mock.patch.object(autopilot.usage, "emit", lambda *a, **k: self.notes.append(k.get("note"))), \
                 mock.patch.object(autopilot.usage, "clear_stale_pauses", lambda: []), \
                 mock.patch.object(autopilot.usage, "limits",
                                   lambda: {"paused": None, "billing": {"since": "x"} if billing else None}), \
@@ -3463,15 +3464,35 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], ci=broken)[:2], (0, 2))  # a round repairs
         self.assertIn("Repair CI before any other work: ci-preflight.yml is missing. What to do: merge it to main.",
                       self.rounds[0][-1])
+        self.assertRegex(self.rounds[0][-1], r"(?s)^go\n\nTake one work item.+\n\nRepair CI")  # after the usual prompt
         ready = {**found, "status": "ready", "fix": [], "retry": False}
         self.assertEqual(self.run_autopilot([{"result": "ok"}] * 2, ["a", "b"], ci=ready)[:2], (0, 2))
 
     def test_a_short_network_failure_does_not_stop_autopilot(self) -> None:
         found = {"status": "unknown", "runner": "unknown", "label": "unknown", "reason": "no network", "fix": [],
                  "owner": "", "retry": False}
-        self.assertEqual(self.run_autopilot([{"result": "ok"}] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
-        with mock.patch("autopilot.require_ci", side_effect=[None, None, "", ""]):
-            self.assertEqual(self.run_autopilot([{"result": "ok"}] * 4, ["a", "b"], ci=found)[:2], (0, 2))
+        ok, why = {"result": "ok"}, "the last one: the CI check got no answer"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_autopilot([ok] * 3, ["a"] * 3, ci=found)[:3], (1, 0, "error"))
+        self.assertEqual(self.written[-1], {"state": "error", "round": 1, "harness": "claude", "session": None,
+                                            "errors": 3, "reason": f"{why}: no network"})
+        self.assertEqual(self.notes[-1], f"autopilot stopped: 3 failed or stalled rounds in a row ({why})")  # no detail
+        self.assertIn(f"3 failed or stalled rounds in a row ({why}: no network); see", out.getvalue())
+        self.assertEqual(self.slept, [300, 300])  # no wait after the last check
+        self.assertEqual(self.run_autopilot([ok], [], ci=found, limits={"max_failed_rounds": 1})[:3], (1, 0, "error"))
+        self.assertEqual(self.slept, [])  # the configured limit, not 3
+        asked = []
+
+        def check(n: int, name: str) -> tuple[str, str]:
+            asked.append(list(self.slept))
+            return ("", "no answer: no network") if len(asked) < 3 else ("", "")
+        with mock.patch("autopilot.require_ci", check):
+            self.assertEqual(self.run_autopilot([ok], ["a"], ci=found)[:2], (0, 1))  # asking again uses no round up
+        self.assertEqual(asked, [[], [300], [300, 300]])  # and it waits 300 seconds before it asks again
+        error = {"is_error": True, "result": "API Error: 500"}
+        with mock.patch("autopilot.require_ci", side_effect=[("", ""), ("", ""), ("", "no answer: no network")]):
+            self.assertEqual(self.run_autopilot([error] * 3, [], ci=found)[:3], (1, 2, "error"))  # two failed rounds
+        self.assertEqual(self.written[-1]["reason"], "the last one: no answer: no network")  # the check is the third
 
     def test_a_stop_for_ci_prints_the_repair_commands(self) -> None:
         import ci_preflight
@@ -3484,8 +3505,8 @@ class AutopilotTests(ToolTestCase):
         import ci_preflight
         offline = ci_preflight.not_known(ci_preflight.Unreachable("offline"))  # the real answer names an owner
         self.assertEqual(self.run_autopilot([{"result": "ok"}] * 3, ["a"] * 3, ci=offline)[:3], (1, 0, "error"))
-        with mock.patch("autopilot.require_ci", side_effect=[None, ""]):
-            self.run_autopilot([{"result": "ok"}] * 2, ["a"], ci=offline, resume=True, session="s0")
+        with mock.patch("autopilot.require_ci", side_effect=[("", "offline"), ("", "")]):
+            self.run_autopilot([{"result": "ok"}], ["a"], ci=offline, resume=True, session="s0")
         self.assertEqual([cmd[1] for cmd in self.rounds], ["s0"])
 
     def test_every_round_is_a_fresh_session(self) -> None:
@@ -3528,6 +3549,7 @@ class AutopilotTests(ToolTestCase):
         # the same commit and open tasks after a round: no progress (round 1 has no earlier mark)
         for step in ("tasks", "phase"):
             self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
+            self.assertRegex(self.written[-1]["reason"], "^errors, limits, .+ or task state$")  # the usual list
         # productive rounds never stop it
         self.assertEqual(self.run_autopilot([ok] * 5, distinct)[:2], (0, 5))
         # an error streak broken by a productive round does not stop it

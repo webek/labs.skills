@@ -92,7 +92,7 @@ MAX_LIMIT = 10_000  # upper bound of each value
 PR_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PROGRESS_EVENTS = {"task.done", "checkpoint.ready", "gate.ready", "decision.requested", "phase.change"}
 last_prs: list = []  # the pull requests in the last progress mark; they stay when gh fails
-CI_RETRY_SECONDS = 300  # after a CI check without an answer; each one counts as a failed round
+CI_RETRY_SECONDS = 300  # after a CI check without an answer; each one counts as a failed round, but uses no round up
 CAPPED = ("error_max_turns", "error_max_budget_usd")  # Claude Code result subtypes: the round used its own limit up
 # Harness sessions, and the sessions the runner and the intent classifier start (their children must never
 # start autopilot or the runner again). AI_AGENT: any value, some harnesses put their name and version into it.
@@ -136,21 +136,22 @@ ONE_ITEM = ("Take one work item. When it is finished, save the next step with `p
             "\"<step>\"` and end the turn: autopilot starts the next item in a fresh session.")
 
 
-def require_ci(n: int, name: str) -> str | None:
-    """What the check of the CI runner (ci_preflight.py) means for this round: "" CI can run; a text for the prompt
-    when a session has to repair it first; None not known, for example a network failure: ask again later. Stops
-    autopilot when a person has to act, because the pull requests of a round could not merge."""
+def require_ci(n: int, name: str) -> tuple[str, str]:
+    """What the check of the CI runner (ci_preflight.py) means for this round, as (repair, unanswered). Both are empty
+    when CI can run. `repair` is a text for the prompt when a session has to repair it first. `unanswered` says why
+    nothing is known, for example in a network failure: ask again later. Stops autopilot when a person has to act,
+    because the pull requests of a round could not merge."""
     import ci_preflight  # noqa: PLC0415
     print("[autopilot] checking the CI runner", flush=True)
     found = ci_preflight.ensure()
     ci_preflight.show(found)
     if found["status"] == "ready":
-        return ""
+        return "", ""
     if found["status"] == "unknown":
-        return None
+        return "", f"the CI check got no answer: {found['reason']}"
     if found["owner"] == "agent":
         return (f"Repair CI before any other work: {found['reason']}. What to do: {'; '.join(found['fix'])}. When a "
-                "pull request for this is open already, check it instead of opening a second one.")
+                "pull request for this is open already, check it instead of opening a second one."), ""
     write_status(state="stopped", round=n, harness=name, reason=f"CI cannot run: {found['reason']}"[:300])
     print(f"[autopilot] stopped before round {n}: CI cannot run, so no pull request could merge. Do what the lines "
           "above say, then start autopilot again (--skip-ci-check: for a project without GitHub Actions)", flush=True)
@@ -653,15 +654,20 @@ def next_step() -> str:
 
 # ---------- commands ----------
 
-def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict) -> None:
+def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict, cause: str = "") -> None:
+    """Ends the run at `allowed` failed or stalled rounds in a row. `cause` is "<what>: <detail>" of the last one, when
+    the caller knows it; the ones before may have failed for another reason. The detail is text of GitHub or of a
+    CLI: it goes to the status and the terminal, not to the shared event log."""
     if failures < allowed:
         return
-    write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures)
+    last = "the last one: " if cause else ""
+    cause = cause or "errors, limits, permission denials, or no new commit, pull request, or task state"
+    write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures,
+                 reason=(last + cause)[:300])
     usage.emit("note", role="orchestrator", platform=name,
-               note=f"autopilot stopped: {failures} failed or stalled rounds in a row")
-    print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row (errors, limits, permission denials, "
-          "or no new commit, pull request, or task state); see `autopilot.py harnesses` and .sdlc/handoff.md",
-          flush=True)
+               note=f"autopilot stopped: {failures} failed or stalled rounds in a row ({last}{cause.split(': ')[0]})")
+    print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row ({last}{cause}); see `autopilot.py "
+          "harnesses` and .sdlc/handoff.md", flush=True)
     sys.exit(1)
 
 
@@ -737,12 +743,12 @@ def run_rounds(a: argparse.Namespace) -> None:
             sys.exit(f"error: {BROKEN_STATE}; `state.py validate` says what a person has to repair")
         cfg = config["harnesses"][name]
         s = state.setdefault(name, {})
-        repair = "" if a.dry_run or a.skip_ci_check else require_ci(n, name)
-        if repair is None:
+        repair, unanswered = ("", "") if a.dry_run or a.skip_ci_check else require_ci(n, name)
+        while unanswered:  # asking again is no round
             failures += 1
-            stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
+            stop_after_failures(failures, limits["max_failed_rounds"], n, name, s, unanswered)
             time.sleep(CI_RETRY_SECONDS)
-            continue
+            repair, unanswered = require_ci(n, name)
         takeover = previous is not None and previous != name
         session, interrupted = None if takeover else interrupted, None
         if prompt_kind == "first" and not takeover:
