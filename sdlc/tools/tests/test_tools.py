@@ -2818,6 +2818,7 @@ class UsageTests(ToolTestCase):
 
     def test_haiku_costs_five_times_as_much_above_100k_tokens_of_prompt(self) -> None:
         import usage
+        self.assertAlmostEqual(usage.cost_of("claude-haiku-4-5", {"input": 200_000}), 0.2, places=9)  # one price
         for tokens, cost in (({"input": 10, "cache_read": 99_990, "output": 1000}, 0.0015009),  # exactly 100,000
                              ({"input": 11, "cache_read": 99_990, "output": 1000}, 0.007505),
                              ({"input": 1, "cache_write_5m": 100_000}, 0.0625005),  # cache writes count too
@@ -3324,10 +3325,19 @@ class AutopilotTests(ToolTestCase):
         """Run cmd_run in-process with fake rounds (ci: answer of the CI check, None skips it). Returns (exit code, rounds run, final status state, wait calls).
         `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0."""
         import autopilot
-        config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": [harness], "harnesses": {harness: {
+        names = harness.split(",")  # "claude,other": two harnesses, in this order
+        config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": names, "harnesses": {name: {
             "command": [sys.executable, "x", "{prompt}"], "output": "json-result", "start_prompt": "go",
-            **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})}}}))
+            **({"resume": [sys.executable, "{session}", "{prompt}"]} if resume else {})} for name in names}}))
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
+        start, slept = autopilot.now(), []  # the clock moves when autopilot sleeps
+        self.slept = slept
+        (self.root / "harnesses-state.json").unlink(missing_ok=True)  # the limits of the run before
+
+        def nap(seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) > 5000:  # a loop without an end fails here, before its log fills the disk
+                raise RuntimeError("autopilot sleeps without end")
         self.rounds = rounds
 
         def fake_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]:
@@ -3347,8 +3357,8 @@ class AutopilotTests(ToolTestCase):
         status = self.root / "autopilot.json"
         code = 0
         with mock.patch.dict(os.environ, self.person_env(), clear=True), \
-                mock.patch.object(autopilot, "CONFIG", config), \
-                mock.patch.object(autopilot, "STATE", self.root / "harnesses-state.json"), \
+                mock.patch.multiple(autopilot, CONFIG=config, STATE=self.root / "harnesses-state.json",
+                                    SDLC_DIR=self.root, now=lambda: start + sum(slept)), \
                 mock.patch.object(autopilot, "STATUS", status), mock.patch.object(autopilot, "MAX_ERRORS", max_errors), \
                 mock.patch.object(autopilot, "run_round", fake_round), \
                 mock.patch("ci_preflight.ensure", lambda: ci), \
@@ -3363,7 +3373,7 @@ class AutopilotTests(ToolTestCase):
                                   lambda: {"paused": None, "billing": {"since": "x"} if billing else None}), \
                 mock.patch.object(autopilot, "stop_on_signals") as signals, \
                 mock.patch.object(autopilot, "write_status", wraps=autopilot.write_status) as written, \
-                mock.patch.object(autopilot.time, "sleep", lambda s: None):
+                mock.patch.object(autopilot.time, "sleep", nap):
             try:
                 autopilot.cmd_run(args)
             except SystemExit as e:
@@ -3484,8 +3494,7 @@ class AutopilotTests(ToolTestCase):
         self.run_autopilot([ok, ok, ok], ["a", "b", "c"], resume=True)
         self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "x", "x"])
         self.assertIn("Take one work item", self.rounds[1][-1])
-        with mock.patch("autopilot.pick", lambda config, state, allowed: ("claude", None)):  # the limit is over
-            self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)
+        self.run_autopilot([limit, ok, ok], ["a", "b"], resume=True)  # it sleeps until the limit is over
         self.assertEqual([cmd[1] for cmd in self.rounds], ["x", "s1", "x"])  # only the interrupted one is resumed
         self.assertIn("Continue the interrupted work item", self.rounds[1][-1])
 
@@ -3500,12 +3509,16 @@ class AutopilotTests(ToolTestCase):
         self.run_autopilot([{"result": "done"}] * 2, ["a", "b"], resume=True, session="s0", prompt="fix it")
         self.assertEqual(self.rounds[0][1:], ["s0", "fix it"])  # --resume, and --prompt without the one-item sentence
         self.assertEqual(self.rounds[1][1], "x")
-        self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex")
+        self.run_autopilot([{"result": "done"}], ["a"], from_harness="codex", resume=True, session="s0")
+        self.assertEqual(self.rounds[0][1], "x")  # the session belongs to codex
         self.assertIn("taking over the software factory from codex", self.rounds[0][-1])
         self.assertTrue(self.rounds[0][-1].endswith(autopilot.ONE_ITEM))
 
     def test_stops_when_only_blocked_tasks_are_left(self) -> None:
         self.assertEqual(self.run_autopilot([{"result": "done"}] * 2, [], step="blocked")[:3], (1, 1, "stopped"))
+        with mock.patch("autopilot.held_tasks", lambda state: []):  # none: the state cannot be read
+            self.run_autopilot([{"result": "done"}], [], step="blocked")
+        self.assertIn("a person has to act: .sdlc/state.json", self.written[-1]["reason"])
 
     def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
         error = {"is_error": True, "result": "API Error: 500"}
@@ -3513,13 +3526,15 @@ class AutopilotTests(ToolTestCase):
         distinct = [str(i) for i in range(6)]
         self.assertEqual(self.run_autopilot([error] * 5, distinct)[:3], (1, 3, "error"))
         # the same commit and open tasks after a round: no progress (round 1 has no earlier mark)
-        self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6)[:3], (1, 4, "error"))
+        for step in ("tasks", "phase"):
+            self.assertEqual(self.run_autopilot([ok] * 6, ["same"] * 6, step=step)[:3], (1, 4, "error"), step)
         # productive rounds never stop it
         self.assertEqual(self.run_autopilot([ok] * 5, distinct)[:2], (0, 5))
         # an error streak broken by a productive round does not stop it
         self.assertEqual(self.run_autopilot([error, error, ok, error, error, ok], distinct)[:2], (0, 6))
         # a harness that fails twice is put on a cooldown: autopilot waits instead of retrying at once
-        self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[1], 2)
+        self.assertEqual(self.run_autopilot([error] * 5, distinct, max_errors=2)[:3], (1, 3, "error"))
+        self.assertIn("paused-limit", [w["state"] for w in self.written])
 
     def test_the_configured_limits_reach_the_loop(self) -> None:
         own = {"max_failed_rounds": 1, "round_timeout_minutes": 2, "wait_people_hours": 0.0001}
@@ -3534,12 +3549,49 @@ class AutopilotTests(ToolTestCase):
         limit = {"is_error": True, "result": "You've hit your usage limit. Try again in 3 hours."}
         code, rounds, state, _ = self.run_autopilot([limit] * 4, [])
         self.assertEqual(code, 0)
-        self.assertEqual(rounds, 1)  # the only harness is limited: it sleeps until the reset
+        self.assertEqual(rounds, 4)  # the only harness is limited: it sleeps until each reset, which is no round
         self.assertEqual(state, "stopped")  # --max-runs is reached
         paused = self.written[2]  # after "running" for the start and for round 1
         self.assertEqual((paused["state"], paused["round"]), ("paused-limit", 2))
         self.assertGreater(paused["until"], __import__("time").time() + 2.5 * 3600)
-        self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3)
+        self.assertEqual([w["state"] for w in self.written].count("paused-limit"), 3 * 3)  # one nap per hour
+
+    def test_endless_limits_stop_the_run(self) -> None:
+        import autopilot
+        full = {"is_error": True, "result": "write failed: disk quota exceeded"}  # only looks like a limit
+        error, ok = {"is_error": True, "result": "API Error: 500"}, {"result": "done"}
+
+        def days(results: list, marks: tuple = (), expected: tuple = (1, 13, "error"), **options: str) -> float:
+            """How long autopilot slept in a run that ends as `expected`."""
+            self.assertEqual(self.run_autopilot(results, list(marks), **options)[:len(expected)], expected)
+            return round(sum(self.slept) / 86400, 2)
+        self.assertEqual(days([full] * 20), 7.31)  # 0.5, 1, 2, 4, 8, 16 hours, 6 days: a weekly limit is over
+        with mock.patch.object(autopilot, "DEFAULT_COOLDOWN", 20 * 86400):  # cooldown_minutes of 20 days
+            self.assertEqual(days([full] * 20), 12.0)  # a day each time, and no reset after more than 8 days
+        known = [{"is_error": True, "result": f"usage limit. Try again in {reset}."} for reset in ("3 hours", "1 minute")]
+        self.assertEqual(days([known[0]] * 20), 6.67)  # 4 times 3 hours, then at least 4, 8, 16 hours, 5 days
+        self.assertEqual(self.slept[:12], [3600] * 12)  # the known reset itself, in naps of an hour
+        self.assertEqual(days([known[1]] * 20), 6.31)  # 2 minutes, then at least 0.5, 1, 2, ... hours: not 24 minutes
+        days([full, error] * 20, expected=(1, 25, "error"))
+        days([ok, *[full] * 12, ok, full], ("a", "a"), (1, 15, "error"))  # a stalled round starts no new count
+        days([*[full] * 12, ok] * 2, ("a", "b"), (0, 26))  # a productive one does
+        self.assertEqual(days([full] * 40, expected=(1, 25, "error"), harness="claude,other"), 7.31)  # per harness
+        self.assertEqual(self.written[-1]["harness"], "claude")  # its 13th limit; the other one met 12
+
+    def test_a_reset_after_more_than_eight_days_stops_the_run(self) -> None:
+        def limit(days: int) -> dict:
+            return {"is_error": True, "result": f"You've hit your usage limit. Try again in {days} days."}
+        code, rounds, state, _ = self.run_autopilot([limit(9), {"result": "done"}], ["a"])
+        self.assertRegex(code, "error: every harness is limited, the first one until 20")
+        self.assertEqual((rounds, state, self.slept), (1, "stopped", []))
+        self.assertEqual(self.run_autopilot([limit(7), {"result": "done"}], ["a"])[:2], (0, 2))
+
+    def test_no_round_starts_with_a_broken_state(self) -> None:
+        for broken, rounds in (([True], 0), ([False, True], 1)):  # an error skips next_step()
+            with mock.patch("autopilot.broken_state", side_effect=broken):
+                found = self.run_autopilot([{"is_error": True, "result": "API Error: 500"}] * 2, [])
+            self.assertRegex(found[0], "error: .sdlc/state.json is damaged or has no known phase")
+            self.assertEqual(found[1:3], (rounds, "stopped"))
 
     def test_stops_on_billing_error(self) -> None:
         self.assertEqual(self.run_autopilot([{"is_error": True}] * 3, [], billing=True)[:3], (1, 1, "billing"))
