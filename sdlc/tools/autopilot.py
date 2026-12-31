@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the factory unattended across agent harnesses: switch on usage limits, come back when they reset (stdlib).
 
-  autopilot.py run [--harness claude,codex] [--prompt TEXT] [--resume SESSION_ID] [--max-runs 100] [--dry-run]
+  autopilot.py run [--harness claude,codex] [--prompt TEXT] [--resume SESSION_ID] [--from-harness NAME]
+                   [--max-runs 500] [--dry-run] [--skip-ci-check]
   autopilot.py harnesses                      which harnesses are installed, limited, or ready
   autopilot.py status                         what autopilot is doing now
 
@@ -21,7 +22,11 @@ Before every round the first available harness in the order is chosen (the one `
 prefers comes first), so work returns to the preferred one as soon as its limit resets. Every round is a fresh
 session that reads .sdlc/handoff.md and takes one work item (SDLC_AUTOPILOT=1 tells it so); only a session that a
 usage limit interrupted is resumed, by the same harness. When every harness is limited, autopilot sleeps until the
-earliest reset. Interactive Claude Code sessions wait for a 5-hour reset by themselves; autopilot is for
+earliest reset, and stops when that is more than 8 days away. A limit without a reset time is tried again after 30
+minutes (cooldown_minutes), then after twice as long each time, at most a day. A known reset is waited for, from
+the second limit in a row for at least 30 minutes, then twice as long each time, at most a day. A harness that
+meets 13 limits without a productive round in between stops the run.
+Interactive Claude Code sessions wait for a 5-hour reset by themselves; autopilot is for
 unattended runs, weekly limits, and switching between subscriptions.
 
 Human-only: a person starts autopilot from a terminal. It refuses to run inside an agent session
@@ -60,6 +65,7 @@ from typing import IO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handoff  # noqa: E402
+from backlog_setup import PHASES  # noqa: E402
 import models  # noqa: E402
 import questions  # noqa: E402
 import stop_check  # noqa: E402
@@ -75,6 +81,9 @@ CMD_LIMIT = 8191  # longest command line cmd.exe accepts
 DEFAULT_COOLDOWN = 30 * 60
 ERROR_COOLDOWN = 15 * 60
 MAX_ERRORS = 2  # per harness: rounds that fail (not a limit) before it is put on a cooldown
+MAX_LIMIT_ROUNDS = 13  # per harness, without a productive round in between; unknown resets then took a week
+MAX_SLEEP = 8 * 86400  # the longest usage window is a week: a later reset is a wrong date, or a person has to know
+BROKEN_STATE = ".sdlc/state.json is damaged or has no known phase"
 # Defaults of the "autopilot" object in sdlc/harnesses.json.
 LIMITS = {"max_failed_rounds": 3,  # in a row, over all harnesses: failed or stalled rounds before autopilot stops
           "round_timeout_minutes": 180,  # a round that runs longer is killed and counts as failed
@@ -561,11 +570,30 @@ def run_round(cmd: list[str], env: dict, timeout: float) -> tuple[str, str, int]
         return file_text(out), file_text(err), code
 
 
-def project_state() -> dict:
+def project_state(again: bool = True) -> dict:
+    """The state; {} without a readable one. A read that fails is tried once more after two seconds, because a tool
+    may be replacing the file. An empty entry of a gate or phase counts as pending. `gates`, `phases`, or an entry
+    of them that is no object is a failed read: handoff.write() after a round cannot read such a file either."""
     try:
-        return json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        state = json.loads((SDLC_DIR / "state.json").read_text(encoding="utf-8"))
+        for key in ("gates", "phases"):
+            entries = state.get(key, {})
+            if not all(isinstance(entry, dict) for entry in entries.values()):
+                raise ValueError(key)
+            state[key] = {name: entry or {"status": "pending"} for name, entry in entries.items()}
+    except FileNotFoundError:  # no project yet
         return {}
+    except (OSError, ValueError, AttributeError):  # AttributeError: the file, `gates`, or `phases` is no object
+        if not again:
+            return {}
+        time.sleep(2)
+        return project_state(again=False)
+    return state
+
+
+def broken_state() -> bool:
+    """True when no round can use state.json and only a person may repair it. No file: no project yet."""
+    return (SDLC_DIR / "state.json").exists() and project_state().get("phase") not in PHASES
 
 
 def waiting_for_people() -> list[str]:
@@ -601,6 +629,8 @@ def next_step() -> str:
     if questions.pending(STATE_ROOT):
         return "answers"
     state = project_state()
+    if broken_state():
+        return "blocked"
     waiting = waiting_for_people()
     if not state or state.get("mode") == "supervised" or any(w in state.get("gates", {}) for w in waiting):
         return "people" if waiting else "done"
@@ -615,7 +645,8 @@ def next_step() -> str:
         return "blocked"  # the specs that are left depend on them or run elsewhere
     if tasks:
         return "tasks"
-    released = (state.get("phases", {}).get("deployment", {}).get("status") == "done"
+    released = (state.get("phase") == "deployment"  # a released project can go back to an earlier phase
+                and state.get("phases", {}).get("deployment", {}).get("status") == "done"
                 and str(state.get("gates", {}).get("G3", {}).get("status", "")).startswith("approved"))
     return "done" if released else "phase"
 
@@ -628,7 +659,7 @@ def stop_after_failures(failures: int, allowed: int, n: int, name: str, s: dict)
     write_status(state="error", round=n, harness=name, session=s.get("session"), errors=failures)
     usage.emit("note", role="orchestrator", platform=name,
                note=f"autopilot stopped: {failures} failed or stalled rounds in a row")
-    print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row (errors, permission denials, "
+    print(f"[autopilot] stopped: {failures} failed or stalled rounds in a row (errors, limits, permission denials, "
           "or no new commit, pull request, or task state); see `autopilot.py harnesses` and .sdlc/handoff.md",
           flush=True)
     sys.exit(1)
@@ -682,19 +713,28 @@ def run_rounds(a: argparse.Namespace) -> None:
     interrupted = a.resume  # the session the person names, or the one a usage limit stopped; all others start fresh
     prompt_kind, reason, note_reason = ("first", "", "")  # note_reason: no CLI text, safe for the shared event log
     failures, last_mark = 0, None  # consecutive failed or stalled rounds
+    limit_rounds: list = []  # the harness of each round that ended at a limit since the last productive round
     for n in range(1, a.max_runs + 1):
         name, earliest = pick(config, state, allowed)
-        if not name:
+        while not name:  # sleeping until a reset is no round
             if not earliest:
                 write_status(state="stopped", round=n, reason="no harness installed or enabled")
                 sys.exit("error: no harness available; check sdlc/harnesses.json and `autopilot.py harnesses`")
+            if earliest > now() + MAX_SLEEP:
+                reason = f"every harness is limited, the first one until {stamp(earliest)}"
+                write_status(state="stopped", round=n, reason=reason)
+                sys.exit(f"error: {reason}. If the date is wrong, a person removes it from harnesses.json (Claude: "
+                         "live.json) in .sdlc/usage/; then start autopilot again")
             write_status(state="paused-limit", round=n, until=earliest, harnesses=overview(config, state))
             print(f"[autopilot] every harness is limited; sleeping until {stamp(earliest)}", flush=True)
             if a.dry_run:
                 return
             time.sleep(max(60, min(earliest + 60 - now(), 3600)))
             state = load_state()
-            continue
+            name, earliest = pick(config, state, allowed)
+        if broken_state():
+            write_status(state="stopped", round=n, reason=BROKEN_STATE)
+            sys.exit(f"error: {BROKEN_STATE}; `state.py validate` says what a person has to repair")
         cfg = config["harnesses"][name]
         s = state.setdefault(name, {})
         repair = "" if a.dry_run or a.skip_ci_check else require_ci(n, name)
@@ -753,7 +793,12 @@ def run_rounds(a: argparse.Namespace) -> None:
             sys.exit(1)
         limited, until = limit_of(name, result)
         if limited:
-            until = until or now() + cfg.get("cooldown_minutes", DEFAULT_COOLDOWN // 60) * 60
+            limit_rounds.append(name)
+            # Without a reset time: the cooldown, then twice as long each time, at most a day. A known reset stays, but
+            # from the second limit in a row the wait is at least the one before: "retry in 1 minute" ends no run.
+            doubled = limit_rounds.count(name) - (2 if until else 1)
+            cooldown = cfg.get("cooldown_minutes", DEFAULT_COOLDOWN // 60) * 60
+            until = max(until or 0, now() + (min(cooldown * 2 ** doubled, 86400) if doubled >= 0 else 0))
             reason = note_reason = f"{name} usage limit until {stamp(until)}"
             s.update(status="limited", until=until, reason=reason, errors=0)
             usage.emit("usage.limit", role="orchestrator", platform=name, note=reason[:200])
@@ -773,6 +818,8 @@ def run_rounds(a: argparse.Namespace) -> None:
         previous = name
         if limited:
             failures = 0
+            if limit_rounds.count(name) >= MAX_LIMIT_ROUNDS:  # perhaps an error that only looks like a limit
+                stop_after_failures(len(limit_rounds), 0, n, name, s)
         elif result["is_error"]:
             failures += 1
         stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
@@ -789,14 +836,16 @@ def run_rounds(a: argparse.Namespace) -> None:
         stalled = mark is not None and mark == last_mark
         last_mark = mark
         failures = failures + 1 if stalled else 0
+        if not stalled:
+            limit_rounds.clear()
         stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
         if step == "done":
             write_status(state="done", round=n, harness=name, session=s.get("session"))
             print("[autopilot] nothing left to do")
             return
         if step == "blocked":
-            held = ", ".join(held_tasks(project_state()))
-            write_status(state="stopped", round=n, harness=name, reason=f"only blocked tasks are left: {held}")
+            held = ", ".join(held_tasks(project_state())) or BROKEN_STATE
+            write_status(state="stopped", round=n, harness=name, reason=f"a person has to act: {held}")
             print(f"[autopilot] stopped: what is left waits for a person: {held}; resolve them, remove the "
                   "label blocked or needs-decision, and start autopilot again", flush=True)
             sys.exit(1)
@@ -858,7 +907,7 @@ def main() -> None:
     sp.add_argument("--prompt", help="first prompt (default: the harness's start_prompt)")
     sp.add_argument("--resume", help="session ID of the first harness to continue")
     sp.add_argument("--from-harness", help="harness that worked last; the first round then takes over from it")
-    sp.add_argument("--max-runs", type=int, default=100)
+    sp.add_argument("--max-runs", type=int, default=500, help="rounds; sleeping until a reset is none (default 500)")
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--skip-ci-check", action="store_true",
                     help="start without the check of the CI runner (a project without GitHub Actions)")

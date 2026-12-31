@@ -139,6 +139,7 @@ def pr(number: int, *checks: dict, conclusion: str = "", decision: str = "", rev
 
 class NextStepTests(unittest.TestCase):
     held_specs = staticmethod(autopilot.held_specs)  # the real one; setUp replaces it
+    project_state = staticmethod(autopilot.project_state)
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -151,7 +152,7 @@ class NextStepTests(unittest.TestCase):
             "G1": {"status": "approved"}, "G2": {"status": "pending"}, "G3": {"status": "pending"}}}
         for target, name, value in (
                 (autopilot.stop_check, "read_tasks", lambda root: self.tasks),
-                (autopilot.stop_check, "TREE", self.root),
+                (autopilot.stop_check, "TREE", self.root), (autopilot, "SDLC_DIR", self.root),
                 (autopilot, "project_state", lambda: self.state),
                 (autopilot.questions, "pending", lambda root: self.answers),
                 (autopilot.questions, "collect", lambda root: self.waiting),
@@ -191,7 +192,9 @@ class NextStepTests(unittest.TestCase):
 
     def test_the_phase_boundary(self) -> None:
         self.assertEqual(autopilot.next_step(), "phase")
-        self.tasks = [self.task("TASK-1", "To Do", "blocked"), self.task("TASK-2", "Done")]
+        self.tasks = [{**self.task("TASK-8", "To Do", "blocked"), "labels": ["phase:discovery", "blocked"]}]
+        self.assertEqual(autopilot.next_step(), "phase")  # a task of another phase holds nothing up
+        self.tasks += [self.task("TASK-1", "To Do", "blocked"), self.task("TASK-2", "Done")]
         self.assertEqual(autopilot.next_step(), "blocked")
         self.assertEqual(autopilot.held_tasks(self.state), ["TASK-1"])
         self.tasks.append(self.task("TASK-9", "To Do"))  # depends on the blocked one
@@ -205,8 +208,35 @@ class NextStepTests(unittest.TestCase):
         self.assertEqual(autopilot.next_step(), "phase")  # G3 is not approved
         self.state["gates"]["G3"]["status"] = "approved-with-changes"
         self.assertEqual(autopilot.next_step(), "done")
+        self.state["phases"]["deployment"]["status"] = "in-progress"
+        self.assertEqual(autopilot.next_step(), "phase")  # approved, but not released yet
         self.state = {}
         self.assertEqual(autopilot.next_step(), "done")  # no project yet: intake needs a person
+
+    def test_a_state_that_is_damaged_or_went_back_is_not_done(self) -> None:
+        path = self.root / "state.json"
+        released = {"phase": "deployment", "phases": {"deployment": {"status": "done"}},
+                    "gates": {"G3": {"status": "approved"}}}
+        with mock.patch.object(autopilot, "project_state", self.project_state), \
+                mock.patch.object(autopilot.time, "sleep") as sleep:
+            self.assertEqual(autopilot.next_step(), "done")  # no file: no project yet
+            sleep.assert_not_called()  # and no second read
+            for text in ('{"phase": "depl', "[]", "{}", '{"phase": "ux", "gates": ["G1"]}', '{"phase": "design"}',
+                         '{"phase": ["ux"]}', '{"phase": 5}'):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(autopilot.next_step(), "blocked", text)
+            self.assertEqual(sleep.call_args_list, [mock.call(2)] * 6)  # 3 texts cannot be read: 2 readers each
+            path.write_text('{"phase": "depl', encoding="utf-8")  # a tool is replacing the file
+            sleep.side_effect = lambda seconds: path.write_text(json.dumps(released), encoding="utf-8")
+            self.assertEqual(autopilot.next_step(), "done")  # the second read is good
+            sleep.side_effect = None
+            for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "blocked"),
+                                 ({"phases": {"deployment": None}}, "blocked"), ({"gates": None}, "blocked"),
+                                 ({"gates": {"G3": None}}, "blocked"), ({"gates": {"G3": "approved"}}, "blocked"),
+                                 ({"phases": {"deployment": {}}}, "phase"), ({"gates": {"G3": {}}}, "phase")):
+                path.write_text(json.dumps({**released, **change}), encoding="utf-8")
+                self.assertEqual(autopilot.next_step(), step, change)
+            self.assertEqual(self.project_state()["gates"], {"G3": {"status": "pending"}})  # an empty entry
 
     def test_people_before_the_end(self) -> None:
         self.waiting = [{"id": "Q-001"}]
