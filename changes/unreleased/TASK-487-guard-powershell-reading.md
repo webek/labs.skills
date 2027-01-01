@@ -1,0 +1,5 @@
+---
+type: Security
+ids: TASK-487
+---
+- Guard: a command behind a PowerShell assignment is read as a command, so `$r = gh pr merge 3 --admin` is refused like the command alone, for every target and operator (`$r=`, `+=`, `[string]$r =`, `$script:r =`, `$a, $b =`, `$a = $b =`, a hash literal), inside a block, after `;`, and in the brackets of `for` and `while`. The same holds behind the `in` of `foreach`, behind `return`, `throw`, and `exit`, and for a line that a backtick continues. Every rule of the guard applies there, also the one for `GIT_CONFIG*` variables (`$null = Set-Item env:GIT_CONFIG_GLOBAL ...`). An unquoted assignment operator between words counts as such, more than 32 of them in one command are refused unchecked, and a closing backtick of bash directly before a line break joins the next line to the command. The refusal for Python code that names a tool-only path next to a write call now says that the guard matched the text and that the Edit or Write tool writes other files, and no longer points to a Q entry.

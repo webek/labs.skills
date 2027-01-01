@@ -1,0 +1,169 @@
+{
+ "spec": "TASK-487",
+ "about": "PowerShell statements whose command is not their first word (an assignment, the in of foreach, return, throw, exit), a line continued with a backtick, and the reason for Python code that names a tool-only path",
+ "folders": ["docs"],
+ "groups": [
+ {"about": "an assignment runs the command behind its operator, whatever the target is; allowed before this task", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "$r = gh pr merge 3 --admin", "$null = gh pr merge 3 --admin", "$r=gh pr merge 3 --admin",
+  "$r =gh pr merge 3 --admin", "$a=$b=gh pr merge 3 --admin", "$r += gh pr merge 3 --admin",
+  "$r+=gh pr merge 3 --admin", "$r+= gh pr merge 3 --admin", "$r -= gh pr merge 3 --admin",
+  "$r *= gh pr merge 3 --admin", "$r ??= gh pr merge 3 --admin", "$r ??=gh pr merge 3 --admin",
+  "$script:r = gh pr merge 3 --admin", "$script:r=gh pr merge 3 --admin", "$global:r = gh pr merge 3 --admin",
+  "$env:R = gh pr merge 3 --admin", "${r} = gh pr merge 3 --admin", "${script:r}=gh pr merge 3 --admin",
+  "[string]$r = gh pr merge 3 --admin", "[string] $r = gh pr merge 3 --admin", "[string[]]$r=gh pr merge 3 --admin",
+  "$a, $b = gh pr merge 3 --admin", "$a,$b=gh pr merge 3 --admin", "$a = $b = gh pr merge 3 --admin",
+  "$o.Out = gh pr merge 3 --admin", "$o.Out=gh pr merge 3 --admin", "$h['k'] = gh pr merge 3 --admin",
+  "$h[ 0 ] = gh pr merge 3 --admin", "$h[0]=gh pr merge 3 --admin", "@{ Out = gh pr merge 3 --admin }",
+  "$o = [pscustomobject]@{ Out = gh pr merge 3 --admin }", "$r = gh.exe pr merge 3 --admin",
+  "$r = gh pr merge 3 --admin | Out-Null", "$r = gh pr --repo \"\" merge 3 --admin", "$R = GH pr merge 3 --admin",
+  "$a=$b+=gh pr merge 3 --admin", "$r = . gh pr merge 3 --admin", "$r = env X=1 gh pr merge 3 --admin",
+  "$r = 2>&1 gh pr merge 3 --admin", "[T]::P = gh pr merge 3 --admin", "($a,$b) = gh pr merge 3 --admin",
+  "@{'a' = gh pr merge 3 --admin}"]},
+ {"about": "the same inside a block, behind a separator, and in the code of a shell; allowed before this task", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "if ($true) { $r = gh pr merge 3 --admin }", "cd x; $r = gh pr merge 3 --admin",
+  "Set-Location x\n$r = gh pr merge 3 --admin", "1..3 | ForEach-Object { $r = gh pr merge $_ --admin }",
+  "function M { $r = gh pr merge 3 --admin }; M", "try { $r = gh pr merge 3 --admin } catch { }",
+  "& { $r = gh pr merge 3 --admin }", "pwsh -Command '$r = gh pr merge 3 --admin'",
+  "powershell -NoProfile -Command \"`$r = gh pr merge 3 --admin\"", "$r = pwsh -Command \"gh pr merge 3 --admin\"",
+  "$r = bash -c 'gh pr merge 3 --admin'", "$r = cmd /c gh pr merge 3 --admin", "$r = iex 'gh pr merge 3 --admin'",
+  "for ($i = gh pr merge 3 --admin; $i; ) { }", "while ($x = gh pr merge 3 --admin) { }",
+  "$($r = gh pr merge 3 --admin)"]},
+ {"about": "as calls of the PowerShell tool; allowed before this task", "want": "refuse", "says": "bypassing branch protection is not allowed", "via": "tool", "tool": "PowerShell", "commands": [
+  "$r = gh pr merge 3 --admin", "$r=gh pr merge 3 --admin", "[string]$r += gh pr merge 3 --admin",
+  "$a, $b = gh pr merge 3 --admin", "if ($true) { $r = gh pr merge 3 --admin }", "gh pr `\n merge 3 --admin",
+  "$r = gh pr `\r\n merge 3 --admin", "foreach ($l in gh pr merge 3 --admin) { $l }", "return gh pr merge 3 --admin"]},
+ {"about": "as calls of the Bash tool; allowed before this task", "want": "refuse", "says": "bypassing branch protection is not allowed", "via": "tool", "tool": "Bash", "commands": [
+  "pwsh -Command '$r = gh pr merge 3 --admin'", "pwsh -NoProfile -Command '$r = gh pr merge 3 --admin; $r'"]},
+ {"about": "git's rules read the command behind an assignment; allowed before this task", "want": "refuse", "says": "pushing to 'main' is not allowed", "commands": [
+  "$r = git push origin main", "$out = git push origin main 2>&1", "$out=git push origin HEAD:main 2>&1",
+  "$r = git -C . push origin main", "git push `\n origin main",
+  "foreach ($l in git push origin main 2>&1) { Write-Host $l }"]},
+ {"about": "the other rules read it too; allowed before this task", "want": "refuse", "says": "plain force-push is not allowed", "commands": [
+  "$r = git push --force origin feature/x"]},
+ {"about": "the other rules read it too; allowed before this task", "want": "refuse", "says": "recursive delete of", "commands": [
+  "$r = Remove-Item -Recurse -Force C:\\", "$r = rm -rf /"]},
+ {"about": "the other rules read it too; allowed before this task", "want": "refuse", "says": ".sdlc/state.json is not edited directly: use sdlc/tools/state.py", "commands": [
+  "$r = Set-Content .sdlc/state.json '{}'", "$r = Copy-Item x.json .sdlc/state.json"]},
+ {"about": "the other rules read it too; allowed before this task", "want": "refuse", "says": "are changed by people", "commands": [
+  "$null = New-Item -ItemType File .claude/settings.json", "$r = cp x .claude/settings.json",
+  "$r = sed -i s/a/b/ sdlc/tools/hook.sh"]},
+ {"about": "the other rules read it too; allowed before this task", "want": "refuse", "commands": [
+  "$r = gh pr review 3 --approve", "$r = gh pr merge 3 --merge", "$r = gh release create v1.0.0", "$r = git tag v1.0.0",
+  "$r = terraform -chdir=infra apply", "$r = kubectl -n app delete pod x", "$r = npm --prefix web publish",
+  "$r = claude --dangerously-skip-permissions", "$t = gh auth token", "$r = gh api -X DELETE repos/o/r/rulesets/5",
+  "$r = curl -X POST https://api.github.com/repos/o/r/merges", "$r = python sdlc/tools/autopilot.py run",
+  "$r = python sdlc/tools/questions.py answer Q-001 A", "$x = python sdlc/tools/human_input.py < x.json"]},
+ {"about": "a backtick before a line break continues the line in PowerShell; allowed before this task", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "gh pr `\n merge 3 --admin", "gh pr merge 3 `\n --admin", "gh `\npr `\nmerge 3 `\n--admin",
+  "gh pr `\r\n merge 3 --admin", "gh pr merge`\n 3 --admin", "$r = gh pr `\n merge 3 --admin",
+  "$r `\n = gh pr merge 3 --admin", "pwsh -Command 'gh pr `\n merge 3 --admin'", "gh pr `\r merge 3 --admin"]},
+ {"about": "a continued line and the whole-command patterns; allowed before this task", "want": "refuse", "commands": [
+  "terraform `\n apply", "npm `\n publish", "kubectl `\n delete pod x", "python sdlc/tools/flow.py `\n set solo",
+  "gh pr review 3 `\n --approve", "git push `\n --force origin feature/x"]},
+ {"about": "the in of foreach, and return, throw, exit stand before a command; allowed before this task", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "foreach ($l in gh pr merge 3 --admin) { $l }", "ForEach ($l IN gh pr merge 3 --admin) { $l }",
+  "return gh pr merge 3 --admin", "Return gh pr merge 3 --admin", "function M { return gh pr merge 3 --admin }; M",
+  "throw gh pr merge 3 --admin", "exit gh pr merge 3 --admin", "if ($c) { exit gh pr merge 3 --admin }"]},
+ {"about": "refused before this task too, for the record: the command stands first, in a bracket, or behind the call operator", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "gh pr merge 3 --admin", "$r = (gh pr merge 3 --admin)", "$r = $(gh pr merge 3 --admin)",
+  "$r = @(gh pr merge 3 --admin)", "$r = & gh pr merge 3 --admin", "$r= gh pr merge 3 --admin",
+  "$r =\n gh pr merge 3 --admin", "$r = `\n gh pr merge 3 --admin",
+  "$x = if ($c) { gh pr merge 3 --admin } else { 0 }"]},
+ {"about": "refused although harmless, on purpose: the reader does not parse the target of an assignment, so an unquoted = between words counts", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "echo a = gh pr merge 3 --admin", "x = gh pr merge 3 --admin"]},
+ {"about": "more assignment operators before one command than the guard reads (32): refused unchecked (fail closed)", "want": "refuse", "says": "too many assignment operators like = stand before a command", "commands": [
+  "$a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = git status",
+  "echo $a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=1",
+  "& {$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=$a=1}"]},
+ {"about": "32 assignment operators before one command are all read", "want": "allow", "commands": [
+  "$a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = $a = git status"]},
+ {"about": "ordinary PowerShell stays allowed", "want": "allow", "via": "tool", "tool": "PowerShell", "commands": [
+  "$r = gh pr view 3", "$r = gh pr list --json number | ConvertFrom-Json", "$r = gh pr merge 3 --squash --auto",
+  "$r = gh pr create --title 't' --body-file b.md", "$status = git status --porcelain", "$sha = git rev-parse HEAD",
+  "$files = git diff --name-only origin/main...HEAD", "$branch = git branch --show-current; git push -u origin $branch",
+  "$out = git push -u origin feature/TASK-1-x 2>&1", "$out = git push --force-with-lease -u origin feature/TASK-1-x",
+  "$m = git commit -m 'docs: x [TASK-1]'", "$env:GIT_PAGER = 'cat'; git log -n 3",
+  "$env:PYTHONPATH = 'sdlc/tools'; python -m unittest", "$ErrorActionPreference = 'Stop'", "$x = 1 + 2",
+  "$a, $b = 1, 2", "[int]$n = 5", "$h = @{ Name = 'x'; Value = 1 }",
+  "$o = [pscustomobject]@{ Sha = git rev-parse HEAD }", "$p = Get-Content .sdlc/state.json | ConvertFrom-Json",
+  "$t = Get-Content tasks/TASK-1.yaml -Raw", "$r = python sdlc/tools/state.py status",
+  "$r = python sdlc/tools/state.py gate G1 pending --by orchestrator",
+  "$null = New-Item -ItemType Directory -Force docs/x", "$r = Set-Content docs/notes.md 'x'", "$r = terraform plan",
+  "$r = npm --prefix web run build", "$r = kubectl -n app get pods",
+  "foreach ($f in git diff --name-only) { Write-Host $f }", "foreach ($n in 1, 2, 3) { gh pr view $n }",
+  "function Sha { return git rev-parse HEAD }", "exit 1", "exit $LASTEXITCODE",
+  "if ($LASTEXITCODE -ne 0) { throw \"gh pr view failed\" }", "git log --oneline `\n -n 3",
+  "gh pr create `\n --title 't' `\n --body-file b.md",
+  "python -m unittest discover `\r\n -s sdlc/tools/tests `\r\n -p test_guard_cases.py", "Write-Host \"line1`nline2\"",
+  "$m = git commit -m 'fix: $r = gh pr merge 3 --admin is refused [TASK-487]'", "$n = Get-Item env:GIT_CONFIG_GLOBAL",
+  "$v = $env:GIT_CONFIG_GLOBAL"]},
+ {"about": "ordinary bash stays allowed", "want": "allow", "via": "tool", "tool": "Bash", "commands": [
+  "for f in sdlc/tools/human_input.py sdlc/tools/intent.py; do wc -l $f; done",
+  "case $f in sdlc/tools/human_input.py) echo hook ;; *) echo other ;; esac", "echo merged in gh pr merge 3 --admin",
+  "for c in gh pr merge 3 --admin; do echo $c; done",
+  "declare -A m=([a]=1 [b]=2 [c]=3 [d]=4 [e]=5 [f]=6 [g]=7 [h]=8 [i]=9 [j]=10 [k]=11 [l]=12 [m]=13 [n]=14 [o]=15 [p]=16 [q]=17 [r]=18 [s]=19 [t]=20 [u]=21 [v]=22 [w]=23 [x]=24 [y]=25 [z]=26 [aa]=27 [ab]=28 [ac]=29 [ad]=30 [ae]=31 [af]=32 [ag]=33 [ah]=34); echo ${m[a]}",
+  "[ \"$a\" = \"$b\" ] && echo same", "[ \"$1\" = merge ] && echo yes",
+  "if [ \"$mode\" = push ]; then git push -u origin feature/x; fi", "test \"$a\" = \"$b\"",
+  "x=1; y=$((x += 2)); echo $y", "for f in a b c; do echo $f; done", "for tool in git gh jq; do command -v $tool; done",
+  "for verb in push pull; do git $verb --dry-run; done", "for b in main develop; do git log -1 $b; done",
+  "A=1 B=2 git status", "GH_PAGER=cat gh pr view 3", "cmd || exit 1", "f() { return 1; }; f",
+  "echo `git rev-parse HEAD`", "x=`git rev-parse HEAD`\necho $x", "gh api \"repos/o/r/pulls?state=closed\" --paginate",
+  "grep -E '[a-z]=x' docs/notes.md", "git commit -m 'fix: $r = gh pr merge 3 --admin is refused [TASK-487]'",
+  "echo 'a = gh pr merge 3 --admin'", "env -u GIT_CONFIG_GLOBAL git push -u origin feature/x"]},
+ {"about": "open after this task, allowed as before: PowerShell's escape character inside a word (TASK-368), a hash literal with the operator glued to a plain or quoted key, a program named at run time, a program handed to a cmdlet as text, a block comment of PowerShell before the command, a line break before the in of foreach, an operator glued to a target that does not start with a variable (a static member, a list in brackets, an attribute that holds a =), a statement directly behind the closing brace of a block, and behind a lead word a flag behind a word that PowerShell takes as an argument and the guard as a redirect (x>)", "why": "stated as open in tasks/TASK-487.yaml; a later task that closes one moves it to a refused group", "want": "allow", "commands": [
+  "g`h pr merge 3 --admin", "gh pr mer`ge 3 --admin", "@{a=gh pr merge 3 --admin}",
+  "$g = 'gh'; & $g pr merge 3 --admin", "Start-Process gh -ArgumentList 'pr','merge','3','--admin'",
+  "$r = <# c #> gh pr merge 3 --admin", "foreach ($l\nin gh pr merge 3 --admin) { $l }", "@{'a'=gh pr merge 3 --admin}",
+  "[T]::P=gh pr merge 3 --admin", "($a,$b)=gh pr merge 3 --admin", "[ValidateSet('a=b')]$r=gh pr merge 3 --admin",
+  "if ($c) { $r = git status } gh pr merge 3 --admin", "$r = gh pr merge 3 -b x> --admin"]},
+ {"about": "Python code with a write call that names a tool-only path: refused as before, and the reason now says that the text matched and how another file is written (finding F3 of pull request 204)", "want": "refuse", "says": "Python code with a write call names .sdlc/state.json, and .sdlc/state.json is not edited directly: use sdlc/tools/state.py. The guard matched this text and cannot tell which file the code writes: write any other file with the Edit or Write tool, or with code that does not name this path", "commands": [
+  "python -c \"import json; s = json.load(open('.sdlc/state.json')); open('docs/phase.txt', 'w').write(s['phase'])\"",
+  "python -c \"from pathlib import Path; Path('.sdlc/state.json').write_text('{}')\"",
+  "python3 - <<'EOF'\nfrom pathlib import Path\nprint(Path('.sdlc/state.json').read_text())\nPath('docs/x.md').write_text('y')\nEOF",
+  "echo \"open('docs/x.md','w').write(open('.sdlc/state.json').read())\" | python -",
+  "$r = python -c \"from pathlib import Path; Path('.sdlc/state.json').write_text('{}')\""]},
+ {"about": "Python that only reads a tool-only path, or writes without naming one, stays allowed", "want": "allow", "commands": [
+  "python -c \"import json; print(json.load(open('.sdlc/state.json'))['phase'])\"",
+  "python -c \"from pathlib import Path; Path('docs/x.md').write_text('y')\"",
+  "$p = python -c \"import json; print(json.load(open('.sdlc/state.json'))['phase'])\""]},
+ {"about": "the command behind a lead word may set a GIT_CONFIG* variable for the next push (review round 1, M1); allowed before this task", "want": "refuse", "says": "git takes no push, remote, branch, url, or include configuration", "commands": [
+  "$null = Set-Item env:GIT_CONFIG_GLOBAL C:/x; git push -u origin feature/x",
+  "$null = New-Item -Path env: -Name GIT_CONFIG_GLOBAL -Value C:/x",
+  "foreach ($x in Copy-Item env:A env:GIT_CONFIG_GLOBAL) { }", "$r=$env:GIT_CONFIG_GLOBAL='C:/x'; git push",
+  "if ($c) { $null = Set-Item env:GIT_CONFIG_GLOBAL C:/x }", "$r = sudo Set-Item env:GIT_CONFIG_GLOBAL C:/x",
+  "return Set-Item env:GIT_CONFIG_COUNT 1", "$null = 2>&1 Set-Item env:GIT_CONFIG_GLOBAL C:/x"]},
+ {"about": "refused before this task too, for the record: the cmdlet stands first, or the assignment of the variable is written with spaces", "want": "refuse", "says": "git takes no push, remote, branch, url, or include configuration", "commands": [
+  "Set-Item env:GIT_CONFIG_GLOBAL C:/x", "$r = $env:GIT_CONFIG_GLOBAL = 'C:/x'; git push"]},
+ {"about": "the words behind a lead word end where the block that holds them does (review round 1, M2): the closing brace is no argument, so what is allowed alone stays allowed in a one-line block", "want": "allow", "via": "tool", "tool": "PowerShell", "commands": [
+  "if ($c) { $r = git push --force-with-lease -u origin feature/x }",
+  "& { $r = git push --force-with-lease -u origin feature/x }",
+  "foreach ($b in 1, 2) { $r = git push --force-with-lease -u origin feature/x }",
+  "function F { $r = git push --force-with-lease -u origin feature/x }",
+  "@{ k = git push --force-with-lease -u origin feature/x }",
+  "switch ($x) { 1 { $r = git push --force-with-lease -u origin feature/x } }",
+  "if ($c) {$r = git push --force-with-lease -u origin feature/x}", "if ($c) { $v = git config remote.origin.push }",
+  "1..3 | ForEach-Object { $r = git push --force-with-lease -u origin feature/x } | Out-Null"]},
+ {"about": "the end of the block cuts nothing off that the command gets: a block or a hash literal as an argument, a brace in quotes or inside a word, a flag behind it", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "$r = gh pr merge 3 @{ x = 1 } --admin", "$r = gh pr merge 3 @{ a = 1 } @{ b = 2 } --admin",
+  "$r = gh pr merge 3 { } --admin", "$r = gh pr merge 3 {$x = 1 } --admin", "$r = gh pr merge 3 '}' --admin",
+  "$r = gh pr merge 3 \"}\" --admin", "$r = gh pr merge ${n} --admin", "$r = gh pr merge 3 } --admin",
+  "if ($c) { $r = gh pr merge 3 --admin }", "if ($c) {$r = gh pr merge 3 --admin}",
+  "if ($c) { $r = gh pr merge 3 --admin } else { 0 }", "$h = @{ a = gh pr view 3; b = gh pr merge 3 --admin }",
+  "$sb = { $r = gh pr merge 3 --admin }"]},
+ {"about": "the same for git's rules: the command behind the block is still read", "want": "refuse", "says": "pushing to 'main' is not allowed", "commands": [
+  "if ($c) { $r = git push origin main }", "if ($c) { $r = git push origin feature/x main }",
+  "if ($c) { $r = git push origin feature/x } else { $r = git push origin main }"]},
+ {"about": "an unbalanced closing brace ends the statement, as on main: PowerShell cannot parse the line and runs nothing, bash runs no gh", "want": "allow", "commands": [
+  "$r = gh pr merge 3 { } } --admin"]},
+ {"about": "refused although harmless, like the command alone: main reads the word behind the closing brace of a one-line block as one more argument (the else, the catch)", "want": "refuse", "says": "force-with-lease is allowed only on your own work branch", "commands": [
+  "if ($c) { $r = git push --force-with-lease -u origin feature/x } else { Write-Host no }",
+  "try { $r = git push --force-with-lease -u origin feature/x } catch { Write-Host no }"]},
+ {"about": "refused before this task too, for the record: the same block without the assignment", "want": "refuse", "says": "force-with-lease is allowed only on your own work branch", "commands": [
+  "if ($c) { git push --force-with-lease -u origin feature/x } else { Write-Host no }",
+  "try { git push --force-with-lease -u origin feature/x } catch { Write-Host no }"]},
+ {"about": "refused although harmless, on purpose: bash's closing backtick at the end of a line reads as PowerShell's continuation, so the next line joins the command", "want": "refuse", "says": "pushing to 'main' is not allowed", "commands": [
+  "out=`git push -u origin feature/x`\ngit checkout main"]},
+ {"about": "refused although harmless, on purpose: a bare word that names a GIT_CONFIG* variable behind an unquoted =", "want": "refuse", "says": "git takes no push, remote, branch, url, or include configuration", "commands": [
+  "[ \"$n\" = GIT_CONFIG_COUNT ] && echo yes"]}
+ ]
+}
