@@ -244,15 +244,15 @@ class NextStepTests(unittest.TestCase):
             for text in ('{"phase": "depl', "[]", "{}", '{"phase": "ux", "gates": ["G1"]}', '{"phase": "design"}',
                          '{"phase": ["ux"]}', '{"phase": 5}'):
                 path.write_text(text, encoding="utf-8")
-                self.assertEqual(autopilot.next_step(), "blocked", text)
+                self.assertEqual(autopilot.next_step(), "broken", text)
             self.assertEqual(sleep.call_args_list, [mock.call(2)] * 3)  # 3 texts cannot be read: one reader each
             path.write_text('{"phase": "depl', encoding="utf-8")  # a tool is replacing the file
             sleep.side_effect = lambda seconds: path.write_text(json.dumps(released), encoding="utf-8")
             self.assertEqual(autopilot.next_step(), "done")  # the second read is good
             sleep.side_effect = None
-            for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "blocked"),
-                                 ({"phases": {"deployment": None}}, "blocked"), ({"gates": None}, "blocked"),
-                                 ({"gates": {"G3": None}}, "blocked"), ({"gates": {"G3": "approved"}}, "blocked"),
+            for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "broken"),
+                                 ({"phases": {"deployment": None}}, "broken"), ({"gates": None}, "broken"),
+                                 ({"gates": {"G3": None}}, "broken"), ({"gates": {"G3": "approved"}}, "broken"),
                                  ({"phases": {"deployment": {}}}, "phase"), ({"gates": {"G3": {}}}, "phase")):
                 path.write_text(json.dumps({**released, **change}), encoding="utf-8")
                 self.assertEqual(autopilot.next_step(), step, change)
@@ -262,7 +262,7 @@ class NextStepTests(unittest.TestCase):
         (self.root / "state.json").write_text("{}", encoding="utf-8")  # the file is there; the reads are these fakes
         self.tasks = [self.task("TASK-1", "To Do")]
         with mock.patch.object(autopilot, "project_state", side_effect=[{}, self.state, self.state]) as read:
-            self.assertEqual(autopilot.next_step(), "blocked")  # a read that failed, good ones after it: not done
+            self.assertEqual(autopilot.next_step(), "broken")  # a read that failed, good ones after it: not done
             self.assertEqual(read.call_count, 1)
         self.assertEqual(autopilot.next_step(), "tasks")
         self.state.update(mode="supervised", phase="acceptance")  # its gate package waits for a person
