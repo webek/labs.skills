@@ -1,0 +1,432 @@
+# Autonomy of the factory (owner request 2026-12-22): the minor findings that two deep reviews left open. Review of
+# TASK-485 (pull request 214, comment 8284842092): minors 1 to 4. Review of TASK-484 (pull request 211, comment
+# 8263684696): minors 1 to 4. Each one was reproduced on main (d427065) before it was planned; see the notes.
+# Left out, for a task of its own: the Codex parser of runner.py (see out_of_scope). This repository has no Backlog
+# board.
+
+id: TASK-488
+title: "Let the error that ended a Codex turn decide a limit, and close the open review minors of autopilot"
+covers: []
+role: developer
+tier: standard
+depends_on: [TASK-485]
+branch: fix/TASK-488-autopilot-final-error
+base: main
+goal: "Autopilot judges a Codex round by the error that ended its turn, names the unreadable state when it stops for one, and sees a decision made just before its wait for people."
+
+context:
+  - path: sdlc/tools/autopilot.py
+    why: "parse_output() (the part for codex-jsonl), parse_retry(), limit_of(), next_step(), and in run_rounds() the lines from `step = next_step()` to `prompt_kind = \"answers\"`; find them by name"
+  - path: sdlc/tools/questions.py
+    why: "cmd_wait() and decisions_snapshot(): read only, for the test of E8 and for rule 4"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "QuestionsTests: test_wait_takes_no_unreadable_state_for_a_decision. AutopilotTests: run_autopilot() and the tests that E9 to E15 extend"
+  - path: sdlc/tools/tests/test_autopilot.py
+    why: "NextStepTests: test_a_state_that_is_damaged_or_went_back_is_not_done and test_one_read_of_the_state_decides"
+  - path: sdlc/GUIDE.md
+    why: "the part about autopilot: the line that starts with `- pytania albo bramka` and the one with `Zamknięcie terminala albo Ctrl+C`"
+  - path: changes/unreleased/TASK-484-autopilot-decisions-status.md
+    why: "the fragment whose first sentence E22 corrects; it is not released yet"
+
+change:
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E1 to E7"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E8 to E15"
+  - path: sdlc/tools/tests/test_autopilot.py
+    action: modify
+    what: "edits E16 to E18"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E19 to E21"
+  - path: changes/unreleased/TASK-484-autopilot-decisions-status.md
+    action: modify
+    what: "edit E22"
+  - path: changes/unreleased/TASK-488-autopilot-final-error.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  Rules and where each one lives
+  1. The error that ended a Codex turn decides (parse_output(), E1 and E2).
+     - Codex sends an `error` event for every request that it tries again, and `turn.failed` with the error that
+       ended the turn. Since TASK-485 result["own"] holds the texts of all of them, and limit_of() and
+       billing_error() read it. A turn that met a 429, tried again, and then failed for another reason was therefore
+       a usage limit: "429 Too Many Requests, retrying 2/5" stood next to the real cause. A limit sets the count of
+       failed rounds back to 0. With such a round repeated, the run ended after 13 rounds and 175.5 hours of waits
+       (631860 s in the test) instead of after three failed rounds. In the same way a 402 that Codex got over was a
+       billing error, which takes Codex out until the next start.
+     - Decision table for `own`, the list of the event messages in their order:
+         error                          -> its text is added
+         turn.failed with a text        -> own = [that text]: it replaces the event messages before it
+         turn.failed without a text     -> own stays as it is (the empty text is added and dropped at the join)
+         turn.completed                 -> own = [], is_error = (code != 0); from TASK-485, unchanged
+       An event after turn.failed is added again. result["text"], for the handoff, keeps every message as before.
+     - A limit stays a limit in these forms, each one a row of the test: `error` and `turn.failed` with the same text
+       (what Codex sends); `error` alone; `turn.failed` alone; a request tried again before them; `error`, then a
+       `turn.failed` without a text; `error` after `turn.failed`; two `error` events without `turn.failed`; the text
+       in stderr.
+     - Known and accepted: a limit that only an `error` event names, followed by a `turn.failed` with another text,
+       is no limit any more. The round counts as failed, and the third one in a row stops the run with its message.
+       Codex repeats the error that ended the turn in `turn.failed`, so this form is not expected. stderr has no
+       place in the order of the events: a 429 that Codex only writes there still turns a failed round into a limit.
+  2. stderr is read after the events (parse_output(), E1 and E2). parse_retry() takes the first time that it finds:
+     the first ISO date when it is not over, else the first `resets ...` or `try again at ...`, else the first
+     `in N hours`. TASK-485 put stderr in front. So a log line "2027-01-15T07:59:58Z WARN ..." hid the ISO reset date
+     of the event: no reset time, and a guessed wait of 30 minutes. And "retrying in 1 minute" in stderr won over
+     "Try again in 3 hours" of the event. New order of result["own"]: the event messages, then the last 2000
+     characters of stderr, joined by line breaks, empty texts left out. parse_retry() does not change.
+  3. A state that cannot be used has a step of its own (next_step() and run_rounds(), E3 to E5).
+     - next_step() said "blocked" for two things: the state that it read is broken, or only tasks that wait for a
+       person are left. For the message run_rounds() then read the state again. When that read was good and a task
+       had the label needs-decision or blocked, the status and the terminal named the task, and the person looked
+       for the cause in the wrong place.
+     - Now next_step() returns "broken" for the first one. Table for run_rounds():
+         "broken"   -> reason "a person has to act: .sdlc/state.json is damaged or has no known phase"; the state is
+                       not read again
+         "blocked"  -> reason "a person has to act: <the held tasks, comma and blank between them>"; when the read
+                       for it finds none, the text of "broken", as before
+       Both write the status "stopped", print the same line as before, and end with exit code 1. Neither asks for a
+       progress mark. A decision made during the round still turns both into "answers" (the line `if news:` stays).
+     - The note of the round in the event log says the step as it is ("autopilot round 3 (claude): broken"); no
+       tool reads that word.
+  4. A decision made just before the wait for people is not lost (run_rounds(), E6 and E7).
+     - After a round run_rounds() compares decisions() with `decided`. Then `questions.py wait` starts and compares
+       the state with its own first read. A decision on a gate or a checkpoint that is recorded between the two is
+       seen by neither: the wait ends at its time limit with exit code 3, and the run stopped with "no answers
+       before the wait timeout" although a decision waited for a round.
+     - Table for the exit code of the wait:
+         0                                          -> a round with the prompt "answers", as before
+         3, and decisions() - decided is not empty  -> a round with the prompt "answers": it applies the decision
+         3, and there is no such decision           -> status "stopped", reason "no answers before the wait
+                                                       timeout", exit code 1, as before
+         any other code                             -> status "stopped", reason "questions.py wait ended with exit
+                                                       code <n>", exit code 1, as before
+     - The decision is seen when the wait ends, so up to wait_people_hours late: it costs time and no round. This
+       also covers the gap that TASK-485 accepted (a wait whose first read of the state failed). It cannot go round
+       in a circle: the round that follows reads `decided` at its start, so the same decision is not new after it.
+  5. Tests for code that main has already (E8, E9, E11, E12, E14, and the first two new lines of E15). They pass
+     before and after the change. Each one catches a mutant that the tests of main let through:
+       E8   questions.py wait sees no answer while state.json cannot be read
+       E9   the reason "autopilot failed: ..." is not cut at 300 characters; load_config() runs before the first
+            status, so the status of a failed start names the round and the harness of the run before
+       E11  a second limit in a row that waits for the date of the harness itself is marked as a guess
+       E12  only the first of two guessed waits is cleared, or the message names only the first; a `guess` that is
+            later than `until` is cleared
+       E14  an `error` object that is empty (or null) hides the message at the top level
+       E15  `turn.completed` with an exit code other than 0 and 1 (2, 124, -15) is no error
+  6. The guide and the fragment of TASK-484 (E19 to E22).
+     - "always starts a round" was too strong. No round follows when the run ends with that round: the third failed
+       or stalled round in a row, a billing error without another harness, `--max-runs`. The decision stays in
+       state.json, and the session after the next start reads it. The guide also gets the sentence for rule 4.
+     - Ctrl+C can arrive while autopilot waits for a CI test run. ci_preflight.watch() then cancels that run with up
+       to two gh calls of at most 30 seconds each (CALL_SECONDS), and a second Ctrl+C does not shorten this: up to
+       60 seconds, not the 10 (Windows: 40) of the guide.
+
+  What fails before the change (main with E8 to E18 alone), and nothing else:
+    test_autopilot.py   2 failures, both 'blocked' != 'broken': test_a_state_that_is_damaged_or_went_back_is_not_done
+                        and test_one_read_of_the_state_decides
+    test_tools.py       test_stops_when_only_blocked_tasks_are_left: IndexError, pop from empty list (the fake has
+                        no progress mark for a step that run_rounds() does not know)
+                        test_the_error_that_ended_a_codex_turn_decides: (True, None, False) != (False, None, False)
+                        test_waits_for_people_with_a_timeout: (1, 1, 'stopped') != (1, 2, 'stopped')
+
+  How to read the edits: each fragment is exact file text. Every line of a fragment is shown two blanks deeper than
+  its line `E<n> - replace`, on top of the indentation that it has in the file: four extra blanks in the brief of
+  this spec, six in tasks/TASK-488.yaml. A fragment can start or end in the middle of a line, and then the rest of
+  the line stays; E19 to E22 do. Apply them in order. Each old fragment matches exactly once on main (d427065); the
+  planner applied all of them to an export of it and ran the tests there. Find a place by its text, not by a line
+  number. When a fragment does not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/autopilot.py
+    E1 - replace
+              own = [stderr.strip()[-2000:]]  # what Codex itself says: limit_of() and billing_error() read nothing else
+    by
+              own: list[str] = []  # the errors of Codex; with stderr, all that limit_of() and billing_error() read
+    E2 - replace
+                      result["is_error"], own[1:] = code != 0, []
+                  elif kind_ in ("turn.failed", "error"):
+                      result["is_error"] = True
+                      err = event.get("error") or event.get("message", "")  # `error` has its text at the top level
+                      own.append(str((err.get("message") if isinstance(err, dict) else err) or ""))
+                      messages.append(own[-1])
+              result["text"] = "\n".join(m for m in messages if m)[-6000:]
+              result["own"] = "\n".join(m for m in own if m)
+    by
+                      result["is_error"], own = code != 0, []
+                  elif kind_ in ("turn.failed", "error"):
+                      result["is_error"] = True
+                      err = event.get("error") or event.get("message", "")  # `error` has its text at the top level
+                      said = str((err.get("message") if isinstance(err, dict) else err) or "")
+                      # turn.failed has the error that ended the turn; the ones before it are of tries Codex made again
+                      own = [said] if kind_ == "turn.failed" and said else [*own, said]
+                      messages.append(said)
+              result["text"] = "\n".join(m for m in messages if m)[-6000:]
+              # stderr last: a reset time of an event wins over a time in stderr, which may be that of a log line
+              result["own"] = "\n".join(m for m in [*own, stderr.strip()[-2000:]] if m)
+    E3 - replace
+          """What the next round is for: answers | tasks | review | people | blocked | phase | done."""
+          if questions.pending(STATE_ROOT):
+              return "answers"
+          state = project_state()
+          if broken_state(state):  # the one read above decides: a later read may differ
+              return "blocked"
+    by
+          """What the next round is for: answers | tasks | review | people | blocked | broken | phase | done. blocked: the
+          tasks that are left wait for a person. broken: the state that was read here cannot be used; the step says so
+          itself, because a caller that reads the state again for the cause may get a good one."""
+          if questions.pending(STATE_ROOT):
+              return "answers"
+          state = project_state()
+          if broken_state(state):  # the one read above decides: a later read may differ
+              return "broken"
+    E4 - replace
+              mark = None if step in ("people", "blocked", "done") else progress_mark()
+    by
+              mark = None if step in ("people", "blocked", "broken", "done") else progress_mark()
+    E5 - replace
+              if step == "blocked":
+                  held = ", ".join(held_tasks(project_state())) or BROKEN_STATE
+    by
+              if step in ("blocked", "broken"):  # broken: a read now may be good, and would name a task as the cause
+                  held = BROKEN_STATE if step == "broken" else ", ".join(held_tasks(project_state())) or BROKEN_STATE
+    E6 - replace
+                  if waited.returncode == 3:  # timed out: do not wait forever; a person starts autopilot again
+    by
+                  # Timed out: do not wait forever; a person starts autopilot again. The wait reports what changes after
+                  # its own first read, so a decision made just before that is seen here at the latest: it gets its round.
+                  if waited.returncode == 3 and not decisions() - decided:
+    E7 - replace
+                  if waited.returncode:  # questions.py failed, for example on a state.json it cannot read: no answer came
+    by
+                  if waited.returncode not in (0, 3):  # questions.py failed, for example on a state.json it cannot read
+
+  sdlc/tools/tests/test_tools.py
+    E8 - replace
+              self.assertEqual((read.call_count, out.getvalue()), (6, "decision recorded: G1; run state.py status\n"))
+    by
+              self.assertEqual((read.call_count, out.getvalue()), (6, "decision recorded: G1; run state.py status\n"))
+
+          def test_an_answer_ends_the_wait_while_the_state_cannot_be_read(self) -> None:
+              import questions
+              with mock.patch.object(questions, "decisions_snapshot", side_effect=[{}, {}, {}]) as read, \
+                      mock.patch("questions.pending", side_effect=[[], [], [{"id": "Q-001"}]]), \
+                      contextlib.redirect_stdout(io.StringIO()) as out:
+                  questions.cmd_wait(mock.Mock(timeout=0, interval=0))
+              self.assertEqual(read.call_count, 3)  # the start and two polls; the third poll has the answer first
+              self.assertEqual(out.getvalue().splitlines()[0], "answers handed over: Q-001")
+    E9 - replace
+                                          "autopilot.max_rounds is unknown; use max_failed_rounds, round_timeout_minutes, "
+                                          "wait_people_hours"})
+    by
+                                          "autopilot.max_rounds is unknown; use max_failed_rounds, round_timeout_minutes, "
+                                          "wait_people_hours"})
+              self.assertEqual(self.run_autopilot([{"result": "ok"}], ["a"])[0], 0)  # leaves round 1 in the status
+              with mock.patch("autopilot.load_config", side_effect=ValueError("one.json: " + "x" * 400)), \
+                      self.assertRaises(ValueError):  # the configuration cannot be loaded, and says so at length
+                  self.run_autopilot([{"result": "ok"}], ["a"])
+              self.assertEqual(status(), {"state": "stopped", "round": 0,
+                                          "reason": ("autopilot failed: ValueError: one.json: " + "x" * 400)[:300]})
+    E10 - replace
+              self.assertIn("a person has to act: .sdlc/state.json", self.written[-1]["reason"])
+    by
+              self.assertIn("a person has to act: .sdlc/state.json", self.written[-1]["reason"])
+              with mock.patch("autopilot.held_tasks", lambda state: ["TASK-7"]):  # what a read after the round finds
+                  self.run_autopilot([{"result": "done"}], [], step="blocked")
+                  self.assertEqual(self.written[-1]["reason"], "a person has to act: TASK-7")
+                  found = self.run_autopilot([{"result": "done"}] * 2, [], step="broken")  # next_step() read no state
+              self.assertEqual((found[:3], self.written[-1]["reason"]),
+                               ((1, 1, "stopped"), "a person has to act: .sdlc/state.json is damaged or has no known phase"))
+    E11 - replace
+              for limits, guessed in (([full], True), ([soon, soon], True), ([soon], False), ([later], False)):
+    by
+              for limits, guessed in (([full], True), ([soon, soon], True), ([soon], False), ([later], False),
+                                      ([later, later], False)):  # a second limit in a row that waits for its own date
+    E12 - replace
+              path.write_text(json.dumps({"claude": {"status": "limited", "until": at + 7200, "guess": at + 1800}}),
+                              encoding="utf-8")
+              self.assertEqual(again(), (False, False))
+    by
+              for until, guess in ((7200, 1800), (1800, 7200)):  # nor is a `guess` that is later than `until`
+                  path.write_text(json.dumps({"claude": {"status": "limited", "until": at + until, "guess": at + guess}}),
+                                  encoding="utf-8")
+                  self.assertEqual(again(), (False, False), until)
+              wait = {"status": "limited", "until": at + 1800, "guess": at + 1800, "reason": "a guess"}
+              path.write_text(json.dumps({"claude": wait, "codex": wait}), encoding="utf-8")  # two guessed waits: both end
+              with contextlib.redirect_stdout(io.StringIO()) as out:
+                  self.assertEqual((self.run_autopilot([ok], ["a"], keep="1")[:2], self.slept[0]), ((0, 1), 2))
+              self.assertIn("cleared waits without a known reset: claude, codex\n", out.getvalue())
+              self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["codex"],
+                               {"status": "ready", "until": None, "guess": None, "reason": ""})
+    E13 - replace
+              code, rounds, state, _ = self.run_autopilot([ok, ok], ["a", "b"], step="people", wait_code=3)
+              self.assertEqual((code, rounds, state), (1, 1, "stopped"))
+    by
+              code, rounds, state, _ = self.run_autopilot([ok, ok], ["a", "b"], step="people", wait_code=3)
+              self.assertEqual((code, rounds, state), (1, 1, "stopped"))
+              gates = {"G1": {"status": "pending"}}
+
+              def late() -> int:  # a person approved G1 before the wait read the state: it reports nothing and times out
+                  gates["G1"].update(status="approved", date="10:05")
+                  return 3
+              with mock.patch.object(autopilot, "project_state", lambda: {"gates": gates}):
+                  found = self.run_autopilot([ok, ok, ok], ["a", "b", "c"], step="people", wait_code=late)
+              self.assertEqual(found[:3], (1, 2, "stopped"))  # round 2 applies it; the wait after it finds no new one
+              self.assertIn(autopilot.RESUME["answers"], self.rounds[1][-1])
+              self.assertEqual(self.written[-1]["reason"], "no answers before the wait timeout")
+    E14 - replace
+                                  ({"type": "error", "error": {"code": 5}}, "")):  # before: "None" for the first and last
+    by
+                                  ({"type": "error", "error": {}, "message": limit}, limit),  # an empty object hides
+                                  ({"type": "error", "error": None, "message": limit}, limit),  # no text at the top
+                                  ({"type": "error", "error": {"code": 5}}, "")):  # before: "None" for the first and last
+    E15 - replace
+              late = "\n".join(json.dumps(event) for event in (done, error))  # an error after the turn counts
+              self.assertTrue(autopilot.limit_of("codex", autopilot.parse_output("codex-jsonl", late, "", 0), 0)[0])
+    by
+              late = "\n".join(json.dumps(event) for event in (done, error))  # an error after the turn counts
+              self.assertTrue(autopilot.limit_of("codex", autopilot.parse_output("codex-jsonl", late, "", 0), 0)[0])
+              for code in (2, 124, -15):  # every exit code but 0 is an error, also after a turn that completed
+                  self.assertTrue(autopilot.parse_output("codex-jsonl", out, "", code)["is_error"], code)
+
+          def test_the_error_that_ended_a_codex_turn_decides(self) -> None:
+              import autopilot
+              at, limit, cause = 1_800_000_000.0, "You've hit your usage limit. Try again in 3 hours.", "stream disconnected"
+              tried, paid = "429 Too Many Requests, retrying 2/5", "402 Payment Required"  # tried: Codex asked again
+
+              def failed(text: str) -> dict:
+                  return {"type": "turn.failed", "error": {"message": text}}
+
+              def lines(*said: object) -> str:  # a text stands for an `error` event with that message
+                  return "\n".join(json.dumps({"type": "error", "message": e} if isinstance(e, str) else e) for e in said)
+
+              def read(*said: object, err: str = "") -> tuple:  # (limit, hours until its reset, billing error)
+                  result = autopilot.parse_output("codex-jsonl", lines(*said), err, 1)
+                  limited, until = autopilot.limit_of("codex", result, at)
+                  return limited, until and (until - at) / 3600, autopilot.billing_error("codex", result)
+              for said, found in (
+                      ((tried, cause, failed(cause)), (False, None, False)),  # before: a limit
+                      ((tried, failed(cause)), (False, None, False)),
+                      ((paid, failed(cause)), (False, None, False)),  # before: a billing error
+                      ((limit, failed(limit)), (True, 3, False)),  # a limit is still one, in every form
+                      ((tried, limit, failed(limit)), (True, 3, False)),
+                      ((limit, {"type": "turn.failed", "error": {}}), (True, 3, False)),  # no text: it replaces nothing
+                      ((failed(cause), limit), (True, 3, False)),  # an error after turn.failed counts
+                      ((limit, cause), (True, 3, False)),  # without turn.failed every error is read
+                      ((tried, paid, failed(paid)), (False, None, True))):
+                  self.assertEqual(read(*said), found, said)
+              self.assertEqual(read(failed(cause), err="error: " + limit), (True, 3, False))  # stderr is read as before,
+              # but after the events: a time in it, which may be that of a log line, hides no reset time of an event
+              self.assertEqual(read(failed("quota, resets 2027-01-15T13:00:00Z"), err="2027-01-15T07:59:58Z WARN retry"),
+                               (True, 5, False))
+              self.assertEqual(read(failed(limit), err="retrying in 1 minute"), (True, 3, False))
+              real, out = autopilot.parse_output, lines(tried, failed(cause))
+              with mock.patch.object(autopilot, "parse_output", lambda kind, *_: real("codex-jsonl", out, "", 1)):
+                  found = self.run_autopilot([{}] * 20, [], harness="codex")
+              self.assertEqual((found[:3], sum(self.slept)), ((1, 3, "error"), 0))  # before: 13 rounds, a week of waits
+
+  sdlc/tools/tests/test_autopilot.py
+    E16 - replace
+                      self.assertEqual(autopilot.next_step(), "blocked", text)
+    by
+                      self.assertEqual(autopilot.next_step(), "broken", text)
+    E17 - replace
+                  for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "blocked"),
+                                       ({"phases": {"deployment": None}}, "blocked"), ({"gates": None}, "blocked"),
+                                       ({"gates": {"G3": None}}, "blocked"), ({"gates": {"G3": "approved"}}, "blocked"),
+    by
+                  for change, step in (({}, "done"), ({"phase": "implementation"}, "phase"), ({"phases": None}, "broken"),
+                                       ({"phases": {"deployment": None}}, "broken"), ({"gates": None}, "broken"),
+                                       ({"gates": {"G3": None}}, "broken"), ({"gates": {"G3": "approved"}}, "broken"),
+    E18 - replace
+                  self.assertEqual(autopilot.next_step(), "blocked")  # a read that failed, good ones after it: not done
+    by
+                  self.assertEqual(autopilot.next_step(), "broken")  # a read that failed, good ones after it: not done
+
+  sdlc/GUIDE.md
+    E19 - replace
+      podjęta w czasie rundy zawsze uruchamia kolejną rundę
+    by
+      podjęta w czasie rundy uruchamia kolejną rundę
+    E20 - replace
+      w rundzie tuż przed nią; gdy czekanie na odpowiedzi
+    by
+      w rundzie tuż przed nią; kolejnej rundy nie ma tylko wtedy, gdy autopilot kończy pracę właśnie po tej rundzie (na przykład po trzeciej z rzędu rundzie nieudanej albo bez postępu, po błędzie rozliczeń bez innego narzędzia albo po wyczerpaniu `--max-runs`): decyzja zostaje w `.sdlc/state.json` i uwzględni ją sesja po ponownym uruchomieniu; decyzję podjętą tuż przed rozpoczęciem czekania na odpowiedzi autopilot zauważa najpóźniej wtedy, gdy to czekanie dobiegnie końca (`wait_people_hours`), i uruchamia rundę, zamiast się zatrzymać; gdy czekanie na odpowiedzi
+    E21 - replace
+      które trwa najwyżej 10 sekund, a w Windows najwyżej 40.
+    by
+      które trwa najwyżej 10 sekund, a w Windows najwyżej 40; gdy Ctrl+C trafia na czekanie na przebieg próbny CI, autopilot najpierw anuluje ten przebieg, co bez odpowiedzi GitHuba trwa do 60 sekund.
+
+  changes/unreleased/TASK-484-autopilot-decisions-status.md
+    E22 - replace
+      while an autopilot round runs always starts a round that applies it, also when
+    by
+      while an autopilot round runs starts a round that applies it unless the run ends with that round, also when
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-488 autopilot-final-error --type Fixed --text 'Autopilot no longer takes a failed Codex round for a usage limit or a billing error because Codex had tried a request again after a 429 or a 402 earlier in that turn: the error that ended the turn (turn.failed) decides, so three such rounds stop the run instead of thirteen rounds and a week of waits. A reset time in an error event of Codex wins over a time in its stderr. When the run stops because state.json could not be read, the message names the file and no longer a task that waits for a decision. A decision on a gate or a checkpoint made just before autopilot began to wait for people starts a round when that wait reaches its time limit, instead of stopping the run. The guide says when a decision starts no round (the run ends with that round), and that Ctrl+C during a CI test run can take up to 60 seconds.'
+
+  Commit message and pull request title: `fix(autopilot): let the final Codex error decide a limit [TASK-488]`
+
+steps:
+  - "Check the base: TASK-485 is merged (parse_output() in autopilot.py has `result[\"own\"]`). If not, stop and report blocked."
+  - "Apply E8 to E18 with the Edit tool and run the first two acceptance commands: they fail as the contract says. Then apply E1 to E7 and E19 to E22."
+  - "Never start autopilot or a harness; run the loop only through the unit tests."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-488 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true, 27 tests: on Windows 25 passed and 2 skipped; on Linux 27 passed"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-488 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k AutopilotTests -k QuestionsTests"
+    expect: "on Windows success true, 44 passed. On Linux (Python 3.12) 42 passed, 1 skipped, and 1 error, test_batch_shims_get_safe_arguments_on_windows, which main has too when this class or this file runs alone"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-488 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true, 17 passed: runner.py reads limits through limit_of(), and its own parser is not changed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-488-autopilot-final-error"
+    expect: "ok"
+
+out_of_scope:
+  - "runner.py: its parser (StreamParser.feed()) takes every Codex `error` event for a failed run and keeps its text. A run whose turn completed after a 429 that Codex got over ends with the status `limit`: Codex is marked limited in the state that autopilot shares, and the task is queued again. A task of its own: runner.py and test_runner.py, and a parser that keeps lines without JSON and event errors in one list"
+  - "parse_retry(): a log time and a reset date in the same text (stderr alone, or the text of another harness). The first ISO date ends the search, also when it is over. All harnesses and runner.py share the function"
+  - "a wait that sees the decision of rule 4 at once: questions.py wait would have to get the decisions that autopilot knows"
+  - "a 429 or a 402 that Codex writes only to stderr before a turn that fails for another reason"
+  - "the read of the state for the message of the step `blocked`: when it fails, the message names the state file, as before"
+  - "Claude (json-result) and the harnesses with plain text output: the text that is read for a limit stays as it is"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 60
+  timeout_minutes: 45
+
+review: deep
+notes: |
+  No new function, module, option, or setting. parse_output() gets one local name (`said`), next_step() one more
+  value, which run_rounds() handles next to "blocked", and the two conditions behind the wait change. Do not give
+  turn.failed a rule of its own in limit_of() or billing_error(): they read result["own"] as before. Do not change
+  parse_retry(), questions.py, or runner.py.
+  Size: the edits add 111 lines and remove 24 in the five files, as `git diff --numstat` counts them (135), and the
+  changelog fragment has 5 lines.
+  Not in parallel with a spec that changes autopilot.py, test_tools.py, test_autopilot.py, or GUIDE.md.
+  The `with` of run_autopilot() is not touched: the new tests patch from outside of it.
+  Proof of the plan (planner, main d427065, fakes only): the edits were applied from this file to an export of main
+  by a script that refuses a fragment that does not match exactly once. With E8 to E18 alone the tests fail as the
+  contract says; with every assertion of the new Codex test run on its own, seven fail, the last one with
+  ((1, 13, 'error'), 631860.0) != ((1, 3, 'error'), 0). With all edits, the whole suite in 19 parts: Windows
+  (Python 3.14.5) 495 tests, no failure, 2 skipped; Linux (WSL, Python 3.12.3) 495 tests, 4 skipped, and the one
+  error that the second acceptance command names.
+  Mutants that the tests catch, for the review (30 of 31 tried; the last one changes nothing): turn.failed that
+  replaces nothing, that replaces also without a text, or that is added while `error` replaces; every event with a
+  text replacing; `error` events that are not read; stderr first, or not read; turn.completed that keeps the event
+  messages, or that takes only exit code 1 or only a positive one for an error; an empty error object that hides the
+  message at the top level; a handoff text without the error; next_step() that says blocked for a state it cannot
+  use; a broken step that asks for a progress mark, or that does not stop the run; a cause that is read again, or
+  that is always the state file; a timed-out wait that always stops, that goes on for any decision (also an old
+  one, or one that was taken back), or whose exit code 3 counts as a failed wait; a failed wait that starts a round
+  for a decision, or that does not stop the run; a second limit in a row that is always a guess; a start that clears
+  only the first guessed wait, that names only the first, or that clears a `guess` later than `until`; a wait that
+  sees no answer while the state cannot be read; a reason that is not cut; a configuration that is loaded before
+  the first status. The ten mutants of code that main has already pass the tests of main.
+  No test tells this one apart, and it changes nothing: an event without a text that is not added to `own` (the
+  join drops empty texts).
