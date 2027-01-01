@@ -1,0 +1,233 @@
+# Follow-up of TASK-417 (planner, 2026-12-31): the hand-over document of the guard merge, after the second review of
+# pull request 209 (approved, one minor finding) and after the measured client project moved on: its guard tests
+# are blob a649b32 now, so step 1 of the hand-over stops a person there. This slice records the 24 decisions those
+# tests gained as case data, brings the document to that state, closes the branch gap of the review, and lets a
+# person see from two commands what is new when the project moves again. No guard file changes: the three files
+# are the planner's copies with pinned blobs, tried on an export of main ac08a31 on Windows and on Linux.
+# This repository has no Backlog board. The measured project is never named in a file, a commit, or a comment.
+# Amended 2026-12-31 (planner) after the review of pull request 210 (approved, two minor findings, both hold): the
+# document says what the @@ line of a diff part really names, and test_guard_merge.py fails for a file
+# *-project-guard.json that PROJECT_ROWS does not name. Two of the three files are new blobs (see context).
+
+id: TASK-486
+title: Bring the guard hand-over up to the project's newer tests and close its branch gap
+covers: []
+role: developer
+depends_on: [TASK-417]
+branch: feature/TASK-486-guard-handover-follow-up
+base: main
+goal: "The guard hand-over matches the project's newer tests, keeps Codex/autopilot stopped until its last step, and shows what is new when the project moves again."
+
+context:
+  - path: tasks/TASK-486.guard-cases.json
+    why: "the 24 decisions the project's guard tests gained, five groups, one per line (blob bc3b0ac, 7 lines); copied unchanged to sdlc/tools/tests/guard_cases/TASK-486-project-guard.json. Do not print it whole: one line has 1,500 characters"
+  - path: tasks/TASK-486.test_guard_merge.py.txt
+    why: "the acceptance tests with the new way of counting (blob ae99274, 74 lines); copied unchanged to sdlc/tools/tests/test_guard_merge.py. Only lines 1-2 and 14-39 differ from main"
+    lines: 1-39
+  - path: tasks/TASK-486.GUARD-HANDOVER.md
+    why: "the hand-over steps (blob 3060304, 181 lines); copied unchanged to sdlc/GUARD-HANDOVER.md. Read lines 6-61 and 143-181 for the pull request text; its table rows are long"
+    lines: 6-61
+
+change:
+  - path: sdlc/tools/tests/guard_cases/TASK-486-project-guard.json
+    action: create
+    what: "a copy of tasks/TASK-486.guard-cases.json; test_guard_cases.py of TASK-412 runs it like every file of that folder"
+  - path: sdlc/tools/tests/test_guard_merge.py
+    action: modify
+    what: "replaced by a copy of tasks/TASK-486.test_guard_merge.py.txt: the ledger is the files named in PROJECT_ROWS, the pinned sum is gone"
+  - path: sdlc/GUARD-HANDOVER.md
+    action: modify
+    what: "replaced by a copy of tasks/TASK-486.GUARD-HANDOVER.md: the new blob and counts, the two commands that show what is new, the ban until step 8"
+  - path: changes/unreleased/TASK-486-guard-handover-follow-up.md
+    action: create
+    what: "changelog fragment, type Changed, the bullet of this contract"
+
+contract: |
+  Facts (measured by the planner on 2026-12-31; Windows 11 with Python 3.14 and WSL Ubuntu with Python 3.12, both
+  while other work kept the 16 processors busy; the template's guard, blob 24cbe0b, read into memory from an
+  export of main ac08a31; no command of a case file was run; do not derive them again)
+  - The measured project did not move again: its main, compared with the remote on 2026-12-31, has the guard
+    blob 40e91b2 and the tests blob a649b32.
+  - Between its tests blob 7699a38 (TASK-417) and a649b32, read as syntax trees: the class GuardTests has 68
+    methods in place of 67. One changed, test_shell_writes_to_tool_only_files: 10 more rows in its list of
+    refused commands, 10 more in its list of allowed ones, and one row that it adds only on Windows when the
+    volume gives the guard file an 8.3 short name. One is new, test_shell_write_checks_stay_within_the_deadline,
+    with 13 assertions: 3 decisions of check_command, 4 answers and 4 times of functions of the project's
+    reader for four large inputs, 1 more answer of such a function, 1 expected exception of its deadline.
+  - So the project's GuardTests make 1365 assertions on such a volume (1331 + 34, by reading; the recorder of
+    TASK-417 was not run again). 1253 are decisions any guard can be asked (1229 + 24: the 20 plain rows, the
+    8.3 row, the 3 commands of the deadline test). 112 are not carried over (102 + the 10 other assertions of
+    the deadline test, which join the 58 that are no decision on a command: 68).
+  - The template's guard gives the project's answer for all 24: through check_command (as the project asks)
+    and as a Bash tool call through evaluate, on Windows and on Linux. The 20 plain rows get the same answers
+    with and without a folder docs in the fixture, so the case file needs no "folders".
+  - The 8.3 row. The project reads the short name from the volume; on the planner's volume it is GUARD_~1.PY.
+    The template refuses `echo x > sdlc/tools/GUARD_~1.PY` on Windows and on Linux without asking the volume: a
+    last path segment with ~ and a digit stands for its folder (WILD_NAME), and sdlc/tools is a guard folder.
+    It answers the same for the name in lower case and for GUARD_~2.PY. So the row is a plain row of the file.
+  - The 3 commands of the deadline test: a write target of 300 folders is refused (MAX_PARTS = 256, counted on
+    the whole path with the fixture root), 300 times `./` before the guard file is refused, 200 folders are
+    allowed (0.2 s). The row with 200 folders needs a fixture root of at most 55 segments; it had 13 on
+    Windows and 15 under WSL. The row with 300 folders is also in TASK-416.json, as a row of the template.
+  - The four large inputs of the deadline test, asked of the template's functions of the same role (CPU time,
+    Windows; the project's test allows 2 s each): tool_only for a path of 40,000 times `ab:` before `/x` and
+    for the same after `x/`: allowed, 0.02 s each; python_writes for 40,000 times `open(`: no write, 0.23 s
+    (0.27 s on Linux); tool_only for a path of 40,000 folders: refused, 0.02 s.
+  - Not changed here, a finding for a later guard task: asked as a whole command in memory, a write target of
+    n folders is refused after 0.08 s (400), 0.34 s (1000), 0.94 s (2000), 2.33 s (4000), 7.2 s (8000). The
+    cost grows with the square, because path_forms looks the path up before tool_only applies MAX_PARTS. The
+    guard started as the hook starts it refuses 300 folders in 0.6 s, 8000 after 5.4 s (the watchdog), and
+    40,000 in 1.1 s: the answer is a refusal every time.
+  - With the three files of this slice in the export: test_guard_cases.py and test_guard_merge.py pass, 3 tests,
+    71 to 104 s on Windows and 66 s on Linux under that load (about 20 s on an idle machine, TASK-417). With
+    the files as amended: 3 tests pass on Windows (85 s); on Linux the case test and
+    test_every_project_row_is_in_a_case_file pass (44 s), and the time test, which no version of this slice
+    changes, was cut off by the planner's limit of 240 s under a heavier load, with no failure.
+  - The name check, tried on Windows: with a file TASK-999-project-guard.json in the folder that PROJECT_ROWS
+    does not name, test_every_project_row_is_in_a_case_file fails and names the file; with the same content
+    as TASK-999.json, groups with "from" included, it passes.
+  - The two commands of the new document were tried in the project, reading only, with the older blob in place
+    of the pinned one: `git diff 7699a38 HEAD:sdlc/tools/tests/test_tools.py` prints 7 parts; with a649b32 it
+    prints nothing. The 3 parts that change guard tests have `class GuardTests` in their @@ line, but that
+    line names the last class that starts above a part: the tests of a new class (hook payloads, no guard
+    test) stand in a part labelled with the class before it. So the document tells the person to read the
+    changed lines and to count every part that adds or changes a guard test.
+
+  The files (copies, never retyped)
+    sdlc/tools/tests/guard_cases/TASK-486-project-guard.json   from tasks/TASK-486.guard-cases.json
+      {"spec": "TASK-486", "about", "groups"}, one group per line, each with "from" (the project's test) and
+      "want"; no "says", no "folders", no "project" (no decision differs). Groups: 10 refused and 10 allowed
+      rows of test_shell_writes_to_tool_only_files, 1 refused (the 8.3 row, with "about"), then of
+      test_shell_write_checks_stay_within_the_deadline 2 refused and 1 allowed. 24 commands.
+    sdlc/tools/tests/test_guard_merge.py                        from tasks/TASK-486.test_guard_merge.py.txt
+      Same class and the same two test names. Differences from main (blob d8c7e51): the docstring names
+      TASK-486; a comment above PROJECT_ROWS; PROJECT_ROWS gains "TASK-486-project-guard.json": 24;
+      test_every_project_row_is_in_a_case_file reads the files named in PROJECT_ROWS in place of every file of
+      the folder, first asserts that every *-project-guard.json of the folder is named in PROJECT_ROWS, and no
+      longer asserts the sum 1229. test_the_rules_of_the_merge_stay_in_time is unchanged.
+    sdlc/GUARD-HANDOVER.md                                      from tasks/TASK-486.GUARD-HANDOVER.md
+      Differences from main (blob b7c1034): the tests blob a649b32; below it the two git diff commands that
+      show what is new in a project that moved on, what counts of their output (every part that adds or
+      changes a guard test; the @@ line names the last class that starts above the part, not the class that
+      changed), and where the new decisions go (<task>-project-guard.json); 1253 decisions and a fifth
+      table row for the 24; a paragraph on the 24, the 8.3 row, and the deadline test; 112 of 1365 not carried
+      over; step 1 stops with a pointer to the two commands; step 2 bans Codex and autopilot in the checkout
+      until step 8 is done, on every branch (the session of step 4 excepted); step 4 says that trusting the
+      hooks does not end the ban; step 8 has every work branch that was open before the merge take the new
+      main before Codex or autopilot works on it, and says why.
+
+  How the counts work from now on (TASK-487 and every later task that adds a case file relies on this)
+  - test_guard_cases.py asks the guard every command of every guard_cases/*.json. It pins no number.
+  - test_guard_merge.py reads only the files named in PROJECT_ROWS, the ledger of the project's guard tests.
+    A case file of another task is not named there and is not read, whatever keys its groups have ("from",
+    "project", and "why" included). It needs no entry and changes no number of this test.
+  - One name is reserved: a file whose name ends with -project-guard.json records rows of the project's tests,
+    and the test fails when PROJECT_ROWS does not name it (the test of main failed for such a file too). A
+    case file of another task has another name, as TASK-412.json to TASK-416.json have and TASK-487.json will.
+  - No test pins the number of all commands, and none pins the sum of the ledger. The sum (1253) is written in
+    sdlc/GUARD-HANDOVER.md only; acceptance 4 compares the two once. The changelog fragment of TASK-417 keeps
+    its 1449 commands as the record of that change.
+  - A file is added to PROJECT_ROWS only when it records rows of the project's tests: then the document's
+    sum, its table, and its pinned blob change in the same pull request.
+  - A guard change that flips a recorded decision fails test_guard_cases.py with the file and the command.
+    That is a finding for the planner of that change, not a reason to edit a case file.
+
+  Changelog fragment: `python sdlc/tools/changelog.py new TASK-486 guard-handover-follow-up --type Changed`,
+  then replace its bullet line with the Edit tool by this one line:
+    - Guard hand-over: `sdlc/GUARD-HANDOVER.md` is measured against the newer guard tests of the project (24 more decisions as data in `guard_cases/TASK-486-project-guard.json`, 1253 in all), keeps Codex and autopilot stopped until its last step, has open work branches take the new `main` first, and names two `git diff` commands that show what is new when the project moves again. `test_guard_merge.py` counts only the case files of the project's tests, so a case file of another task needs no entry there.
+
+  Part 1 - check, then the files
+    `git fetch origin`, then acceptance 1. When one of the two blobs is another, or main already holds
+    sdlc/tools/tests/guard_cases/TASK-486-project-guard.json: stop and report blocked (another change touched
+    a file this slice replaces; the planner brings the copies up to it). Also print
+    `git rev-parse origin/main:sdlc/tools/guard_command.py` and report it. 24cbe0b... is expected, but another
+    blob is no reason to stop: acceptance 3 decides.
+    `git switch -c feature/TASK-486-guard-handover-follow-up origin/main`.
+      cp tasks/TASK-486.guard-cases.json sdlc/tools/tests/guard_cases/TASK-486-project-guard.json
+      cp tasks/TASK-486.test_guard_merge.py.txt sdlc/tools/tests/test_guard_merge.py
+      cp tasks/TASK-486.GUARD-HANDOVER.md sdlc/GUARD-HANDOVER.md
+    Acceptance 2, the changelog fragment, acceptance 3 to 6.
+  Part 2 - commit and pull request
+    Commit the four files of `change` by name (never git add -A) with the message
+    `docs(guard): bring the hand-over up to the project's tests [TASK-486]` from a file, checked with
+    `python sdlc/tools/git_lint.py commit <file>` (header at most 72 characters, body lines at most 100,
+    `Refs: TASK-486`, and the attribution line your session sets). Push with the explicit branch name and open
+    the pull request with the same title. `gh pr merge <n> --squash --auto --delete-branch` only when
+    `python sdlc/tools/github_setup.py check` passes (sdlc/standards/git.md); otherwise leave it open.
+    Pull request body (.github/pull_request_template.md): Ticket TASK-486, Refs TASK-417; What and why: the
+    first four Facts in your words, and the branch gap of the review of pull request 209; How to test: your
+    results of acceptance 2 to 4 with the time; Documentation: sdlc/GUARD-HANDOVER.md is the document,
+    REFERENCE.md names no count and no blob and stays; Security and privacy: no guard rule changes, 24 more
+    decisions are pinned, and the steps now keep Codex and autopilot stopped until the hooks are trusted on the
+    merged main; Risks and rollback: the time test is unchanged and can still fail on a loaded machine;
+    rollback is a revert.
+
+  Working under the guard: never put a command of a case file into a shell command, not even as a quoted
+  argument, and do not print the case file. Copy the planner's files with cp; pass the commit message and the
+  pull request body as files. A failing test is reported with its subTest lines (file and command), not
+  repaired by changing a case file or a number. Never name the measured project, its people, or its
+  repository: this repository is public.
+
+steps:
+  - "git fetch origin; acceptance 1; a different blob or an existing TASK-486-project-guard.json on main: stop and report blocked. Report main's guard blob."
+  - "Create the branch feature/TASK-486-guard-handover-follow-up from origin/main; copy the three planner files with cp; acceptance 2."
+  - "Create the changelog fragment and replace its bullet with the Edit tool."
+  - "Run acceptance 3 to 6; a failure is reported with its subTest lines, no case file and no number is changed."
+  - "Commit the four files by name (message from a file, git_lint commit), push with the branch name, open the pull request."
+  - "Report the commit, main's guard blob, the test count and time; status done."
+
+acceptance:
+  - run: "git rev-parse origin/main:sdlc/GUARD-HANDOVER.md origin/main:sdlc/tools/tests/test_guard_merge.py"
+    expect: "b7c10347658caa62659146abfce1a649555a39bd and d8c7e515b601935269a8931a4308a2c6ee89cb51 (before the change: the files this slice replaces are still those of TASK-417)"
+  - run: "git hash-object sdlc/tools/tests/guard_cases/TASK-486-project-guard.json sdlc/tools/tests/test_guard_merge.py sdlc/GUARD-HANDOVER.md"
+    expect: "bc3b0acd98085a995634ac0781ace74b2071383a, ae99274592dae54450a5ec23c04efdfd1ed1abf7, 30603047de245cba5fb0e56dd7210af0f6e57fdd (the planner's files, unchanged)"
+  - run: "python sdlc/tools/run_capture.py --id unit-TASK-486-cases -- python -B -m unittest discover -s sdlc/tools/tests -p \"test_guard_[cm]*.py\""
+    expect: "success true, 3 tests, OK: test_every_recorded_decision with seven case files (more when another task added one), test_every_project_row_is_in_a_case_file, test_the_rules_of_the_merge_stay_in_time (20 s idle, up to 105 s under full load). When only the time test fails while other work loads the machine, run test_guard_merge.py once more alone and report both runs with the two numbers of the failing assertion"
+  - run: "python -c \"import sys; sys.path.insert(0, 'sdlc/tools/tests'); import test_guard_merge as t; print(sum(t.PROJECT_ROWS.values()))\" && grep -c \"assert 1253 decisions\" sdlc/GUARD-HANDOVER.md"
+    expect: "1253, then 1: the document names the sum of the ledger"
+  - run: "git diff --stat origin/main...HEAD"
+    expect: "the four files of change, nothing else; no guard file, no hook file, no settings file, no file of tasks/"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch feature/TASK-486-guard-handover-follow-up"
+    expect: ok
+
+out_of_scope:
+  - "any change of sdlc/tools/guard_command.py, hook.sh, hook.ps1, .claude/settings.json, sdlc/tools/sync_adapters.py, or sdlc/harnesses.json"
+  - "the time test test_the_rules_of_the_merge_stay_in_time and its limits: unchanged; the time assertions of the project's deadline test are not ported"
+  - "the path lookup that grows with the square of the folders of a write target (Facts): a finding for a later guard task; every such input is refused today"
+  - "changing a case file or a pinned number to make a test pass: a decision that differs is a finding for the planner"
+  - "sdlc/REFERENCE.md (names no count and no blob), the files of TASK-417 in tasks/, and its changelog fragment"
+  - "doing the hand-over: nothing is written in the client project's repository; a person follows sdlc/GUARD-HANDOVER.md there"
+  - "trying the steps in Codex: what Codex does with hooks trusted earlier is not known from its documentation, and the document says so"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  Design (decided, do not reopen). The new decisions are a file of their own, not more lines in the file of
+  TASK-417: one file per task is the rule of the folder, and the blob of the older file stays pinned by its spec.
+  The 8.3 row is a plain row because the template's rule reads the name, not the volume; a test that asks the
+  volume, as the project's does, would run only on some Windows machines and prove less.
+  The three commands of the deadline test are recorded although TASK-417 left out the 11 decisions on inputs of
+  the project's size cap, deadline, and work budget: those had no counterpart in the template, while MAX_PARTS
+  is the same limit in both guards since TASK-416, and all three answers agree.
+  Why the test reads the files of PROJECT_ROWS and not the folder: with the folder, a case file of any later
+  task whose groups carry "from" or "project" would break a test that is about something else. Why the pinned
+  sum is gone: it repeated the table one line above and was a second number to change with every new file.
+  Why the ending -project-guard.json is checked (review of pull request 210): without it a file of newer project
+  rows that nobody named in PROJECT_ROWS would be ignored silently, where the test of main failed. The ending
+  is the one thing that tells such a file from the case file of another task.
+  Rejected: a test that reads the sum out of sdlc/GUARD-HANDOVER.md. The project takes test_guard_merge.py but
+  not that document, so the test would fail there.
+  The document gains 40 lines. The two git diff commands are in it because step 1 otherwise only stops a
+  person: with them the person sees the new rows in one screen, as the planner did for this slice. Their @@
+  lines are a hint only, and the document says so: in the diff of this slice the tests of a new class stand in
+  a part that is labelled with the class before it.
+
+  Complexity budget: no code is written by hand in this slice; three copies with pinned blobs and one changelog
+  bullet, about 100 changed lines in four files. Standard tier is enough for that. Deep review, because the
+  document is the procedure that keeps the guard on while its files are replaced: the reviewer checks the steps
+  2, 4, and 8 against the review of pull request 209 and the 24 rows against the Facts.
