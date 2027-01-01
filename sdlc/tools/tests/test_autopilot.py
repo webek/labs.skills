@@ -43,7 +43,7 @@ class RoundLimitTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows ends all programs of a closed console")
     def test_a_closed_terminal_ends_the_harness_too(self) -> None:
-        for sig in (signal.SIGHUP, signal.SIGTERM):
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
             with self.subTest(sig=sig), tempfile.TemporaryDirectory() as tmp:
                 beat = Path(tmp) / "beat"
                 code = (f"import signal, sys; sys.path.insert(0, {str(Path(autopilot.__file__).parent)!r}); "
@@ -61,7 +61,7 @@ class RoundLimitTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "no SIGHUP on Windows")
     def test_only_the_first_signal_counts_and_nohup_stays_in_force(self) -> None:
-        for sig in (signal.SIGHUP, signal.SIGTERM):
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
             self.addCleanup(signal.signal, sig, signal.getsignal(sig))
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         autopilot.stop_on_signals()
@@ -70,6 +70,26 @@ class RoundLimitTests(unittest.TestCase):
             signal.raise_signal(signal.SIGTERM)
         self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)  # a switch races with a second signal
         signal.raise_signal(signal.SIGTERM)  # the second one does not interrupt the clean-up
+        try:
+            signal.raise_signal(signal.SIGINT)  # nor does Ctrl+C after it
+        except KeyboardInterrupt:  # a failed test, not the end of the whole test run
+            self.fail("Ctrl+C after another signal interrupts the clean-up")
+
+    def test_ctrl_c_counts_once_like_the_other_signals(self) -> None:
+        installed = {}
+        with mock.patch.object(autopilot.signal, "signal", lambda sig, handler: installed.update({sig: handler})), \
+                mock.patch.object(autopilot.signal, "getsignal", lambda sig: signal.SIG_DFL):
+            autopilot.stop_on_signals()
+        others = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
+        self.assertEqual(set(installed), {signal.SIGINT, *others})
+        self.assertEqual(len(set(installed.values())), 1)  # one handler, so one flag for all of them
+        with self.assertRaises(KeyboardInterrupt):
+            installed[signal.SIGINT]()
+        try:
+            for handler in installed.values():
+                handler()  # a later signal of any kind does not interrupt the clean-up
+        except KeyboardInterrupt:
+            self.fail("a later signal interrupts the clean-up")
 
     def test_a_child_that_holds_the_output_open_does_not_hold_the_round(self) -> None:
         parent = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); "
@@ -237,6 +257,19 @@ class NextStepTests(unittest.TestCase):
                 path.write_text(json.dumps({**released, **change}), encoding="utf-8")
                 self.assertEqual(autopilot.next_step(), step, change)
             self.assertEqual(self.project_state()["gates"], {"G3": {"status": "pending"}})  # an empty entry
+
+    def test_decisions_of_a_state_edited_by_hand(self) -> None:
+        path = self.root / "state.json"
+        cases = (({"checkpoints": None}, set()),
+                 ({"gates": {"G1": {}, "G2": {"status": "approved", "date": "d"}}, "checkpoints": 5},
+                  {("G2", "approved", "d")}),
+                 ({"gates": {"G1": {"status": ["approved"]}}}, {("G1", "['approved']", "None")}),
+                 ({"checkpoints": [None, "CP-1", ["x"], {"id": "CP-2", "status": "accepted", "reviewed": {"at": 1}}]},
+                  {("CP-2", "accepted", "{'at': 1}")}))
+        with mock.patch.object(autopilot, "project_state", self.project_state):
+            for change, found in cases:
+                path.write_text(json.dumps({"phase": "ux", **change}), encoding="utf-8")
+                self.assertEqual(autopilot.decisions(), found, change)
 
     def test_people_before_the_end(self) -> None:
         self.waiting = [{"id": "Q-001"}]

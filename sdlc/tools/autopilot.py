@@ -479,12 +479,17 @@ def in_review(state: dict) -> list[str]:
 
 
 def decisions() -> set[tuple]:
-    """Decisions of people on gates and checkpoints, each with its time: the same one made again is new. What a round
-    sets itself (a package or a checkpoint is ready) is none."""
+    """Decisions on gates and checkpoints, each with its time: the same one made again is new. People make them, and a
+    session records checkpoint feedback itself (state.py checkpoint set), so run_rounds() spares one round for a
+    decision, not two in a row. A status that only says something is ready is none. Only a file edited by hand has
+    checkpoints that are no list of objects, or a value that is no text: such an entry is skipped, and such a value
+    counts as its text."""
     state = project_state()
     entries = [(name, gate.get("status"), gate.get("date")) for name, gate in state.get("gates", {}).items()]
-    entries += [(cp.get("id"), cp.get("status"), cp.get("reviewed")) for cp in state.get("checkpoints", [])]
-    return {entry for entry in entries if entry[1] not in ("pending", "ready-for-review", "reopened")}
+    checkpoints = state.get("checkpoints")
+    entries += [(cp.get("id"), cp.get("status"), cp.get("reviewed"))
+                for cp in (checkpoints if isinstance(checkpoints, list) else []) if isinstance(cp, dict)]
+    return {tuple(map(str, entry)) for entry in entries if entry[1] not in ("pending", "ready-for-review", "reopened")}
 
 
 def wait_for_review(tasks: list[str], seconds: float, decided: set, poll: float = 60) -> str:
@@ -528,8 +533,10 @@ def progress_mark() -> str:
 
 
 def stop_on_signals() -> None:
-    """A closed terminal (SIGHUP) or SIGTERM ends autopilot like Ctrl+C, so run_round() ends the harness, which gets
-    neither in its own session. A signal that is ignored stays ignored (nohup)."""
+    """Ctrl+C, a closed terminal (SIGHUP), and SIGTERM end autopilot once, so run_round() ends the harness: in its own
+    session it gets none of them (on Windows it shares the console and gets Ctrl+C itself). A later signal of any of
+    these, also a second Ctrl+C, does not interrupt the clean-up or the final status. A signal that is ignored stays
+    ignored (nohup)."""
     stopping = False
 
     def stop(*_: object) -> None:
@@ -537,7 +544,7 @@ def stop_on_signals() -> None:
         if not stopping:  # a second signal must not interrupt the clean-up
             stopping = True
             raise KeyboardInterrupt
-    signals = () if os.name == "nt" else (signal.SIGHUP, signal.SIGTERM)
+    signals = (signal.SIGINT,) if os.name == "nt" else (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
     for sig in signals:
         if signal.getsignal(sig) != signal.SIG_IGN:
             signal.signal(sig, stop)
@@ -689,6 +696,10 @@ def cmd_run(a: argparse.Namespace) -> None:
         with contextlib.suppress(OSError):  # the terminal may be closed
             print("[autopilot] stopped: interrupted (Ctrl+C, SIGTERM, or a closed terminal)", flush=True)
         sys.exit(130)
+    except Exception as e:  # a defect, a wrong configuration, a file no tool wrote: the status must not stay running
+        if not a.dry_run:
+            mark_stopped(f"autopilot failed: {type(e).__name__}: {e}"[:300])
+        raise
 
 
 def run_rounds(a: argparse.Namespace) -> None:
@@ -698,11 +709,12 @@ def run_rounds(a: argparse.Namespace) -> None:
                  "Ask a human to run: python sdlc/tools/autopilot.py run")
     if a.prompt and a.prompt.lstrip().startswith("-"):
         sys.exit("error: --prompt must not start with '-' (the harness would read it as an option)")
-    config = load_config()
-    limits = round_limits(config)
     if not a.dry_run:
         stop_on_signals()
         write_status(state="running", round=0)  # until the first round starts; an earlier run is over
+    config = load_config()  # after the first status: a wrong configuration ends this run, not the one before
+    limits = round_limits(config)
+    if not a.dry_run:
         cleared = usage.clear_stale_pauses()  # a person (re)starting autopilot is the signal they were handled
         if cleared:
             print(f"[autopilot] cleared earlier state: {', '.join(cleared)}", flush=True)
@@ -718,28 +730,31 @@ def run_rounds(a: argparse.Namespace) -> None:
     previous = a.from_harness  # harness that worked last (for the takeover prompt)
     interrupted = a.resume  # the session the person names, or the one a usage limit stopped; all others start fresh
     prompt_kind, reason, note_reason = ("first", "", "")  # note_reason: no CLI text, safe for the shared event log
-    failures, last_mark = 0, None  # consecutive failed or stalled rounds
+    failures, last_mark, told = 0, None, False  # failed or stalled rounds in a row; told: a decision the round before
     limit_rounds: list = []  # the harness of each round that ended at a limit since the last productive round
     for n in range(1, a.max_runs + 1):
         name, earliest = pick(config, state, allowed)
         while not name:  # sleeping until a reset is no round
             if not earliest:
-                write_status(state="stopped", round=n, reason="no harness installed or enabled")
+                if not a.dry_run:  # a dry run writes no status
+                    write_status(state="stopped", round=n, reason="no harness installed or enabled")
                 sys.exit("error: no harness available; check sdlc/harnesses.json and `autopilot.py harnesses`")
             if earliest > now() + MAX_SLEEP:
                 reason = f"every harness is limited, the first one until {stamp(earliest)}"
-                write_status(state="stopped", round=n, reason=reason)
+                if not a.dry_run:
+                    write_status(state="stopped", round=n, reason=reason)
                 sys.exit(f"error: {reason}. If the date is wrong, a person removes it from harnesses.json (Claude: "
                          "live.json) in .sdlc/usage/; then start autopilot again")
-            write_status(state="paused-limit", round=n, until=earliest, harnesses=overview(config, state))
             print(f"[autopilot] every harness is limited; sleeping until {stamp(earliest)}", flush=True)
             if a.dry_run:
                 return
+            write_status(state="paused-limit", round=n, until=earliest, harnesses=overview(config, state))
             time.sleep(max(60, min(earliest + 60 - now(), 3600)))
             state = load_state()
             name, earliest = pick(config, state, allowed)
         if broken_state():
-            write_status(state="stopped", round=n, reason=BROKEN_STATE)
+            if not a.dry_run:
+                write_status(state="stopped", round=n, reason=BROKEN_STATE)
             sys.exit(f"error: {BROKEN_STATE}; `state.py validate` says what a person has to repair")
         cfg = config["harnesses"][name]
         s = state.setdefault(name, {})
@@ -775,7 +790,8 @@ def run_rounds(a: argparse.Namespace) -> None:
         if takeover:
             usage.emit("harness.switch", role="orchestrator", platform=name,
                        note=f"{previous} -> {name}: {note_reason or 'preferred harness available'}"[:200])
-        decided = decisions()  # what this session finds when it reads the state
+        if not session or n == 1:  # a session resumed after a limit knows the state of its start, and no later one
+            decided = decisions()  # what this session finds when it reads the state
         stdout, stderr, code = run_round(cmd, cfg.get("env") or {}, limits["round_timeout_minutes"] * 60)
         result = parse_output(cfg.get("output", "text"), stdout, stderr, code)
         s.update(session=result["session"] or session, last_run=usage.iso(usage.utcnow()),
@@ -835,14 +851,18 @@ def run_rounds(a: argparse.Namespace) -> None:
             continue
         reason = note_reason = ""
         step = next_step()
-        if step == "people" and decisions() - decided:  # questions.py wait only sees what comes later
+        news = bool(decisions() - decided)  # a decision since the session read the state; no round has applied it
+        if news:  # whatever the step: questions.py wait only sees what comes later, done and blocked end the run
             step = "answers"
         usage.emit("note", role="orchestrator", platform=name, note=f"autopilot round {n} ({name}): {step}")
         mark = None if step in ("people", "blocked", "done") else progress_mark()
-        stalled = mark is not None and mark == last_mark
-        last_mark = mark
-        failures = failures + 1 if stalled else 0
-        if not stalled:
+        same = mark is not None and mark == last_mark
+        stalled = same and (told or not news)  # a decision spares one round, not two in a row: a session records
+        told, last_mark = news, mark  # checkpoint feedback itself, and that looks like the decision of a person
+        if stalled:
+            failures += 1
+        elif not same:  # a spared round leaves both counts as they are; only a mark that moved starts them again
+            failures = 0
             limit_rounds.clear()
         stop_after_failures(failures, limits["max_failed_rounds"], n, name, s)
         if step == "done":
@@ -864,6 +884,11 @@ def run_rounds(a: argparse.Namespace) -> None:
                 write_status(state="stopped", round=n, harness=name, reason="no answers before the wait timeout")
                 print(f"[autopilot] stopped: no answers within {limits['wait_people_hours']:g} h", flush=True)
                 sys.exit(1)
+            if waited.returncode:  # questions.py failed, for example on a state.json it cannot read: no answer came
+                reason = f"questions.py wait ended with exit code {waited.returncode}"
+                write_status(state="stopped", round=n, harness=name, reason=reason)
+                print(f"[autopilot] stopped: {reason}; what it printed is above", flush=True)
+                sys.exit(1)
             prompt_kind = "answers"
         elif step == "review":
             write_status(state="waiting-people", round=n, harness=name,
@@ -880,7 +905,8 @@ def run_rounds(a: argparse.Namespace) -> None:
         else:
             prompt_kind = step
         time.sleep(2)
-    mark_stopped(f"--max-runs {a.max_runs} reached")
+    if not a.dry_run:  # --dry-run --max-runs 0
+        mark_stopped(f"--max-runs {a.max_runs} reached")
     print(f"[autopilot] stopped after --max-runs {a.max_runs}")
 
 
