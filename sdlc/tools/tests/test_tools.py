@@ -2970,6 +2970,42 @@ class QuestionsTests(ToolTestCase):
     def test_wait_times_out_without_answers(self) -> None:
         code, out = self.run_tool("questions.py", "wait", "--timeout", "0.5", "--interval", "0.1")
         self.assertEqual(code, 3, out)
+        (self.root / ".sdlc" / "state.json").unlink()  # no state.json is no decision: the wait ends at its time limit
+        self.assertEqual(self.run_tool("questions.py", "wait", "--timeout", "0.3", "--interval", "0.1")[0], 3)
+
+    def test_wait_takes_no_unreadable_state_for_a_decision(self) -> None:
+        import questions
+        before, after = ({"gates": {"G1": status}, "checkpoints": {}} for status in ("pending", "approved"))
+        reads = [{}, before, {}, {}, before, after, before]  # the start and two polls cannot read the state
+        with mock.patch.object(questions, "decisions_snapshot", side_effect=reads) as read, \
+                mock.patch("questions.pending", return_value=[]), contextlib.redirect_stdout(io.StringIO()) as out:
+            questions.cmd_wait(mock.Mock(timeout=0, interval=0))
+        self.assertEqual((read.call_count, out.getvalue()), (6, "decision recorded: G1; run state.py status\n"))
+
+    def test_a_read_that_fails_for_a_moment_is_tried_again(self) -> None:
+        import questions
+        real, failures = Path.read_text, {}  # file name: the errors of its next reads
+
+        def read(path: Path, *args: object, **kwargs: object) -> str:
+            if failures.get(path.name):
+                raise failures[path.name].pop(0)
+            return real(path, *args, **kwargs)
+        busy, cut = PermissionError("in use"), UnicodeDecodeError("utf-8", b"\xc5", 0, 1, "half a character")
+        with mock.patch.object(Path, "read_text", read), mock.patch.object(questions.time, "sleep") as sleep, \
+                mock.patch.object(questions, "STATE_ROOT", self.root), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            failures.update({"decisions-pending.md": [busy], "interview.md": [cut]})  # one failed read of each
+            self.assertEqual([q["id"] for q in questions.collect(self.root)], ["Q-001", "IQ-1.1"])
+            self.assertEqual(sleep.call_args_list, [mock.call(2)] * 2)
+            self.write(".sdlc/answers.json", json.dumps({"submitted": {"Q-001": {"answer": "A"}}}))
+            failures["interview.md"] = [busy]
+            questions.cmd_wait(mock.Mock(timeout=5, interval=0))  # before: a traceback and exit code 1
+            self.assertIn("answers handed over: Q-001", out.getvalue())
+            failures["decisions-pending.md"] = [busy, busy]  # unreadable two seconds later too: that is no moment
+            with self.assertRaises(PermissionError):
+                questions.pending(self.root)
+            (self.root / ".sdlc" / "decisions-pending.md").unlink()  # no file: no question, and no second read
+            self.assertEqual(([q["id"] for q in questions.collect(self.root)], sleep.call_count), (["IQ-1.1"], 4))
 
 
 class ModelsTests(ToolTestCase):
@@ -3324,7 +3360,7 @@ class AutopilotTests(ToolTestCase):
                       ci: dict | None = None, **given: str) -> tuple[int, int, str, list]:
         """Run cmd_run in-process with fake rounds (ci: answer of the CI check, None skips it). Returns (exit code, rounds run, final status state, wait calls).
         `resume`: the harness can resume a session; `given`: options of the person, e.g. session="s0" for --resume s0.
-        dry="1" stands for --dry-run. Afterwards self.notes has the notes of the events, self.slept the pauses, self.written the statuses."""
+        dry="1" stands for --dry-run; keep="1" keeps the limits of the run before. Afterwards self.notes has the notes of the events, self.slept the pauses, self.written the statuses."""
         import autopilot
         names = harness.split(",")  # "claude,other": two harnesses, in this order
         config = self.write("one.json", json.dumps({"autopilot": limits or {}, "order": names, "harnesses": {name: {
@@ -3333,7 +3369,8 @@ class AutopilotTests(ToolTestCase):
         queue, mark_queue, rounds, waits = list(results), list(marks), [], []
         start, slept = autopilot.now(), []  # the clock moves when autopilot sleeps
         self.slept, self.notes = slept, []
-        (self.root / "harnesses-state.json").unlink(missing_ok=True)  # the limits of the run before
+        if not given.get("keep"):  # the limits of the run before
+            (self.root / "harnesses-state.json").unlink(missing_ok=True)
 
         def nap(seconds: float) -> None:
             slept.append(seconds)
@@ -3677,8 +3714,33 @@ class AutopilotTests(ToolTestCase):
             return {"is_error": True, "result": f"You've hit your usage limit. Try again in {days} days."}
         code, rounds, state, _ = self.run_autopilot([limit(9), {"result": "done"}], ["a"])
         self.assertRegex(code, "error: every harness is limited, the first one until 20")
+        self.assertIn("removes it from harnesses.json (Claude: also from live.json) in .sdlc/usage/", code)
         self.assertEqual((rounds, state, self.slept), (1, "stopped", []))
         self.assertEqual(self.run_autopilot([limit(7), {"result": "done"}], ["a"])[:2], (0, 2))
+
+    def test_a_guessed_wait_ends_when_a_person_starts_autopilot_again(self) -> None:
+        ok, path = {"result": "done"}, self.root / "harnesses-state.json"
+        full = {"is_error": True, "result": "write failed: disk quota exceeded"}  # a limit without a reset time
+        soon, later = ({"is_error": True, "result": f"usage limit. Try again in {reset}."}
+                       for reset in ("5 minutes", "3 hours"))
+
+        def again() -> tuple:  # a person starts autopilot again: (the round ran at once, it said what it cleared)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.run_autopilot([ok], ["a"], keep="1")[:2], (0, 1))
+            return self.slept[0] == 2, "cleared waits without a known reset: claude\n" in out.getvalue()
+        # no reset time; 5 minutes raised to the 30 of a second limit in a row; twice the date of the harness
+        for limits, guessed in (([full], True), ([soon, soon], True), ([soon], False), ([later], False)):
+            self.run_autopilot(limits, [])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["claude"]["guess"], saved["claude"]["until"] if guessed else None, limits)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.run_autopilot([ok], ["a"], keep="1", dry="1")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), saved, limits)  # a dry run clears nothing
+            self.assertEqual(again(), (guessed, guessed), limits)
+        at = __import__("time").time()  # runner.py wrote a later date over a guess: its `guess` is of no use
+        path.write_text(json.dumps({"claude": {"status": "limited", "until": at + 7200, "guess": at + 1800}}),
+                        encoding="utf-8")
+        self.assertEqual(again(), (False, False))
 
     def test_no_round_starts_with_a_broken_state(self) -> None:
         for broken, rounds in (([True], 0), ([False, True], 1)):  # an error skips next_step()
@@ -3734,6 +3796,38 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(until, 1_800_000_000.0 + 3 * 3600)
         ok = autopilot.parse_output("codex-jsonl", out.replace("turn.failed", "turn.completed"), "", 0)
         self.assertFalse(autopilot.limit_of("codex", {**ok, "is_error": False}, 0)[0])
+        said = {"type": "item.completed", "item": {"type": "agent_message", "text": "Added rate limiting and the "
+                "answer 402 Payment Required. Old sessions are deleted in 30 days."}}
+        failed = {"type": "turn.failed", "error": {"message": "stream disconnected before completion"}}
+        out = "\n".join(json.dumps(event) for event in (said, failed))
+        result = autopilot.parse_output("codex-jsonl", out, "", 1)
+        self.assertIn("deleted in 30 days", result["text"])  # the handoff keeps what the agent wrote
+        self.assertEqual((autopilot.limit_of("codex", result, 0), autopilot.billing_error("codex", result)),
+                         ((False, None), False))  # but its words are no limit and no billing error
+        result = autopilot.parse_output("codex-jsonl", out, "error: 429 Too Many Requests, try again in 2 hours", 1)
+        self.assertEqual(autopilot.limit_of("codex", result, 1_800_000_000.0), (True, 1_800_000_000.0 + 7200))
+
+    def test_a_codex_error_event_has_its_message_at_the_top(self) -> None:
+        import autopilot
+        limit = "You've hit your usage limit. Try again in 3 hours."
+        for event, text in (({"type": "error", "message": limit}, limit), ({"type": "error", "error": limit}, limit),
+                            ({"type": "turn.failed", "error": {"message": limit}, "message": "not this"}, limit),
+                            ({"type": "error", "error": {"code": 5}}, "")):  # before: "None" for the first and last
+            result = autopilot.parse_output("codex-jsonl", json.dumps(event), "", 1)
+            self.assertEqual((result["is_error"], result["text"], result["own"]), (True, text, text), event)
+            self.assertEqual(autopilot.limit_of("codex", result, 0)[0], bool(text), event)
+
+    def test_a_codex_error_that_codex_tried_again_is_no_failed_round(self) -> None:
+        import autopilot
+        error, done = {"type": "error", "message": "429 Too Many Requests, retrying 2/5"}, {"type": "turn.completed"}
+        out = "\n".join(json.dumps(event) for event in (error, done))
+        result = autopilot.parse_output("codex-jsonl", out, "", 0)
+        self.assertEqual((result["is_error"], result["own"], result["text"]), (False, "", error["message"]))
+        result = autopilot.parse_output("codex-jsonl", out, "error: 402 Payment Required", 1)  # the exit code counts
+        self.assertEqual((result["is_error"], result["own"]), (True, "error: 402 Payment Required"))  # and stderr
+        self.assertTrue(autopilot.billing_error("codex", result) and not autopilot.limit_of("codex", result, 0)[0])
+        late = "\n".join(json.dumps(event) for event in (done, error))  # an error after the turn counts
+        self.assertTrue(autopilot.limit_of("codex", autopilot.parse_output("codex-jsonl", late, "", 0), 0)[0])
 
 
 class CodexUsageTests(ToolTestCase):

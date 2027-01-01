@@ -117,10 +117,22 @@ def attrs(block: str) -> dict[str, str]:
     return out
 
 
+def text_of(path: Path, again: bool = True) -> str:
+    """The text of a file; "" without the file. A read that fails is tried once more after 2 s, then raised."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):  # ValueError: half a character of a file that is being written
+        if not again:
+            raise
+        time.sleep(2)
+        return text_of(path, again=False)
+
+
 def decision_questions(root: Path) -> list[dict]:
     """Q-### blocks of .sdlc/decisions-pending.md with options, recommendation, and status."""
-    path = root / ".sdlc" / "decisions-pending.md"
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = text_of(root / ".sdlc" / "decisions-pending.md")
     answered = decision_files(root)
     matches = list(Q_HEADING.finditer(text))
     out = []
@@ -150,7 +162,7 @@ def interview_questions(root: Path) -> list[dict]:
     if not path.exists():
         return []
     out, group, header = [], "", None
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text_of(path).splitlines():
         if line.startswith("## "):
             group, header = line[3:].strip(), None
             continue
@@ -385,7 +397,8 @@ def cmd_wait(a: argparse.Namespace) -> None:
                   + "\nnext: questions.py pending, apply them, then questions.py applied <IDs>")
             return
         current = decisions_snapshot(STATE_ROOT)
-        if current != start:
+        start = start or current  # no state could be read at the start: the first one that can be is the start
+        if current and current != start:  # {}: state.json is missing or cannot be read now; that is no decision
             changed = [k for kind in ("gates", "checkpoints") for k, v in current.get(kind, {}).items()
                        if start.get(kind, {}).get(k) != v]
             print(f"decision recorded: {', '.join(changed) or 'state changed'}; run state.py status")

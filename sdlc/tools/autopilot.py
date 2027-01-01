@@ -23,9 +23,11 @@ prefers comes first), so work returns to the preferred one as soon as its limit 
 session that reads .sdlc/handoff.md and takes one work item (SDLC_AUTOPILOT=1 tells it so); only a session that a
 usage limit interrupted is resumed, by the same harness. When every harness is limited, autopilot sleeps until the
 earliest reset, and stops when that is more than 8 days away. A limit without a reset time is tried again after 30
-minutes (cooldown_minutes), then after twice as long each time, at most a day. A known reset is waited for, from
-the second limit in a row for at least 30 minutes, then twice as long each time, at most a day. A harness that
-meets 13 limits without a productive round in between stops the run.
+minutes (cooldown_minutes), then after twice as long each time, at most a day; Claude not before 5 hours after its
+hook recorded a limit without a reset time. A known reset is waited for, from the second limit in a row for at
+least 30 minutes, then twice as long each time, at most a day. A harness that meets 13 limits without a productive
+round in between stops the run. A wait whose length autopilot chose itself (no reset time, or longer than the
+harness said) ends when a person starts autopilot again; a wait until the date of the harness itself stays.
 Interactive Claude Code sessions wait for a 5-hour reset by themselves; autopilot is for
 unattended runs, weekly limits, and switching between subscriptions.
 
@@ -371,6 +373,7 @@ def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
             result["text"] = stdout[-4000:]
     elif kind == "codex-jsonl":  # codex exec --json: thread.started, item.completed, turn.failed, error
         messages: list[str] = []
+        own = [stderr.strip()[-2000:]]  # what Codex itself says: limit_of() and billing_error() read nothing else
         for line in stdout.splitlines():
             try:
                 event = json.loads(line)
@@ -381,11 +384,15 @@ def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
                 result["session"] = event.get("thread_id") or result["session"]
             elif kind_ == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
                 messages.append(str(event["item"].get("text", "")))
+            elif kind_ == "turn.completed":  # Codex went on after the errors before it: it had tried again
+                result["is_error"], own[1:] = code != 0, []
             elif kind_ in ("turn.failed", "error"):
                 result["is_error"] = True
-                err = event.get("error") or {}
-                messages.append(str(err.get("message") if isinstance(err, dict) else err or event.get("message", "")))
+                err = event.get("error") or event.get("message", "")  # `error` has its text at the top level
+                own.append(str((err.get("message") if isinstance(err, dict) else err) or ""))
+                messages.append(own[-1])
         result["text"] = "\n".join(m for m in messages if m)[-6000:]
+        result["own"] = "\n".join(m for m in own if m)
     else:
         result["text"] = stdout[-6000:]
     if result["is_error"] and stderr.strip():
@@ -416,16 +423,17 @@ def limit_of(name: str, result: dict, at: float | None = None) -> tuple[bool, fl
     at = at or now()
     if name == "claude" and usage.limits()["paused"]:
         return True, usage.limits()["paused"].get("resets_at")
-    if not result["is_error"] or not LIMIT.search(result["text"]):
+    text = result.get("own", result["text"])  # Codex: its own errors, not what the agent wrote before them
+    if not result["is_error"] or not LIMIT.search(text):
         return False, None
-    return True, parse_retry(result["text"], at)
+    return True, parse_retry(text, at)
 
 
 def billing_error(name: str, result: dict) -> bool:
     """A billing problem (plan, credits, spend limit) does not reset with time: a person resolves it."""
     if name == "claude" and usage.limits().get("billing"):
         return True
-    return bool(result["is_error"] and BILLING.search(result["text"]))
+    return bool(result["is_error"] and BILLING.search(result.get("own", result["text"])))
 
 
 def output_of(*cmd: str) -> str | None:
@@ -599,14 +607,16 @@ def project_state(again: bool = True) -> dict:
     return state
 
 
-def broken_state() -> bool:
-    """True when no round can use state.json and only a person may repair it. No file: no project yet."""
-    return (SDLC_DIR / "state.json").exists() and project_state().get("phase") not in PHASES
+def broken_state(state: dict | None = None) -> bool:
+    """True when no round can use state.json and only a person may repair it. No file: no project yet. A caller that
+    has read the state passes it: a second read can be good after one that failed, and would hide the failure."""
+    state = project_state() if state is None else state
+    return (SDLC_DIR / "state.json").exists() and state.get("phase") not in PHASES
 
 
-def waiting_for_people() -> list[str]:
+def waiting_for_people(state: dict | None = None) -> list[str]:
     reasons = [q["id"] for q in questions.collect(STATE_ROOT)]
-    state = project_state()
+    state = project_state() if state is None else state
     gate = stop_check.GATE_AFTER.get(state.get("phase", ""))
     if gate and state.get("gates", {}).get(gate, {}).get("status") == "pending" \
             and (stop_check.TREE / "docs" / "gates" / f"{gate}-report.md").exists():
@@ -637,9 +647,9 @@ def next_step() -> str:
     if questions.pending(STATE_ROOT):
         return "answers"
     state = project_state()
-    if broken_state():
+    if broken_state(state):  # the one read above decides: a later read may differ
         return "blocked"
-    waiting = waiting_for_people()
+    waiting = waiting_for_people(state)
     if not state or state.get("mode") == "supervised" or any(w in state.get("gates", {}) for w in waiting):
         return "people" if waiting else "done"
     tasks = stop_check.open_tasks(state.get("phase", ""), unattended=True)
@@ -727,6 +737,13 @@ def run_rounds(a: argparse.Namespace) -> None:
         if billed:
             save_state(state)
             print(f"[autopilot] cleared billing errors: {', '.join(billed)}", flush=True)
+        guessed = [name for name, s in state.items()
+                   if isinstance(s, dict) and s.get("until") and s.get("guess") == s["until"]]
+        for name in guessed:  # a wait autopilot chose itself, up to a day: a person who starts it says "try now"
+            state[name].update(status="ready", until=None, guess=None, reason="")
+        if guessed:
+            save_state(state)
+            print(f"[autopilot] cleared waits without a known reset: {', '.join(guessed)}", flush=True)
     previous = a.from_harness  # harness that worked last (for the takeover prompt)
     interrupted = a.resume  # the session the person names, or the one a usage limit stopped; all others start fresh
     prompt_kind, reason, note_reason = ("first", "", "")  # note_reason: no CLI text, safe for the shared event log
@@ -744,7 +761,7 @@ def run_rounds(a: argparse.Namespace) -> None:
                 if not a.dry_run:
                     write_status(state="stopped", round=n, reason=reason)
                 sys.exit(f"error: {reason}. If the date is wrong, a person removes it from harnesses.json (Claude: "
-                         "live.json) in .sdlc/usage/; then start autopilot again")
+                         "also from live.json) in .sdlc/usage/; then start autopilot again")
             print(f"[autopilot] every harness is limited; sleeping until {stamp(earliest)}", flush=True)
             if a.dry_run:
                 return
@@ -820,9 +837,10 @@ def run_rounds(a: argparse.Namespace) -> None:
             # from the second limit in a row the wait is at least the one before: "retry in 1 minute" ends no run.
             doubled = limit_rounds.count(name) - (2 if until else 1)
             cooldown = cfg.get("cooldown_minutes", DEFAULT_COOLDOWN // 60) * 60
+            known = until  # the date of the harness; a later one is a guess, which the next start of autopilot ends
             until = max(until or 0, now() + (min(cooldown * 2 ** doubled, 86400) if doubled >= 0 else 0))
             reason = note_reason = f"{name} usage limit until {stamp(until)}"
-            s.update(status="limited", until=until, reason=reason, errors=0)
+            s.update(status="limited", until=until, guess=None if until == known else until, reason=reason, errors=0)
             usage.emit("usage.limit", role="orchestrator", platform=name, note=reason[:200])
         elif result["is_error"]:
             s["errors"] = s.get("errors", 0) + 1
