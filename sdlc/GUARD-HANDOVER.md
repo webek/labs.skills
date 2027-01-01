@@ -3,14 +3,28 @@
 For a project that was created from this template and whose guard then grew on its own. Only a person does this:
 the guard blocks agents from changing its own files, the hook launchers, and the hook settings.
 
-Measured (TASK-412..417) for the project guard `sdlc/tools/guard_command.py` blob `40e91b2` with its tests
-`sdlc/tools/tests/test_tools.py` blob `7699a38`, against the template guard after TASK-416, blob `24cbe0b`.
-If the project's files are other blobs, first add the decisions its newer guard tests assert to a case file
-(`sdlc/tools/tests/guard_cases/`, format in `test_guard_cases.py`) and run them against the template's guard.
+Measured (TASK-412..417, TASK-486) for the project guard `sdlc/tools/guard_command.py` blob `40e91b2` with its
+tests `sdlc/tools/tests/test_tools.py` blob `a649b32`, against the template guard after TASK-416, blob `24cbe0b`.
+
+If the project's files are other blobs, it moved on after this was measured. See what is new, in the project:
+
+    git diff 40e91b2 HEAD:sdlc/tools/guard_command.py
+    git diff a649b32 HEAD:sdlc/tools/tests/test_tools.py
+
+Of the second, every part that adds or changes a test of the guard counts. The `@@` line of a part is only a
+hint: it names the last class that starts above the part, not the class that changed. A new row in the first
+lines of `GuardTests` stands under the name of the class before it, and a new class with guard tests under the
+name of the class it follows, so read the changed lines themselves.
+
+Before anything is copied, the decisions that those newer guard tests assert go into a new case file in the
+template, `sdlc/tools/tests/guard_cases/<task>-project-guard.json` (format in `test_guard_cases.py`), named with
+its count in `PROJECT_ROWS` of `test_guard_merge.py`, which fails for a file of that ending it does not name.
+`test_guard_cases.py` asks the template's guard each of them. A changed project guard can also hold a rule that
+the template lacks: its new tests show it as a decision the template answers differently.
 
 ## What the merge proved
 
-The project's guard tests assert 1229 decisions that can be asked of any guard (a command, a tool call, or a
+The project's guard tests assert 1253 decisions that can be asked of any guard (a command, a tool call, or a
 file, and the answer allow or refuse). All of them are in `sdlc/tools/tests/guard_cases/`, each with the
 template's answer, and `test_guard_cases.py` checks every one:
 
@@ -20,16 +34,31 @@ template's answer, and `test_guard_cases.py` checks every one:
 | The project's tests expect a refusal, the template allowed before the merge, refuses now | 232 | `TASK-412.json` (77), `TASK-413.json` (74), `TASK-414.json` (43), `TASK-415.json` (19), `TASK-416.json` (19) |
 | The template refuses, the project expected allow | 65 | `TASK-417-project-guard.json`, groups with `"project": "allow"` |
 | The template allows, the project expected refuse | 11 | `TASK-417-project-guard.json`, groups with `"project": "refuse"` |
+| Added by the project's tests since (blob `7699a38` to `a649b32`), the template answers as they expect | 24 | `TASK-486-project-guard.json` |
 
 The 38 decisions of `TASK-415.json` and `TASK-416.json` are refused by neither guard before the merge: the
 project's tests name them as open gaps (an expected failure) or as a rule designed but not applied (its TA-499).
 For the project they are new protection, not protection it would lose.
 
+The 24 belong to that rule too, shell writes to tool-only files, which the project guard blob `40e91b2` still does
+not apply. They are 21 rows of its test `test_shell_writes_to_tool_only_files` and the three commands of its new
+test `test_shell_write_checks_stay_within_the_deadline`:
+- One of the 21 needs an 8.3 file name. The project asks it only on Windows, on a volume that keeps such names,
+  with the short name it reads there (`GUARD_~1.PY` for the guard file). The template refuses a write to that name
+  as it is written, on every system, so the row is recorded like the others.
+- The deadline test makes 13 assertions. Its three commands are recorded: a write target of 300 folders is refused
+  without a lookup, 300 times `./` before a guard file hide nothing, and 200 folders are allowed. The other ten
+  call the project's reader directly and time it, so they are not carried over. The template has had the same
+  two limits since TASK-416 (`MAX_PARTS`, and 200 characters read per `open(`): asked of its `tool_only` and
+  `python_writes`, the test's four large inputs get the same answers (three allowed, a path of 40,000 folders
+  refused), each in under 0.3 s where the project's test allows 2 s.
+
 The counts are answers of guard functions, asked as the project's tests ask: `check_command` for 764 of the 997
-decisions in `TASK-417-project-guard.json`, `evaluate` with a tool call or a file for the other 233. The hook can
-answer a Bash command differently: it first takes message text in single quotes or in a quoted heredoc out of a
-command that only sends it, such as `git commit` or `gh pr`. Asked as Bash tool calls, the template allows 14 of
-the 65, and 5 of the 921 that the project's hook refuses. All 19 hold only such message text.
+decisions in `TASK-417-project-guard.json` and for all 24 of `TASK-486-project-guard.json`, `evaluate` with a tool
+call or a file for the other 233. The hook can answer a Bash command differently: it first takes message text in
+single quotes or in a quoted heredoc out of a command that only sends it, such as `git commit` or `gh pr`. Asked
+as Bash tool calls, the template allows 14 of the 65, and 5 of the 921 that the project's hook refuses. All 19 hold
+only such message text. The 24 get the same answers as Bash tool calls.
 
 ## Decisions that differ, and why they stay
 
@@ -52,13 +81,14 @@ The template allows, the project expected refuse (11):
   `ssh` or `docker exec` (wrappers the guard does not read), a here-string into a shell (`bash /dev/stdin <<<'...'`,
   `. /dev/stdin <<<'...'`; TASK-368), and command text made at run time (`c=$(cat <<'EOF' ... ); bash -c "$c"`).
 
-Not carried over (102 of the 1331 assertions of the project's guard tests):
+Not carried over (112 of the 1365 assertions of the project's guard tests, counted on Windows on a volume that
+keeps 8.3 names; 102 of 1331 before its tests became blob `a649b32`):
 - 11 decisions on inputs of its size cap, deadline, and work budget. The template bounds the time instead: a
   watchdog refuses a command whose check takes longer than `BUDGET_SECONDS` (5 s);
 - 30 decisions on fixtures for the spec gate and the tool-owned files, where the template has its own tests of
   the same name;
-- 58 assertions that are no decision on a command (helpers of the project's reader, payload and wrapper
-  handling, timing), and 3 that repeat a decision of the same test.
+- 68 assertions that are no decision on a command (helpers of the project's reader, payload and wrapper
+  handling, timing; ten of them in its deadline test), and 3 that repeat a decision of the same test.
 
 ## What changes for agents in the project
 
@@ -114,8 +144,12 @@ Not compared here: `sdlc/hooks/` (the git hooks). Compare them with `git diff --
 
 1. In the project, on a work branch: confirm the two blobs above
    (`git rev-parse HEAD:sdlc/tools/guard_command.py`, `git rev-parse HEAD:sdlc/tools/tests/test_tools.py`).
+   If one differs, stop: the two `git diff` commands at the top show what is new, and the template records the
+   new decisions before anything is copied.
 2. Copy the whole files from the template's `main` and make the partial edits of the table; on path A also remove
-   what the decision lists, in its order. Until step 4 is done, no Codex session or autopilot runs in this checkout.
+   what the decision lists, in its order. From here until step 8 is done, no Codex session and no autopilot runs
+   in this checkout, on any branch. The one exception is the session of step 4, in which a person only opens
+   `/hooks`.
 3. Run `python sdlc/tools/sync_adapters.py`, then `python sdlc/tools/sync_adapters.py --check`: it prints
    `adapters up to date`. Only `.github/hooks/sdlc.json` and `.codex/hooks.json` change; on path B
    `git status --short .factory` prints nothing, on path A nothing writes or checks `.factory/` any more.
@@ -123,7 +157,8 @@ Not compared here: `sdlc/hooks/` (the git hooks). Compare them with `git diff --
    `.codex/hooks.json`, the guard's among them. Start `codex` in this checkout, open `/hooks`, review the changed
    hooks and trust them. A session that autopilot or `runner.py` starts skips them too, and nobody reads its
    warning. Source: the Codex documentation alone ("Review and trust hooks", developers.openai.com/codex/hooks,
-   read 2026-12-31); not tried in a Codex session.
+   read 2026-12-31); not tried in a Codex session. Trusting them here does not end the ban of step 2: `main` and
+   every other branch hold the old hook commands until the merge.
 5. Run `python -m unittest discover -s sdlc/tools/tests -p "test_guard*.py"` and
    `python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k GuardTests`: both pass. Then run all tool
    tests the way the project's checks do (`python -m unittest discover -s sdlc/tools/tests` or
@@ -137,5 +172,10 @@ Not compared here: `sdlc/hooks/` (the git hooks). Compare them with `git diff --
 7. Commit, open the pull request, and let the project's checks run. Before the merge, stop autopilot and close
    Codex in every other clone and worktree of the project, on every person's computer and on the one that runs
    autopilot: a session that takes the new `main` gets the changed hooks. On path A close Droid there, for good.
-8. After the merge, there and in this checkout: pull, do step 4, and only then start Codex or autopilot again.
+8. After the merge, there and in this checkout: pull, do step 4, and only then start Codex or autopilot again,
+   on `main` or on a branch that holds the new `main`. Every work branch that was open before the merge takes the
+   new `main` first (merge or rebase), in every clone and worktree, before Codex or autopilot works on it. Such a
+   branch still holds the old hook commands, and the Codex documentation does not say whether hooks that were
+   trusted earlier stay trusted once newer ones are trusted. If they do not, Codex skips the guard on that branch
+   and shows only a warning at startup.
    Start new sessions of the other harnesses too: a running session keeps the hook commands it started with.
