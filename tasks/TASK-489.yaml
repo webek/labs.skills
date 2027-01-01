@@ -1,0 +1,332 @@
+# Autonomy of the factory (owner request 2026-12-22): the defect of runner.py that the planning of TASK-488 found
+# (out_of_scope of tasks/TASK-488.yaml, pull request 216). The parser of the runner takes every Codex `error` event
+# for a failed run, so a session that finished after a request Codex tried again is a usage limit. The rule is the
+# one of TASK-488 for autopilot; the two tasks share no file and do not depend on each other. This repository has no
+# Backlog board.
+
+id: TASK-489
+title: "Let the error that ended a Codex turn decide a run of the runner"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-489-runner-codex-errors
+base: main
+goal: "The runner judges a Codex run by the event that ended its turn: a turn that completed after an error Codex got over is ok, and no such error makes a limit of a turn that failed for another reason."
+
+context:
+  - path: sdlc/tools/runner.py
+    why: "StreamParser: __init__(), the end of feed() from `if kind == \"turn.completed\"`, and error_text(); Run.classify(), which is not changed; find them by name"
+  - path: sdlc/tools/tests/test_runner.py
+    why: "RunnerUnitTests: the helper classify() and test_agent_text_about_limits_is_not_a_limit"
+  - path: sdlc/tools/autopilot.py
+    why: "read only: limit_of() and billing_error(), which classify() asks, and the part of parse_output() for codex-jsonl, whose rule this task repeats"
+  - path: sdlc/standards/task-spec.md
+    why: "the part `The runner`: the item **Timeout**, which says how a usage limit is detected"
+
+change:
+  - path: sdlc/tools/runner.py
+    action: modify
+    what: "edits E1 to E3"
+  - path: sdlc/tools/tests/test_runner.py
+    action: modify
+    what: "edits E4 and E5"
+  - path: sdlc/standards/task-spec.md
+    action: modify
+    what: "edit E6"
+  - path: changes/unreleased/TASK-489-runner-codex-errors.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  The defect
+    StreamParser.feed() sets is_error for every `turn.failed` and `error` event of Codex, keeps the text, and never
+    takes either back. Codex sends an `error` event for every request that it tries again. Run.classify() then reads
+    `code != 0 or parser.is_error`. So a session whose turn completed with exit code 0 after a 429 that Codex got
+    over ends with the status `limit`: Codex is marked limited in .sdlc/usage/harnesses.json, which autopilot reads
+    too, and the task is queued again (up to MAX_LIMIT_RETRIES times), although its work is done. After another
+    error that Codex got over the status is `error`. A turn that failed for another reason after such a 429 is a
+    `limit` too, and after a 402 a billing error, which takes Codex out until a person starts autopilot again.
+
+  What Codex sends (read in the public source, openai/codex at commit cfbdbdc of 2026-12-28; nothing was run)
+    C1 codex-rs/exec/src/exec_events.rs, lines 13 to 39 and 51 to 96: the events `turn.completed` {usage},
+       `turn.failed` {error: {message}}, and `error` {message}.
+    C2 codex-rs/core/src/responses_retry.rs, lines 216 to 226: a request that is tried again is reported with the
+       message "Reconnecting... <n>/<max>" and the text of the error as its details.
+       codex-rs/app-server/src/bespoke_event_handling.rs, lines 1077 to 1089: that report becomes an error
+       notification with will_retry true; line 1735: the other errors have will_retry false.
+    C3 codex-rs/exec/src/event_processor_with_jsonl_output.rs, lines 645 to 656: every error notification, also one
+       with will_retry, is printed as an `error` event with the message "<message> (<details>)".
+    C4 the same file, lines 771 to 810: a turn that completed prints `turn.completed`; a turn that failed prints
+       `turn.failed` with the error of the turn, else the last `error` event, else the text "turn failed"; a turn
+       that was interrupted prints neither.
+    C5 codex-rs/exec/src/lib.rs, lines 1748 to 1766 and 1867 to 1868: the exit code is 1 after an error without
+       will_retry, after a turn that failed or was interrupted, or after cut output; an error that is tried again
+       does not change it.
+    C6 codex-rs/protocol/src/error.rs, lines 849, 903, and 939 to 1050: "unexpected status <status>: <body>",
+       "exceeded retry limit, last status: <status>", and "You've hit your usage limit. ... Try again at <time>."
+       (with a typographic apostrophe) or "... Try again later."
+    C7 the same processor, lines 612 to 625: a warning is an item of the type `error` in `item.completed`, not an
+       `error` event; the parser counts it as an item, as before.
+    A Codex that is installed may be older than this source. The rules below do not need C4 to hold exactly: see
+    the rows for a `turn.failed` without a text and for a run without a final event.
+
+  Rules and where each one lives
+  1. The event that ended the turn decides (StreamParser.feed(), E1 and E2). The texts of Codex's error events go to
+     a list of their own, `own`; raw_tail keeps the rest as before (lines that are no JSON, the error result of
+     Claude Code, "could not start"). Decision table, in the order of the events:
+         error with a text              -> is_error = True; the text is added to own
+         error without a text           -> is_error = True; own stays
+         turn.failed with a text        -> is_error = True; own = [that text]: it replaces the texts before it
+         turn.failed without a text     -> is_error = True; own stays
+         turn.completed                 -> is_error = False; own = []; its usage is counted as before. Also without
+                                           `usage`: before, such an event was not looked at
+     The text of an event: when event["error"] is an object that is not empty, its "message", or "" without one;
+     when it is another value that is not empty, that value; else event["message"], else "". The first 500
+     characters, as before. (Before, an empty `error` object hid the message at the top level.) `own` keeps the
+     last 40 texts, as raw_tail does for its lines.
+  2. The events are read before the other lines (StreamParser.error_text(), E3): the texts of `own`, then those of
+     raw_tail, joined by line breaks. The runner reads stderr and stdout of the harness as one stream, so a line
+     that is no JSON stands for what stderr is in autopilot, and autopilot.parse_retry() takes the first time that
+     it finds: "WARN retrying in 1 minute" before the event must not win over "Try again in 3 hours" in it. With
+     a list of its own, the text of an event is also no longer pushed out by 40 later lines of a log.
+  3. Run.classify() is not changed. It reads `code != 0 or parser.is_error` and asks autopilot.billing_error() and
+     autopilot.limit_of() with error_text(). All its outcomes, each a row or a line of the test (exit code 1 where
+     none is named; "marked" is the status that the harness gets in the shared state, "-" for none):
+         the events of the run                                            status   marked
+         error that Codex got over, turn.completed (exit code 0)          ok       -        before: limit, limited
+         the same, turn.completed without usage (0)                       ok       -        before: limit, limited
+         the same, but exit code 1                                        error    -        before: limit, limited
+         a 429 that Codex got over, another error, turn.failed with it    error    -        before: limit, limited
+         a 402 that Codex got over, turn.failed with another text         error    -        before: error, billing
+         limit in error and in turn.failed (what Codex sends, C4)         limit    limited
+         limit in turn.failed alone, exit code 0                          limit    limited
+         turn.failed with a limit in error.message, other text at the top limit    limited
+         a 429 tried again, then "exceeded retry limit, last status: 429" limit    limited
+         402 in error and in turn.failed                                  error    billing
+         turn.failed without a text, nothing else                         error    -
+         limit in error, turn.failed without a text                       limit    limited
+         two errors without turn.failed, the first one a limit            limit    limited
+         the same with 39 later errors / with 40 later errors             limit    limited / error, -
+         one 429 that was tried again, then no final event                limit    limited
+         turn.completed (0), then an error event with a limit             limit    limited
+         turn.completed, exit code 3                                      error    -
+         error with an empty error object and a top-level limit text      limit    limited  before: error, -
+         a line without JSON with a limit, then turn.completed, exit 1    limit    (the line stays)
+         a line "retrying in 1 minute", then turn.failed "in 3 hours"     limit    until 3 hours; before: 1 minute
+         turn.failed with a limit, then 45 lines without JSON             limit    before: error
+     A run that the runner ends itself (timeout, max_turns, abort) never reaches classify(), as before.
+  4. One rule, two places. autopilot.parse_output() has the same rule for codex-jsonl (TASK-485, TASK-488). They stay
+     two implementations: autopilot reads the whole output of a finished round with stderr apart; the runner reads
+     line by line, one stream, the output of several harnesses, and counts tokens on the way. What they could share
+     is the text of an event and the three lines of the table. A shared function would have to change the lines of
+     autopilot.py that TASK-488 changes, and would bind the two tasks together. The comment of E2 names the twin,
+     and the test has the rows of the test of TASK-488.
+  5. The other harnesses are read as before. An event of the types `turn.completed`, `turn.failed`, and `error`
+     counts as one of Codex whoever sends it, as before; Claude Code (`assistant`, `result`), the old Codex format
+     (`token_count`), and plain text do not reach the changed lines of feed(), and error_text() gives the text of
+     before while `own` is empty. Checked by the planner with 20000 seeded random streams without those three types,
+     and 20000 of Codex turns without an error event: every field of the parser, error_text(), totals(),
+     call_count(), and result_line() are the same before and after.
+  6. The standard says it (sdlc/standards/task-spec.md, E6).
+
+  Known and accepted
+    - A limit that only an `error` event names, followed by a `turn.failed` with another text, is no limit: the run
+      is an `error`. Codex puts the error of the turn, or else the last `error` event, into `turn.failed` (C4).
+    - `turn.completed` followed by an exit code that is not 0 is an `error` whatever the errors before it said.
+      Codex does that after an error without will_retry in a turn that still completed, or after cut output (C5).
+    - A run that ends without `turn.completed` or `turn.failed` (killed, crashed, interrupted) is judged by all its
+      error events: a 429 that was being tried again makes it a `limit` with the cooldown of the harness.
+    - A 429 or a 402 that Codex writes only into a line that is no JSON still turns a failed run into a limit or a
+      billing error; such a line cannot be told from the line of another failure.
+
+  What fails before the change (main with E4 and E5 alone), and nothing else: in RunnerUnitTests (8 tests) only
+  test_the_error_that_ended_a_codex_turn_decides_the_run, with ('limit', 'limited') != ('ok', None).
+  test_the_other_harnesses_are_read_as_before passes before and after.
+
+  How to read the edits: each fragment is exact file text. Every line of a fragment is shown two blanks deeper than
+  its line `E<n> - replace`, on top of the indentation that it has in the file: four extra blanks in the brief of
+  this spec, six in tasks/TASK-489.yaml. E6 starts in the middle of a line, and the rest of that line stays. Apply
+  them in order. Each old fragment matches exactly once on main (d427065), and on main with the edits of TASK-488;
+  the planner applied all of them to an export of main and ran the tests there. Find a place by its text, not by a
+  line number. When a fragment does not match, main has moved: apply the same intent, and name it in the pull
+  request.
+
+  sdlc/tools/runner.py
+    E1 - replace
+              # about a "usage limit" is not mistaken for one.
+              self.raw_tail: collections.deque[str] = collections.deque(maxlen=40)
+    by
+              # about a "usage limit" is not mistaken for one. The texts of Codex's error events are kept apart (own):
+              # turn.completed and turn.failed say which of them still count, and lines of a log must not push them out.
+              self.raw_tail: collections.deque[str] = collections.deque(maxlen=40)
+              self.own: collections.deque[str] = collections.deque(maxlen=40)
+    E2 - replace
+              if kind == "turn.completed" and isinstance(event.get("usage"), dict):  # codex
+                  u = self.usage(event["usage"])
+                  self.turn_tokens = {k: self.turn_tokens[k] + u[k] for k in TOKENS}
+                  return
+              if kind in ("turn.failed", "error"):
+                  self.is_error = True
+                  err = event.get("error")
+                  message = err.get("message") if isinstance(err, dict) else err or event.get("message")
+                  if message:
+                      self.raw_tail.append(str(message)[:500])
+    by
+              if kind == "turn.completed":  # codex: it went on after the errors before it, so it had tried again
+                  self.is_error = False
+                  self.own.clear()
+                  if isinstance(event.get("usage"), dict):
+                      u = self.usage(event["usage"])
+                      self.turn_tokens = {k: self.turn_tokens[k] + u[k] for k in TOKENS}
+                  return
+              if kind in ("turn.failed", "error"):  # codex: the rule of autopilot.parse_output() for codex-jsonl
+                  self.is_error = True
+                  err = event.get("error") or event.get("message", "")  # `error` has its text at the top level
+                  said = str((err.get("message") if isinstance(err, dict) else err) or "")[:500]
+                  if kind == "turn.failed" and said:  # the error that ended the turn: the ones before it were tries
+                      self.own.clear()
+                  if said:
+                      self.own.append(said)
+    E3 - replace
+              """Text for limit and billing detection: harness errors and non-JSON output, not the agent's messages."""
+              return "\n".join(self.raw_tail).strip()
+    by
+              """Text for limit and billing detection: harness errors and non-JSON output, not the agent's messages. The
+              error events of Codex come first: their reset time wins over a time in a line of stderr or of a log."""
+              return "\n".join([*self.own, *self.raw_tail]).strip()
+
+  sdlc/tools/tests/test_runner.py
+    E4 - replace
+                      mock.patch.object(runner.autopilot, "save_state"), mock.patch.object(runner, "emit"):
+                  return run.classify(code)
+    by
+                      mock.patch.object(runner.autopilot, "save_state") as save, mock.patch.object(runner, "emit"):
+                  status = run.classify(code)
+              self.marked = save.call_args[0][0]["fake"]["status"] if save.called else None  # in the shared state
+              self.until = run.limit_until
+              return status
+    E5 - replace
+              self.assertEqual(self.classify([codex, "ERROR: You've hit your usage limit. Try again in 3 hours."], 1),
+                               "limit")
+    by
+              self.assertEqual(self.classify([codex, "ERROR: You've hit your usage limit. Try again in 3 hours."], 1),
+                               "limit")
+
+          def test_the_error_that_ended_a_codex_turn_decides_the_run(self) -> None:
+              limit, cause = "You've hit your usage limit. Try again in 3 hours.", "stream disconnected before completion"
+              tried = "Reconnecting... 2/5 (unexpected status 429 Too Many Requests: slow down)"  # Codex asks again
+              spent, paid = "exceeded retry limit, last status: 429 Too Many Requests", "402 Payment Required: no credits"
+              done = {"type": "turn.completed", "usage": {"input_tokens": 9, "output_tokens": 1}}
+
+              def failed(text: str) -> dict:
+                  return {"type": "turn.failed", "error": {"message": text}}
+
+              def found(said: tuple, code: int) -> tuple:  # a text stands for an `error` event with that message
+                  events = [{"type": "error", "message": e} if isinstance(e, str) else e for e in said]
+                  return self.classify(events, code), self.marked
+              for said, code, expected in (
+                      ((tried, done), 0, ("ok", None)),  # before: limit, and the task was queued again
+                      ((tried, {"type": "turn.completed"}), 0, ("ok", None)),
+                      ((tried, done), 1, ("error", None)),  # the exit code counts, the 429 that Codex got over does not
+                      ((tried, cause, failed(cause)), 1, ("error", None)),  # before: limit
+                      ((paid, failed(cause)), 1, ("error", None)),  # before: billing
+                      ((limit, failed(limit)), 1, ("limit", "limited")),  # a limit is still one, in every form
+                      ((failed(limit),), 0, ("limit", "limited")),  # turn.failed alone counts, whatever the exit code is
+                      (({**failed(limit), "message": "not this"},), 1, ("limit", "limited")),  # the error object comes first
+                      ((tried, spent, failed(spent)), 1, ("limit", "limited")),  # a 429 that used the retries up
+                      ((paid, failed(paid)), 1, ("error", "billing")),
+                      ((failed(""),), 1, ("error", None)),  # a failure without a text
+                      ((limit, failed("")), 1, ("limit", "limited")),  # and it replaces nothing
+                      ((limit, cause), 1, ("limit", "limited")),  # without turn.failed every error is read:
+                      ((limit, *[cause] * 39), 1, ("limit", "limited")),  # the last 40 of them
+                      ((limit, *[cause] * 40), 1, ("error", None)),
+                      ((tried,), 1, ("limit", "limited")),  # cut off without a final event: the errors are all there is
+                      ((done, limit), 0, ("limit", "limited")),  # an error after the turn counts
+                      ((done,), 3, ("error", None)),
+                      (({"type": "error", "error": {}, "message": limit},), 1, ("limit", "limited"))):  # before: error
+                  self.assertEqual(found(said, code), expected, (said, code))
+              # a line that is no JSON (stderr, a log) stays after turn.completed, and is read after the events
+              self.assertEqual(self.classify(["ERROR: " + limit, done], 1), "limit")
+              self.classify(["WARN retrying in 1 minute", failed(limit)], 1)
+              self.assertAlmostEqual(self.until - runner.time.time(), 3 * 3600, delta=60)  # before: 1 minute
+              lines = [f"log line {n}" for n in range(45)]
+              self.assertEqual(self.classify([failed(limit), *lines], 1), "limit")  # before: error, 40 lines hid it
+              long = runner.StreamParser()
+              long.feed(json.dumps(failed("usage limit and 20 more " * 45)))
+              self.assertEqual(len(long.error_text()), 500)  # the text of an event is cut, as before
+
+          def test_the_other_harnesses_are_read_as_before(self) -> None:
+              p = runner.StreamParser()
+              failed = {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "API Error: 500"}
+              for line in ("npm WARN old lockfile", json.dumps(failed), "Traceback: boom"):
+                  p.feed(line)
+              self.assertEqual((p.is_error, p.error_text()), (True, "npm WARN old lockfile\nAPI Error: 500\nTraceback: boom"))
+
+  sdlc/standards/task-spec.md
+    E6 - replace
+        reset (`--once` stops instead).
+    by
+        reset (`--once` stops instead). For Codex the error that ended the turn decides (`turn.failed`): a request
+        that Codex tried again and got through (`turn.completed` follows) neither fails the run nor counts as a limit.
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-489 runner-codex-errors --type Fixed --text 'The runner no longer takes a Codex run for failed, or for a usage limit, because Codex had tried a request again: when the turn completes after such an error the run is ok, and when it fails, the error that ended the turn (turn.failed) decides whether it is a limit or a billing error. Before, a task whose session finished after a 429 that Codex got over ended with the status limit, Codex was marked limited for autopilot too, and the task was queued again. An error event whose error object is empty is read from its top-level message, the reset time of an event wins over a time in a line of stderr, and more than 40 later lines of output no longer hide the error of an event.'
+
+  Commit message and pull request title: `fix(runner): let the final Codex error decide a run [TASK-489]`
+
+steps:
+  - "Apply E4 and E5 with the Edit tool and run the first acceptance command: it fails as the contract says. Then apply E1 to E3 and E6."
+  - "Never start runner.py run, autopilot, or a harness yourself; the tests of test_runner.py use their own fake harness."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-489 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true, 19 passed (main has 17); with E4 and E5 alone 18 passed and 1 failed, the test the contract names"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-489 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k PresenceTests"
+    expect: "success true, 5 passed: the one test outside test_runner.py that builds runner.Run is in this class"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-489-runner-codex-errors"
+    expect: "ok"
+
+out_of_scope:
+  - "autopilot.py: its parser for codex-jsonl has the same rule from TASK-485 and TASK-488; no line of it changes here, and no function is shared (rule 4)"
+  - "autopilot.parse_retry(), which reads only the first ISO date of a text, also when that date is over"
+  - "a 429 or a 402 that Codex writes only into a line that is no JSON (stderr)"
+  - "`Quota exceeded. Check your plan and billing details.` of Codex, which limit_of() reads as a usage limit without a reset time and billing_error() does not know"
+  - "MAX_LIMIT_RETRIES, the cooldown of a limit without a reset time, and the model fallback of classify()"
+  - "a run of the fake harness of test_runner.py with Codex events: classify() is tested with the events themselves"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  One new field, StreamParser.own; no new function, module, option, or setting. Do not change Run.classify(),
+  autopilot.py, or the fake harness of test_runner.py, and do not move the rule into a shared function (rule 4).
+  Size: the edits add 76 lines and remove 14 in the three files, as `git diff --numstat` counts them (90), and the
+  changelog fragment has 5 lines.
+  Order: no dependency on TASK-488 (pull request 216), and none the other way. The two change different files
+  (here runner.py, test_runner.py, task-spec.md; there autopilot.py, test_tools.py, test_autopilot.py, GUIDE.md), so
+  they merge in either order, and the fragments of this spec match on main with and without TASK-488.
+  Run.classify() builds its own result without the key "own", so limit_of() and billing_error() read its "text"
+  in both cases.
+  Proof of the plan (planner, main d427065, fakes only): the edits were applied from this file to an export of main
+  by a script that refuses a fragment that does not match exactly once. With E4 and E5 alone the test fails as the
+  contract says; with every assertion of the new Codex test run on its own, eight fail: six rows of the table (the
+  ones with "before"), 59.99 != 10800 within 60 for the reset time, and 'error' != 'limit' behind 45 lines.
+  With all edits, the whole suite in 19 parts: Windows (Python 3.14.5) 495 tests, no failure, 2 skipped; Linux
+  (WSL, Python 3.12.3) 495 tests, 4 skipped, and 1 error, test_batch_shims_get_safe_arguments_on_windows of
+  test_tools.py, which main has there too when its class runs alone. test_runner.py: 19 passed on both.
+  The parser was fed with event lines, and classify() was asked through the helper of RunnerUnitTests; no runner,
+  autopilot, or harness was started by hand, and no real Codex was run (its events are read from the source).
+  Mutants that the tests catch, for the review (23 of 23 tried): turn.completed that leaves the run failed, that
+  keeps the event texts, that also drops the lines that are no JSON, that counts only with `usage`, or that counts
+  no tokens; turn.failed that replaces nothing, or that replaces also without a text; every event with a text
+  replacing; `error` replacing while turn.failed is added; `error` events, or turn.failed, that are not read; an
+  empty error object that hides the message at the top level; a top-level message that wins over the error object;
+  turn.failed, or an `error` event, that does not fail the run; the other lines read first, or not read; the event
+  texts not read, or put among the 40 other lines; an exit code that does not count, or that alone counts; a text
+  that is not cut at 500 characters; `own` that keeps 2 texts.
