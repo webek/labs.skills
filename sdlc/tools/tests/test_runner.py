@@ -269,8 +269,11 @@ class RunnerUnitTests(unittest.TestCase):
         for e in events:
             run.parser.feed(e if isinstance(e, str) else json.dumps(e))
         with mock.patch.object(runner.autopilot, "load_state", return_value={}), \
-                mock.patch.object(runner.autopilot, "save_state"), mock.patch.object(runner, "emit"):
-            return run.classify(code)
+                mock.patch.object(runner.autopilot, "save_state") as save, mock.patch.object(runner, "emit"):
+            status = run.classify(code)
+        self.marked = save.call_args[0][0]["fake"]["status"] if save.called else None  # in the shared state
+        self.until = run.limit_until
+        return status
 
     def test_agent_text_about_limits_is_not_a_limit(self) -> None:
         talk = {"type": "assistant", "message": {"id": "m1", "content": [
@@ -288,6 +291,64 @@ class RunnerUnitTests(unittest.TestCase):
         self.assertEqual(self.classify([talk, limited], 1), "limit")
         self.assertEqual(self.classify([codex, "ERROR: You've hit your usage limit. Try again in 3 hours."], 1),
                          "limit")
+
+    def test_the_error_that_ended_a_codex_turn_decides_the_run(self) -> None:
+        limit, cause = "You've hit your usage limit. Try again in 3 hours.", "stream disconnected before completion"
+        tried = "Reconnecting... 2/5 (unexpected status 429 Too Many Requests: slow down)"  # Codex asks again
+        spent, paid = "exceeded retry limit, last status: 429 Too Many Requests", "402 Payment Required: no credits"
+        done = {"type": "turn.completed", "usage": {"input_tokens": 9, "output_tokens": 1}}
+
+        def failed(text: str) -> dict:
+            return {"type": "turn.failed", "error": {"message": text}}
+
+        def found(said: tuple, code: int) -> tuple:  # a text stands for an `error` event with that message
+            events = [{"type": "error", "message": e} if isinstance(e, str) else e for e in said]
+            return self.classify(events, code), self.marked
+        for said, code, expected in (
+                ((tried, done), 0, ("ok", None)),  # before: limit, and the task was queued again
+                ((tried, {"type": "turn.completed"}), 0, ("ok", None)),
+                (({"type": "error"}, done), 0, ("ok", None)),  # an error without a text is got over too
+                ((tried, done), 1, ("error", None)),  # the exit code counts, the 429 that Codex got over does not
+                ((tried, cause, failed(cause)), 1, ("error", None)),  # before: limit
+                ((paid, failed(cause)), 1, ("error", None)),  # before: billing
+                ((limit, failed(limit)), 1, ("limit", "limited")),  # a limit is still one, in every form
+                ((failed(limit),), 0, ("limit", "limited")),  # turn.failed alone counts, whatever the exit code is
+                (({**failed(limit), "message": "not this"},), 1, ("limit", "limited")),  # the error object comes first
+                ((tried, spent, failed(spent)), 1, ("limit", "limited")),  # a 429 that used the retries up
+                ((paid, failed(paid)), 1, ("error", "billing")),
+                ((failed(""),), 1, ("error", None)),  # a failure without a text
+                ((limit, failed("")), 1, ("limit", "limited")),  # and it replaces nothing
+                ((limit, cause), 1, ("limit", "limited")),  # without turn.failed every error is read:
+                ((limit, *[cause] * 39), 1, ("limit", "limited")),  # the last 40 of them
+                ((limit, *[cause] * 40), 1, ("error", None)),
+                ((tried,), 1, ("limit", "limited")),  # cut off without a final event: the errors are all there is
+                ((done, limit), 0, ("limit", "limited")),  # an error after the turn counts
+                ((done,), 3, ("error", None)),
+                (({"type": "error", "error": {}, "message": limit},), 1, ("limit", "limited"))):  # before: error
+            self.assertEqual(found(said, code), expected, (said, code))
+        # a line that is no JSON (stderr, a log) stays after turn.completed, and is read after the events
+        self.assertEqual(self.classify(["ERROR: " + limit, done], 1), "limit")
+        self.assertEqual(self.classify(["ERROR: " + limit, failed(cause)], 1), "limit")  # and after turn.failed
+        self.classify(["WARN retrying in 1 minute", failed(limit)], 1)
+        self.assertAlmostEqual(self.until - runner.time.time(), 3 * 3600, delta=60)  # before: 1 minute
+        found((limit, limit.replace("3 hours", "5 hours")), 1)
+        self.assertAlmostEqual(self.until - runner.time.time(), 3 * 3600, delta=60)  # events in their order: the first
+        lines = [f"log line {n}" for n in range(45)]
+        self.assertEqual(self.classify([failed(limit), *lines], 1), "limit")  # before: error, 40 lines hid it
+        again = runner.StreamParser()
+        for event in ({"type": "error", "message": tried}, done):
+            again.feed(json.dumps(event))
+        self.assertEqual((again.totals()["input"], again.totals()["output"]), (9, 1))  # the turn's tokens count
+        long = runner.StreamParser()
+        long.feed(json.dumps(failed("usage limit and 20 more " * 45)))
+        self.assertEqual(len(long.error_text()), 500)  # the text of an event is cut, as before
+
+    def test_the_other_harnesses_are_read_as_before(self) -> None:
+        p = runner.StreamParser()
+        failed = {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "API Error: 500"}
+        for line in ("npm WARN old lockfile", json.dumps(failed), "Traceback: boom"):
+            p.feed(line)
+        self.assertEqual((p.is_error, p.error_text()), (True, "npm WARN old lockfile\nAPI Error: 500\nTraceback: boom"))
 
     def test_runner_session_env_turns_the_intent_check_off(self) -> None:
         run = object.__new__(runner.Run)
