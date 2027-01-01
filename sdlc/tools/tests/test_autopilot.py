@@ -245,7 +245,7 @@ class NextStepTests(unittest.TestCase):
                          '{"phase": ["ux"]}', '{"phase": 5}'):
                 path.write_text(text, encoding="utf-8")
                 self.assertEqual(autopilot.next_step(), "blocked", text)
-            self.assertEqual(sleep.call_args_list, [mock.call(2)] * 6)  # 3 texts cannot be read: 2 readers each
+            self.assertEqual(sleep.call_args_list, [mock.call(2)] * 3)  # 3 texts cannot be read: one reader each
             path.write_text('{"phase": "depl', encoding="utf-8")  # a tool is replacing the file
             sleep.side_effect = lambda seconds: path.write_text(json.dumps(released), encoding="utf-8")
             self.assertEqual(autopilot.next_step(), "done")  # the second read is good
@@ -257,6 +257,21 @@ class NextStepTests(unittest.TestCase):
                 path.write_text(json.dumps({**released, **change}), encoding="utf-8")
                 self.assertEqual(autopilot.next_step(), step, change)
             self.assertEqual(self.project_state()["gates"], {"G3": {"status": "pending"}})  # an empty entry
+
+    def test_one_read_of_the_state_decides(self) -> None:
+        (self.root / "state.json").write_text("{}", encoding="utf-8")  # the file is there; the reads are these fakes
+        self.tasks = [self.task("TASK-1", "To Do")]
+        with mock.patch.object(autopilot, "project_state", side_effect=[{}, self.state, self.state]) as read:
+            self.assertEqual(autopilot.next_step(), "blocked")  # a read that failed, good ones after it: not done
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(autopilot.next_step(), "tasks")
+        self.state.update(mode="supervised", phase="acceptance")  # its gate package waits for a person
+        (self.root / "docs" / "gates").mkdir(parents=True)
+        (self.root / "docs" / "gates" / "G2-report.md").write_text("# G2", encoding="utf-8")
+        with mock.patch.object(autopilot, "project_state", side_effect=[self.state, {}, {}]) as read:
+            self.assertEqual(autopilot.next_step(), "people")  # a good read, failed ones after it: not done either
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual((autopilot.broken_state(), autopilot.waiting_for_people()), (False, ["G2"]))  # they read
 
     def test_decisions_of_a_state_edited_by_hand(self) -> None:
         path = self.root / "state.json"
