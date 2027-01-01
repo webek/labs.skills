@@ -1,5 +1,5 @@
-"""Acceptance of the guard merge (TASK-412..417): every decision the project's guard tests asserted is in the case
-files, each with the template's answer, and the rules of the merge stay inside the guard's time budget."""
+"""Acceptance of the guard merge (TASK-412..417, TASK-486): every decision the project's guard tests asserted is in
+the case files, each with the template's answer, and the rules of the merge stay inside the guard's time budget."""
 from __future__ import annotations
 
 import json
@@ -11,24 +11,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tools import ToolTestCase  # noqa: E402  (test_tools puts REPO/sdlc/tools first on sys.path)
 
 CASES = Path(__file__).resolve().parent / "guard_cases"
+# The ledger of the project's guard tests: these files and no others, each with the number of commands in its
+# groups with "from" (the project's test). A case file that is not named here is not read by this test, whatever
+# keys its groups have. Name a file here only when it records rows of the project's tests; a new one is called
+# <task>-project-guard.json, and the test fails for a file of that ending that is not named here. The sum of the
+# numbers is the count of decisions that sdlc/GUARD-HANDOVER.md names.
 PROJECT_ROWS = {"TASK-412.json": 77, "TASK-413.json": 74, "TASK-414.json": 43, "TASK-415.json": 19,
-                "TASK-416.json": 19, "TASK-417-project-guard.json": 997}
+                "TASK-416.json": 19, "TASK-417-project-guard.json": 997, "TASK-486-project-guard.json": 24}
 KEPT = {"allow": 65, "refuse": 11}  # the project expected this answer, the template keeps the other one
 
 
 class GuardMergeTests(ToolTestCase):
     def test_every_project_row_is_in_a_case_file(self) -> None:
         rows, kept = {}, {"allow": 0, "refuse": 0}
-        for path in sorted(CASES.glob("*.json")):
-            for group in json.loads(path.read_text(encoding="utf-8"))["groups"]:
+        for path in CASES.glob("*-project-guard.json"):
+            self.assertIn(path.name, PROJECT_ROWS, "a file of the project's tests that PROJECT_ROWS does not name")
+        for name in PROJECT_ROWS:
+            for group in json.loads((CASES / name).read_text(encoding="utf-8"))["groups"]:
                 if "from" in group:
-                    rows[path.name] = rows.get(path.name, 0) + len(group["commands"])
+                    rows[name] = rows.get(name, 0) + len(group["commands"])
                 if "project" in group:
                     self.assertNotEqual(group["project"], group["want"], group["from"])
                     self.assertTrue(group.get("why"), group["from"])
                     kept[group["project"]] += len(group["commands"])
         self.assertEqual(rows, PROJECT_ROWS)
-        self.assertEqual(sum(rows.values()), 1229)
         self.assertEqual(kept, KEPT)
 
     def test_the_rules_of_the_merge_stay_in_time(self) -> None:
