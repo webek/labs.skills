@@ -106,7 +106,11 @@ SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX
 # rules must stay in force, so autopilot refuses to run a command that contains one.
 BYPASS = re.compile(r"dangerously|bypass[-_ ]?(?:permissions|approvals)|skip[-_]permissions|\byolo\b"
                     r"|danger-full-access|permission-mode[= ]*bypass", re.I)
-BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b", re.I)
+# The last one is what Codex says for an account without quota or credits (insufficient_quota): no date ends that.
+# It is the whole sentence: the text of the API itself ("You exceeded your current quota, please check your plan
+# and billing details") can stand in the output of a project's own test, and must not turn a harness off.
+BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b|quota exceeded\. check your plan and billing details",
+                     re.I)
 LIMIT = re.compile(r"usage limit|rate[ -]?limit|hit your [\w -]*limit|quota|too many requests|\b429\b|"
                    r"credits? (?:exhausted|exceeded|depleted)|out of credits|insufficient (?:credits|balance)|"
                    r"premium requests?|out of tokens|insufficient tokens|tokens? (?:exhausted|depleted)", re.I)
@@ -379,11 +383,14 @@ def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
                 event = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(event, dict):  # a line that is JSON, but no event
+                continue
             kind_ = event.get("type", "")
             if kind_ == "thread.started":
                 result["session"] = event.get("thread_id") or result["session"]
-            elif kind_ == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
-                messages.append(str(event["item"].get("text", "")))
+            elif kind_ == "item.completed" and isinstance(event.get("item"), dict):  # else it is no item of Codex
+                if event["item"].get("type") == "agent_message":
+                    messages.append(str(event["item"].get("text", "")))
             elif kind_ == "turn.completed":  # Codex went on after the errors before it: it had tried again
                 result["is_error"], own = code != 0, []
             elif kind_ in ("turn.failed", "error"):

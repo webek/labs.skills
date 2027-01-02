@@ -2896,6 +2896,76 @@ class UsageTests(ToolTestCase):
         self.assertIsNone(usage.parse_reset("resets Feb 29, 10am", now))  # 2026 is not a leap year
         self.assertIsNone(usage.parse_reset("resets 25:00", now))
 
+    def test_parse_reset_reads_the_date_of_codex(self) -> None:
+        """A reset on another day: `%b %-d{st|nd|rd|th}, %Y %-I:%M %p` in the time of the machine (Codex, error.rs)."""
+        import datetime as dt
+        import usage
+        now = dt.datetime(2027, 1, 15, 12, 0, tzinfo=dt.timezone.utc)
+
+        def local(*date: int) -> float:  # that time on the clock of this machine, with the offset of that day
+            return dt.datetime(*date).timestamp()
+        for text, date in (("Jan 20th, 2027 3:45 PM", (2027, 1, 20, 15, 45)),
+                           ("Jan 21st, 2027 12:05 AM", (2027, 1, 21, 0, 5)),  # 12 AM is midnight
+                           ("Jan 22nd, 2027 12:30 PM", (2027, 1, 22, 12, 30)),  # and 12 PM is noon
+                           ("Jan 23rd, 2027 11:59 PM", (2027, 1, 23, 23, 59)),
+                           ("Feb 1st, 2027 1:00 AM", (2027, 2, 1, 1, 0)),
+                           ("Feb 2nd, 2027 9:07 AM", (2027, 2, 2, 9, 7)),
+                           ("Feb 3rd, 2027 9:07 AM", (2027, 2, 3, 9, 7)),
+                           ("Feb 4th, 2027 9:07 AM", (2027, 2, 4, 9, 7)),
+                           ("Feb 11th, 2027 9:07 AM", (2027, 2, 11, 9, 7)),
+                           ("Jul 31st, 2027 9:07 AM", (2027, 7, 31, 9, 7)),  # the offset of July, where clocks change
+                           ("Jan 1st, 2028 7:00 AM", (2028, 1, 1, 7, 0))):  # its own year
+            self.assertEqual(usage.parse_reset(f"resets {text}", now), local(*date), text)
+        here = now.astimezone()  # the boundary, in the words of Codex: this minute is over, the next one is not
+        for minute, expected in ((here.minute, None), (here.minute + 1, now.timestamp() + 60)):
+            text = f"Jan {here.day}th, 2027 {here.hour % 12 or 12}:{minute:02d} {'AM' if here.hour < 12 else 'PM'}"
+            self.assertEqual(usage.parse_reset(f"resets {text}", now), expected, text)
+        for text in ("Jan 14th, 2027 3:45 PM", "Jan 20th, 2026 3:45 PM",  # over: it is not moved to the next year
+                     "Feb 30th, 2027 3:45 PM", "Jun 31st, 2027 1:00 PM", "Jan 0th, 2027 1:00 PM",  # no such day
+                     "Jan 1st, 0000 1:00 AM", "Jan 1st, 1600 1:00 AM"):  # no such year, and one before every clock
+            self.assertIsNone(usage.parse_reset(f"resets {text}", now), text)
+        usage.parse_reset("resets Jan 1st, 9999 1:00 AM", now)  # a year Windows cannot convert: None, no exception
+        try:  # a zone in brackets still counts, where Python has a zone database
+            from zoneinfo import ZoneInfo
+            york = dt.datetime(2027, 1, 20, 15, 45, tzinfo=ZoneInfo("America/New_York")).timestamp()
+        except Exception:  # noqa: BLE001 - no database: parse_reset() then reads the time of the machine
+            york = local(2027, 1, 20, 15, 45)
+        self.assertEqual(usage.parse_reset("resets Jan 20th, 2027 3:45 PM (America/New_York)", now), york)
+
+    def test_parse_reset_takes_the_offset_of_the_day_of_the_date(self) -> None:
+        import datetime as dt
+        import time
+        import usage
+        if not hasattr(time, "tzset"):
+            self.skipTest("the time zone of a process can be set on POSIX only")
+        try:  # Central European time as a rule, so no zone files are needed: summer time from Sunday, March 28th
+            with mock.patch.dict(os.environ, {"TZ": "CET-1CEST,M3.5.0,M10.5.0/3"}):
+                time.tzset()
+                friday = dt.datetime(2027, 3, 26, 11, 0, tzinfo=dt.timezone.utc)
+                found = usage.parse_reset("resets Mar 30th, 2027 9:00 AM", friday)
+        finally:
+            time.tzset()  # back to the zone of the machine
+        self.assertEqual(found, dt.datetime(2027, 3, 30, 7, 0, tzinfo=dt.timezone.utc).timestamp())  # 9:00 at +02:00
+
+    def test_parse_reset_reads_english_months_under_another_locale(self) -> None:
+        import datetime as dt
+        import locale
+        import usage
+        before = locale.setlocale(locale.LC_ALL)
+        try:
+            for name in ("pl_PL.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", "Polish_Poland", "German_Germany"):
+                with contextlib.suppress(locale.Error):
+                    locale.setlocale(locale.LC_ALL, name)
+                    break
+            else:
+                self.skipTest("this machine has no locale other than English")
+            self.assertNotEqual(dt.date(2027, 10, 1).strftime("%b"), "Oct")  # the locale is on: its own month names
+            now = dt.datetime(2027, 1, 15, 12, 0, tzinfo=dt.timezone.utc)
+            self.assertEqual(usage.parse_reset("resets Oct 20th, 2027 3:45 PM", now),
+                             dt.datetime(2027, 10, 20, 15, 45).timestamp())
+        finally:
+            locale.setlocale(locale.LC_ALL, before)
+
 
 class QuestionsTests(ToolTestCase):
     def setUp(self) -> None:
@@ -3822,6 +3892,13 @@ class AutopilotTests(ToolTestCase):
                          .timestamp())
         self.assertIsNone(autopilot.parse_retry("quota exceeded, resets 2027-01-02T10:00:00Z", at))  # in the past
         self.assertIsNone(autopilot.parse_retry("something else", at))
+        weekly = __import__("datetime").datetime(2027, 1, 20, 15, 45).timestamp()  # in the time of this machine
+        hit = "You\u2019ve hit your usage limit."  # Codex, with its two endings
+        plus = " Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase"
+        for said in (f"{hit} Try again at Jan 20th, 2027 3:45 PM.",
+                     f"{hit}{plus} more credits or try again at Jan 20th, 2027 3:45 PM."):
+            self.assertEqual(autopilot.parse_retry(said, at), weekly, said)  # before: None, and the wait was a guess
+        self.assertIsNone(autopilot.parse_retry("usage limit. Try again at Jan 10th, 2027 3:45 PM.", at))  # over
 
     def test_codex_jsonl_output(self) -> None:
         import autopilot
