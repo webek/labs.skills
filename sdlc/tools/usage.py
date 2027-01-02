@@ -65,7 +65,8 @@ PRICES: dict[str, tuple[float, float, float]] = {
 HAIKU_LONG_PROMPT = 100_000  # above this prompt length every price of a Haiku 5 call is five times as high
 TOKEN_KEYS = ("input", "output", "cache_read", "cache_write")
 LIMIT_TEXT = re.compile(r"hit your (?P<kind>[\w -]+?) limit", re.I)
-RESETS = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
+RESETS = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(?P<year>\d{4})\s+)?"
+                    r"(?:at\s+)?)?"
                     r"(?P<h>\d{1,2})(?![\d-])(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)?\s*(?:\((?P<tz>[^)]+)\))?", re.I)
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
                                       "dec"], 1)}
@@ -556,7 +557,9 @@ def limits(now: dt.datetime | None = None) -> dict:
 
 
 def parse_reset(text: str, now: dt.datetime | None = None) -> float | None:
-    """Epoch seconds of 'resets 2:50am (Europe/Warsaw)' or 'resets Oct 14, 10am (…)', the next such moment."""
+    """Epoch seconds of 'resets 2:50am (Europe/Warsaw)' or 'resets Oct 14, 10am (…)', the next such moment. A date
+    with its year, 'resets Jan 20th, 2027 3:45 PM' (Codex, in the time of this machine), is that moment, or None
+    when it is over."""
     m = RESETS.search(text or "")
     if not m:
         return None
@@ -572,15 +575,18 @@ def parse_reset(text: str, now: dt.datetime | None = None) -> float | None:
     minute = int(m["m"] or 0)
     try:
         if m["mon"] and m["mon"].lower() in MONTHS:
-            candidate = now.replace(month=MONTHS[m["mon"].lower()], day=int(m["day"]), hour=hour, minute=minute,
-                                    second=0, microsecond=0)
+            candidate = now.replace(year=int(m["year"] or now.year), month=MONTHS[m["mon"].lower()], day=int(m["day"]),
+                                    hour=hour, minute=minute, second=0, microsecond=0)
+            if m["year"]:  # no year to guess; without a zone, the offset this machine has on that day, not today's
+                candidate = candidate if tz else candidate.replace(tzinfo=None).astimezone()
+                return candidate.timestamp() if candidate > now else None
             if candidate < now - dt.timedelta(days=1):
                 candidate = candidate.replace(year=candidate.year + 1)
         else:
             candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             if candidate <= now:
                 candidate += dt.timedelta(days=1)
-    except ValueError:  # e.g. "Feb 29" outside a leap year, "25:00": no usable reset time
+    except (ValueError, OverflowError, OSError):  # "Feb 29" outside a leap year, "25:00", a year no clock has: none
         return None
     return candidate.timestamp()
 

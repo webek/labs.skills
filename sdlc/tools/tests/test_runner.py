@@ -5,6 +5,7 @@ Run: python -m pytest sdlc/tools/tests/test_runner.py -q
 from __future__ import annotations
 
 import json
+import random
 import subprocess
 import sys
 import unittest
@@ -349,6 +350,62 @@ class RunnerUnitTests(unittest.TestCase):
         for line in ("npm WARN old lockfile", json.dumps(failed), "Traceback: boom"):
             p.feed(line)
         self.assertEqual((p.is_error, p.error_text()), (True, "npm WARN old lockfile\nAPI Error: 500\nTraceback: boom"))
+
+    def test_autopilot_and_the_runner_judge_the_same_codex_events_alike(self) -> None:
+        """One rule in two parsers, autopilot.parse_output() for codex-jsonl and StreamParser: the same verdict."""
+        limit, cause = "You've hit your usage limit. Try again in 3 hours.", "stream disconnected before completion"
+        tried = "Reconnecting... 2/5 (unexpected status 429 Too Many Requests: slow down)"
+        paid, quota = "402 Payment Required: no credits", "Quota exceeded. Check your plan and billing details."
+        api = "You exceeded your current quota, please check your plan and billing details."  # the API, not Codex
+        talk = {"type": "item.completed", "item": {"id": "i", "type": "agent_message", "text": "usage limit, 402"}}
+        done = {"type": "turn.completed", "usage": {"input_tokens": 9, "output_tokens": 1}}
+
+        def error(text: str) -> dict:
+            return {"type": "error", "message": text}
+
+        def failed(text: str) -> dict:
+            return {"type": "turn.failed", "error": {"message": text}}
+
+        def autopilot_says(events: list, code: int) -> tuple:  # a text is a line of stderr, the rest is stdout
+            out = "\n".join(json.dumps(e) for e in events if not isinstance(e, str))
+            err = "\n".join(e for e in events if isinstance(e, str))
+            result = runner.autopilot.parse_output("codex-jsonl", out, err, code)
+            if not result["is_error"]:
+                return "ok", None
+            if runner.autopilot.billing_error("fake", result):  # the order of autopilot's rounds, and of classify()
+                return "error", "billing"
+            return ("limit", "limited") if runner.autopilot.limit_of("fake", result)[0] else ("error", None)
+
+        def both(events: list, code: int) -> tuple:
+            verdict = self.classify(events, code), self.marked
+            self.assertEqual(autopilot_says(events, code), verdict, (events, code))
+            return verdict
+        for events, code, expected in (
+                ([error(tried), done], 0, ("ok", None)),
+                ([error(tried), error(cause), failed(cause)], 1, ("error", None)),
+                ([error(limit), failed(limit)], 1, ("limit", "limited")),
+                ([error(paid), failed(paid)], 1, ("error", "billing")),
+                ([talk, "ERROR: 429 Too Many Requests", done], 1, ("limit", "limited")),  # a line of stderr stays
+                ([error(quota), failed(quota)], 1, ("error", "billing")),  # before: a limit without a reset time
+                (["FAILED test_chat", f"openai.RateLimitError: {api}"], 1, ("limit", "limited")),  # as before
+                ([3, None, [1], done], 0, ("ok", None)),  # JSON, but no event; before: autopilot raised an error
+                ([{"type": "item.completed", "item": "x"}, done], 0, ("ok", None))):  # no item: the same
+            self.assertEqual(both(events, code), expected, (events, code))
+        text = runner.autopilot.parse_output("text", f"FAILED test_chat\n{api}", "", 1)  # a harness of plain text
+        self.assertEqual((runner.autopilot.billing_error("fake", text), runner.autopilot.limit_of("fake", text)[0]),
+                         (False, True))  # the text of a project's test turns no harness off: a limit, as before
+        note = {"type": "item.completed", "item": {"id": "r", "type": "reasoning", "text": "a thought"}}
+        kept = runner.autopilot.parse_output("codex-jsonl", "\n".join(json.dumps(e) for e in (note, talk)), "", 0)
+        self.assertEqual(kept["text"], "usage limit, 402")  # of the items, only what the agent said is kept, as before
+        pool = [error(limit), error(tried), error(paid), error(cause), error(quota), error(""), failed(limit),
+                failed(cause), failed(paid), failed(""), done, {"type": "turn.completed"}, talk, 3, f"Error: {api}",
+                {"type": "item.completed", "item": "x"},
+                {"type": "error", "error": {}, "message": limit}, {"type": "thread.started", "thread_id": "t1"},
+                "ERROR: 429 Too Many Requests", "a line of a log"]
+        rng, seen = random.Random(491), set()
+        for _ in range(400):  # the same 400 runs every time: up to 6 events and an exit code
+            seen.add(both(rng.choices(pool, k=rng.randint(0, 6)), rng.choice((0, 1))))
+        self.assertEqual(len(seen), 4)  # ok, limit, billing error, and error were all met
 
     def test_runner_session_env_turns_the_intent_check_off(self) -> None:
         run = object.__new__(runner.Run)
