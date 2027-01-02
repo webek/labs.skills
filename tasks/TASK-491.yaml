@@ -1,0 +1,411 @@
+# Autonomy of the factory (owner request 2026-12-22): what TASK-488 and TASK-489 left open about the limits of
+# Codex. The date Codex writes for a limit that does not end today (its weekly limit) is not read, so autopilot
+# guesses the wait; the quota error of Codex counts as a limit that time ends; and nothing holds the two Codex
+# parsers (autopilot.parse_output() and runner.StreamParser) to one verdict. This repository has no Backlog board.
+
+id: TASK-491
+title: "Read the reset date of Codex and hold its two parsers to one verdict"
+covers: []
+role: developer
+tier: standard
+depends_on: []
+branch: fix/TASK-491-codex-reset-date
+base: main
+goal: "The date Codex gives for a limit that ends on another day is read as its reset time, its quota error is a billing error, and one test holds the two Codex parsers to one verdict."
+
+context:
+  - path: sdlc/tools/usage.py
+    why: "RESETS, MONTHS, and parse_reset(); find them by name"
+  - path: sdlc/tools/autopilot.py
+    why: "BILLING, the part of parse_output() for codex-jsonl, and, read only, RETRY_AT, parse_retry(), limit_of(), billing_error()"
+  - path: sdlc/tools/runner.py
+    why: "read only: StreamParser.feed(), error_text(), and Run.classify(), the second parser of the common test"
+  - path: sdlc/tools/tests/test_tools.py
+    why: "UsageTests.test_parse_reset and AutopilotTests.test_parse_retry_formats"
+  - path: sdlc/tools/tests/test_runner.py
+    why: "RunnerUnitTests: the helper classify() and test_the_other_harnesses_are_read_as_before"
+  - path: sdlc/GUIDE.md
+    why: "the list after `Autopilot bierze pierwsze dostępne narzędzie`: the items `błąd rozliczeń` and `gdy godzina odnowienia jest znana`"
+
+change:
+  - path: sdlc/tools/usage.py
+    action: modify
+    what: "edits E1 to E4"
+  - path: sdlc/tools/autopilot.py
+    action: modify
+    what: "edits E5 and E6"
+  - path: sdlc/tools/tests/test_tools.py
+    action: modify
+    what: "edits E7 and E8"
+  - path: sdlc/tools/tests/test_runner.py
+    action: modify
+    what: "edits E9 and E10"
+  - path: sdlc/GUIDE.md
+    action: modify
+    what: "edits E11 and E12"
+  - path: changes/unreleased/TASK-491-codex-reset-date.md
+    action: create
+    what: "changelog fragment, written by the command of the contract"
+
+contract: |
+  The defects, each reproduced on main (d7e23d1) with the functions alone
+    D1 autopilot.parse_retry("You've hit your usage limit. Try again at Jan 20th, 2027 3:45 PM.") is None: RESETS
+       takes neither the ordinal nor the year. limit_of() then has no reset time, and autopilot waits 30 minutes,
+       then twice as long each time, at most a day, and stops after 13 limits; every wake-up starts Codex once for
+       the same answer. The runner marks Codex limited for the cooldown (30 minutes) and queues the task again.
+       The time alone ("Try again at 3:45 PM", a limit that ends today) is read.
+    D2 "Quota exceeded. Check your plan and billing details." is a usage limit without a reset time (LIMIT has
+       `quota`, BILLING has nothing of it): autopilot comes back to Codex again and again, although no date ends it.
+    D3 autopilot.parse_output("codex-jsonl", ...) raises AttributeError for a line of stdout that is JSON but no
+       object (`3`, `null`, `[1]`): autopilot ends with a traceback. StreamParser.feed() skips such a line.
+
+  What Codex writes (read in the public source, openai/codex at commit cfbdbdc of 2026-12-28; nothing was run)
+    F1 codex-rs/protocol/src/error.rs, lines 1054 to 1065, format_retry_timestamp(): the reset in the local time of
+       the machine (chrono `Local`). On the day of today: "%-I:%M %p", "3:45 PM". On another day:
+       "%b %-d{suffix}, %Y %-I:%M %p", "Jan 20th, 2027 3:45 PM". No zone is written. The names are English on every
+       machine: the call is format(), not format_localized().
+    F2 the same file, lines 1067 to 1077, day_suffix(): 11, 12, 13 -> th; else by the last digit 1 -> st, 2 -> nd,
+       3 -> rd, the others -> th.
+    F3 the same file, lines 1036 to 1052: the date follows " Try again at " or " or try again at " and a full stop
+       follows it; without a date the text ends with " Try again later." or " or try again later.". Lines 924 to
+       1031: every text that carries a date starts with "You've hit your usage limit" (a typographic apostrophe).
+    F4 the same file, line 281: "Quota exceeded. Check your plan and billing details."
+       codex-rs/codex-api/src/api_bridge.rs, lines 288 to 298, and codex-rs/codex-api/src/error.rs, line 181: it is
+       the answer to the API errors insufficient_quota, credit_balance_exhausted, and
+       organization_usage_limit_exceeded. It has no reset time.
+    F5 codex-rs/exec/src/lib.rs, lines 204 to 205, 294 to 303, and 417 to 421: stderr of `codex exec` gets the log
+       lines of the level error, in the format of tracing_subscriber (by default a line starts with its time; that
+       default was not read in the source). The errors of a turn are events (TASK-489, C3 and C4).
+
+  Rules and where each one lives
+  1. The date of Codex is read (usage.RESETS and usage.parse_reset(), E1 to E4). After `resets`, a month and a day
+     may have an ordinal (st, nd, rd, th) and, after the comma, a year of four digits. Decision table:
+         the text after `resets`                    the answer
+         2:50am, 3:45 PM, 15:00 (no date)           as before: the next such time, today or tomorrow
+         Oct 14, 10am (no year)                     as before: that day of this year, or of the next one when it
+                                                    is over for more than a day
+         Jan 20th, 2027 3:45 PM (with a year)       that moment in the time of this machine, with the offset the
+                                                    machine has on that day (summer or winter time), not today's
+         the same with a zone, (America/New_York)   that moment in the zone, as before for the other forms; where
+                                                    Python has no zone database, the time of the machine
+         a date with a year that is over            None; the minute of now counts as over, the next one does not
+         Feb 30th, Jun 31st, Jan 0th, year 0000     None: there is no such day
+         a year the clock of the system cannot      None, and no exception (Windows: OSError for a year before
+         hold                                       1970, and for 9999)
+     Without a year nothing changes: the ordinal is the only new thing there ("Jan 20th, 3:45 PM" is read as
+     "Jan 20, 3:45 PM" was). The month comes from the table MONTHS, never from the locale of the machine.
+     None means "no reset time": the callers then guess, as they do today.
+  2. autopilot.parse_retry() is not changed. It turns "try again at" into "resets" (RETRY_AT) and asks
+     parse_reset(); the first ISO date of the text, when it is still ahead, comes before that and "in 2 hours"
+     after it, as before.
+  3. The quota error of Codex is a billing error (autopilot.BILLING, E5): the words
+     `check your plan and billing details`. billing_error() is asked before limit_of() in autopilot and in
+     Run.classify(), so Codex gets the status `billing` and stays off until a person starts autopilot again.
+     `quota` alone stays a limit ("quota exceeded, resets ..." of another harness).
+  4. A line that is JSON but no event is skipped (autopilot.parse_output(), E6), as StreamParser.feed() does.
+  5. One test for the two parsers (test_runner.py, E9 and E10). It gives the same Codex events to
+     autopilot.parse_output("codex-jsonl") with billing_error() and limit_of(), and to StreamParser with
+     Run.classify(), and requires the same verdict: ok, limit (marked limited), billing error (marked billing), or
+     error. A text in the list of events is a line of stderr for autopilot and a line of the one stream for the
+     runner. Seven named runs have their verdict written out; 400 more are drawn with a fixed seed from 16 events
+     and 2 lines of stderr (up to 6 of them and exit code 0 or 1), so every run of the test is the same, and all
+     four verdicts must be met. It compares no reset time, and it stays below the two limits only the runner has
+     (40 texts, 500 characters each).
+  6. The guide says it (sdlc/GUIDE.md, E11 and E12).
+
+  Texts that parse today give the same answers. Checked by the planner with 72012 texts in the forms of today
+  (Claude Code: "resets 2:50am (Europe/Warsaw)", "resets Oct 14, 10am (...)"; others: "try again at 3:45 PM",
+  "in 2 hours", an ISO date; with parts that do not parse mixed in) at two moments: parse_reset() and parse_retry()
+  give the same answer before and after for every one of them. Of 5580 texts with the date of Codex none had an
+  answer before.
+
+  Known and accepted
+    - The date is read in the time of the machine autopilot or the runner runs on. That is the time Codex wrote
+      it in, because they start Codex on the same machine.
+    - "Try again at 3:45 PM" that is read after 3:45 PM is 3:45 PM of tomorrow, as before.
+    - A date far ahead (a wrong year) is an answer; autopilot stops when the earliest reset is more than 8 days
+      away and names the date, as before.
+    - The forms without a year keep today's offset also for a day after the clocks change, as before.
+
+  What fails before the change (main with E7 to E10 alone), and nothing else
+    - `-p test_tools.py -k parse_re`, 5 tests: test_parse_reset_reads_the_date_of_codex (None != 1800456300.0 :
+      Jan 20th, 2027 3:45 PM; the number depends on the zone of the machine), test_parse_retry_formats, and, where
+      they are not skipped, test_parse_reset_reads_english_months_under_another_locale and
+      test_parse_reset_takes_the_offset_of_the_day_of_the_date. test_parse_reset passes.
+    - `-p test_runner.py -k RunnerUnitTests`, 9 tests: test_autopilot_and_the_runner_judge_the_same_codex_events_alike
+      with ('limit', 'limited') != ('error', 'billing').
+  Two tests skip themselves: the one for the offset where the zone of a process cannot be set (Windows), the one
+  for the locale where the machine has no locale other than English (a plain Linux image).
+
+  How to read the edits: each fragment is exact file text. Every line of a fragment is shown two blanks deeper than
+  its line `E<n> - replace`, on top of the indentation that it has in the file: four extra blanks in the brief of
+  this spec, six in tasks/TASK-491.yaml. E11 and E12 replace the start of a line, and the rest of that line stays.
+  Apply them in order. Each old fragment matches exactly once on main (d7e23d1); the planner applied all of them to
+  an export of main and ran the tests there. Find a place by its text, not by a line number. When a fragment does
+  not match, main has moved: apply the same intent, and name it in the pull request.
+
+  sdlc/tools/usage.py
+    E1 - replace
+      RESETS = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
+    by
+      RESETS = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(?P<year>\d{4})\s+)?"
+                          r"(?:at\s+)?)?"
+    E2 - replace
+          """Epoch seconds of 'resets 2:50am (Europe/Warsaw)' or 'resets Oct 14, 10am (…)', the next such moment."""
+    by
+          """Epoch seconds of 'resets 2:50am (Europe/Warsaw)' or 'resets Oct 14, 10am (…)', the next such moment. A date
+          with its year, 'resets Jan 20th, 2027 3:45 PM' (Codex, in the time of this machine), is that moment, or None
+          when it is over."""
+    E3 - replace
+                  candidate = now.replace(month=MONTHS[m["mon"].lower()], day=int(m["day"]), hour=hour, minute=minute,
+                                          second=0, microsecond=0)
+                  if candidate < now - dt.timedelta(days=1):
+    by
+                  candidate = now.replace(year=int(m["year"] or now.year), month=MONTHS[m["mon"].lower()], day=int(m["day"]),
+                                          hour=hour, minute=minute, second=0, microsecond=0)
+                  if m["year"]:  # no year to guess; without a zone, the offset this machine has on that day, not today's
+                      candidate = candidate if tz else candidate.replace(tzinfo=None).astimezone()
+                      return candidate.timestamp() if candidate > now else None
+                  if candidate < now - dt.timedelta(days=1):
+    E4 - replace
+          except ValueError:  # e.g. "Feb 29" outside a leap year, "25:00": no usable reset time
+    by
+          except (ValueError, OverflowError, OSError):  # "Feb 29" outside a leap year, "25:00", a year no clock has: none
+
+  sdlc/tools/autopilot.py
+    E5 - replace
+      BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b", re.I)
+    by
+      # The last one is what Codex says for an account without quota or credits (insufficient_quota): no date ends that.
+      BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b|check your plan and billing details", re.I)
+    E6 - replace
+                  kind_ = event.get("type", "")
+    by
+                  if not isinstance(event, dict):  # a line that is JSON, but no event
+                      continue
+                  kind_ = event.get("type", "")
+
+  sdlc/tools/tests/test_tools.py
+    E7 - replace
+              self.assertIsNone(usage.parse_reset("resets 25:00", now))
+    by
+              self.assertIsNone(usage.parse_reset("resets 25:00", now))
+
+          def test_parse_reset_reads_the_date_of_codex(self) -> None:
+              """A reset on another day: `%b %-d{st|nd|rd|th}, %Y %-I:%M %p` in the time of the machine (Codex, error.rs)."""
+              import datetime as dt
+              import usage
+              now = dt.datetime(2027, 1, 15, 12, 0, tzinfo=dt.timezone.utc)
+
+              def local(*date: int) -> float:  # that time on the clock of this machine, with the offset of that day
+                  return dt.datetime(*date).timestamp()
+              for text, date in (("Jan 20th, 2027 3:45 PM", (2027, 1, 20, 15, 45)),
+                                 ("Jan 21st, 2027 12:05 AM", (2027, 1, 21, 0, 5)),  # 12 AM is midnight
+                                 ("Jan 22nd, 2027 12:30 PM", (2027, 1, 22, 12, 30)),  # and 12 PM is noon
+                                 ("Jan 23rd, 2027 11:59 PM", (2027, 1, 23, 23, 59)),
+                                 ("Feb 1st, 2027 1:00 AM", (2027, 2, 1, 1, 0)),
+                                 ("Feb 2nd, 2027 9:07 AM", (2027, 2, 2, 9, 7)),
+                                 ("Feb 3rd, 2027 9:07 AM", (2027, 2, 3, 9, 7)),
+                                 ("Feb 4th, 2027 9:07 AM", (2027, 2, 4, 9, 7)),
+                                 ("Feb 11th, 2027 9:07 AM", (2027, 2, 11, 9, 7)),
+                                 ("Jul 31st, 2027 9:07 AM", (2027, 7, 31, 9, 7)),  # the offset of July, where clocks change
+                                 ("Jan 1st, 2028 7:00 AM", (2028, 1, 1, 7, 0))):  # its own year
+                  self.assertEqual(usage.parse_reset(f"resets {text}", now), local(*date), text)
+              here = now.astimezone()  # the boundary, in the words of Codex: this minute is over, the next one is not
+              for minute, expected in ((here.minute, None), (here.minute + 1, now.timestamp() + 60)):
+                  text = f"Jan {here.day}th, 2027 {here.hour % 12 or 12}:{minute:02d} {'AM' if here.hour < 12 else 'PM'}"
+                  self.assertEqual(usage.parse_reset(f"resets {text}", now), expected, text)
+              for text in ("Jan 14th, 2027 3:45 PM", "Jan 20th, 2026 3:45 PM",  # over: it is not moved to the next year
+                           "Feb 30th, 2027 3:45 PM", "Jun 31st, 2027 1:00 PM", "Jan 0th, 2027 1:00 PM",  # no such day
+                           "Jan 1st, 0000 1:00 AM", "Jan 1st, 1600 1:00 AM"):  # no such year, and one before every clock
+                  self.assertIsNone(usage.parse_reset(f"resets {text}", now), text)
+              usage.parse_reset("resets Jan 1st, 9999 1:00 AM", now)  # a year Windows cannot convert: None, no exception
+              try:  # a zone in brackets still counts, where Python has a zone database
+                  from zoneinfo import ZoneInfo
+                  york = dt.datetime(2027, 1, 20, 15, 45, tzinfo=ZoneInfo("America/New_York")).timestamp()
+              except Exception:  # noqa: BLE001 - no database: parse_reset() then reads the time of the machine
+                  york = local(2027, 1, 20, 15, 45)
+              self.assertEqual(usage.parse_reset("resets Jan 20th, 2027 3:45 PM (America/New_York)", now), york)
+
+          def test_parse_reset_takes_the_offset_of_the_day_of_the_date(self) -> None:
+              import datetime as dt
+              import time
+              import usage
+              if not hasattr(time, "tzset"):
+                  self.skipTest("the time zone of a process can be set on POSIX only")
+              try:  # Central European time as a rule, so no zone files are needed: summer time from Sunday, March 28th
+                  with mock.patch.dict(os.environ, {"TZ": "CET-1CEST,M3.5.0,M10.5.0/3"}):
+                      time.tzset()
+                      friday = dt.datetime(2027, 3, 26, 11, 0, tzinfo=dt.timezone.utc)
+                      found = usage.parse_reset("resets Mar 30th, 2027 9:00 AM", friday)
+              finally:
+                  time.tzset()  # back to the zone of the machine
+              self.assertEqual(found, dt.datetime(2027, 3, 30, 7, 0, tzinfo=dt.timezone.utc).timestamp())  # 9:00 at +02:00
+
+          def test_parse_reset_reads_english_months_under_another_locale(self) -> None:
+              import datetime as dt
+              import locale
+              import usage
+              before = locale.setlocale(locale.LC_ALL)
+              try:
+                  for name in ("pl_PL.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", "Polish_Poland", "German_Germany"):
+                      with contextlib.suppress(locale.Error):
+                          locale.setlocale(locale.LC_ALL, name)
+                          break
+                  else:
+                      self.skipTest("this machine has no locale other than English")
+                  self.assertNotEqual(dt.date(2027, 10, 1).strftime("%b"), "Oct")  # the locale is on: its own month names
+                  now = dt.datetime(2027, 1, 15, 12, 0, tzinfo=dt.timezone.utc)
+                  self.assertEqual(usage.parse_reset("resets Oct 20th, 2027 3:45 PM", now),
+                                   dt.datetime(2027, 10, 20, 15, 45).timestamp())
+              finally:
+                  locale.setlocale(locale.LC_ALL, before)
+    E8 - replace
+              self.assertIsNone(autopilot.parse_retry("something else", at))
+    by
+              self.assertIsNone(autopilot.parse_retry("something else", at))
+              weekly = __import__("datetime").datetime(2027, 1, 20, 15, 45).timestamp()  # in the time of this machine
+              hit = "You\u2019ve hit your usage limit."  # Codex, with its two endings
+              plus = " Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase"
+              for said in (f"{hit} Try again at Jan 20th, 2027 3:45 PM.",
+                           f"{hit}{plus} more credits or try again at Jan 20th, 2027 3:45 PM."):
+                  self.assertEqual(autopilot.parse_retry(said, at), weekly, said)  # before: None, and the wait was a guess
+              self.assertIsNone(autopilot.parse_retry("usage limit. Try again at Jan 10th, 2027 3:45 PM.", at))  # over
+
+  sdlc/tools/tests/test_runner.py
+    E9 - replace
+      import json
+      import subprocess
+    by
+      import json
+      import random
+      import subprocess
+    E10 - replace
+              self.assertEqual((p.is_error, p.error_text()), (True, "npm WARN old lockfile\nAPI Error: 500\nTraceback: boom"))
+    by
+              self.assertEqual((p.is_error, p.error_text()), (True, "npm WARN old lockfile\nAPI Error: 500\nTraceback: boom"))
+
+          def test_autopilot_and_the_runner_judge_the_same_codex_events_alike(self) -> None:
+              """One rule in two parsers, autopilot.parse_output() for codex-jsonl and StreamParser: the same verdict."""
+              limit, cause = "You've hit your usage limit. Try again in 3 hours.", "stream disconnected before completion"
+              tried = "Reconnecting... 2/5 (unexpected status 429 Too Many Requests: slow down)"
+              paid, quota = "402 Payment Required: no credits", "Quota exceeded. Check your plan and billing details."
+              talk = {"type": "item.completed", "item": {"id": "i", "type": "agent_message", "text": "usage limit, 402"}}
+              done = {"type": "turn.completed", "usage": {"input_tokens": 9, "output_tokens": 1}}
+
+              def error(text: str) -> dict:
+                  return {"type": "error", "message": text}
+
+              def failed(text: str) -> dict:
+                  return {"type": "turn.failed", "error": {"message": text}}
+
+              def autopilot_says(events: list, code: int) -> tuple:  # a text is a line of stderr, the rest is stdout
+                  out = "\n".join(json.dumps(e) for e in events if not isinstance(e, str))
+                  err = "\n".join(e for e in events if isinstance(e, str))
+                  result = runner.autopilot.parse_output("codex-jsonl", out, err, code)
+                  if not result["is_error"]:
+                      return "ok", None
+                  if runner.autopilot.billing_error("fake", result):  # the order of autopilot's rounds, and of classify()
+                      return "error", "billing"
+                  return ("limit", "limited") if runner.autopilot.limit_of("fake", result)[0] else ("error", None)
+
+              def both(events: list, code: int) -> tuple:
+                  verdict = self.classify(events, code), self.marked
+                  self.assertEqual(autopilot_says(events, code), verdict, (events, code))
+                  return verdict
+              for events, code, expected in (
+                      ([error(tried), done], 0, ("ok", None)),
+                      ([error(tried), error(cause), failed(cause)], 1, ("error", None)),
+                      ([error(limit), failed(limit)], 1, ("limit", "limited")),
+                      ([error(paid), failed(paid)], 1, ("error", "billing")),
+                      ([talk, "ERROR: 429 Too Many Requests", done], 1, ("limit", "limited")),  # a line of stderr stays
+                      ([error(quota), failed(quota)], 1, ("error", "billing")),  # before: a limit without a reset time
+                      ([3, None, [1], done], 0, ("ok", None))):  # JSON, but no event; before: autopilot raised an error
+                  self.assertEqual(both(events, code), expected, (events, code))
+              pool = [error(limit), error(tried), error(paid), error(cause), error(quota), error(""), failed(limit),
+                      failed(cause), failed(paid), failed(""), done, {"type": "turn.completed"}, talk, 3,
+                      {"type": "error", "error": {}, "message": limit}, {"type": "thread.started", "thread_id": "t1"},
+                      "ERROR: 429 Too Many Requests", "a line of a log"]
+              rng, seen = random.Random(491), set()
+              for _ in range(400):  # the same 400 runs every time: up to 6 events and an exit code
+                  seen.add(both(rng.choices(pool, k=rng.randint(0, 6)), rng.choice((0, 1))))
+              self.assertEqual(len(seen), 4)  # ok, limit, billing error, and error were all met
+
+  sdlc/GUIDE.md
+    E11 - replace
+      - błąd rozliczeń (np. brak kredytów) →
+    by
+      - błąd rozliczeń (np. brak kredytów; u Codex także „Quota exceeded. Check your plan and billing details.”) →
+    E12 - replace
+        - gdy godzina odnowienia jest znana, czeka do niej, a od drugiego
+    by
+        - gdy godzina odnowienia jest znana, czeka do niej (także do daty, którą Codex podaje przy limicie tygodniowym, np. „Try again at Jan 20th, 2027 3:45 PM”, czytanej w czasie tego komputera), a od drugiego
+
+  Changelog fragment (one command; the text is one line)
+    python sdlc/tools/changelog.py new TASK-491 codex-reset-date --type Fixed --text 'Autopilot and the runner read the date that Codex gives for a usage limit that does not end today (for example: Try again at Jan 20th, 2027 3:45 PM, in the time of the machine) and wait until then; before, that wait was a guess that started at 30 minutes. A date that is over, or that does not exist, is no reset time. The Codex error Quota exceeded. Check your plan and billing details. is a billing error and no longer a usage limit: Codex stays off until a person starts autopilot again. A line of Codex output that is JSON but no event no longer ends autopilot with an error. One test now gives the same Codex events to autopilot and to the runner and requires the same verdict.'
+
+  Commit message and pull request title: `fix(usage): read the reset date that Codex writes [TASK-491]`
+
+steps:
+  - "Apply E7 to E10 with the Edit tool and run the first two acceptance commands: they fail as the contract says. Then apply E1 to E6, E11, and E12."
+  - "Never start runner.py run, autopilot, or a harness yourself; the tests of test_runner.py use their own fake harness."
+  - "Create the changelog fragment; commit the changed files by name (never git add -A); run the acceptance commands; push; open the pull request."
+
+acceptance:
+  - run: "python sdlc/tools/run_capture.py --id unit1-TASK-491 -- python -m unittest discover -s sdlc/tools/tests -p test_tools.py -k UsageTests -k parse_retry"
+    expect: "success true, 13 tests: 12 passed and 1 skipped (Windows: the offset test; a Linux without another locale: the locale test). With E7 to E10 alone on Windows: 9 passed, 3 failed, 1 skipped"
+  - run: "python sdlc/tools/run_capture.py --id unit2-TASK-491 -- python -m unittest discover -s sdlc/tools/tests -p test_runner.py"
+    expect: "success true, 20 passed (main has 19); with E7 to E10 alone 19 passed and 1 failed, the common test"
+  - run: "python sdlc/tools/run_capture.py --id unit3-TASK-491 -- python -m unittest discover -s sdlc/tools/tests -p test_autopilot.py"
+    expect: "success true, 27 tests: on Windows 25 passed and 2 skipped; on Linux 27 passed"
+  - run: "python sdlc/tools/changelog.py check --base origin/main --branch fix/TASK-491-codex-reset-date"
+    expect: "ok"
+
+out_of_scope:
+  - "parse_retry() and its first ISO date: Codex writes no reset as an ISO date (F1), and every line of its stderr log starts with one (F5). Reading a later ISO date would let a date of a log line become the reset. An ISO date that counts only next to a reset word needs the real texts of the other harnesses: its own task"
+  - "a limit that Codex writes only to stderr: its errors of a turn are events (F5), and stderr is still read, after them. Not reading stderr when turn.failed has a text would change the rule of TASK-488 and TASK-489, and no text of the source needs it"
+  - "the other texts of Codex that no date ends: `Your workspace is out of credits...` (a limit without a reset time today), `You hit your spend cap...` and `Your API key has reached its spend limit.` (plain errors today)"
+  - "`try again in 28ms` of an API message, which RETRY_IN reads as 28 minutes"
+  - "the time of today that is over (tomorrow), and today's offset for the forms without a year"
+  - "model_route.py, which has its own copies of LIMIT for the model fallback of Claude Code"
+
+limits:
+  max_changed_lines: 200
+  max_files: 6
+  max_turns: 40
+  timeout_minutes: 30
+
+review: deep
+notes: |
+  No new function, module, option, or setting: two optional parts in one pattern, one branch in parse_reset(), one
+  alternative in BILLING, one guard in parse_output(). Do not use strptime() or another function that reads the
+  locale, do not change parse_retry(), limit_of(), or Run.classify(), and do not move the Codex rule into a shared
+  function: the common test is what holds the two parsers together.
+  Size: the edits add 141 lines and remove 8 in the five files, as `git diff --numstat` counts them (149), and the
+  changelog fragment has 5 lines.
+  Not in parallel with a spec that changes usage.py, autopilot.py, test_tools.py, test_runner.py, or GUIDE.md.
+  Proof of the plan (planner, main d7e23d1, fakes only): the edits were applied from this file to an export of main
+  by a script that refuses a fragment that does not match exactly once. With E7 to E10 alone the tests fail as the
+  contract says; with every assertion on its own, 16 fail in test_tools.py (11 dates, the boundary, the zone in
+  brackets, the two endings of Codex, the locale), and in the common test the quota run fails and 64 runs end with
+  AttributeError. With all edits, the whole suite in 19 parts: Windows (Python 3.14.5) 501 tests, no failure,
+  3 skipped; Linux (WSL, Python 3.12.3) 501 tests, 5 skipped, 1 error (test_batch_shims_get_safe_arguments_on_windows
+  of test_tools.py, known on main there), and 1 failure of a timing test of the guard while two parts ran at once
+  (test_the_readings_of_task_357_..., no file of it is changed here); its part run again alone: 38 passed.
+  The common test makes 407 runs of both parsers in 0.18 seconds.
+  Pure functions were called and the parsers were fed with event lines; no runner, autopilot, or harness was started
+  by hand, and no real Codex was run (its texts are read from the source).
+  Mutants of the changed lines, for the review (20 tried): no ordinal, only `th`, or one of st, nd, rd, th missing;
+  no year read, or the year of the text not used; a date that is over as an answer, or moved to the next year; the
+  minute of now still ahead; today's offset for the day of the date; the time of the machine also with a zone in
+  brackets; an error of the system clock not caught (OSError, OverflowError); 12 AM and 12 PM not turned, PM read
+  as AM; the quota text no billing error; a JSON line that is no event read as one. Windows catches 18 and Linux
+  17, and each catches what the other cannot: the zone in brackets needs a zone database (Linux), and an OSError
+  of the clock happens on Windows only. One is caught nowhere: OverflowError not caught, which Python documents
+  for platforms with a narrower clock.
+  Mutants that take one parser off the Codex rule, judged by the common test alone (23 tried, 23 caught): in
+  autopilot.parse_output() and in runner.py each: turn.completed that keeps the event texts or leaves the run
+  failed; turn.failed that replaces nothing, or also without a text; every event with a text replacing; an error
+  event, or turn.failed, that does not fail the run; stderr or the other lines not read; an empty error object
+  that hides the top-level message; an exit code that does not count; and in one of them: the messages of the
+  agent read for a limit, the other lines dropped by turn.completed, the event texts not read.
