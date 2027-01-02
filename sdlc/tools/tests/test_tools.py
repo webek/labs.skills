@@ -2982,6 +2982,15 @@ class QuestionsTests(ToolTestCase):
             questions.cmd_wait(mock.Mock(timeout=0, interval=0))
         self.assertEqual((read.call_count, out.getvalue()), (6, "decision recorded: G1; run state.py status\n"))
 
+    def test_an_answer_ends_the_wait_while_the_state_cannot_be_read(self) -> None:
+        import questions
+        with mock.patch.object(questions, "decisions_snapshot", side_effect=[{}, {}, {}]) as read, \
+                mock.patch("questions.pending", side_effect=[[], [], [{"id": "Q-001"}]]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            questions.cmd_wait(mock.Mock(timeout=0, interval=0))
+        self.assertEqual(read.call_count, 3)  # the start and two polls; the third poll has the answer first
+        self.assertEqual(out.getvalue().splitlines()[0], "answers handed over: Q-001")
+
     def test_a_read_that_fails_for_a_moment_is_tried_again(self) -> None:
         import questions
         real, failures = Path.read_text, {}  # file name: the errors of its next reads
@@ -3458,7 +3467,7 @@ class AutopilotTests(ToolTestCase):
                     limits={"wait_people_hours": 0.0001}, wait_code=3)
             return code, rounds, len(waits)
         for moment, step in (("round", "review"), ("next_step", "review"), ("wait", "review"), ("round", "people"),
-                             ("round", "blocked"), ("round", "done"), ("next_step", "done")):
+                             ("round", "blocked"), ("round", "broken"), ("round", "done"), ("next_step", "done")):
             for made in (lambda: state["gates"]["G2"].update(status="approved"),
                          lambda: state["gates"]["G1"].update(date="10:05"),  # offered and rejected again
                          lambda: state["checkpoints"][0].update(reviewed="10:05")):
@@ -3536,6 +3545,12 @@ class AutopilotTests(ToolTestCase):
         self.assertEqual(status(), {"state": "stopped", "round": 0, "reason": "autopilot failed: ValueError: one.json: "
                                     "autopilot.max_rounds is unknown; use max_failed_rounds, round_timeout_minutes, "
                                     "wait_people_hours"})
+        self.assertEqual(self.run_autopilot([{"result": "ok"}], ["a"])[0], 0)  # leaves round 1 in the status
+        with mock.patch("autopilot.load_config", side_effect=ValueError("one.json: " + "x" * 400)), \
+                self.assertRaises(ValueError):  # the configuration cannot be loaded, and says so at length
+            self.run_autopilot([{"result": "ok"}], ["a"])
+        self.assertEqual(status(), {"state": "stopped", "round": 0,
+                                    "reason": ("autopilot failed: ValueError: one.json: " + "x" * 400)[:300]})
 
         def closed(text: str = "", **_: object) -> None:  # the terminal is gone when autopilot says why it stops
             if "interrupted" in text:
@@ -3649,6 +3664,12 @@ class AutopilotTests(ToolTestCase):
         with mock.patch("autopilot.held_tasks", lambda state: []):  # none: the state cannot be read
             self.run_autopilot([{"result": "done"}], [], step="blocked")
         self.assertIn("a person has to act: .sdlc/state.json", self.written[-1]["reason"])
+        with mock.patch("autopilot.held_tasks", lambda state: ["TASK-7"]):  # what a read after the round finds
+            self.run_autopilot([{"result": "done"}], [], step="blocked")
+            self.assertEqual(self.written[-1]["reason"], "a person has to act: TASK-7")
+            found = self.run_autopilot([{"result": "done"}] * 2, [], step="broken")  # next_step() read no state
+        self.assertEqual((found[:3], self.written[-1]["reason"]),
+                         ((1, 1, "stopped"), "a person has to act: .sdlc/state.json is damaged or has no known phase"))
 
     def test_stops_after_three_failed_or_stalled_rounds(self) -> None:
         error = {"is_error": True, "result": "API Error: 500"}
@@ -3729,7 +3750,8 @@ class AutopilotTests(ToolTestCase):
                 self.assertEqual(self.run_autopilot([ok], ["a"], keep="1")[:2], (0, 1))
             return self.slept[0] == 2, "cleared waits without a known reset: claude\n" in out.getvalue()
         # no reset time; 5 minutes raised to the 30 of a second limit in a row; twice the date of the harness
-        for limits, guessed in (([full], True), ([soon, soon], True), ([soon], False), ([later], False)):
+        for limits, guessed in (([full], True), ([soon, soon], True), ([soon], False), ([later], False),
+                                ([later, later], False)):  # a second limit in a row that waits for its own date
             self.run_autopilot(limits, [])
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(saved["claude"]["guess"], saved["claude"]["until"] if guessed else None, limits)
@@ -3738,9 +3760,17 @@ class AutopilotTests(ToolTestCase):
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), saved, limits)  # a dry run clears nothing
             self.assertEqual(again(), (guessed, guessed), limits)
         at = __import__("time").time()  # runner.py wrote a later date over a guess: its `guess` is of no use
-        path.write_text(json.dumps({"claude": {"status": "limited", "until": at + 7200, "guess": at + 1800}}),
-                        encoding="utf-8")
-        self.assertEqual(again(), (False, False))
+        for until, guess in ((7200, 1800), (1800, 7200)):  # nor is a `guess` that is later than `until`
+            path.write_text(json.dumps({"claude": {"status": "limited", "until": at + until, "guess": at + guess}}),
+                            encoding="utf-8")
+            self.assertEqual(again(), (False, False), until)
+        wait = {"status": "limited", "until": at + 1800, "guess": at + 1800, "reason": "a guess"}
+        path.write_text(json.dumps({"claude": wait, "codex": wait}), encoding="utf-8")  # two guessed waits: both end
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual((self.run_autopilot([ok], ["a"], keep="1")[:2], self.slept[0]), ((0, 1), 2))
+        self.assertIn("cleared waits without a known reset: claude, codex\n", out.getvalue())
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["codex"],
+                         {"status": "ready", "until": None, "guess": None, "reason": ""})
 
     def test_no_round_starts_with_a_broken_state(self) -> None:
         for broken, rounds in (([True], 0), ([False, True], 1)):  # an error skips next_step()
@@ -3764,6 +3794,16 @@ class AutopilotTests(ToolTestCase):
         # no answers before the timeout (questions.py wait exits 3): stop instead of waiting forever
         code, rounds, state, _ = self.run_autopilot([ok, ok], ["a", "b"], step="people", wait_code=3)
         self.assertEqual((code, rounds, state), (1, 1, "stopped"))
+        gates = {"G1": {"status": "pending"}}
+
+        def late() -> int:  # a person approved G1 before the wait read the state: it reports nothing and times out
+            gates["G1"].update(status="approved", date="10:05")
+            return 3
+        with mock.patch.object(autopilot, "project_state", lambda: {"gates": gates}):
+            found = self.run_autopilot([ok, ok, ok], ["a", "b", "c"], step="people", wait_code=late)
+        self.assertEqual(found[:3], (1, 2, "stopped"))  # round 2 applies it; the wait after it finds no new one
+        self.assertIn(autopilot.RESUME["answers"], self.rounds[1][-1])
+        self.assertEqual(self.written[-1]["reason"], "no answers before the wait timeout")
         for failed in (1, 2, -15):  # questions.py failed or was ended: that is no answer, and no reason for a round
             self.assertEqual(self.run_autopilot([ok, ok], [], step="people", wait_code=failed)[:3], (1, 1, "stopped"))
             self.assertEqual(self.written[-1]["reason"], f"questions.py wait ended with exit code {failed}")
@@ -3812,6 +3852,8 @@ class AutopilotTests(ToolTestCase):
         limit = "You've hit your usage limit. Try again in 3 hours."
         for event, text in (({"type": "error", "message": limit}, limit), ({"type": "error", "error": limit}, limit),
                             ({"type": "turn.failed", "error": {"message": limit}, "message": "not this"}, limit),
+                            ({"type": "error", "error": {}, "message": limit}, limit),  # an empty object hides
+                            ({"type": "error", "error": None, "message": limit}, limit),  # no text at the top
                             ({"type": "error", "error": {"code": 5}}, "")):  # before: "None" for the first and last
             result = autopilot.parse_output("codex-jsonl", json.dumps(event), "", 1)
             self.assertEqual((result["is_error"], result["text"], result["own"]), (True, text, text), event)
@@ -3828,6 +3870,45 @@ class AutopilotTests(ToolTestCase):
         self.assertTrue(autopilot.billing_error("codex", result) and not autopilot.limit_of("codex", result, 0)[0])
         late = "\n".join(json.dumps(event) for event in (done, error))  # an error after the turn counts
         self.assertTrue(autopilot.limit_of("codex", autopilot.parse_output("codex-jsonl", late, "", 0), 0)[0])
+        for code in (2, 124, -15):  # every exit code but 0 is an error, also after a turn that completed
+            self.assertTrue(autopilot.parse_output("codex-jsonl", out, "", code)["is_error"], code)
+
+    def test_the_error_that_ended_a_codex_turn_decides(self) -> None:
+        import autopilot
+        at, limit, cause = 1_800_000_000.0, "You've hit your usage limit. Try again in 3 hours.", "stream disconnected"
+        tried, paid = "429 Too Many Requests, retrying 2/5", "402 Payment Required"  # tried: Codex asked again
+
+        def failed(text: str) -> dict:
+            return {"type": "turn.failed", "error": {"message": text}}
+
+        def lines(*said: object) -> str:  # a text stands for an `error` event with that message
+            return "\n".join(json.dumps({"type": "error", "message": e} if isinstance(e, str) else e) for e in said)
+
+        def read(*said: object, err: str = "") -> tuple:  # (limit, hours until its reset, billing error)
+            result = autopilot.parse_output("codex-jsonl", lines(*said), err, 1)
+            limited, until = autopilot.limit_of("codex", result, at)
+            return limited, until and (until - at) / 3600, autopilot.billing_error("codex", result)
+        for said, found in (
+                ((tried, cause, failed(cause)), (False, None, False)),  # before: a limit
+                ((tried, failed(cause)), (False, None, False)),
+                ((paid, failed(cause)), (False, None, False)),  # before: a billing error
+                ((limit, failed(limit)), (True, 3, False)),  # a limit is still one, in every form
+                ((tried, limit, failed(limit)), (True, 3, False)),
+                ((limit, {"type": "turn.failed", "error": {}}), (True, 3, False)),  # no text: it replaces nothing
+                ((failed(cause), limit), (True, 3, False)),  # an error after turn.failed counts
+                ((limit, cause), (True, 3, False)),  # without turn.failed every error is read
+                ((tried, paid, failed(paid)), (False, None, True))):
+            self.assertEqual(read(*said), found, said)
+        self.assertEqual(read(failed(cause), err="error: " + limit), (True, 3, False))  # stderr is read as before,
+        # but after the events: a time in it, which may be that of a log line, hides no reset time of an event
+        self.assertEqual(read(failed("quota, resets 2027-01-15T13:00:00Z"), err="2027-01-15T07:59:58Z WARN retry"),
+                         (True, 5, False))
+        self.assertEqual(read(failed(limit), err="retrying in 1 minute"), (True, 3, False))
+        self.assertEqual(read(failed(cause), err="x" * 3000 + "\n" + limit), (True, 3, False))  # its end
+        real, out = autopilot.parse_output, lines(tried, failed(cause))
+        with mock.patch.object(autopilot, "parse_output", lambda kind, *_: real("codex-jsonl", out, "", 1)):
+            found = self.run_autopilot([{}] * 20, [], harness="codex")
+        self.assertEqual((found[:3], sum(self.slept)), ((1, 3, "error"), 0))  # before: 13 rounds, a week of waits
 
 
 class CodexUsageTests(ToolTestCase):

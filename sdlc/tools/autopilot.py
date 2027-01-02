@@ -373,7 +373,7 @@ def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
             result["text"] = stdout[-4000:]
     elif kind == "codex-jsonl":  # codex exec --json: thread.started, item.completed, turn.failed, error
         messages: list[str] = []
-        own = [stderr.strip()[-2000:]]  # what Codex itself says: limit_of() and billing_error() read nothing else
+        own: list[str] = []  # the errors of Codex; with stderr, all that limit_of() and billing_error() read
         for line in stdout.splitlines():
             try:
                 event = json.loads(line)
@@ -385,14 +385,17 @@ def parse_output(kind: str, stdout: str, stderr: str, code: int) -> dict:
             elif kind_ == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
                 messages.append(str(event["item"].get("text", "")))
             elif kind_ == "turn.completed":  # Codex went on after the errors before it: it had tried again
-                result["is_error"], own[1:] = code != 0, []
+                result["is_error"], own = code != 0, []
             elif kind_ in ("turn.failed", "error"):
                 result["is_error"] = True
                 err = event.get("error") or event.get("message", "")  # `error` has its text at the top level
-                own.append(str((err.get("message") if isinstance(err, dict) else err) or ""))
-                messages.append(own[-1])
+                said = str((err.get("message") if isinstance(err, dict) else err) or "")
+                # turn.failed has the error that ended the turn; the ones before it are of tries Codex made again
+                own = [said] if kind_ == "turn.failed" and said else [*own, said]
+                messages.append(said)
         result["text"] = "\n".join(m for m in messages if m)[-6000:]
-        result["own"] = "\n".join(m for m in own if m)
+        # stderr last: a reset time of an event wins over a time in stderr, which may be that of a log line
+        result["own"] = "\n".join(m for m in [*own, stderr.strip()[-2000:]] if m)
     else:
         result["text"] = stdout[-6000:]
     if result["is_error"] and stderr.strip():
@@ -643,12 +646,14 @@ def round_prompt(kind: str, start: str, resumed: bool) -> str:
 
 
 def next_step() -> str:
-    """What the next round is for: answers | tasks | review | people | blocked | phase | done."""
+    """What the next round is for: answers | tasks | review | people | blocked | broken | phase | done. blocked: the
+    tasks that are left wait for a person. broken: the state that was read here cannot be used; the step says so
+    itself, because a caller that reads the state again for the cause may get a good one."""
     if questions.pending(STATE_ROOT):
         return "answers"
     state = project_state()
     if broken_state(state):  # the one read above decides: a later read may differ
-        return "blocked"
+        return "broken"
     waiting = waiting_for_people(state)
     if not state or state.get("mode") == "supervised" or any(w in state.get("gates", {}) for w in waiting):
         return "people" if waiting else "done"
@@ -873,7 +878,7 @@ def run_rounds(a: argparse.Namespace) -> None:
         if news:  # whatever the step: questions.py wait only sees what comes later, done and blocked end the run
             step = "answers"
         usage.emit("note", role="orchestrator", platform=name, note=f"autopilot round {n} ({name}): {step}")
-        mark = None if step in ("people", "blocked", "done") else progress_mark()
+        mark = None if step in ("people", "blocked", "broken", "done") else progress_mark()
         same = mark is not None and mark == last_mark
         stalled = same and (told or not news)  # a decision spares one round, not two in a row: a session records
         told, last_mark = news, mark  # checkpoint feedback itself, and that looks like the decision of a person
@@ -887,8 +892,8 @@ def run_rounds(a: argparse.Namespace) -> None:
             write_status(state="done", round=n, harness=name, session=s.get("session"))
             print("[autopilot] nothing left to do")
             return
-        if step == "blocked":
-            held = ", ".join(held_tasks(project_state())) or BROKEN_STATE
+        if step in ("blocked", "broken"):  # broken: a read now may be good, and would name a task as the cause
+            held = BROKEN_STATE if step == "broken" else ", ".join(held_tasks(project_state())) or BROKEN_STATE
             write_status(state="stopped", round=n, harness=name, reason=f"a person has to act: {held}")
             print(f"[autopilot] stopped: what is left waits for a person: {held}; resolve them, remove the "
                   "label blocked or needs-decision, and start autopilot again", flush=True)
@@ -898,11 +903,13 @@ def run_rounds(a: argparse.Namespace) -> None:
             print(f"[autopilot] waiting for people: {', '.join(waiting_for_people())}", flush=True)
             waited = subprocess.run([sys.executable, str(Path(__file__).with_name("questions.py")), "wait",
                                      "--timeout", str(limits["wait_people_hours"] * 3600)], check=False)
-            if waited.returncode == 3:  # timed out: do not wait forever; a person starts autopilot again
+            # Timed out: do not wait forever; a person starts autopilot again. The wait reports what changes after
+            # its own first read, so a decision made just before that is seen here at the latest: it gets its round.
+            if waited.returncode == 3 and not decisions() - decided:
                 write_status(state="stopped", round=n, harness=name, reason="no answers before the wait timeout")
                 print(f"[autopilot] stopped: no answers within {limits['wait_people_hours']:g} h", flush=True)
                 sys.exit(1)
-            if waited.returncode:  # questions.py failed, for example on a state.json it cannot read: no answer came
+            if waited.returncode not in (0, 3):  # questions.py failed, for example on a state.json it cannot read
                 reason = f"questions.py wait ended with exit code {waited.returncode}"
                 write_status(state="stopped", round=n, harness=name, reason=reason)
                 print(f"[autopilot] stopped: {reason}; what it printed is above", flush=True)
