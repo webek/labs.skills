@@ -228,9 +228,20 @@ GROUP = "()"
 REDIRECT_PIECE = re.compile(r"""((?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^<>'"\\])+)|(<<-|[<>][<>&|]*)""", re.S)
 NAMED_FD = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\}")
 ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?=", re.S)
-WRAPPED_LIMIT = 32  # the readings of one command behind its wrappers' options (wrapped)
-HUMAN_WRAPPERS = ("too many options stand between a wrapper (sudo, env, nice, xargs, ...) and the command it runs to "
-                  f"check each reading (more than {WRAPPED_LIMIT}): run the command without the wrapper or split it")
+# PowerShell puts words before the command of a statement, with no bracket between them: the targets and the operator
+# of an assignment ($r = x, [int]$r += x, $a, $b = x, @{ k = x }), the variable of foreach (foreach ($f in x)), and
+# return, throw, or exit. PS_LEADS: the assignment operators, behind which a command may start (behind). PS_GLUED:
+# such an operator written without a space, at the start of a word or behind a variable, which may have a type
+# before it (spaced). PS_KEYWORDS: skipped like wrappers (strip_wrappers). PS_CONTINUED: a backtick before a line
+# break, which is white space for PowerShell, so the line goes on (readings).
+PS_LEADS = {"=", "+=", "-=", "*=", "/=", "%=", "??="}
+PS_GLUED = re.compile(r"(\$[^=]*?|\[[^=$]*\$[^=]*?)?((?:[-+*/%]|\?\?)?=)(?!=)")
+PS_KEYWORDS = {"return", "throw", "exit"}
+PS_CONTINUED = re.compile(r"`(?:\r\n?|\n)")
+WRAPPED_LIMIT = 32  # the readings of one command behind its wrappers' options (wrapped), and behind its lead words
+HUMAN_WRAPPERS = ("too many options stand between a wrapper (sudo, env, nice, xargs, ...) and the command it runs, or "
+                  "too many assignment operators like = stand before a command, to check each reading (more than "
+                  f"{WRAPPED_LIMIT}): run the command without the wrapper or split it")
 
 INFRASTRUCTURE = "infrastructure changes run only from CI after gate approval"
 CLUSTER = "cluster changes need a human"
@@ -401,6 +412,9 @@ PY_WRITE = re.compile(r"""\bopen\s*\([^,)]{0,200},\s*(?:mode\s*=\s*)?['"][rbt]*[
                       r"""|\.open\s*\(\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]"""
                       r"""|\.write_(?:text|bytes)\s*\(|\bshutil\.(?:copy\w*|move)\s*\(|\bos\.(?:replace|rename)\s*\(""")
 PYTHON_WORD = re.compile(r"(?i)(?<![\w.-])(?:python[\d.]*|py|pypy[\d.]*)(?:\.exe)?(?![\w.-])")
+# What python_writes adds to its reason. main() leaves its Q-### sentence out behind it: nothing waits for a person.
+TEXT_MATCH = ("The guard matched this text and cannot tell which file the code writes: write any other file with the "
+              "Edit or Write tool, or with code that does not name this path")
 
 
 def tool_only_rule(rel: str) -> str | None:
@@ -475,13 +489,13 @@ def check_edits(base: str, args: list[str], cwd: str | None) -> str | None:
 
 def python_writes(code: str) -> str | None:
     """Python code that holds a write call (PY_WRITE) and names a tool-only path. Coarse on purpose: a read of such
-    a file next to an unrelated write also matches. Called only for text that Python runs: python -c, a heredoc
-    opened on a line that names a Python interpreter (PYTHON_WORD), and text piped into an interpreter; any other
-    heredoc is data."""
+    a file next to an unrelated write also matches, so the reason says that the text matched and how another file is
+    written (TEXT_MATCH). Called only for text that Python runs: python -c, a heredoc opened on a line that names a
+    Python interpreter (PYTHON_WORD), and text piped into an interpreter; any other heredoc is data."""
     text = code.replace("\\", "/").lower()
     if PY_WRITE.search(code):
-        return next((f"{prefix} is not edited directly: {reason}" for prefix, reason in TOOL_ONLY_FILES
-                     if prefix in text), None)
+        return next((f"Python code with a write call names {prefix}, and {prefix} is not edited directly: {reason}. "
+                     f"{TEXT_MATCH}" for prefix, reason in TOOL_ONLY_FILES if prefix in text), None)
     return None
 
 
@@ -748,10 +762,13 @@ def arithmetic(command: str, start: int, known: dict[int, bool]) -> bool:
 def readings(command: str) -> list[str]:
     """The texts a command is checked as, each once: as written, as bash reads a backslash before a quote
     (bash_quotes: a path keeps its backslashes), as bash reads it altogether (bash_reading), and, for a command
-    with a case statement, as bash 4 and later read its patterns (bash 3 ends "$(" at the ) of a pattern)."""
+    with a case statement, as bash 4 and later read its patterns (bash 3 ends "$(" at the ) of a pattern); and as
+    PowerShell reads a backtick before a line break (PS_CONTINUED): white space, so gh pr `<line break> merge is one
+    command. A backtick before another character stays what it is for bash."""
     texts = [command, bash_quotes(command), bash_reading(command)]
     if "esac" in command.replace("\\\n", ""):
         texts.append(bash_reading(command, True))
+    texts.append(PS_CONTINUED.sub(" ", command))
     return list(dict.fromkeys(texts))
 
 
@@ -1050,17 +1067,72 @@ def wrapped(seg: list[str]) -> list[list[str]]:
     return out
 
 
+def spaced(raw: list[str]) -> list[str]:
+    """raw, the raw words of one command, with every assignment operator of PowerShell as a word of its own
+    (PS_GLUED): $r=gh, $r+=gh, [int]$r=gh, and $r =gh are $r = gh, and $a=$b=gh is $a = $b = gh, as PowerShell reads
+    them. A word is cut where it starts with the operator or with a variable ($r, [int]$r), and again behind each
+    cut: A=1, --flag=x, [a]=1, and "$a=1" stay one word."""
+    out: list[str] = []
+    for word in raw:
+        at, cut = 0, PS_GLUED.match(word) if "=" in word else None
+        while cut:
+            out += [part for part in cut.groups() if part]
+            at, cut = cut.end(), PS_GLUED.match(word, cut.end())
+        if at < len(word) or not at:
+            out.append(word[at:])
+    return out
+
+
+def block_end(words: list[str], start: int) -> int:
+    """The place in words, raw words of one command, of the first } behind start that closes a block opened before
+    start, else their number: a word that ends with { opens a block, the word } closes one. PowerShell ends a
+    statement there; in the reading that takes braces as text the } would be one more argument."""
+    if "}" not in words[start:]:  # most commands: no loop over their words for every lead word
+        return len(words)
+    depth = 0
+    for n in range(start, len(words)):
+        depth += words[n].endswith("{") - (words[n] == "}")
+        if depth < 0:
+            return n
+    return len(words)
+
+
+def behind(raw: list[str], empty: str = "") -> list[list[str]]:
+    """The words, without their quotes, behind each lead word of PowerShell in raw, the raw words of one command: what
+    $r = gh pr merge 3, $a = $b = gh pr merge 3, and foreach ($l in gh pr merge 3) run. A lead word is an assignment
+    operator (PS_LEADS) that is not the first word; its target is not parsed, any words may stand before it. And the
+    in of foreach: the second word, behind a variable (bash's for f in a b and case $x in a are not that). A lead
+    word in quotes is text, and what follows one is text when it starts with a quote ($r = 'gh' is a string). The
+    words end where the block that holds them does (block_end): if ($c) { $r = git push origin x } pushes x. empty:
+    as in commands. OverflowError above WRAPPED_LIMIT operators: each gives at least one more reading."""
+    words = spaced(raw)
+    leads = [k for k, word in enumerate(words) if k and word in PS_LEADS]
+    if len(leads) > WRAPPED_LIMIT:
+        raise OverflowError("lead words")
+    if len(words) > 2 and words[1].lower() == "in" and words[0].startswith("$"):
+        leads.insert(0, 1)
+    leads = [k for k in leads if k + 1 < len(words) and not words[k + 1].startswith(("'", '"'))]
+    plain = [unquote(word) or empty for word in words] if leads else []
+    return [[word for word in plain[k + 1:block_end(words, k + 1)] if word] for k in leads]
+
+
 def commands(raw: list[str], empty: str = "") -> list[list[str]]:
     """The commands that raw, the raw words of one command, may run, each once: as before (the words without their
-    quotes and wrappers), and the words without redirects (plain_words) behind every wrapper and its options
-    (wrapped). empty: the word that stands for an empty argument ("" or ''); without it such an argument is
-    dropped, as before. OverflowError: see wrapped."""
+    quotes and wrappers), the words without redirects (plain_words) behind every wrapper and its options (wrapped),
+    and the same for what stands behind a lead word of PowerShell (behind). empty: the word that stands for an
+    empty argument ("" or ''); without it such an argument is dropped, as before. OverflowError: see wrapped and
+    behind, and above WRAPPED_LIMIT readings behind the lead words together."""
     def words(some: list[str]) -> list[str]:
         return [w or empty for w in map(unquote, some) if w or empty]
 
     first, plain = strip_wrappers(words(raw)), plain_words(raw)
     rest = first if plain == raw else strip_wrappers(words(plain))
-    return [list(seg) for seg in dict.fromkeys(map(tuple, [first] + wrapped(rest))) if seg]
+    tails: list[list[str]] = []
+    for tail in behind(plain, empty):
+        tails += wrapped(strip_wrappers(tail))
+        if len(tails) > WRAPPED_LIMIT:
+            raise OverflowError("lead words")
+    return [list(seg) for seg in dict.fromkeys(map(tuple, [first] + wrapped(rest) + tails)) if seg]
 
 
 def segments(command: str) -> list[list[str]]:
@@ -1137,12 +1209,12 @@ def missing_folder(path: str, cwd: str | None) -> bool:
 
 def strip_wrappers(seg: list[str]) -> list[str]:
     """Drop wrappers that run another command: sudo, env, timeout 60, uv run, npx, poetry run, python run_capture.py
-    --id x --, ..."""
+    --id x --, ..., and PowerShell's return, throw, and exit (PS_KEYWORDS), which run the command behind them."""
     i = 0
     while i < len(seg):
         t, name = seg[i], name_of(seg[i])
         nxt = name_of(seg[i + 1]) if i + 1 < len(seg) else ""
-        if t in WRAPPERS or re.match(r"^\$?[A-Za-z_][A-Za-z0-9_:]*=", t):
+        if t in WRAPPERS or t.lower() in PS_KEYWORDS or re.match(r"^\$?[A-Za-z_][A-Za-z0-9_:]*=", t):
             i += 1
         elif name in ("timeout", "timeout.exe"):
             i += 1
@@ -1785,7 +1857,11 @@ def prompt_hook(raw: tuple[str, ...], fed: bool) -> str | None:
     starts its hooks itself, not with a tool, so its own call never comes here. The file run directly counts only with a
     redirect or when it is fed (check_segments): alone at the start of a line it reads nothing and records nothing, and
     there it is mostly the next file of a list, on a continued line or in an array."""
-    for seg in commands(list(raw)):
+    try:
+        runs = commands(list(raw))
+    except OverflowError:  # as in check_raw
+        return HUMAN_WRAPPERS
+    for seg in runs:
         exe = name_of(seg[0])
         if PYTHON.match(exe):
             kind, value, rest = python_target(seg[1:])
@@ -1821,8 +1897,8 @@ def fed_prompt_hook(command: str) -> str | None:
 
 @functools.lru_cache(maxsize=None)
 def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
-    """check_segment for raw as a tuple: the targets of its redirects, a GIT_CONFIG* variable it sets
-    (sets_git_config), then every command it may run (commands)."""
+    """check_segment for raw as a tuple: the targets of its redirects, a GIT_CONFIG* variable it sets, itself or
+    behind a lead word of PowerShell (sets_git_config, behind), then every command it may run (commands)."""
     targets = redirect_targets(list(raw))
     if any(ANSWER_PATH.search(t) for t in targets):
         return HUMAN_FILES
@@ -1837,8 +1913,11 @@ def check_raw(raw: tuple[str, ...], cwd: str | None, depth: int) -> str | None:
         return PUSH_REASON
     try:
         runs = commands(list(raw))
-    except OverflowError:  # too many readings behind the options of a wrapper: refused unchecked (fail closed)
+        tails = behind(plain_words(list(raw)))
+    except OverflowError:  # too many readings behind a wrapper's options or lead words: refused unchecked (fail closed)
         return HUMAN_WRAPPERS
+    if any(map(sets_git_config, tails)):  # $null = Set-Item env:GIT_CONFIG_GLOBAL x
+        return PUSH_REASON
     # The first reading of a command with a redirect keeps it as words (2>&1, >log); bash does not pass them to git,
     # so git's rules read only the readings without redirects, which commands() always holds too (TASK-364).
     kept = strip_wrappers([w for w in map(unquote, raw) if w]) if plain_words(list(raw)) != list(raw) else None
@@ -2327,8 +2406,9 @@ def main() -> None:
             refuse("Blocked by factory guard: unreadable hook payload.")
         reason = evaluate(payload if isinstance(payload, dict) else {}, only_write)
     if reason:
-        refuse(f"Blocked by factory guard: {reason}. If this is required, add a Q-### entry to "
-               ".sdlc/decisions-pending.md and continue with work that does not depend on it.")
+        ask = "" if TEXT_MATCH in reason else (" If this is required, add a Q-### entry to .sdlc/decisions-pending.md "
+                                               "and continue with work that does not depend on it.")
+        refuse(f"Blocked by factory guard: {reason}.{ask}")
     sys.exit(0)
 
 
