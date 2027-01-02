@@ -2,6 +2,9 @@
 # Codex. The date Codex writes for a limit that does not end today (its weekly limit) is not read, so autopilot
 # guesses the wait; the quota error of Codex counts as a limit that time ends; and nothing holds the two Codex
 # parsers (autopilot.parse_output() and runner.StreamParser) to one verdict. This repository has no Backlog board.
+# Corrected before the code was written, after the review of pull request 220: the billing pattern is the whole
+# sentence of Codex (E5, E10), an item that is no object is skipped too (E6, E10), and two effects of a known date
+# are named under "Known and accepted".
 
 id: TASK-491
 title: "Read the reset date of Codex and hold its two parsers to one verdict"
@@ -48,7 +51,7 @@ change:
     what: "changelog fragment, written by the command of the contract"
 
 contract: |
-  The defects, each reproduced on main (d7e23d1) with the functions alone
+  The defects, each reproduced on main (923f700) with the functions alone
     D1 autopilot.parse_retry("You've hit your usage limit. Try again at Jan 20th, 2027 3:45 PM.") is None: RESETS
        takes neither the ordinal nor the year. limit_of() then has no reset time, and autopilot waits 30 minutes,
        then twice as long each time, at most a day, and stops after 13 limits; every wake-up starts Codex once for
@@ -57,7 +60,8 @@ contract: |
     D2 "Quota exceeded. Check your plan and billing details." is a usage limit without a reset time (LIMIT has
        `quota`, BILLING has nothing of it): autopilot comes back to Codex again and again, although no date ends it.
     D3 autopilot.parse_output("codex-jsonl", ...) raises AttributeError for a line of stdout that is JSON but no
-       object (`3`, `null`, `[1]`): autopilot ends with a traceback. StreamParser.feed() skips such a line.
+       object (`3`, `null`, `[1]`), and for an `item.completed` event whose `item` is no object: autopilot ends
+       with a traceback. StreamParser.feed() skips both. Codex sends neither form.
 
   What Codex writes (read in the public source, openai/codex at commit cfbdbdc of 2026-12-28; nothing was run)
     F1 codex-rs/protocol/src/error.rs, lines 1054 to 1065, format_retry_timestamp(): the reset in the local time of
@@ -98,19 +102,25 @@ contract: |
   2. autopilot.parse_retry() is not changed. It turns "try again at" into "resets" (RETRY_AT) and asks
      parse_reset(); the first ISO date of the text, when it is still ahead, comes before that and "in 2 hours"
      after it, as before.
-  3. The quota error of Codex is a billing error (autopilot.BILLING, E5): the words
-     `check your plan and billing details`. billing_error() is asked before limit_of() in autopilot and in
-     Run.classify(), so Codex gets the status `billing` and stays off until a person starts autopilot again.
-     `quota` alone stays a limit ("quota exceeded, resets ..." of another harness).
-  4. A line that is JSON but no event is skipped (autopilot.parse_output(), E6), as StreamParser.feed() does.
+  3. The quota error of Codex is a billing error (autopilot.BILLING, E5): its whole sentence,
+     `quota exceeded\. check your plan and billing details`. billing_error() is asked before limit_of() in
+     autopilot and in Run.classify(), so Codex gets the status `billing` and stays off until a person starts
+     autopilot again. Only the whole sentence: the API's own text, "You exceeded your current quota, please check
+     your plan and billing details.", can stand in the output of a project's own test, which is read for Copilot
+     (the whole round) and for Claude Code (the last message). It keeps today's answer, a limit, and turns no
+     harness off. `quota` alone stays a limit too ("quota exceeded, resets ..." of another harness).
+  4. A line that is JSON but no event, and an `item.completed` whose `item` is no object, are skipped
+     (autopilot.parse_output(), E6), as StreamParser.feed() skips them. Of the items, only what the agent said
+     (`agent_message`) is kept, as before.
   5. One test for the two parsers (test_runner.py, E9 and E10). It gives the same Codex events to
      autopilot.parse_output("codex-jsonl") with billing_error() and limit_of(), and to StreamParser with
      Run.classify(), and requires the same verdict: ok, limit (marked limited), billing error (marked billing), or
      error. A text in the list of events is a line of stderr for autopilot and a line of the one stream for the
-     runner. Seven named runs have their verdict written out; 400 more are drawn with a fixed seed from 16 events
-     and 2 lines of stderr (up to 6 of them and exit code 0 or 1), so every run of the test is the same, and all
+     runner. Nine named runs have their verdict written out; 400 more are drawn with a fixed seed from 17 events
+     and 3 lines of stderr (up to 6 of them and exit code 0 or 1), so every run of the test is the same, and all
      four verdicts must be met. It compares no reset time, and it stays below the two limits only the runner has
-     (40 texts, 500 characters each).
+     (40 texts, 500 characters each). Next to the runs it asks autopilot alone twice: the API's text in a round
+     of a harness of plain text is a limit and no billing error, and an item that is no message is not kept.
   6. The guide says it (sdlc/GUIDE.md, E11 and E12).
 
   Texts that parse today give the same answers. Checked by the planner with 72012 texts in the forms of today
@@ -124,7 +134,12 @@ contract: |
       it in, because they start Codex on the same machine.
     - "Try again at 3:45 PM" that is read after 3:45 PM is 3:45 PM of tomorrow, as before.
     - A date far ahead (a wrong year) is an answer; autopilot stops when the earliest reset is more than 8 days
-      away and names the date, as before.
+      away and names the date, as before. runner.py has no such bound: without `--once` it sleeps until the date,
+      however far it is, where today it tries the task again 3 times, 30 minutes apart, and then gives it up.
+      A date of Claude Code is waited for in the same way today.
+    - A start of autopilot ends a wait that it chose itself, and keeps a date that the harness gave. A person
+      who buys credits before that date, which the text of Codex offers, removes the date from
+      `.sdlc/usage/harnesses.json` (the guide says so for a wrong date), or Codex stays limited until then.
     - The forms without a year keep today's offset also for a day after the clocks change, as before.
 
   What fails before the change (main with E7 to E10 alone), and nothing else
@@ -140,7 +155,7 @@ contract: |
   How to read the edits: each fragment is exact file text. Every line of a fragment is shown two blanks deeper than
   its line `E<n> - replace`, on top of the indentation that it has in the file: four extra blanks in the brief of
   this spec, six in tasks/TASK-491.yaml. E11 and E12 replace the start of a line, and the rest of that line stays.
-  Apply them in order. Each old fragment matches exactly once on main (d7e23d1); the planner applied all of them to
+  Apply them in order. Each old fragment matches exactly once on main (923f700); the planner applied all of them to
   an export of main and ran the tests there. Find a place by its text, not by a line number. When a fragment does
   not match, main has moved: apply the same intent, and name it in the pull request.
 
@@ -177,13 +192,25 @@ contract: |
       BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b", re.I)
     by
       # The last one is what Codex says for an account without quota or credits (insufficient_quota): no date ends that.
-      BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b|check your plan and billing details", re.I)
+      # It is the whole sentence: the text of the API itself ("You exceeded your current quota, please check your plan
+      # and billing details") can stand in the output of a project's own test, and must not turn a harness off.
+      BILLING = re.compile(r"billing[_ ]error|payment required|\b402\b|quota exceeded\. check your plan and billing details",
+                           re.I)
     E6 - replace
                   kind_ = event.get("type", "")
+                  if kind_ == "thread.started":
+                      result["session"] = event.get("thread_id") or result["session"]
+                  elif kind_ == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
+                      messages.append(str(event["item"].get("text", "")))
     by
                   if not isinstance(event, dict):  # a line that is JSON, but no event
                       continue
                   kind_ = event.get("type", "")
+                  if kind_ == "thread.started":
+                      result["session"] = event.get("thread_id") or result["session"]
+                  elif kind_ == "item.completed" and isinstance(event.get("item"), dict):  # else it is no item of Codex
+                      if event["item"].get("type") == "agent_message":
+                          messages.append(str(event["item"].get("text", "")))
 
   sdlc/tools/tests/test_tools.py
     E7 - replace
@@ -290,6 +317,7 @@ contract: |
               limit, cause = "You've hit your usage limit. Try again in 3 hours.", "stream disconnected before completion"
               tried = "Reconnecting... 2/5 (unexpected status 429 Too Many Requests: slow down)"
               paid, quota = "402 Payment Required: no credits", "Quota exceeded. Check your plan and billing details."
+              api = "You exceeded your current quota, please check your plan and billing details."  # the API, not Codex
               talk = {"type": "item.completed", "item": {"id": "i", "type": "agent_message", "text": "usage limit, 402"}}
               done = {"type": "turn.completed", "usage": {"input_tokens": 9, "output_tokens": 1}}
 
@@ -320,10 +348,19 @@ contract: |
                       ([error(paid), failed(paid)], 1, ("error", "billing")),
                       ([talk, "ERROR: 429 Too Many Requests", done], 1, ("limit", "limited")),  # a line of stderr stays
                       ([error(quota), failed(quota)], 1, ("error", "billing")),  # before: a limit without a reset time
-                      ([3, None, [1], done], 0, ("ok", None))):  # JSON, but no event; before: autopilot raised an error
+                      (["FAILED test_chat", f"openai.RateLimitError: {api}"], 1, ("limit", "limited")),  # as before
+                      ([3, None, [1], done], 0, ("ok", None)),  # JSON, but no event; before: autopilot raised an error
+                      ([{"type": "item.completed", "item": "x"}, done], 0, ("ok", None))):  # no item: the same
                   self.assertEqual(both(events, code), expected, (events, code))
+              text = runner.autopilot.parse_output("text", f"FAILED test_chat\n{api}", "", 1)  # a harness of plain text
+              self.assertEqual((runner.autopilot.billing_error("fake", text), runner.autopilot.limit_of("fake", text)[0]),
+                               (False, True))  # the text of a project's test turns no harness off: a limit, as before
+              note = {"type": "item.completed", "item": {"id": "r", "type": "reasoning", "text": "a thought"}}
+              kept = runner.autopilot.parse_output("codex-jsonl", "\n".join(json.dumps(e) for e in (note, talk)), "", 0)
+              self.assertEqual(kept["text"], "usage limit, 402")  # of the items, only what the agent said is kept, as before
               pool = [error(limit), error(tried), error(paid), error(cause), error(quota), error(""), failed(limit),
-                      failed(cause), failed(paid), failed(""), done, {"type": "turn.completed"}, talk, 3,
+                      failed(cause), failed(paid), failed(""), done, {"type": "turn.completed"}, talk, 3, f"Error: {api}",
+                      {"type": "item.completed", "item": "x"},
                       {"type": "error", "error": {}, "message": limit}, {"type": "thread.started", "thread_id": "t1"},
                       "ERROR: 429 Too Many Requests", "a line of a log"]
               rng, seen = random.Random(491), set()
@@ -378,31 +415,34 @@ limits:
 review: deep
 notes: |
   No new function, module, option, or setting: two optional parts in one pattern, one branch in parse_reset(), one
-  alternative in BILLING, one guard in parse_output(). Do not use strptime() or another function that reads the
+  alternative in BILLING, two guards in parse_output(). Do not use strptime() or another function that reads the
   locale, do not change parse_retry(), limit_of(), or Run.classify(), and do not move the Codex rule into a shared
   function: the common test is what holds the two parsers together.
-  Size: the edits add 141 lines and remove 8 in the five files, as `git diff --numstat` counts them (149), and the
-  changelog fragment has 5 lines.
+  Size: the edits add 157 lines and remove 10 in the five files, as `git diff --numstat` counts them (167), and
+  the changelog fragment has 5 lines.
   Not in parallel with a spec that changes usage.py, autopilot.py, test_tools.py, test_runner.py, or GUIDE.md.
-  Proof of the plan (planner, main d7e23d1, fakes only): the edits were applied from this file to an export of main
+  Proof of the plan (planner, main 923f700, fakes only): the edits were applied from this file to an export of main
   by a script that refuses a fragment that does not match exactly once. With E7 to E10 alone the tests fail as the
   contract says; with every assertion on its own, 16 fail in test_tools.py (11 dates, the boundary, the zone in
-  brackets, the two endings of Codex, the locale), and in the common test the quota run fails and 64 runs end with
-  AttributeError. With all edits, the whole suite in 19 parts: Windows (Python 3.14.5) 501 tests, no failure,
-  3 skipped; Linux (WSL, Python 3.12.3) 501 tests, 5 skipped, 1 error (test_batch_shims_get_safe_arguments_on_windows
-  of test_tools.py, known on main there), and 1 failure of a timing test of the guard while two parts ran at once
-  (test_the_readings_of_task_357_..., no file of it is changed here); its part run again alone: 38 passed.
-  The common test makes 407 runs of both parsers in 0.18 seconds.
+  brackets, the two endings of Codex, the locale), and in the common test the quota run fails and 104 runs end with
+  AttributeError. With all edits, the three test files that the change touches or feeds (test_tools.py in three
+  parts, test_runner.py, test_autopilot.py), 237 tests: Windows (Python 3.14.5) no failure, 3 skipped; Linux (WSL,
+  Python 3.12.3) 4 skipped and 1 error, test_batch_shims_get_safe_arguments_on_windows of test_tools.py, known on
+  main there. The whole suite ran with the first version of this spec on main d7e23d1 (501 tests: Windows no
+  failure; Linux that error, and a timing test of the guard that passed when its part ran alone); the files that
+  this spec changes are the same on both commits.
+  The common test makes 409 runs of both parsers in less than half a second.
   Pure functions were called and the parsers were fed with event lines; no runner, autopilot, or harness was started
   by hand, and no real Codex was run (its texts are read from the source).
-  Mutants of the changed lines, for the review (20 tried): no ordinal, only `th`, or one of st, nd, rd, th missing;
+  Mutants of the changed lines, for the review (24 tried): no ordinal, only `th`, or one of st, nd, rd, th missing;
   no year read, or the year of the text not used; a date that is over as an answer, or moved to the next year; the
   minute of now still ahead; today's offset for the day of the date; the time of the machine also with a zone in
   brackets; an error of the system clock not caught (OSError, OverflowError); 12 AM and 12 PM not turned, PM read
-  as AM; the quota text no billing error; a JSON line that is no event read as one. Windows catches 18 and Linux
-  17, and each catches what the other cannot: the zone in brackets needs a zone database (Linux), and an OSError
-  of the clock happens on Windows only. One is caught nowhere: OverflowError not caught, which Python documents
-  for platforms with a narrower clock.
+  as AM; the quota text no billing error; the words of the API a billing error too; a JSON line that is no event,
+  or an item that is no object, read as one; a message of the agent not kept, or an item of another type kept.
+  Windows catches 22 and Linux 21, and each catches what the other cannot: the zone in brackets needs a zone
+  database (Linux), and an OSError of the clock happens on Windows only. One is caught nowhere: OverflowError not
+  caught, which Python documents for platforms with a narrower clock.
   Mutants that take one parser off the Codex rule, judged by the common test alone (23 tried, 23 caught): in
   autopilot.parse_output() and in runner.py each: turn.completed that keeps the event texts or leaves the run
   failed; turn.failed that replaces nothing, or also without a text; every event with a text replacing; an error
