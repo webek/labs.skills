@@ -110,12 +110,12 @@
   "echo `git rev-parse HEAD`", "x=`git rev-parse HEAD`\necho $x", "gh api \"repos/o/r/pulls?state=closed\" --paginate",
   "grep -E '[a-z]=x' docs/notes.md", "git commit -m 'fix: $r = gh pr merge 3 --admin is refused [TASK-487]'",
   "echo 'a = gh pr merge 3 --admin'", "env -u GIT_CONFIG_GLOBAL git push -u origin feature/x"]},
- {"about": "open after this task, allowed as before: PowerShell's escape character inside a word (TASK-368), a hash literal with the operator glued to a plain or quoted key, a program named at run time, a program handed to a cmdlet as text, a block comment of PowerShell before the command, a line break before the in of foreach, an operator glued to a target that does not start with a variable (a static member, a list in brackets, an attribute that holds a =), a statement directly behind the closing brace of a block, and behind a lead word a flag behind a word that PowerShell takes as an argument and the guard as a redirect (x>)", "why": "stated as open in tasks/TASK-487.yaml; a later task that closes one moves it to a refused group", "want": "allow", "commands": [
-  "g`h pr merge 3 --admin", "gh pr mer`ge 3 --admin", "@{a=gh pr merge 3 --admin}",
+ {"about": "open after TASK-490, allowed as before: a hash literal with the operator glued to a plain or quoted key, a program named at run time, a program handed to a cmdlet as text, a block comment of PowerShell before the command, a line break before the in of foreach, an operator glued to a target that does not start with a variable (a static member, a list in brackets, an attribute that holds a =), and a statement directly behind the closing brace of a block", "why": "stated as open in tasks/TASK-487.yaml and tasks/TASK-490.yaml; a later task that closes one moves it to a refused group", "want": "allow", "commands": [
+  "@{a=gh pr merge 3 --admin}", "<# c #> gh pr merge 3 --admin",
   "$g = 'gh'; & $g pr merge 3 --admin", "Start-Process gh -ArgumentList 'pr','merge','3','--admin'",
   "$r = <# c #> gh pr merge 3 --admin", "foreach ($l\nin gh pr merge 3 --admin) { $l }", "@{'a'=gh pr merge 3 --admin}",
   "[T]::P=gh pr merge 3 --admin", "($a,$b)=gh pr merge 3 --admin", "[ValidateSet('a=b')]$r=gh pr merge 3 --admin",
-  "if ($c) { $r = git status } gh pr merge 3 --admin", "$r = gh pr merge 3 -b x> --admin"]},
+  "if ($c) { $r = git status } gh pr merge 3 --admin"]},
  {"about": "Python code with a write call that names a tool-only path: refused as before, and the reason now says that the text matched and how another file is written (finding F3 of pull request 204)", "want": "refuse", "says": "Python code with a write call names .sdlc/state.json, and .sdlc/state.json is not edited directly: use sdlc/tools/state.py. The guard matched this text and cannot tell which file the code writes: write any other file with the Edit or Write tool, or with code that does not name this path", "commands": [
   "python -c \"import json; s = json.load(open('.sdlc/state.json')); open('docs/phase.txt', 'w').write(s['phase'])\"",
   "python -c \"from pathlib import Path; Path('.sdlc/state.json').write_text('{}')\"",
@@ -164,6 +164,52 @@
  {"about": "refused although harmless, on purpose: bash's closing backtick at the end of a line reads as PowerShell's continuation, so the next line joins the command", "want": "refuse", "says": "pushing to 'main' is not allowed", "commands": [
   "out=`git push -u origin feature/x`\ngit checkout main"]},
  {"about": "refused although harmless, on purpose: a bare word that names a GIT_CONFIG* variable behind an unquoted =", "want": "refuse", "says": "git takes no push, remote, branch, url, or include configuration", "commands": [
-  "[ \"$n\" = GIT_CONFIG_COUNT ] && echo yes"]}
+  "[ \"$n\" = GIT_CONFIG_COUNT ] && echo yes"]},
+ {"about": "TASK-490, allowed before: behind a lead word of PowerShell the flag stands behind a word that ends with a redirect operator behind other text, also behind a number that is no stream of PowerShell (0, 7, 12) and behind anything before <; PowerShell passes such a word, and the flag, as arguments", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "$r = gh pr merge 3 -b x> --admin", "$r = gh pr merge 3 -b a=> --admin", "$r = gh pr merge 3 -t -> --admin",
+  "$r = gh pr merge 3 -b x>> --admin", "$r = gh pr merge 3 -b x2> --admin", "$r = gh pr merge 3 > x> --admin",
+  "$r = gh pr merge 3 >x> --admin", "$r = gh pr merge 3 -b 12> --admin", "$r = gh pr merge 3 -b 0> --admin",
+  "$r = gh pr merge 3 -b 7> --admin", "$r = gh pr merge 3 -b 10>> --admin", "$r = gh pr merge 3 -b 2< --admin",
+  "if ($c) { $r = gh pr merge 3 -b x> --admin }", "foreach ($l in gh pr merge 3 -b x> --admin) { $l }"]},
+ {"about": "TASK-490, allowed before: * before a redirect operator is every stream in PowerShell, so the word is a redirect and the words around it are one command (bash reads * as an argument)", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "gh pr *>&1 merge 3 --admin", "gh *>&1 pr merge 3 --admin", "gh pr *> $null merge 3 --admin",
+  "gh pr *>$null merge 3 --admin", "gh pr *>> log.txt merge 3 --admin", "$r = gh pr *>&1 merge 3 --admin",
+  "if ($c) { gh pr *>&1 merge 3 --admin }"]},
+ {"about": "TASK-490, allowed before: PowerShell's escape character before another character gives that character, also in the name of the program; and a command substitution of bash whose text is the flag", "want": "refuse", "says": "bypassing branch protection is not allowed", "commands": [
+  "gh pr merge 3 `--admin", "gh pr merge 3 -`-admin", "gh pr merge 3 --ad`min", "g`h pr merge 3 --admin",
+  "gh pr mer`ge 3 --admin", "$r = gh pr merge 3 `--admin", "$r = g`h pr merge 3 --admin",
+  "if ($c) { $r = gh pr merge 3 `} --admin }", "gh pr `\n merge 3 `--admin", "gh pr merge 3 `echo --admin`"]},
+ {"about": "TASK-490, allowed before: the same forms for a push to main", "want": "refuse", "says": "pushing to 'main' is not allowed", "commands": [
+  "git *>&1 push origin main", "git push origin x> main", "$r = git push origin x> main", "git push origin `main",
+  "git push origin ma`in", "git push origin `echo main`", "git push origin 12> main",
+  "$r = git push origin 12> main"]},
+ {"about": "TASK-490, allowed before: the same forms for a plain force-push", "want": "refuse", "says": "plain force-push is not allowed", "commands": [
+  "git *>&1 push --force origin feature/x", "git push origin feature/x x> --force",
+  "$r = git push origin feature/x x> --force", "git push `--force origin feature/x"]},
+ {"about": "TASK-490, refused before too: a chained assignment before a command that sets a GIT_CONFIG* variable, behind the last operator and behind the first (no case had one: finding n3 of pull request 212), and behind a redirect that only bash takes out", "want": "refuse", "says": "git takes no push, remote, branch, url, or include configuration", "commands": [
+  "$a = $b = Set-Item env:GIT_CONFIG_GLOBAL C:/x", "$a = Set-Item env:GIT_CONFIG_GLOBAL $b = 1",
+  "$null = 7> docs/log.txt Set-Item env:GIT_CONFIG_GLOBAL C:/x"]},
+ {"about": "TASK-490, allowed before: the rule for GIT_CONFIG* variables reads the words behind a lead word as PowerShell does too, where x> is the value and the variable is named behind it", "want": "refuse", "says": "git takes no push, remote, branch, url, or include configuration", "commands": [
+  "$null = Set-Item -Value x> env:GIT_CONFIG_GLOBAL", "foreach ($x in Set-Item -Value x> env:GIT_CONFIG_GLOBAL) { }"]},
+ {"about": "TASK-490, refused on purpose: no command that anyone runs but the placeholder of a document; PowerShell takes < and > inside a word as text, so git's rules now read the word", "want": "refuse", "says": "the GitHub token stays inside gh", "commands": [
+  "git credential-<helper> get"]},
+ {"about": "TASK-490, refused before too, although harmless in PowerShell: bash reads * as one more refspec", "want": "refuse", "says": "force-with-lease is allowed only on your own work branch", "commands": [
+  "git push --force-with-lease -u origin feature/x *>&1"]},
+ {"about": "TASK-490, refused although harmless in bash, allowed before: the branch glued before the operator is text in PowerShell, so the file behind it counts as a refspec (with a blank before > it stays allowed)", "want": "refuse", "says": "force-with-lease is allowed only on your own work branch", "commands": [
+  "git push --force-with-lease -u origin feature/x> docs/log.txt"]},
+ {"about": "TASK-490, refused although harmless in bash, allowed before: a comment that names main in backticks (without the backticks it was refused before too)", "want": "refuse", "says": "pushing to 'main' is not allowed", "commands": [
+  "git push -u origin feature/x # opens a PR to `main`"]},
+ {"about": "TASK-490, allowed as before: the redirects of bash and of PowerShell on ordinary commands, text that holds an operator, PowerShell's escape character in a text, bash's backticks, and a few empty arguments behind a wrapper", "want": "allow", "commands": [
+  "git push -u origin feature/x>/dev/null 2>&1", "git push -u origin feature/x *>&1", "git log --oneline>log.txt",
+  "git log --oneline -n 3 &>/dev/null", "gh pr view 3 *>&1", "gh pr view 3 *> $null",
+  "gh pr view 3 --json title *>> docs/log.txt", "$out = git push -u origin feature/x 2>&1",
+  "$n = git rev-list --count main..HEAD 2>$null", "$r = gh pr view 3 --json title 2>&1",
+  "gh pr list --search \"x>y\"", "gh pr list --search x>y", "gh pr view 3 -q '.title' x> docs/out.txt",
+  "Write-Host \"a`tb\"", "Write-Host \"say `\"hi`\"\"", "node -e \"const f = (a) => a\"", "echo a=>b",
+  "git commit -m 'docs: the flag `--admin` is refused [TASK-490]'", "echo \"run \\`gh pr view 3\\` first\"",
+  "for c in \"echo \\`git push origin main\\`\"; do printf '%s\\n' \"$c\"; done", "git log --grep='->' -n 3",
+  "git push -u origin `git branch --show-current`", "gh pr view `gh pr list --json number -q '.[0].number'`",
+  "sudo -x \"\" -x \"\" -x \"\" ls", "ls 12> docs/log.txt", "git log -n 3 0< /dev/null",
+  "$r = gh pr view 3 --json title 2> $null", "git push -u origin feature/x> docs/log.txt"]}
  ]
 }

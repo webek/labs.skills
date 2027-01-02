@@ -5,6 +5,8 @@ the guard blocks agents from changing its own files, the hook launchers, and the
 
 Measured (TASK-412..417, TASK-486) for the project guard `sdlc/tools/guard_command.py` blob `40e91b2` with its
 tests `sdlc/tools/tests/test_tools.py` blob `a649b32`, against the template guard after TASK-416, blob `24cbe0b`.
+The guard after TASK-487 (blob `561e151`) and after TASK-490 (blob `adcab1d`) answers every one of these
+decisions as blob `24cbe0b` does: the case files of TASK-412 to TASK-486 pass on both without a change.
 
 If the project's files are other blobs, it moved on after this was measured. See what is new, in the project:
 
