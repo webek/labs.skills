@@ -133,7 +133,8 @@ the session is headless (`SDLC_RUNNER_TASK` set: it runs one task, not the whole
 - **Timeout** (`limits.timeout_minutes`) kills the process tree (status `timeout`). A **usage limit** (detected
   only in the harness's error events and non-JSON output, never in the agent's messages) marks the harness
   limited (shared with autopilot), re-queues the task, and continues with another harness or sleeps until the
-  reset (`--once` stops instead).
+  reset (`--once` stops instead). For Codex the error that ended the turn decides (`turn.failed`): a request
+  that Codex tried again and got through (`turn.completed` follows) neither fails the run nor counts as a limit.
 - **Events**: `run.start`/`run.end` with the task, covered IDs, harness, model, status, and tokens; the run
   claims and releases a presence session (`source: runner`).
 - Beyond In Progress/To Do the runner does not change the Backlog: an `ok` run whose agent reported `blocked`

@@ -202,8 +202,10 @@ class StreamParser:
         self.is_error = False
         self.session = None
         # Non-JSON output and harness error events only; agent messages stay out, so an agent that writes
-        # about a "usage limit" is not mistaken for one.
+        # about a "usage limit" is not mistaken for one. The texts of Codex's error events are kept apart (own):
+        # turn.completed and turn.failed say which of them still count, and lines of a log must not push them out.
         self.raw_tail: collections.deque[str] = collections.deque(maxlen=40)
+        self.own: collections.deque[str] = collections.deque(maxlen=40)
 
     @staticmethod
     def usage(u: dict) -> dict:
@@ -283,16 +285,21 @@ class StreamParser:
             if item.get("type") == "agent_message" and item.get("text"):
                 self.last_message = str(item["text"])
             return
-        if kind == "turn.completed" and isinstance(event.get("usage"), dict):  # codex
-            u = self.usage(event["usage"])
-            self.turn_tokens = {k: self.turn_tokens[k] + u[k] for k in TOKENS}
+        if kind == "turn.completed":  # codex: it went on after the errors before it, so it had tried again
+            self.is_error = False
+            self.own.clear()
+            if isinstance(event.get("usage"), dict):
+                u = self.usage(event["usage"])
+                self.turn_tokens = {k: self.turn_tokens[k] + u[k] for k in TOKENS}
             return
-        if kind in ("turn.failed", "error"):
+        if kind in ("turn.failed", "error"):  # codex: the rule of autopilot.parse_output() for codex-jsonl
             self.is_error = True
-            err = event.get("error")
-            message = err.get("message") if isinstance(err, dict) else err or event.get("message")
-            if message:
-                self.raw_tail.append(str(message)[:500])
+            err = event.get("error") or event.get("message", "")  # `error` has its text at the top level
+            said = str((err.get("message") if isinstance(err, dict) else err) or "")[:500]
+            if kind == "turn.failed" and said:  # the error that ended the turn: the ones before it were tries
+                self.own.clear()
+            if said:
+                self.own.append(said)
 
     def totals(self) -> dict:
         if self.final_tokens is not None:
@@ -320,8 +327,9 @@ class StreamParser:
         return None
 
     def error_text(self) -> str:
-        """Text for limit and billing detection: harness errors and non-JSON output, not the agent's messages."""
-        return "\n".join(self.raw_tail).strip()
+        """Text for limit and billing detection: harness errors and non-JSON output, not the agent's messages. The
+        error events of Codex come first: their reset time wins over a time in a line of stderr or of a log."""
+        return "\n".join([*self.own, *self.raw_tail]).strip()
 
 
 # ---------- processes and worktrees ----------
